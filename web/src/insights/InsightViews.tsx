@@ -133,20 +133,32 @@ export function InsightList({ state, narrowed, canChat, onRead, onChat, onMore }
   </div>;
 }
 
-/** 见解的条数，以及见解引擎是否在自动写见解。 */
-export function InsightsSummary({ state, engine, aiReady }: { state: InsightsState; engine: boolean | undefined; aiReady: boolean | undefined }) {
+/**
+ * 见解的条数，以及见解引擎是否在自动写见解：引擎每一轮都先看「开启 AI 见解」（`enabled`），关着时不写见解。
+ * `enabled` 读不到时为 undefined，这时只按引擎是否运行来说。
+ */
+export function InsightsSummary({ state, engine, enabled, aiReady, onSettings }: {
+  state: InsightsState; engine: boolean | undefined; enabled: boolean | undefined; aiReady: boolean | undefined;
+  /** 打开 AI 设置，「开启 AI 见解」在那里。 */
+  onSettings?(): void;
+}) {
   if (state.status !== 'ready') return <GridSkeleton label={t('正在统计见解')} cells={3} />;
   const { page } = state;
+  const off = enabled === false;
   return <>
     <dl className="info-grid">
       <div><dt>{t('全部')}</dt><dd className="num">{t('{n} 条', { n: page.contacts.reduce((n, c) => n + c.count, 0).toLocaleString(locale()) })}</dd></div>
       <div><dt>{t('今天')}</dt><dd className="num">{t('{n} 条', { n: page.todayCount.toLocaleString(locale()) })}</dd></div>
       <div><dt>{t('未读')}</dt><dd className="num">{t('{n} 条', { n: page.unreadCount.toLocaleString(locale()) })}</dd></div>
     </dl>
-    <p className="card-note">{engine
-      ? t('weflow serve 正在运行灵感引擎，会自动写下新的见解。')
-      : t('灵感引擎没有运行：用 weflow serve --insight 启动后，才会自动写见解。')}
-      {aiReady === false && ' ' + t('还没有配置 AI 的 API Key，在设置里填写。')}</p>
+    <div className="insight-engine-note">
+      <p className="card-note">{engine
+        ? off ? t('weflow serve 正在运行灵感引擎，但「开启 AI 见解」关着，不会写见解。') : t('weflow serve 正在运行灵感引擎，会自动写下新的见解。')
+        : t('灵感引擎没有运行：用 weflow serve --insight 启动后，才会自动写见解。')}
+        {off && ' ' + t('在「设置 → AI 见解」里打开「开启 AI 见解」。')}
+        {aiReady === false && ' ' + t('还没有配置 AI 的 API Key，在设置里填写。')}</p>
+      {off && onSettings && <button type="button" className="secondary-button" onClick={onSettings}>{t('前往 AI 见解')}<ArrowRight size={12} /></button>}
+    </div>
   </>;
 }
 

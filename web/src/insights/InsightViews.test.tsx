@@ -70,12 +70,29 @@ describe('insights', () => {
   });
 
   it('counts the insights, and says whether the insight engine writes them by itself', () => {
-    const { rerender } = render(<InsightsSummary state={READY} engine aiReady />);
+    const onSettings = vi.fn();
+    const note = () => document.querySelector('.card-note')?.textContent;
+    const toSettings = () => screen.queryByRole('button', { name: '前往 AI 见解' });
+    const { rerender } = render(<InsightsSummary state={READY} engine enabled aiReady onSettings={onSettings} />);
     expect(Array.from(document.querySelectorAll('.info-grid dd'), dd => dd.textContent)).toEqual(['2 条', '1 条', '1 条']);
-    expect(document.querySelector('.card-note')?.textContent).toBe('weflow serve 正在运行灵感引擎，会自动写下新的见解。');
-    rerender(<InsightsSummary state={READY} engine={false} aiReady={false} />);
-    expect(document.querySelector('.card-note')?.textContent)
-      .toBe('灵感引擎没有运行：用 weflow serve --insight 启动后，才会自动写见解。 还没有配置 AI 的 API Key，在设置里填写。');
+    expect(note()).toBe('weflow serve 正在运行灵感引擎，会自动写下新的见解。');
+    expect(toSettings()).toBeNull();
+    // 读不到开关时只按引擎是否运行来说
+    rerender(<InsightsSummary state={READY} engine enabled={undefined} aiReady onSettings={onSettings} />);
+    expect(note()).toBe('weflow serve 正在运行灵感引擎，会自动写下新的见解。');
+    rerender(<InsightsSummary state={READY} engine={false} enabled aiReady={false} onSettings={onSettings} />);
+    expect(note()).toBe('灵感引擎没有运行：用 weflow serve --insight 启动后，才会自动写见解。 还没有配置 AI 的 API Key，在设置里填写。');
+  });
+
+  it('says no insight is written while 开启 AI 见解 is off, even with the engine running, and leads to the setting', () => {
+    const onSettings = vi.fn();
+    const note = () => document.querySelector('.card-note')?.textContent;
+    const { rerender } = render(<InsightsSummary state={READY} engine enabled={false} aiReady onSettings={onSettings} />);
+    expect(note()).toBe('weflow serve 正在运行灵感引擎，但「开启 AI 见解」关着，不会写见解。 在「设置 → AI 见解」里打开「开启 AI 见解」。');
+    fireEvent.click(screen.getByRole('button', { name: '前往 AI 见解' }));
+    expect(onSettings).toHaveBeenCalledTimes(1);
+    rerender(<InsightsSummary state={READY} engine={false} enabled={false} aiReady onSettings={onSettings} />);
+    expect(note()).toBe('灵感引擎没有运行：用 weflow serve --insight 启动后，才会自动写见解。 在「设置 → AI 见解」里打开「开启 AI 见解」。');
   });
 
   it('writes an insight for the conversation chosen, and says why when it cannot', async () => {

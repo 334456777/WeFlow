@@ -1,6 +1,7 @@
 // 灵感信箱页（#210）：AI 见解的记录，可以看全部或一个会话的，按关键词搜索；在操作控制台里生成和删除。
 import { useEffect, useState } from 'react';
 import { markInsightRead } from '../api/insights';
+import { getSetting } from '../api/settings';
 import type { ChatWith, Page, Shell } from '../shell/page';
 import { BrowserPanel, ConnectedList } from '../shell/panels';
 import { InsightClear, InsightContacts, InsightList, InsightsSummary, InsightTrigger } from './InsightViews';
@@ -14,6 +15,7 @@ export function useInsightsPage(shell: Shell, active: boolean, chatWith: ChatWit
   const [filter, setFilter] = useState<InsightFilter>({ keyword: '', session: null });
   useEffect(() => { setFilter({ keyword: '', session: null }); }, [scope]);
   const insights = useInsights(active && records, scope, filter);
+  const enabled = useInsightEnabled(active && records, scope);
   const page = insights.state.status === 'ready' ? insights.state.page : null;
   const name = filter.session ? page?.contacts.find(c => c.sessionId === filter.session)?.displayName ?? null : null;
   const count = page ? (filter.session ? page.contacts.find(c => c.sessionId === filter.session)?.count ?? 0 : page.contacts.reduce((n, c) => n + c.count, 0)) : 0;
@@ -21,7 +23,7 @@ export function useInsightsPage(shell: Shell, active: boolean, chatWith: ChatWit
   const cards = [
     {
       id: 'insights-summary', title: t('见解概况'), summary: page ? t('{n} 条未读', { n: page.unreadCount }) : '',
-      content: <InsightsSummary state={insights.state} engine={shell.health?.insight} aiReady={shell.profile?.aiKey} />,
+      content: <InsightsSummary state={insights.state} engine={shell.health?.insight} enabled={enabled} aiReady={shell.profile?.aiKey} onSettings={openAiSettings} />,
     },
     { id: 'insights-trigger', title: t('生成见解'), summary: name ?? '', content: <InsightTrigger session={filter.session} name={name} onDone={insights.reload} onSettings={openAiSettings} /> },
     { id: 'insights-clear', title: t('删除见解'), content: <InsightClear session={filter.session} name={name} count={count} onDone={insights.reload} /> },
@@ -36,4 +38,19 @@ export function useInsightsPage(shell: Shell, active: boolean, chatWith: ChatWit
       canChat={session => shell.sessionList.some(s => s.username === session)} onChat={chatWith} />}
   </BrowserPanel>;
   return { view, cards, shown: records ? cards.map(card => card.id) : [] };
+}
+
+/**
+ * 档案的「开启 AI 见解」（`ai_insight_enabled`，没有设置时是关着的）；每次回到这一页或换档案时重读，
+ * 因为它可能刚在设置里改过。还没读到或读不到时为 undefined。
+ */
+function useInsightEnabled(enabled: boolean, scope: number): boolean | undefined {
+  const [on, setOn] = useState<boolean | undefined>();
+  useEffect(() => {
+    if (!enabled) return;
+    const ask = new AbortController();
+    getSetting('ai_insight_enabled', ask.signal).then(value => setOn(value === 'true'), () => setOn(undefined));
+    return () => ask.abort();
+  }, [enabled, scope]);
+  return on;
 }
