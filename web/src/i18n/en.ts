@@ -670,6 +670,8 @@ export const en: Record<string, string> = {
   "正在统计见解": "Counting the insights",
   "weflow serve 正在运行灵感引擎，会自动写下新的见解。": "weflow serve is running the insight engine and writes new insights by itself.",
   "灵感引擎没有运行：用 weflow serve --insight 启动后，才会自动写见解。": "The insight engine is not running: insights are written by themselves once weflow serve --insight is started.",
+  "weflow serve 正在运行灵感引擎，但「开启 AI 见解」关着，不会写见解。": "weflow serve is running the insight engine, but Turn on AI insights is off, so no insight is written.",
+  "在「设置 → AI 见解」里打开「开启 AI 见解」。": "Switch on Turn on AI insights in Settings → AI insights.",
   "还没有配置 AI 的 API Key，在设置里填写。": "No AI API key yet; add one in Settings.",
   "已为「{name}」写下一条见解。": "An insight about {name} was written.",
   "已完成。": "Done.",
