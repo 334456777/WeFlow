@@ -1,11 +1,14 @@
-//! Where the time of a search in one conversation goes, on an existing configured account (issue #153).
-//! Usage: `search_probe <isolated config.json> [keyword]`
-//! Searches the conversation with the most messages. Stdout holds only aggregate counts and timings: no key,
-//! identifier, message content or local path is printed.
-#![expect(
-    clippy::unwrap_used,
-    reason = "probe code reports failure by panicking"
-)]
+//! 在已配置的账号上测量会话内搜索的耗时花在哪里（#153），只搜消息最多的那个会话。
+//! 用法：`search_probe <isolated config.json> [keyword] [fts|time]`（`keyword` 默认为 `好`）
+//!
+//! - 不带第三个参数：各表的行数和可搜索消息的统计、`search_messages` 的耗时、只读排序键和文字的轻量扫描、
+//!   SQLite 对最新优先的查询的查询计划（以及避开 `local_type` 上的索引时的），把整张表分成几段同时扫描的耗时，
+//!   以及微信自己的全文索引 `message_fts.db` 的结构；
+//! - `fts`：把微信的全文索引与这个会话的消息逐行对照（见 [`fts_probe`]）；
+//! - `time`：只在本进程内计时搜索本身（与 `/api/` 的做法一样），常见的词和不存在的词各在这个会话和全部会话中搜。
+//!
+//! 标准输出只有汇总的计数和耗时：不打印密钥、标识、消息内容或本机路径。
+#![expect(clippy::unwrap_used, reason = "探针用 panic 报告失败")]
 
 use anyhow::{Context, Result};
 use std::path::Path;
@@ -25,7 +28,7 @@ fn ms(t: Instant) -> f64 {
     t.elapsed().as_secs_f64() * 1000.0
 }
 
-/// The text of `message_content`: zstd frames inflated, then UTF-8.
+/// `message_content` 的文字（zstd 帧先解压，再按 UTF-8 读取），以及它是不是 blob。
 fn content(v: rusqlite::types::ValueRef<'_>) -> (String, bool) {
     match v {
         rusqlite::types::ValueRef::Text(t) => (String::from_utf8_lossy(t).into_owned(), false),
@@ -39,8 +42,8 @@ fn content(v: rusqlite::types::ValueRef<'_>) -> (String, bool) {
     }
 }
 
-/// The light scan: only the sort key and the text, matched here; `newest_first` stops at a page of hits.
-/// Returns (ms, hits, rows read, blobs inflated, ms inflating).
+/// 轻量扫描：只读排序键和文字，在这里匹配；`newest_first` 时找到一页结果就停。
+/// 返回（毫秒，命中数，读取的行数，解压的 blob 数，解压用的毫秒）。
 fn light_scan(
     account: &Account,
     db: &Path,
@@ -62,7 +65,7 @@ fn light_scan(
     )
 }
 
-/// The light query; `kind` is `local_type`, or `+local_type` to keep SQLite off an index on it.
+/// 轻量的查询；`kind` 为 `local_type`，或者 `+local_type`，让 SQLite 不用这一列上的索引。
 fn light_sql(table: &str, kind: &str, more: &str, order: &str) -> String {
     format!(
         "select sort_seq, local_id, message_content from \"{table}\" where {kind} in ({KINDS}) \
@@ -104,10 +107,10 @@ fn scan(
     Ok((ms(t), hits, rows, blobs, inflating))
 }
 
-/// (`sort_seq`, `local_id`) of a message, the key that matches it to WeChat's index.
+/// 消息的（`sort_seq`，`local_id`），即把它与微信的索引对应起来的键。
 type Key = (i64, i64);
 
-/// The rows of WeChat's full-text index for one conversation: key, `local_type`, text.
+/// 微信全文索引中一个会话的行：键、`local_type`、文字。
 fn fts_rows(
     account: &Account,
     fts: &Path,
@@ -134,9 +137,9 @@ fn fts_rows(
     })
 }
 
-/// WeChat's index `message/message_fts.db` against the messages of conversation `big`: its shape, which rows it
-/// holds and how they map to the messages, how its text compares, and how fast a LIKE over its plain `_content`
-/// tables is. Only counts and timings are printed; table names are replaced by their position.
+/// 把微信的索引 `message/message_fts.db` 与会话 `big` 的消息对照：索引的结构、它有哪些行、怎样对应到消息、
+/// 它的文字与消息相比如何，以及在它的明文 `_content` 表上做 LIKE 有多快。
+/// 只打印结构、计数和耗时；表名含字母和下划线以外的字符时换成它的序号。
 fn fts_probe(
     account: &Account,
     big: &str,
@@ -154,7 +157,7 @@ fn fts_probe(
         .iter()
         .filter_map(|r| r["name"].as_str().map(str::to_string))
         .collect();
-    // the tables beside the index groups: columns and rows
+    // 索引组之外的表：列和行数
     for (i, name) in names.iter().enumerate() {
         let is_group = name.starts_with("message_fts_")
             && ["_content", "_data", "_idx", "_docsize", "_config", "aux"]
@@ -174,7 +177,7 @@ fn fts_probe(
         } else {
             name.as_str()
         };
-        // a name of only letters and underscores tells nothing private; others are named by kind
+        // 只含字母和下划线的名字不透露隐私；`_range` 表记作 `…_range`，其余的记作序号
         let shown = if kind
             .chars()
             .all(|c| c.is_ascii_alphabetic() || c == '_' || c == '…')
@@ -186,7 +189,7 @@ fn fts_probe(
         println!("  {shown}: columns {cols:?}, {} rows", n[0]["n"]);
     }
 
-    // which value of c4 (session_id) is this conversation: its user name, or a Name2Id row of a message database
+    // `c4`（`session_id`）中哪个值是这个会话：它的用户名，或者某个消息库 `Name2Id` 表中的行号
     let mut ids = std::collections::BTreeSet::new();
     for t in tables {
         for r in account.query(
@@ -248,10 +251,10 @@ fn fts_probe(
         );
     }
 
-    // the messages, keyed as the index keys them
+    // 这些类型的消息，键与索引的键相同
     let kinds: Vec<i64> = KINDS.split(',').map(|k| k.parse().unwrap()).collect();
     let mut messages = std::collections::HashMap::<Key, (i64, String)>::new();
-    // every message, with the table it is in
+    // 每条消息，以及它所在的表
     let mut all = std::collections::HashMap::<Key, (i64, String, usize)>::new();
     let mut max_msg_seq = 0;
     let mut max_local_id = vec![0i64; tables.len()];
@@ -298,14 +301,14 @@ fn fts_probe(
             *by_table.entry(at).or_default() += 1;
             indexed.insert(k, (kind, text));
         }
-        // the short numbers in the group's name, which may say which database it indexes
+        // 组名中的短数字，可能说明它索引的是哪个数据库
         let numbers: Vec<&str> = contents[*g]
             .split('_')
             .filter(|s| !s.is_empty() && s.len() <= 3 && s.chars().all(|c| c.is_ascii_digit()))
             .collect();
         println!("group {g} (numbers in its name {numbers:?}): rows by message table {by_table:?}");
     }
-    // the `_range` table: what it holds for this conversation
+    // `_range` 表：其中这个会话的记录
     if let Some(range) = names.iter().find(|n| n.ends_with("_range")) {
         for (_, key) in &keys {
             let r = account.with_db(&fts, |conn| {
@@ -339,7 +342,7 @@ fn fts_probe(
             serde_json::to_string(&types)?
         );
     }
-    // rows only in the index: messages of other types, or none at all
+    // 只在索引中的行：其他类型的消息，或者根本没有对应的消息
     let mut extra = std::collections::BTreeMap::<&str, usize>::new();
     let mut titles = std::collections::BTreeMap::<i64, (usize, usize)>::new();
     for (k, (kind, text)) in &indexed {
@@ -352,7 +355,7 @@ fn fts_probe(
                 .entry("message of a type not searched today")
                 .or_default() += 1;
         }
-        // is the indexed text the message's <title>?
+        // 索引里的文字是不是消息的 `<title>`？
         let escaped = text
             .replace('&', "&amp;")
             .replace('<', "&lt;")
@@ -367,7 +370,7 @@ fn fts_probe(
         }
     }
     println!("  rows only in the index: {extra:?}");
-    // the indexed text against the <title> and <des> of the message XML, entities decoded
+    // 把索引里的文字与消息 XML 的 `<title>` 和 `<des>`（解码实体之后）对照
     let tag = |xml: &str, name: &str| -> Option<String> {
         let open = format!("<{name}>");
         let start = xml.find(&open)? + open.len();
@@ -408,7 +411,7 @@ fn fts_probe(
         *how.entry((*kind == 244_813_135_921, what)).or_default() += 1;
     }
     println!("  indexed text of non-text messages (is a quote, how): {how:?}");
-    // what follows the title: the separator (whitespace or punctuation only) and which XML tag it is
+    // 标题后面跟着什么：分隔符（只有空白或标点）以及它是哪个 XML 标签的内容
     let tags = [
         "des",
         "sourcedisplayname",
@@ -476,7 +479,7 @@ fn fts_probe(
     for ((sub, sep, what), n) in rest_how {
         println!("    subtype {sub}, separator \"{sep}\", then {what}: {n}");
     }
-    // a table of user names in the index database: is session_id its row?
+    // 索引库里的用户名表：`session_id` 是不是它的行号？
     for (i, name) in names.iter().enumerate() {
         let cols: Vec<String> = account
             .query(&fts, &format!("pragma table_info(\"{name}\")"), &[])?
@@ -556,7 +559,7 @@ fn fts_probe(
     );
     println!("  text of matched rows (type, how): {same:?}");
 
-    // the hits of a search, by today's rule (the message text contains the word) and by the index's text
+    // 一次搜索的结果：按现在的规则（消息的文字包含这个词）和按索引里的文字各算一次
     for word in [keyword, "qzxwvk"] {
         let hit = |rows: &std::collections::HashMap<Key, (i64, String)>| -> std::collections::HashSet<Key> {
             rows.iter()
@@ -577,7 +580,7 @@ fn fts_probe(
             a.intersection(&b).count(),
             b.difference(&a).count()
         );
-        // a LIKE over the plain tables, newest first, as a search would run it
+        // 在明文表上做 LIKE，最新的在前，与搜索的做法一样
         let like = format!("%{word}%");
         let mut runs = Vec::new();
         let mut found = 0;
@@ -675,7 +678,7 @@ fn main() -> Result<()> {
         return fts_probe(&account, &big, &tables, &keyword);
     }
     if args.get(2).map(String::as_str) == Some("time") {
-        // only the search itself, in this process, as `/api/` runs it
+        // 只测搜索本身，在本进程内，与 `/api/` 的运行方式一样
         for (name, word) in [("common", keyword.as_str()), ("absent", "qzxwvk")] {
             for session in [Some(big.as_str()), None] {
                 let mut times = Vec::new();
@@ -701,7 +704,7 @@ fn main() -> Result<()> {
         return Ok(());
     }
 
-    // what the tables hold
+    // 各表里有什么
     for (i, t) in tables.iter().enumerate() {
         let start = Instant::now();
         let row = account.query(
@@ -723,7 +726,7 @@ fn main() -> Result<()> {
         );
     }
 
-    // the search as it is (warm: the first run decrypts the pages)
+    // 现有的搜索（之后几次是热状态：第一次运行时解密页）
     let mut times = Vec::new();
     let mut found = 0;
     for _ in 0..4 {
@@ -738,7 +741,7 @@ fn main() -> Result<()> {
         median(times[1..].to_vec())
     );
 
-    // the same rows, only the key and the text
+    // 同样的行，只读键和文字
     for newest_first in [false, true] {
         let mut runs = Vec::new();
         let mut totals = (0, 0, 0, 0.0);
@@ -771,7 +774,7 @@ fn main() -> Result<()> {
         );
     }
 
-    // how SQLite runs the newest-first query, and the same kept off an index on local_type
+    // SQLite 怎样执行最新优先的查询，以及避开 `local_type` 上的索引时怎样执行
     let biggest_table = tables.last().context("no tables")?;
     for kind in ["local_type", "+local_type"] {
         let sql = light_sql(&biggest_table.table, kind, "", " order by sort_seq desc");
@@ -817,7 +820,7 @@ fn main() -> Result<()> {
         );
     }
 
-    // the whole table in parts at once, as a keyword found nowhere needs
+    // 把整张表分成几段同时扫描：搜一个哪里都没有的词时要扫完全部
     let parts = std::thread::available_parallelism().map_or(4, |n| n.get());
     account.set_read_connections(parts);
     let mut runs = Vec::new();
@@ -874,7 +877,7 @@ fn main() -> Result<()> {
         median(runs)
     );
 
-    // WeChat's own full-text index: its shape only
+    // 微信自己的全文索引：只看结构
     let fts = account.db_path("message/message_fts.db");
     if fts.is_file() {
         let rows = account.query(
@@ -884,7 +887,7 @@ fn main() -> Result<()> {
         )?;
         let mut shapes = std::collections::BTreeMap::<String, usize>::new();
         for r in &rows {
-            // segments that may be hashes or ids are left out
+            // 可能是哈希或 ID 的段不显示，换成 `#`
             let name = r["name"]
                 .as_str()
                 .unwrap_or("")
