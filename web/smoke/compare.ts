@@ -1,19 +1,19 @@
-// Two sets of shots of `bun run shots` compared pixel by pixel (#827). Pictures whose files are the same bytes are
-// the same; the others are decoded in Chrome, which drew them, and each that differs leaves a picture of where: its
-// changed pixels red over a pale copy of the second shot.
+// 逐像素比较 `bun run shots` 的两套截图（#827）。文件字节相同的图片算作相同；其余的在画出它们的 Chrome 里解码，
+// 每张有差异的留下一张标出差异位置的图：改变的像素标红，其余是第二张截图的浅灰副本。
 import { existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Browser } from './cdp.ts';
 
 export interface Difference {
   file: string;
-  /** Why the shots differ: pixels changed (with the box around them), another size, or one of them missing. */
+  /** 两张截图不同的原因：像素有变化（附上包住它们的框）、尺寸不同，或者缺了其中一张。 */
   text: string;
 }
 
 const shotsIn = (dir: string) => new Set(readdirSync(dir).filter(name => name.endsWith('.png')));
 
-/** The shots of `before` and `after` that differ; the pictures of where go into `out`. */
+/** 比较 `before` 和 `after` 两套截图，返回相同的张数和有差异的截图；标出差异位置的图写到 `out` 下。
+ * 其中一个目录不存在时抛出异常。 */
 export async function compare(browser: Browser, before: string, after: string, out: string): Promise<{ same: number; differences: Difference[] }> {
   for (const dir of [before, after]) if (!existsSync(dir)) throw new Error(`no shots in ${dir}`);
   rmSync(out, { recursive: true, force: true });
@@ -48,7 +48,7 @@ export async function compare(browser: Browser, before: string, after: string, o
 type Diff = { kind: 'size'; before: string; after: string }
   | { kind: 'pixels'; changed: number; box: [number, number, number, number]; most: number; png: string };
 
-/** Runs in the page: the two PNGs (base64) compared, and the picture of where they differ. */
+/** 在页面里运行：比较两张 PNG（base64），并画出标出差异位置的图。 */
 async function diff(before: string, after: string): Promise<Diff> {
   const decode = (data: string) => createImageBitmap(new Blob([Uint8Array.fromBase64(data)], { type: 'image/png' }),
     { colorSpaceConversion: 'none', premultiplyAlpha: 'none' });
