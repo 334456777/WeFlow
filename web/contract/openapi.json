@@ -8506,7 +8506,7 @@
             "format": "uint16",
             "minimum": 0,
             "maximum": 65535,
-            "description": "同时解码的图片和语音数（`--max-media`）。",
+            "description": "命令 API 的 `/api/` 媒体路由（图片、语音、视频和朋友圈的媒体）同时处理的请求数（`--max-media`）。",
             "default": null
           },
           "log_requests": {
