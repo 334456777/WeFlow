@@ -1,27 +1,24 @@
 /*
- * The look of the interactive roles in each of their states (#829): at rest, under the pointer, held down, selected
- * or on, and disabled, with the transitions between them and the shrink of a press, written once for each role in
- * the skin's tokens (styles/neumorphism.css). An element takes a role by its own class (a primary button is a
- * button, a chip an option) or by an `as-` class: the pages' controls that are drawn as one of them.
+ * 交互角色在各个状态下的样子（#829）：静止、悬停、按住、选中或打开、禁用，以及状态之间的过渡和按下时的缩小，
+ * 每个角色只写一处，取值来自皮肤的令牌（styles/neumorphism.css）。元素凭自己的类名取得角色（主要按钮就是按钮角色，
+ * 芯片就是可选的项），或者凭 `as-` 类名：页面里画成某种角色的控件。
  *
- * These rules are in a layer of their own above the pages' (styles/tokens.css): a page's sheet sets the layout and
- * the text of its elements, never their look in a state, which no page rule could take back from here; a skin's
- * layer is above this one. Every selector is in :where(), of no weight, so within a role the later state wins:
- * at rest, hover, selected or on, held down, disabled.
+ * 这些规则在自己的层里，高于页面的层（styles/tokens.css）：页面的样式表只写元素的布局和文字，
+ * 不写它们在某个状态下的样子，页面规则也盖不过这里的规则；皮肤的层又高于这一层。每个选择器都包在 :where() 里，
+ * 没有权重，所以同一角色里后写的状态胜出，顺序依次是静止、悬停、选中或打开、按住、禁用。
  *
- * A state gives the role's fill (`--face`, the background) and its shadow (`--lift`), which the element draws on
- * itself; under a skin with shapes (#831, `data-shapes`) its shape layer draws them instead (below). What differs from
- * one element to another is a variable it sets: `--press`, how much it shrinks held down (`--press-scale-sm` for the
- * small ones, which would not show the press otherwise); `--transition`, the whole of its transitions where it moves
- * in other ways too (the export's side buttons grow out of the export button).
+ * 状态给出角色的底色（`--face`，即背景）和阴影（`--lift`），由元素画在自己身上；在有外形层的皮肤下
+ * （#831，`data-shapes`），改由元素的外形层来画（见下文）。元素之间的差别用元素自己设的变量表达：
+ * `--press` 是按住时缩小的程度（小元素用 `--press-scale-sm`，否则看不出按下）；`--transition` 是元素完整的过渡列表，
+ * 用于除角色的过渡外还有其他变化的元素（导出按钮旁的按钮从导出按钮里展开）。
  */
 @layer roles {
-/* The state's fill and shadow belong to the element that sets them: a role inside another takes none of its own. */
+/* 状态的底色和阴影只属于设置它们的元素：嵌套在一个角色里的另一个角色不会取到外层的值。 */
 @property --face { syntax: '*'; inherits: false; }
 @property --lift { syntax: '*'; inherits: false; }
 
-/* Hover changes the look within 150ms; held down, what can be pressed takes its pressed look at once and shrinks a
-   little: the roles below, the segmented control's options, a date field, and the photos and files of a chat to open. */
+/* 悬停在 150ms 内改变样子；按住时，能按的元素立即显示按下的样子，并稍微缩小：下面的各个角色、分段控件的选项、日期框，
+   以及聊天里可以打开的照片和文件。 */
 :where(.primary-button, .as-button, .secondary-button, .icon-button, .as-control, .chip, .as-option, .nav-item, .conversation-row, .as-row,
   .segmented > button, .file-bubble, .photo-button, .date-field) {
   transition: var(--transition, box-shadow var(--duration-hover) var(--ease-out), color var(--duration-hover) ease, scale var(--duration-micro) var(--ease-out));
@@ -31,24 +28,24 @@
   scale: var(--press, var(--press-scale)); transition-duration: var(--duration-micro);
 }
 
-/* The fill and the shadow of the state, on the element. A row has a fill only selected. */
+/* 状态的底色和阴影画在元素上。行只在选中时有底色。 */
 :where(.primary-button, .as-button, .secondary-button, .icon-button, .as-control, .chip, .as-option) { background: var(--face); }
 :where(.nav-item, .conversation-row, .as-row):where(.selected, .active, .chosen, [aria-current='page'], [aria-current='step']) { background: var(--face); }
 :where(.primary-button, .as-button, .secondary-button, .icon-button, .as-control, .chip, .as-option, .nav-item, .conversation-row, .as-row) {
   box-shadow: var(--lift);
 }
 
-/* The main action, and a button drawn as one (`as-button`: the export's side buttons, 「回到最新消息」). */
+/* 主要操作，以及画成主要按钮的按钮（`as-button`：导出按钮旁的按钮、「回到最新消息」）。 */
 :where(.primary-button, .as-button) { --face: var(--button-bg); --lift: var(--button-shadow); }
 :where(.primary-button, .as-button):where(:hover:not(:disabled, [aria-disabled='true'])) { --lift: var(--button-shadow-hover); }
 :where(.primary-button, .as-button):where(:active:not(:disabled, [aria-disabled='true'])) { --lift: var(--button-shadow-pressed); }
 :where(.primary-button, .as-button):where(:disabled) { --lift: var(--button-shadow-disabled); }
 
 /*
- * The other buttons: secondary, icon, and `as-control` (the preview's steps and 「原图」, a resource's tile, the group
- * picker). On (`.on`, `.shown`, `.playing`): a button that toggles and is on, or whose popover is open; it stays on
- * under the pointer. Held down, one that is on or toggles (`aria-expanded`, `aria-pressed`) looks as one on held down,
- * on or off. `press-on-hover`: under the pointer it looks pressed already, and held down as one on.
+ * 其他按钮：次要按钮、图标按钮和 `as-control`（预览的翻页和「原图」、资源的格子、群选择）。
+ * 打开（`.on`、`.shown`、`.playing`）：打开着的开关按钮，或者弹出层正开着的按钮；悬停时保持打开的样子。
+ * 打开着的或者是开关的按钮（`aria-expanded`、`aria-pressed`）按住时，不论开着还是关着，都显示打开时按住的样子。
+ * `press-on-hover`：悬停时已经显示按下的样子，按住时显示打开时按住的样子。
  */
 :where(:is(.secondary-button, .icon-button, .as-control):not(.as-button)) { --face: var(--control-bg); --lift: var(--control-shadow); }
 :where(:is(.secondary-button, .icon-button, .as-control):not(.as-button)):where(:hover:not(:disabled, [aria-disabled='true'])) { --lift: var(--control-shadow-hover); }
@@ -62,8 +59,8 @@
 }
 :where(:is(.secondary-button, .icon-button, .as-control):not(.as-button)):where(:disabled, [aria-disabled='true']) { --lift: var(--control-shadow-disabled); }
 
-/* What is picked among others: a chip, and `as-option` (a choice of the setup, a page in the phone's sheet). Held
-   down, chosen or not, it looks the same. */
+/* 在几项之中选一项的东西：芯片和 `as-option`（配置向导的选项、AI 设置的接口格式、手机导航面板里的页）。
+   按住时不论是否选中，样子都一样。 */
 :where(.chip, .as-option) { --face: var(--option-bg); --lift: var(--option-shadow); }
 :where(.chip, .as-option):where(:hover:not(:disabled, [aria-disabled='true'])) { --lift: var(--option-shadow-hover); }
 :where(.chip, .as-option):where([aria-pressed='true'], .selected) {
@@ -73,9 +70,9 @@
 :where(.chip, .as-option):where(:disabled) { --lift: var(--option-shadow-disabled); }
 
 /*
- * Navigation and the rows of a list: the sidebar's, the conversations, and `as-row` (a hit, a medium, a member, an
- * article, the days, months and title of the calendar, a tab of the phone, a step of the setup). A day inside the range
- * being picked looks as one under the pointer. Held down, chosen or not, a row looks the same.
+ * 导航和列表的行：侧栏的导航、会话，以及 `as-row`（搜索结果、媒体、群成员、有链接的公众号文章、
+ * 日历的日子、年份、月份和标题、手机标签栏、配置向导的步骤，以及下面 `in-well` 的行）。
+ * 正在选的范围里的日子显示悬停的样子。按住时不论是否选中，行的样子都一样。
  */
 :where(.nav-item, .conversation-row, .as-row) { --lift: var(--row-shadow); }
 :where(.nav-item, .conversation-row, .as-row):where(:hover:not(:disabled, [aria-disabled='true']), .between) { --lift: var(--row-shadow-hover); }
@@ -83,20 +80,18 @@
   --face: var(--row-bg-selected); --lift: var(--row-shadow-selected); color: var(--row-fg-selected);
 }
 :where(.nav-item, .conversation-row, .as-row):where(:active:not(:disabled, [aria-disabled='true'])) { --lift: var(--row-shadow-pressed); }
-/* `in-well`: a row in a well (the commands) stands out as a control under the pointer and when chosen, instead of
-   sinking into the well; held down, it takes the control's press. */
+/* `in-well`：凹陷区域里的行（命令控制台的命令、AI 设置的模型），悬停和选中时显示为控件，而不是往凹陷里沉；
+   按住时显示控件按下的样子。 */
 :where(.as-row.in-well):where(:hover:not(:disabled, [aria-disabled='true']), [aria-pressed='true']) { --lift: var(--control-shadow); }
 :where(.as-row.in-well):where(:active:not(:disabled, [aria-disabled='true'])) { --lift: var(--control-shadow-pressed); }
-/* In a group whose hover hollow (HoverTrack.tsx) draws the hover, a row takes the skin's look for that
-   (`--row-shadow-tracked`: in neumorphism its rest look, over the hollow); held down too, while the hollow takes the
-   press. A selected row keeps its own look. */
+/* 在由悬停凹陷（HoverTrack.tsx）画出悬停的一组行里，悬停的行取皮肤为此给出的样子（`--row-shadow-tracked`：
+   新拟态里是静止的样子，叠在凹陷上面）；凹陷显示按下时，按住的行也一样。选中的行保持自己的样子。 */
 :where(.hover-track-host :is(.nav-item, .conversation-row, .as-row):hover:not(.selected, .active, :active)) { --lift: var(--row-shadow-tracked); }
 :where(.hover-track-host:has(> .hover-hollow[data-pressed]) :is(.nav-item, .conversation-row, .as-row):active:not(.selected, .active)) {
   --lift: var(--row-shadow-tracked-pressed);
 }
 
-/* A check box, with its tick (`--check-fg-on`) when checked. Held down, checked or not, it looks the same and shrinks
-   more than a button, being small. */
+/* 勾选框，勾上时显示对勾（`--check-fg-on`）。按住时不论是否勾上，样子都一样；它比按钮小，所以缩得更多。 */
 :where(.checkbox-box) {
   background: var(--check-bg); box-shadow: var(--check-shadow); color: var(--check-fg-on);
   transition: box-shadow var(--duration-snap) var(--ease-out), scale var(--duration-micro) var(--ease-out);
@@ -105,22 +100,18 @@
 :where(.checkbox:active .checkbox-box) { box-shadow: var(--check-shadow-pressed); scale: var(--press-scale-sm); transition-duration: var(--duration-micro); }
 
 /*
- * Shapes (#831): under a skin that has them (`data-shapes` on <html>, skin.ts), a button, a control, an option and a
- * row draw their fill and shadow on a layer of their own, their `::before`, which the skin can clip to a shape
- * (`--<role>-clip`) and edge (`--<role>-stroke`, its border), under the element's content. The element itself keeps
- * its focus ring whole, as nothing clips it; it turns by up to `--<role>-tilt` either way, by its seed, and casts
- * `--<role>-drop` (a filter: drop shadows follow the clipped shape). The `::after` of these elements, and their
- * children's pseudo-elements, stay the pages' (a conversation's selection bar, a day's marks). The element is
- * positioned for its layer (app.css) where its page does not position it otherwise.
+ * 外形层（#831）：在有外形层的皮肤下（<html> 上的 `data-shapes`，见 skin.ts），按钮、控件、可选的项和列表行，
+ * 把底色和阴影画在自己的一层上，即它们的 `::before`，位于元素的内容之下；皮肤可以把这一层裁成某种外形
+ * （`--<role>-clip`），并给它描边（`--<role>-stroke`，即 border）。元素本身没有被裁剪，焦点框因此保持完整；
+ * 元素按自己的种子向两边最多倾斜 `--<role>-tilt`，并投出 `--<role>-drop`
+ * （一个 filter：drop-shadow 沿裁剪后的外形投影）。这些元素的 `::after` 以及子元素的伪元素仍归页面使用
+ * （会话的选中条、日子上的标记）。页面没有给元素另设定位时，app.css 为外形层给它设定位。
  *
- * The seed (`--seed`): a number in [0, 1) of each of these elements, which stays as it is from one render to the next
- * and under the pointer, for the tilt and for a skin's own rules to draw an element a little differently from its
- * neighbours (an angle, a ragged edge). It comes from the element's place among its siblings, by three moduli that
- * are coprime (105 values before it repeats), and from `--key-seed` where an ancestor gives one: a virtual list's
- * rows, reused for other items as it scrolls, give one from their item's key (VirtualList.tsx). Like every variable
- * that reads another, it is worked out on the element that declares it, so a skin reads it in its rules on these
- * elements, not in its tokens on :root. Only these elements have one: variables declared on every element of the page
- * would make every restyle of it slower (#961).
+ * 种子（`--seed`）：这些元素各有一个 [0, 1) 之间的数，每次渲染、悬停时都不变，供倾斜和皮肤自己的规则使用，
+ * 让元素与相邻的元素略有不同（角度、参差的边缘）。它由元素在兄弟中的位置按三个互质的模数得出（105 个值之后才重复），
+ * 再加上祖先给出的 `--key-seed`：虚拟列表的行在滚动时会复用给别的条目，所以按条目的键给出它（VirtualList.tsx）。
+ * 与所有读取其他变量的变量一样，种子在声明它的元素上求值，所以皮肤在针对这些元素的规则里读取它，
+ * 不在 :root 的令牌里读取。只有这些元素有种子：给页面的每个元素都声明变量，会让每次样式重算都变慢（#961）。
  */
 :where(:root[data-shapes]) :where(.primary-button, .as-button, .secondary-button, .icon-button, .as-control, .chip, .as-option, .nav-item, .conversation-row, .as-row) {
   --seed-3: 0; --seed-5: 0; --seed-7: 0;
@@ -142,7 +133,7 @@
 :where(:root[data-shapes]) :where(.primary-button, .as-button, .secondary-button, .icon-button, .as-control, .chip, .as-option, .nav-item, .conversation-row, .as-row) {
   isolation: isolate; background: none; box-shadow: none;
 }
-/* The layer takes the element's fill and shadow (`inherit`: they are not passed down otherwise) and its transitions. */
+/* 外形层取元素的底色和阴影（`inherit`：这两个变量不继承，不这样写就传不下来），以及元素的过渡。 */
 :where(:root[data-shapes]) :where(.primary-button, .as-button, .secondary-button, .icon-button, .as-control, .chip, .as-option, .nav-item, .conversation-row, .as-row)::before {
   --face: inherit; --lift: inherit;
   content: ''; position: absolute; inset: 0; z-index: -1; border-radius: inherit; pointer-events: none;

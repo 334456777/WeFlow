@@ -1,26 +1,26 @@
-// What the tests import as '#test' (#361): bun:test, and a `vi` with what they use of Vitest's that Bun's lacks
-// (stubGlobal, unstubAllGlobals, setSystemTime, advanceTimersByTimeAsync, waitFor, fake timers for Date alone).
+// 测试以 `#test` 导入的模块（#361）：`bun:test` 的内容，以及一个 `vi`，补上测试用到而 Bun 的 `vi` 没有的 Vitest 方法
+// （stubGlobal、unstubAllGlobals、setSystemTime、advanceTimersByTimeAsync、waitFor、只模拟 Date 的假定时器）。
 import { setSystemTime as setTime, vi as bunVi } from 'bun:test';
 
 export { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, test } from 'bun:test';
 
 const realSetTimeout = globalThis.setTimeout;
-// the zone the tests run in, which `bun test` sets to UTC without putting it in `process.env.TZ`
+// 测试所在的时区：`bun test` 把它设成 UTC，但不写进 `process.env.TZ`
 const startZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
 const fake = { useFakeTimers: bunVi.useFakeTimers, useRealTimers: bunVi.useRealTimers };
 const stubbed = new Map<string, PropertyDescriptor | undefined>();
 let dateOnly = false;
 
 /**
- * The time zone the tests started in, set again, for an `afterEach` of tests that set `process.env.TZ` (#1087).
- * `process.env.TZ` reads `undefined` under `bun test`: assigning that back sets the string "undefined", which leaves
- * the process in the zone set last, and deleting it puts the process in the system's zone, not the tests' UTC.
+ * 把时区设回测试开始时的时区，供设置了 `process.env.TZ` 的测试在 `afterEach` 里调用（#1087）。
+ * `bun test` 下 `process.env.TZ` 读出来是 `undefined`：把它赋回去会设成字符串 `"undefined"`，进程仍停在最后设置的时区；
+ * 删掉它则让进程回到系统的时区，而不是测试用的 UTC。
  */
 export function resetZone() {
   process.env.TZ = startZone;
 }
 
-/** The promise callbacks queued so far, and those they queue in turn. */
+/** 让已经排队的 promise 回调运行完，以及它们接着排队的回调（最多 20 轮）。 */
 async function settle() {
   for (let i = 0; i < 20; i++) await Promise.resolve();
 }
@@ -39,7 +39,7 @@ export const vi = Object.assign(bunVi, {
     stubbed.clear();
     return vi;
   },
-  /** `{ toFake: ['Date'] }` fakes the clock alone, so that timers stay real; anything else, all of them */
+  /** `{ toFake: ['Date'] }` 只模拟时钟，定时器仍是真的；其他写法模拟全部 */
   useFakeTimers(options?: { toFake?: string[]; now?: number | Date }) {
     dateOnly = !!options?.toFake?.length && options.toFake.every(name => name === 'Date');
     if (dateOnly) setTime(options?.now ?? new Date());
@@ -56,7 +56,7 @@ export const vi = Object.assign(bunVi, {
     setTime(now);
     return vi;
   },
-  /** As Vitest's: the timers due within `ms` fire in turn, the promise callbacks they queue settling in between */
+  /** 与 Vitest 的同名方法相同：`ms` 之内到期的定时器依次触发，每次之间让它们排队的 promise 回调运行完 */
   async advanceTimersByTimeAsync(ms: number) {
     await settle();
     if (ms === 0) bunVi.advanceTimersByTime(0);
@@ -67,7 +67,7 @@ export const vi = Object.assign(bunVi, {
     await settle();
     return vi;
   },
-  /** `callback` once it stops throwing (or rejecting), trying every `interval` ms for `timeout` ms */
+  /** 反复调用 `callback` 直到它不再抛出异常（或 reject），返回它的结果；每 `interval` 毫秒一次，最多 `timeout` 毫秒 */
   async waitFor<T>(callback: () => T | Promise<T>, options: { timeout?: number; interval?: number } = {}): Promise<T> {
     const { timeout = 1000, interval = 50 } = options;
     const end = performance.now() + timeout;

@@ -8,9 +8,8 @@
     <link rel="icon" href="data:," />
     <title>WeFlow · 记录工作台</title>
     <script>
-      // The theme (#252) and the skin (#830) in force before the first paint; src/theme.ts and src/skin.ts keep them
-      // afterwards, by the same rules. A skin other than the default comes with a style sheet of its own, which
-      // src/skin.ts fetches: until it is here the page stays hidden (styles/tokens.css), 3 s at most.
+      // 第一次绘制之前生效的主题（#252）和皮肤（#830），之后由 src/theme.ts 和 src/skin.ts 按同样的规则维护。
+      // 默认以外的皮肤有自己的样式表，由 src/skin.ts 下载，下载完之前页面保持隐藏（src/styles/tokens.css），最多 3 秒。
       (function () {
         var root = document.documentElement, choice = null, skin = null;
         try { choice = localStorage.getItem('weflow.theme'); skin = localStorage.getItem('weflow.skin'); } catch (e) {}

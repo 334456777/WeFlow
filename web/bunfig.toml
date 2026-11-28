@@ -1,7 +1,7 @@
 [test]
-# a DOM and the defines Vite would add (#361)
+# 提供 DOM，以及 Vite 会给网页加上的 define（#361）
 preload = ["./test/setup.ts"]
 
 [install]
-# only releases three days old or more (#371): a release is most often pulled or found bad in its first days
+# 只安装发布满三天的版本（#371）：版本被撤回或发现有问题，大多是在发布后的头几天
 minimumReleaseAge = 259200

@@ -1,25 +1,23 @@
 /*
- * Stickers (#784): paper stickers on a sheet of clay-orange paper, after the crayon drawing in #784. The page
- * is the paper, its fine grain drawn over its colour; the panels and cards are cream sheets laid on it. What can be
- * pressed is a sticker: cut by hand with a ragged edge, a white margin round it, stuck on at a slant and floating a
- * little over the paper, each of its own pastel colour; the main action and a selection are the clay orange. Under the
- * pointer a sticker lifts, held down it sinks onto the paper. The rows of a list are flat; a chosen one is under a
- * strip of washi tape. Under the page a crayon drawing changes at each page turn, drawn in a few frames, and a page
- * comes in the same way, frame by frame, as hand-drawn animation does.
+ * 贴纸（#784）：陶土橙色的纸上贴着纸贴纸，参照 #784 里的蜡笔插画。页面是这张纸，颜色上叠着细细的纸纹；
+ * 面板和卡片是铺在上面的米色纸。能按的东西是贴纸：手剪的参差边缘，四周一圈白边，歪着贴上去，略微浮在纸面上，
+ * 每张有自己的浅色；主要操作和选中的项用陶土橙色。悬停时贴纸抬起，按住时压到纸上。列表的行是平的，
+ * 选中的行上贴着一条和纸胶带。页面下面有一幅蜡笔画，每次换页换一幅，分几帧画出来；
+ * 新的页面也像手绘动画那样一帧一帧地进来。
  *
- * Dark is the night of the same drawing: indigo paper, navy sheets, stickers of deeper colours.
+ * 深色是同一幅画的夜晚：靛蓝色的纸、藏青色的面板，贴纸的颜色更深。
  *
- * Its raw tokens are `--sticker-`. A sticker's colour, outline, slant and edge come from its seed (styles/roles.css),
- * which is worked out on each element, so the rules that read it are on the elements, not on the root.
+ * 原始令牌以 `--sticker-` 开头。贴纸的颜色、外形、倾斜和边缘都来自它的种子（styles/roles.css），
+ * 种子在每个元素上求值，所以读取它的规则写在这些元素上，不写在根元素上。
  *
- * The words on the stickers, the navigation and the headings are in a hand: ZCOOL KuaiLe (SIL Open Font License 1.1,
- * sticker/OFL.txt; from github.com/google/fonts, ofl/zcoolkuaile), cut down to the ASCII and to the Chinese characters
- * and punctuation of the page's own text (src/, its sample data and tests left out) with fontTools:
+ * 贴纸上的字、导航和标题用手写体：站酷快乐体（ZCOOL KuaiLe，SIL Open Font License 1.1，sticker/OFL.txt；
+ * 取自 github.com/google/fonts 的 ofl/zcoolkuaile），用 fontTools 截取子集，只保留 ASCII，
+ * 以及网页自身文字用到的汉字和标点（src/ 里的文字，不含示例数据和测试）：
  *   pyftsubset ZCOOLKuaiLe-Regular.ttf --text-file=<those characters> --unicodes=U+0020-007E --flavor=woff
  *     --layout-features='*' --no-hinting --desubroutinize --name-IDs=0,1,2,3,4,5,6,13,14
  *     --output-file=sticker/zcool-kuaile.woff
- * keeping in its names the copyright notice (0) and the licence (13, 14), which the font is not to go without.
- * A character it lacks (a name, a word added to the page since) is drawn in the page's own font.
+ * name 表里保留版权声明（0）和授权说明（13、14），授权要求字体始终带着它们。
+ * 子集里没有的字（人名，或者截取子集之后网页新加的字）用网页自己的字体显示。
  */
 @layer skin {
 @font-face {
@@ -39,8 +37,8 @@
   --sticker-shade: rgb(96 38 14 / .34);
   --sticker-grain: url('./sticker/grain.svg');
   /*
-   * A sticker's colour: this lightness and chroma, its hue by its seed; and the tape's. The chroma is the most that
-   * keeps every hue inside sRGB at that lightness: Chrome blends a colour outside it wrongly along a clipped edge.
+   * 贴纸的颜色：取这里的亮度和彩度，色相由种子决定；胶带的颜色同理。彩度取该亮度下所有色相都在 sRGB 色域内的最大值：
+   * 超出色域的颜色在 Chrome 里沿裁剪边缘混合出错。
    */
   --sticker-tint-l: .865;
   --sticker-tint-c: .065;
@@ -48,9 +46,9 @@
   --sticker-tape-c: .068;
   --sticker-tape-a: .8;
   --sticker-stripe: rgb(255 255 255 / .18);
-  /* the sheet's colour, laid over a picture printed on the sheet to make it faint */
+  /* 纸的颜色，盖在印在纸上的图上面，让图变淡 */
   --sticker-veil: rgb(251 246 236 / .55);
-  /* How deep a sticker's edge is cut in, at most. */
+  /* 贴纸的边缘最多向里切进多深。 */
   --sticker-cut: 3.5px;
   --sticker-hand: 'WeFlow Sticker', var(--font-sans);
 
@@ -66,15 +64,15 @@
   --accent: var(--sticker-clay);
   --on-accent: var(--sticker-ink);
 
-  /* Every shadow of a role in the same two layers, so that one state moves into another. */
+  /* 一个角色的每个阴影都是同样的两层，一个状态才能平滑地过渡到另一个。 */
   --shadow-none: 0 0 0 0 transparent, 0 0 0 0 transparent;
   --page-bg: var(--sticker-grain) 0 0 / 160px fixed, var(--sticker-page);
   --fade-bg: var(--sticker-grain) 0 0 / 160px fixed, var(--sticker-page);
-  /* the decorations take 24 turns to come round (below) */
+  /* 装饰要 24 次换页才轮回一遍（见下文） */
   --backdrop-count: 24;
   --page-in: sticker-page-in var(--duration-page) both;
 
-  /* The stickers: their fill and their sheen; their colour, edge, slant and float are on the elements, below. */
+  /* 贴纸：底色和光泽；它们的颜色、边缘、倾斜和浮起的高度写在元素上，见下文。 */
   --button-bg: var(--sticker-grain) 0 0 / 160px, var(--sticker-clay);
   --button-shadow: inset 0 0 0 999px transparent, inset 0 1px 0 rgb(255 255 255 / .35);
   --button-shadow-hover: inset 0 0 0 999px rgb(255 255 255 / .1), inset 0 1px 0 rgb(255 255 255 / .45);
@@ -99,7 +97,7 @@
   --control-tilt: 3deg;
   --option-tilt: 4deg;
 
-  /* The rows: flat, a tint of their tape under the pointer and held down, the tape itself chosen (on the elements). */
+  /* 行：平的；悬停、按住和选中时盖上胶带（写在元素上，见下文）。 */
   --row-shadow: inset 0 0 0 999px transparent;
   --row-shadow-selected: inset 0 0 0 999px transparent;
   --row-fg-selected: var(--fg);
@@ -157,7 +155,7 @@
   --sticker-line: rgb(243 233 218 / .62);
   --sticker-faint: rgb(243 233 218 / .12);
   --sticker-shade: rgb(2 4 16 / .6);
-  /* the paper's light fibres, fainter on the dark */
+  /* 纸的浅色纤维，在深色上更淡 */
   --sticker-grain: url('./sticker/grain-night.svg');
   --sticker-tint-l: .4;
   --sticker-tint-c: .068;
@@ -194,20 +192,19 @@
   --dialog-shadow: 0 0 0 1.5px var(--sticker-line), 4px 6px 0 rgb(0 0 0 / .35), 0 24px 48px -16px rgb(0 0 0 / .6);
 }
 
-/* Written by hand: what is on a sticker, the navigation (the sidebar, the phone's tabs), the options of a segmented
-   control, a date field and the headings. */
+/* 用手写体的：贴纸上的字、导航（侧栏、手机标签栏）、分段控件的选项、日期框、卡片标题和各级标题。 */
 :root[data-skin='sticker'] :where(.primary-button, .as-button, .secondary-button, .icon-button, .as-control, .chip, .as-option,
   .segmented > button, .date-field, .nav-item, .mobile-tab, .card-title, h1, h2, h3) {
   font-family: var(--sticker-hand);
 }
 
-/* What lies under a scroll area in a panel is the sheet, not the paper of the page (app.css .scroll-fade). */
+/* 面板里的滚动区下面是面板的米色纸，不是页面的彩纸（app.css 的 .scroll-fade）。 */
 :root[data-skin='sticker'] .panel { --fade-bg: var(--sticker-sheet); }
 
 /*
- * A sticker: its colour, the hand-cut outline of its fill (a polygon a few pixels inside its box, every corner and
- * notch by its seed), the white margin round that outline (four drop shadows, each one widening the last) and its
- * shadow on the paper, as far below it as it floats. The pseudo-random numbers are its seed stretched and wrapped.
+ * 贴纸：颜色，底色的手剪外形（比元素的框向里缩进几像素的多边形，每个角和凹口都由种子决定），
+ * 沿外形的白边（四个 drop-shadow，每个都在前一个的基础上扩宽一圈），以及它在纸上的投影，投影的偏移等于它浮起的高度。
+ * 几个伪随机数由种子乘以系数、加上偏移后取小数部分得出。
  */
 :root[data-skin='sticker'] :where(.primary-button, .as-button, .secondary-button, .icon-button, .as-control, .chip, .as-option) {
   --sticker-r1: mod(var(--seed) * 3.7 + .13, 1);
@@ -248,7 +245,7 @@
   --option-drop: var(--sticker-stuck);
   --control-bg: var(--sticker-grain) 0 0 / 160px, oklch(var(--sticker-tint-l) var(--sticker-tint-c) calc(var(--seed) * 360));
   --option-bg: var(--control-bg);
-  /* the float moves with the rest: roles.css moves only the fill and the shadow */
+  /* 浮起的高度在 filter 里，要随其他属性一起过渡：roles.css 的过渡里没有 filter */
   transition: var(--transition, filter var(--duration-hover) var(--ease-out), box-shadow var(--duration-hover) var(--ease-out),
     color var(--duration-hover) ease, scale var(--duration-micro) var(--ease-out));
 }
@@ -265,29 +262,28 @@
 :root[data-skin='sticker'] :where(.primary-button, .as-button, .secondary-button, .icon-button, .as-control, .chip, .as-option):where(:disabled) {
   --sticker-float: 0px;
 }
-/* A switch: off, its thumb a plain sticker in an empty track; on, the clay one in a track tinted clay. */
+/* 开关：关着时，旋钮是空轨道里的一张米色贴纸；开着时，是淡陶土色轨道里的陶土色贴纸。 */
 :root[data-skin='sticker'] .toggle { --thumb-bg: var(--sticker-sheet); }
 :root[data-skin='sticker'] .toggle:has(input:checked) {
   --thumb-bg: var(--sticker-clay);
   --track-shadow: inset 0 0 0 1.5px var(--sticker-line), inset 0 0 0 999px color-mix(in srgb, var(--sticker-clay) 35%, var(--sticker-well));
 }
-/* A main action that destroys something is a cream sticker with the danger in its words. */
+/* 会删除东西的主要操作是一张米色贴纸，危险由文字的颜色表示。 */
 :root[data-skin='sticker'] :where(.primary-button.danger) { --button-bg: var(--sticker-grain) 0 0 / 160px, var(--sticker-sheet); }
 
 /*
- * A row: under the pointer, held down and chosen, under its tape, striped and torn at both ends (its outline), a
- * little askew by its seed.
+ * 行：悬停、按住和选中时盖上它的胶带，胶带上有条纹，两端撕开（行的外形），按种子略微歪斜。
  */
 :root[data-skin='sticker'] :where(.nav-item, .conversation-row, .as-row) {
   --sticker-r1: mod(var(--seed) * 3.7 + .13, 1);
   --sticker-r2: mod(var(--seed) * 5.3 + .71, 1);
   --sticker-tape: oklch(var(--sticker-tape-l) var(--sticker-tape-c) calc(var(--seed) * 360 + 20));
-  /* under the pointer and held down, the row is under its tape already (below), with nothing over it */
+  /* 悬停和按住时行已经盖上了胶带（见下文），上面不再叠别的 */
   --row-shadow-hover: inset 0 0 0 999px transparent;
   --row-shadow-pressed: inset 0 0 0 999px transparent;
   --row-shadow-tracked: var(--row-shadow-hover);
   --row-shadow-tracked-pressed: var(--row-shadow-pressed);
-  /* the tape's colour; its stripes are laid over it on the shape layer, below */
+  /* 胶带的颜色；外形层上的条纹叠在这个颜色上面，见下文 */
   --row-bg-selected: color-mix(in srgb, var(--sticker-tape) calc(100% * var(--sticker-tape-a)), transparent);
   --row-clip: polygon(
     5px calc(3px * var(--sticker-r1)), calc(100% - 5px) calc(3px * var(--sticker-r2)),
@@ -296,8 +292,8 @@
     0 90%, 5px 76%, 0 62%, 5px 48%, 0 34%, 5px 20%, 0 6%
   );
   /*
-   * The press and the stripes (below) move as one: in at once as the row is held down, out more slowly as it is let
-   * go. The tape under the pointer comes and goes at once, its coming shown by its being laid (below), not by a fade.
+   * 按下的缩小和条纹（见下文）一起变化：按住时立即收紧，松开时较慢地复原。悬停时的胶带立即出现、立即消失，
+   * 出现时靠铺开的动画（见下文）表现，而不是淡入。
    */
   transition: var(--transition, color var(--duration-hover) ease, scale var(--duration-panel) var(--ease-out),
     --sticker-band var(--duration-panel) var(--ease-out));
@@ -307,10 +303,8 @@
 }
 :root[data-skin='sticker'] :where(.nav-item, .conversation-row, .as-row)::before { border-radius: 2px; }
 /*
- * Under the pointer, a row other than the chosen one has its tape laid along it from the left, as one pulls tape off
- * the roll: a mask over its shape layer with a sharp edge, all of it shown once the tape is down. It takes no time
- * with reduced motion. A day inside the range being picked looks as one under the pointer (styles/roles.css); the days
- * of the calendar have their tape faded in instead (below).
+ * 悬停时，未选中的行的胶带从左往右铺开，像从卷上拉出胶带：外形层上盖一层边缘锐利的遮罩，胶带铺完后整条显示出来。
+ * 减少动画时不花时间。正在选的范围里的日子显示为悬停的样子（styles/roles.css）；日历的日子改为淡入胶带（见下文）。
  */
 @property --sticker-unroll { syntax: '<percentage>'; inherits: false; initial-value: 100%; }
 :root[data-skin='sticker'] :where(.nav-item, .conversation-row, .as-row):where(:hover, .between):where(:not(:disabled, [aria-disabled='true'], .selected, .active, .chosen, [aria-current='page'], [aria-current='step']))::before {
@@ -322,11 +316,9 @@
   to { --sticker-unroll: 100%; }
 }
 /*
- * Under the pointer (or inside the range being picked), held down or chosen, a row is under its tape, with stripes
- * across it: light bands every 11px and, between them, the tape's own colour, `--sticker-band` of it. The stripes give
- * with the press: held down, each band of the colour narrows to half as the row shrinks, both its long edges moving
- * towards its middle; let go, they open out again as the row comes back to its size. A row chosen without a press has
- * its stripes at once. A day of the calendar has them in every state (below).
+ * 悬停（或在正在选的范围里）、按住或选中时，行盖着胶带，上面有条纹：每 11px 一组浅色条纹，条纹之间露出胶带本身的颜色，
+ * 宽 `--sticker-band`。条纹随按下变化：按住时，每条深色条带随行的缩小收窄到一半，两条长边都向中线移动；
+ * 松开后，条带随行恢复大小一起展开。不经按下而选中的行直接显示条纹。日历的日子在所有状态下都画着条纹（见下文）。
  */
 @property --sticker-band { syntax: '<length>'; inherits: false; initial-value: 6px; }
 :root[data-skin='sticker'] :where(.nav-item, .conversation-row, .as-row):where(:hover, :active, .between, .selected, .active, .chosen, [aria-current='page'], [aria-current='step'], .calendar-day):where(:not(:disabled, [aria-disabled='true']))::before {
@@ -340,11 +332,10 @@
   --sticker-band: 3px;
 }
 /*
- * The days of the calendar: the pointer crosses many of them on its way, and a range being picked takes in or lets go
- * of days at every move, so a day's tape fades in and out instead of being laid. The tape is on the day's shape layer
- * at all times and shown under the pointer, held down, inside the range and chosen: a day that stays under tape as
- * the range moves on (the end it had reached, now inside it) keeps it as it is. The fade is a transition of the row's
- * (above) with the opacity added, which its shape layer takes: quick as the day is held down, as the rest are.
+ * 日历的日子：指针移动时会经过许多日子，正在选的范围每次移动都有日子进入或离开，所以日子的胶带淡入淡出，而不是铺开。
+ * 胶带一直画在日子的外形层上，悬停、按住、在范围里和选中时显示：范围继续延伸时仍盖着胶带的日子
+ * （之前的结束日，现在在范围里）保持不变。淡入淡出是行的过渡（见上文）加上 opacity，由外形层继承：
+ * 按住时与其他过渡一样缩短。
  */
 :root[data-skin='sticker'] .calendar-day {
   --transition: color var(--duration-hover) ease, scale var(--duration-panel) var(--ease-out),
@@ -354,21 +345,17 @@
 :root[data-skin='sticker'] .calendar-day:where(:hover, :active, .between, .chosen):where(:not([aria-disabled='true']))::before { opacity: 1; }
 
 /*
- * What the page is decorated with, a different one at each turn (Backdrop.tsx's `data-turn`, which the root reads with
- * :has() to pass it on to the decorations below):
- *   - at the foot of the sidebar, a picture, one of eight: crayon drawings (kites, a cloud by night, a house in the
- *     hills, roofs and wires, a paper plane, a lighthouse by the sea, a balloon over the hills), a gel-pen drawing;
- *   - at the foot of the console, seen where its cards leave room, one of twelve: a set of stickers (eight of them),
- *     postage stamps, two photos taped down, notes pinned up, stamps pressed in ink;
- *   - over the page's panel, two strips of washi tape at its top, a pattern of four each, at an angle and in a place
- *     of chance. They hold the panel, not what is in it: they are stuck on anew only when another page comes in from
- *     the sidebar (`data-page`), and stay as they are while another item's detail comes in under them.
- * The three take turns apart, so that the same three come back only after 24 turns. The chance is `--sticker-luck`,
- * a number in [0, 1) of each page, stepping by the golden ratio so that the pages spread over it evenly; the tapes
- * stretch it into a few numbers of their own with mod(), each by a whole factor (1, 2, 4, 7, 9) whose steps, the
- * factor times .618 or -.382 less its whole part, stay far from 0 and 1: otherwise one page would differ little from
- * the next, and a tape drift instead of jumping. `--sticker-tape-in`, the animation that sticks them on,
- * changes its name from one page to the next, which plays it again.
+ * 页面的装饰，每次换页换一个（Backdrop.tsx 的 `data-turn`，根元素用 :has() 读出它，交给下面的装饰）：
+ *   - 侧栏底部是一幅画，8 幅之一：蜡笔画（风筝、夜里的云、山丘上的小屋、屋顶和电线、纸飞机、海边的灯塔、
+ *     山丘上的热气球）和一幅中性笔的线稿；
+ *   - 操作控制台底部、卡片留出的空间里是 12 种之一：一套贴纸（共 8 套）、邮票、两张用胶带贴着的拍立得、
+ *     钉起来的便签、盖上的印章；
+ *   - 页面的面板顶上贴着两条和纸胶带，各取四种花纹之一，角度和位置随机。胶带属于面板，不属于面板里的内容：
+ *     只有从侧栏换到另一页时（`data-page`）才重贴，换到另一项的详情时保持不动。
+ * 三处各自轮换，同样的组合要 24 次换页才再次出现。随机数是 `--sticker-luck`：每页一个 [0, 1) 之间的数，
+ * 按黄金分割比递增，各页的值因此均匀地散开；胶带用 mod() 把它乘以整数系数（1、2、4、7、9），得到自己的几个数，
+ * 每个系数的步长（系数乘以 .618 或 -.382 后的小数部分）都远离 0 和 1：否则相邻两页相差很小，
+ * 胶带看起来是在挪动，而不是重新贴过。贴上胶带的动画 `--sticker-tape-in` 在相邻两页之间换名字，动画因此重播。
  */
 :root[data-skin='sticker'] {
   --sticker-drawing: url('./sticker/kites.svg');
@@ -377,7 +364,7 @@
   --sticker-corner-b: var(--sticker-washi-3);
   --sticker-luck: .45;
   --sticker-tape-in: sticker-tape-a;
-  /* the tapes: stripes, dots, a check and diagonals, each on a colour you see the paper through */
+  /* 胶带：条纹、圆点、格子和斜纹，底色都是半透明的，能透出下面的纸 */
   --sticker-washi-1: repeating-linear-gradient(90deg, rgb(255 253 247 / .45) 0 4px, transparent 4px 10px), rgb(244 175 160 / .85);
   --sticker-washi-2: radial-gradient(circle, rgb(255 253 247 / .75) 0 1.8px, transparent 2.2px) 0 0 / 8px 8px, rgb(157 211 218 / .85);
   --sticker-washi-3: linear-gradient(90deg, rgb(255 253 247 / .35) 50%, transparent 0) 0 0 / 10px 10px,
@@ -435,18 +422,16 @@
 :root[data-skin='sticker']:has(.backdrop[data-page='22']) { --sticker-luck: .596; --sticker-tape-in: sticker-tape-a; }
 :root[data-skin='sticker']:has(.backdrop[data-page='23']) { --sticker-luck: .214; --sticker-tape-in: sticker-tape-b; }
 
-/* The picture and the stickers, under the page; a new pair drawn in a few frames, from the bottom up. */
+/* 页面下面的画和贴纸；新的一组分几帧从下往上画出来。 */
 :root[data-skin='sticker'] .backdrop {
   background: var(--sticker-drawing) left 8px bottom 56px / 168px auto no-repeat,
     var(--sticker-set) right 28px bottom 20px / 170px auto no-repeat;
   animation: sticker-draw var(--duration-page) steps(5, jump-end) both;
 }
 /*
- * The tapes, over the page's panel, torn at both ends: one slanting across its top left corner, one across its top
- * edge short of the right corner, which is where the scrollbars of its scroll areas run (Scrollbar.tsx), so that the
- * tape never lies over one. Each lies a little differently on each page, by the page's luck, and is slapped on in a few
- * frames. They take no pointer. The panel's right edge is beside the console, or at the right of the window once the
- * console has gone under the records.
+ * 面板顶上的胶带，两端撕开：一条斜贴在左上角；另一条横贴在顶边，离右边缘留出空隙，
+ * 因为面板里滚动区的滚动条沿右边缘（Scrollbar.tsx），胶带就不会盖住滚动条。每条胶带按页面的随机数在每页贴得略有不同，
+ * 分几帧拍上去。胶带不接收指针。面板的右边缘在操作控制台旁边；操作控制台移到记录下面后，在窗口的右边。
  */
 :root[data-skin='sticker'] .main-area::before, :root[data-skin='sticker'] .main-area::after {
   content: ''; position: absolute; z-index: 2; height: 22px; pointer-events: none;
@@ -454,13 +439,13 @@
     4px 100%, 0 80%, 4px 60%, 0 40%, 4px 20%);
   animation: var(--sticker-tape-in) var(--duration-base) steps(3, jump-end) both;
 }
-/* across the corner, at -56° to -25°, its middle up to 6px either way of 8px inside the corner */
+/* 斜贴在角上，角度在 -56° 到 -25° 之间，中点在面板角向里 8px 处，水平最多偏 6px，竖直最多偏 4px */
 :root[data-skin='sticker'] .main-area::before {
   top: calc(var(--gutter) + env(safe-area-inset-top) - 3px + (mod(var(--sticker-luck) * 7, 1) - .5) * 8px);
   left: calc(var(--gutter) + env(safe-area-inset-left) - 31px + (mod(var(--sticker-luck) * 4, 1) - .5) * 12px);
   width: 78px; rotate: calc(-40.5deg + (var(--sticker-luck) - .5) * 31deg); background: var(--sticker-corner-a);
 }
-/* along the top edge, at -7° to 7°, 56px to 72px long, its right end 26px to 86px short of the right edge */
+/* 沿顶边，角度在 -7° 到 7° 之间，长 56px 到 72px，右端离右边缘 26px 到 86px */
 :root[data-skin='sticker'] .main-area::after {
   --sticker-short: calc(26px + mod(var(--sticker-luck) * 9, 1) * 60px);
   top: calc(var(--gutter) + env(safe-area-inset-top) - 9px + (mod(var(--sticker-luck) * 4, 1) - .5) * 6px);
@@ -471,7 +456,7 @@
 @media (max-width: 960px) {
   :root[data-skin='sticker'] .main-area::after { right: calc(var(--gutter) + env(safe-area-inset-right) + var(--sticker-short)); }
 }
-/* stuck on: pressed down from a little above the paper; two of the same, so that a change of name plays it again */
+/* 贴上去：从纸面上方一点压下来；两份相同的关键帧，换名字时动画才会重播 */
 @keyframes sticker-tape-a {
   from { opacity: 0; scale: 1.25; }
   to { opacity: 1; scale: 1; }
@@ -481,13 +466,12 @@
   to { opacity: 1; scale: 1; }
 }
 /*
- * On a phone the page's panel covers all of the paper but its edges, and the console's decoration would peep out under
- * the tab bar: the decoration of the turn is printed faintly in the panel's bottom corner instead, under its content
- * (a veil of the sheet's colour over it), so that a row over it stays legible.
+ * 手机上页面的面板几乎盖住整张纸，只露出边缘，操作控制台的装饰会从标签栏下面露出来：
+ * 所以这一轮的那组贴纸改为淡淡地印在面板的右下角，在内容下面（上面盖一层纸色的薄纱），压在上面的行仍然清楚。
  */
 @media (max-width: 640px) {
-  /* the page, as tall as its content there and as wide as the window, would stick out at a slant and scroll sideways;
-     so would the tapes over its corners, which the window cuts off instead */
+  /* 页面在这里和内容一样高、和窗口一样宽，倾斜进入时会伸出窗口，出现横向滚动；
+     伸出面板角的胶带也一样，改由窗口裁掉 */
   :root[data-skin='sticker'] { --page-in: sticker-page-rise var(--duration-page) both; }
   :root[data-skin='sticker'] .main-area { overflow-x: clip; }
   :root[data-skin='sticker'] .backdrop { background-size: 168px auto, 0 0; }
@@ -500,15 +484,15 @@
   from { clip-path: inset(100% 0 0 0); }
   to { clip-path: inset(0); }
 }
-/* A page comes in as drawn on twos: a few held frames, rising and swaying into place; seen from the first frame, so that
-   no frame shows an empty page. */
+/* 新的页面像一拍二的手绘动画那样进来：只有几个停顿的帧，升起、摆动后到位；第一帧就显示内容，
+   不会有一帧是空白的页面。 */
 @keyframes sticker-page-in {
   0% { opacity: .4; translate: 0 12px; rotate: -.6deg; animation-timing-function: steps(2, jump-end); }
   40% { opacity: 1; translate: 0 -3px; rotate: .4deg; animation-timing-function: steps(2, jump-end); }
   75% { opacity: 1; translate: 0 1px; rotate: -.15deg; animation-timing-function: steps(1, jump-end); }
   100% { opacity: 1; translate: 0 0; rotate: 0deg; }
 }
-/* the same frames upright, for a page as wide as the window */
+/* 同样的帧，但不倾斜，用于和窗口一样宽的页面 */
 @keyframes sticker-page-rise {
   0% { opacity: .4; translate: 0 12px; animation-timing-function: steps(2, jump-end); }
   40% { opacity: 1; translate: 0 -3px; animation-timing-function: steps(2, jump-end); }

@@ -1,32 +1,30 @@
-// What `bun run shots` (#827) photographs of the built page, over the synthetic account of
-// crates/weflow-cli/examples/dev_account.rs: every page, the floating layers, the phone's layout, and the states of the
-// shared controls (hover, held down, chosen) cut out with the shadow around them. Each scene starts with the page just
-// opened in a tab of its own and is shot in the light and the dark theme.
+// `bun run shots`（#827）给构建出的网页截的图，服务端读的是 crates/weflow-cli/examples/dev_account.rs 的合成账号：
+// 每个页面、浮层、手机的布局，以及共用控件和页面里的控件在悬停、按住、松开后和选中时的样子，连同周围的阴影一起截下。
+// 每个场景开始时，网页刚在它自己的标签页里打开；每个场景用浅色和深色主题各截一次。
 import type { Page } from './cdp.ts';
 import { picture } from './checks.ts';
 
-/** Photographs the viewport, or the element `around` matches with `margin` CSS pixels of what surrounds it; `label`
- * tells the shots of one scene apart. The page is let settle first (shots.ts). */
+/** 截下视口，或者截下 `around` 匹配的元素连同周围 `margin` 个 CSS 像素的范围；`label` 区分同一场景里的几张截图。
+ * 截图前先等页面稳定（shots.ts）。 */
 export type Shoot = (label?: string, around?: { selector: string; text?: string; margin?: number }) => Promise<void>;
 
 export interface Scene {
-  /** Part of the file name: letters, digits and dashes. */
+  /** 文件名的一部分：字母、数字和连字符。 */
   name: string;
-  /** On a phone's screen (390 × 844) rather than a desktop's. */
+  /** 在手机屏幕（390 × 844）上截图；不设时用桌面的屏幕。 */
   phone?: boolean;
-  /** Shot with `prefers-contrast: more` too. */
+  /** 另外用 `prefers-contrast: more` 截一次。 */
   contrast?: boolean;
   run(page: Page, shoot: Shoot): Promise<void>;
 }
 
-/** Where the mouse rests between shots and lets go of what it held: the page's margin above the records, which reacts
- * to nothing, on a desktop and on a phone alike. */
+/** 两次截图之间鼠标停放、松开按住的东西的位置：记录上方的页面边距，不论桌面还是手机，那里都不响应任何操作。 */
 export const REST = { x: 194, y: 6 };
 
 const messages = (page: Page, chat: string, ok: (n: number) => boolean) => page.until(`the messages of ${chat}`, ok,
   chat => document.querySelectorAll(`[aria-label="${chat}的记录"] .message-row`).length, chat);
 
-/** The newest conversation, 「图片测试」, open with its 18 messages and every thumbnail but ⑨'s decoded. */
+/** 等最新的会话「图片测试」打开，18 条消息都在，除了 ⑨ 的缩略图都已解码。 */
 async function pictures(page: Page): Promise<void> {
   await messages(page, '图片测试', n => n === 18);
   await page.until('8 thumbnails decoded', n => n === 8,
@@ -39,7 +37,7 @@ async function chat(page: Page, name: string, ok: (n: number) => boolean): Promi
   await messages(page, name, ok);
 }
 
-/** Another page of the sidebar, once its link is the chosen one. */
+/** 打开侧栏里的另一个页面，等它的链接成为选中的那个。 */
 async function go(page: Page, label: string): Promise<void> {
   await page.click('.sidebar .nav-item', label);
   await page.waitFor(`${label} chosen`, label => document.querySelector('.sidebar .nav-item.selected')?.getAttribute('aria-label') === label, label);
@@ -51,8 +49,8 @@ async function settings(page: Page, section: string): Promise<void> {
   await page.waitFor(`the section ${section}`, section => document.querySelector('.settings-nav-row.active')?.textContent?.includes(section), section);
 }
 
-/** The element hovered, held down and let go away from it (no click), shot each time; let go at `away`, by default
- * REST, or in a dialog somewhere in it, as a click on its backdrop closes it. */
+/** 悬停在元素上、按住、再在别处松开（不触发点击），每一步截一张。在 `away` 处松开，默认是 REST；
+ * 在对话框里时传对话框里的某处，因为点在遮罩上会关掉对话框。 */
 async function states(page: Page, shoot: Shoot, name: string, selector: string, text?: string, margin = 24, away = REST): Promise<void> {
   const around = { selector, text, margin };
   await page.hover(selector, text);
@@ -105,7 +103,7 @@ export const scenes: Scene[] = [
       await page.type('原图');
       await page.press('Enter');
       await page.untilTexts('the results', '.search-results .search-result', texts => texts.length === 5);
-      // the console at its top: where the clicks left it scrolled depends on when the cards finished opening
+      // 把操作控制台滚到顶部：点击之后它停在哪里，取决于卡片什么时候展开完
       await page.eval(() => { document.querySelector('.console')!.scrollTop = 0; });
       await shoot();
     },
@@ -141,7 +139,7 @@ export const scenes: Scene[] = [
       await states(page, shoot, 'day', '.calendar-popover td.calendar-day:not([aria-disabled]):not(.today)', undefined, 12);
       await states(page, shoot, 'today', '.calendar-popover td.calendar-day.today', undefined, 12);
       await states(page, shoot, 'title', '.calendar-popover button.calendar-title', undefined, 12);
-      // the months of the year, one of them chosen
+      // 一年的各个月份，其中一个选中
       await page.click('.calendar-popover button.calendar-title');
       await page.waitFor('the months', () => document.querySelectorAll('.calendar-popover .calendar-choice').length === 12);
       await states(page, shoot, 'month', '.calendar-popover .calendar-choice:not(.chosen):not(:disabled)', undefined, 12);
@@ -157,7 +155,7 @@ export const scenes: Scene[] = [
         const img = document.querySelector<HTMLImageElement>('dialog.preview-dialog[open] .preview-stage img');
         return img?.complete && img.naturalWidth > 0;
       });
-      // let go on the preview's title, which reacts to nothing
+      // 在预览的标题上松开，那里不响应任何操作
       const title = await page.point('.preview-content header');
       await states(page, shoot, 'step', '.preview-step[aria-label="上一个"]', undefined, 12, title);
       await states(page, shoot, 'original', '.original-button', undefined, 12, title);
@@ -219,7 +217,7 @@ export const scenes: Scene[] = [
     },
   },
   {
-    // the rows and controls of the pages, which the scenes above show at rest only (#829)
+    // 页面里的行和控件，上面的场景只截了它们静止的样子（#829）
     name: 'states-pages',
     async run(page, shoot) {
       await pictures(page);
@@ -232,7 +230,7 @@ export const scenes: Scene[] = [
       await chat(page, '周末爬山群', n => n === 50);
       await page.click('#card-info');
       await page.until('the members', n => n > 3, () => document.querySelectorAll('.member-row').length);
-      // the card opens and the console moves meanwhile: the first member in view once all is still
+      // 卡片展开时操作控制台也在移动：等一切都停下，再把第一个成员滚到视野里
       await page.until('the console still, the first member in view', s => !s.moving.length && s.top >= 0 && s.bottom <= s.height, () => {
         const moving = document.getAnimations()
           .filter(animation => animation.playState === 'running' && animation.effect?.getTiming().iterations !== Infinity)
@@ -271,13 +269,13 @@ export const scenes: Scene[] = [
       await page.click('.mobile-tab[aria-haspopup="dialog"]');
       await page.waitFor('the sheet', () => document.querySelector('dialog.nav-sheet[open]') !== null);
       await shoot();
-      // let go in the gap between the first two pages of the sheet: off the dialog itself, whose click closes it
+      // 在手机导航面板前两页之间的空隙里松开：不落在对话框元素本身上，点在它上面会关掉面板
       const gap = await page.eval(() => {
         const [a, b] = [...document.querySelectorAll('.nav-sheet-item')].map(item => item.getBoundingClientRect());
         return { x: (a.right + b.left) / 2, y: a.top + a.height / 2 };
       });
       await states(page, shoot, 'sheet-item', '.nav-sheet-item', '设置', 12, gap);
-      // again on one of its pages, that page chosen in it
+      // 打开其中一页后再打开面板，那一页在面板里显示为选中
       await page.click('.nav-sheet-item', '设置');
       await page.waitFor('the sheet closed', () => document.querySelector('dialog.nav-sheet') === null);
       await page.click('.mobile-tab[aria-haspopup="dialog"]');

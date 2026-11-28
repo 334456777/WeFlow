@@ -1,32 +1,31 @@
-// What the smoke test (#789) does on the built page, over the synthetic account of
-// crates/weflow-cli/examples/dev_account.rs: the pages and the interactions Preact may render otherwise than React
-// (#787), checked by the text shown and the number of elements, never by pixels. Each check starts with the page just
-// opened in a tab of its own; the runner fails it too when the page logs an error meanwhile.
+// 冒烟测试（#789）在构建出的网页上做的检查，服务端读的是 crates/weflow-cli/examples/dev_account.rs 的合成账号：
+// 检查 Preact 可能渲染得与 React 不同的页面和交互（#787），按显示的文字和元素个数判断，不比较像素。
+// 每项检查开始时，网页刚在它自己的标签页里打开；检查期间页面报出错误时，运行器同样判它失败。
 import type { Page } from './cdp.ts';
 import { HIDDEN_MS } from '../src/api/presence.ts';
 
 export interface Check {
   name: string;
-  /** On a phone's screen (390 × 844) rather than a desktop's. */
+  /** 在手机屏幕（390 × 844）上检查；不设时用桌面的屏幕。 */
   phone?: boolean;
   run(page: Page, browsing: Browsing): Promise<void>;
 }
 
-/** What a check may do beyond its own tab. */
+/** 检查在自己的标签页之外还能做的事。 */
 export interface Browsing {
-  /** Where the page is opened: `/ui/` with the token, as `weflow serve` prints it. */
+  /** 打开网页的地址：带令牌的 `/ui/`，与 `weflow serve` 打印的相同。 */
   address: string;
-  /** The page in another tab of the same browser, brought to the front and connected; closed with the check's tab. */
+  /** 在同一个浏览器的另一个标签页里打开网页，它在最前面，等它连上服务端后返回；随检查的标签页一起关闭。 */
   open(): Promise<Page>;
 }
 
-/** The number of elements `selector` matches, waited for until `ok` takes it. */
+/** 等到 `selector` 匹配的元素个数被 `ok` 接受，返回这个个数。 */
 function count(page: Page, what: string, selector: string, ok: (n: number) => boolean): Promise<number> {
   return page.until(what, ok, selector => document.querySelectorAll(selector).length, selector);
 }
 
-/** Waits until none of `tabs`, all in the background, holds an event stream any more (presence.ts); fails when one
- * still does well after `HIDDEN_MS`, saying which. */
+/** 等到 `tabs`（都在后台）都不再占着事件流（presence.ts）；
+ * 过了 `HIDDEN_MS` 很久仍有标签页占着时失败，并说出是哪几个。 */
 async function released(tabs: Page[]): Promise<void> {
   const deadline = Date.now() + HIDDEN_MS + 20_000;
   while (tabs.some(tab => tab.streams().length)) {
@@ -38,13 +37,13 @@ async function released(tabs: Page[]): Promise<void> {
   }
 }
 
-/** The labels of the rows of the list on the left (conversations, posters, merchants), in order. */
+/** 等到左侧列表（会话、发布者、商户）各行的 `aria-label` 通过 `ok`，按顺序返回它们。 */
 function rows(page: Page, what: string, ok: (labels: string[]) => boolean): Promise<(string | null)[]> {
   return page.until(what, labels => ok(labels as string[]),
     () => [...document.querySelectorAll('.conversation-list .conversation-row')].map(row => row.getAttribute('aria-label')));
 }
 
-/** Waits for the conversation list of the records, read from the server. */
+/** 等聊天页从服务端读到会话列表。 */
 const conversations = (page: Page) => rows(page, 'the conversations', labels => labels.includes('选择林沐'));
 
 const same = (a: unknown[], b: unknown[]) => a.length === b.length && a.every((value, i) => value === b[i]);
@@ -55,9 +54,8 @@ async function navigate(page: Page, label: string, panel: string): Promise<void>
 }
 
 /**
- * Settings → 缓存, a part's clear plan opened (`cache clear --dry-run`) with a path longer than the plan: the path cut
- * short at the plan's edge, the plan no wider than its row, and both its buttons in view, each the element at its own
- * middle (#1072). Cancelled after.
+ * 在「设置」的「缓存」里打开一部分缓存的清理计划（`cache clear --dry-run`），路径比计划还长：路径在计划的边缘截断，
+ * 计划不比所在的行宽，两个按钮都在可见范围内，各自中心处的元素就是按钮本身（#1072）。最后取消。
  */
 async function clearPlanInView(page: Page, phone: boolean): Promise<void> {
   if (phone) {
@@ -68,18 +66,18 @@ async function clearPlanInView(page: Page, phone: boolean): Promise<void> {
     await navigate(page, '设置', '设置');
   }
   await page.click('.settings-nav-row', '缓存');
-  // the first part the synthetic account has files of, brought into view first: on a phone its button is under the
-  // pane's fold, its middle still in the viewport, where `click` takes it for covered and does not scroll to it
+  // 合成账号有文件的第一部分缓存，先滚到视野里：手机上它的按钮在面板可见区域的下面，中心却仍在视口里，
+  // `click` 会把它当成被盖住，不会滚过去
   const part = '.cache-list > li > .secondary-button:not(:disabled)';
   await page.waitFor('a part with files', part => document.querySelector(part) !== null, part);
   await page.eval(part => document.querySelector(part)!.scrollIntoView({ block: 'center', behavior: 'instant' }), part);
   await page.click(part);
   await count(page, 'the clear plan', '.cache-list .clear-plan .account-path', n => n > 0);
-  // the synthetic account's paths are no longer than its target folder's; a real account's may be longer than any screen
+  // 合成账号在 target 文件夹下，路径不会太长；真实账号的路径可能比任何屏幕都长
   await page.eval(() => {
     const deeper = Array.from({ length: 16 }, (_, i) => `a-folder-of-a-long-name-${i}`).join('/');
     for (const path of document.querySelectorAll('.cache-list .clear-plan .account-path')) path.textContent += '/' + deeper;
-    // the buttons brought to the middle of the pane, which scrolls only up and down
+    // 把按钮滚到面板的中间，面板只能上下滚动
     const actions = document.querySelector('.cache-list .clear-plan-actions')!, pane = actions.closest('.message-pane')!;
     const box = actions.getBoundingClientRect(), shown = pane.getBoundingClientRect();
     pane.scrollBy({ top: box.top + box.height / 2 - (shown.top + shown.height / 2), behavior: 'instant' });
@@ -89,7 +87,7 @@ async function clearPlanInView(page: Page, phone: boolean): Promise<void> {
   const plan = await page.until('the plan as wide as its row, its path cut short, both buttons in view',
     p => p.within && p.cut && p.buttons.length === 2 && p.buttons.every(b => inView(b, p.shown)), () => {
     const plan = document.querySelector('.cache-list .clear-plan')!;
-    // what shows of the page: the viewport, cut down by each box around the plan that clips what overflows it
+    // 页面上可见的范围：视口，再按计划外面每个会裁掉溢出内容的框缩小
     let shown = { left: 0, top: 0, right: innerWidth, bottom: innerHeight };
     for (let box = plan.parentElement; box; box = box.parentElement) {
       if (getComputedStyle(box).overflowX === 'visible') continue;
@@ -113,7 +111,7 @@ async function clearPlanInView(page: Page, phone: boolean): Promise<void> {
   await count(page, 'the plan gone', '.cache-list .clear-plan', n => n === 0);
 }
 
-/** The picture of 「图片测试」 whose message is `id` (dev_account.rs: ① is 2, ⑧ is 16), opened in the preview. */
+/** 「图片测试」里消息 `id` 的图片上打开预览的按钮（dev_account.rs：① 是 2，⑧ 是 16）。 */
 export const picture = (id: number) => `.message-row:has(img.message-thumb[src*="local-id=${id}&"]) button[aria-label="预览图片"]`;
 
 export const checks: Check[] = [
@@ -121,12 +119,12 @@ export const checks: Check[] = [
     name: 'records: the conversation list, a conversation, older messages on scrolling up',
     async run(page) {
       await rows(page, 'the conversations', labels => ['选择图片测试', '选择周末爬山群', '选择林沐', '选择微信支付'].every(l => labels.includes(l)));
-      // the newest conversation is open: a note and a picture per case, the thumbnails decoded but ⑨'s, which has no file
+      // 最新的会话已经打开：每种情况一条说明加一张图片，除了没有文件的 ⑨，缩略图都已解码
       await count(page, 'the messages of 图片测试', '[aria-label="图片测试的记录"] .message-row', n => n === 18);
       await page.until('8 thumbnails decoded', n => n === 8,
         () => [...document.querySelectorAll<HTMLImageElement>('img.message-thumb')].filter(img => img.complete && img.naturalWidth > 0).length);
 
-      // the group: its latest 50 messages, then older ones a page at a time up to the first of its 240
+      // 群聊：先是最新的 50 条消息，再往上一页一页地加载更早的，直到 240 条中的第一条
       await page.click('.conversation-row', '周末爬山群');
       const pane = '[aria-label="周末爬山群的记录"]';
       await count(page, 'the latest page of the group', `${pane} .message-row`, n => n === 50);
@@ -193,13 +191,13 @@ export const checks: Check[] = [
       await page.until('the light theme', t => t.theme === 'light' && t.pressed === '浅色' && t.light && t.saved === 'light', theme);
       await page.click('.theme-group button', '跟随系统');
       await page.until('the system’s theme (light)', t => t.theme === 'light' && t.pressed === '跟随系统' && t.saved === null, theme);
-      // the system turning dark, which the page hears of
+      // 系统换成深色，页面收到变化后跟着换
       await page.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'dark' }] });
       await page.until('the system’s theme (dark)', t => t.theme === 'dark' && !t.light, theme);
     },
   },
   {
-    // nothing is saved: the account's settings stay as the developer left them
+    // 什么都不保存：账号的设置保持开发者留下的样子
     name: 'AI settings: the private chats the insights are written for, ticked and unticked again (#1078)',
     async run(page) {
       await navigate(page, '设置', '设置');
@@ -207,7 +205,7 @@ export const checks: Check[] = [
       const state = () => ({
         ticked: Object.fromEntries([...document.querySelectorAll('.insight-session-list .checkbox')]
           .map(row => [row.textContent, (row.querySelector('input') as HTMLInputElement).checked])),
-        // none while the settings are read
+        // 读取设置期间没有保存按钮
         unsaved: (document.querySelector('.ai-form button[type="submit"]') as HTMLButtonElement | null)?.disabled === false,
       });
       const before = await page.until('the private chats', s => '周舟' in s.ticked && !s.unsaved, state);
@@ -227,7 +225,7 @@ export const checks: Check[] = [
     run: page => clearPlanInView(page, true),
   },
   {
-    // index.html hides the page while a skin other than the default is on its way; skin.ts shows it, here at once
+    // 默认以外的皮肤还没下载完时，index.html 隐藏页面，由 skin.ts 显示；这里保存的皮肤不存在，所以立即显示
     name: 'a skin kept that this page does not have: the default skin, the page shown before the first paint gives up (#830)',
     async run(page, browsing) {
       await page.eval(() => localStorage.setItem('weflow.skin', 'gone'));
@@ -240,7 +238,7 @@ export const checks: Check[] = [
           at: performance.now(),
         }));
         await conversations(page);
-        // and while a skin's sheet is on its way, nothing shows
+        // 皮肤的样式表还没下载完时，页面什么都不显示
         const hidden = await page.eval(() => {
           document.documentElement.dataset.skinPending = '';
           const visibility = getComputedStyle(document.body).visibility;
@@ -254,7 +252,7 @@ export const checks: Check[] = [
     },
   },
   {
-    // no skin has shapes yet: the page is given a skin's attribute and tokens of its own (styles/roles.css)
+    // 不依赖已登记的皮肤：给页面加上外形层的属性和检查自己的令牌（styles/roles.css）
     name: 'shapes: a button drawn by its layer, clipped there and not itself, its hover too; chips turned each its own way (#831)',
     async run(page) {
       await conversations(page);
@@ -281,12 +279,12 @@ export const checks: Check[] = [
             own: [own.position, own.isolation, own.clipPath, own.backgroundColor, own.boxShadow, own.filter.startsWith('drop-shadow')].join(' '),
             layer: [layer.content, layer.clipPath.startsWith('polygon'), layer.backgroundColor !== 'rgba(0, 0, 0, 0)'].join(' '),
             lift: layer.boxShadow === shadow('--button-shadow') ? 'rest' : layer.boxShadow === shadow('--button-shadow-hover') ? 'hover' : layer.boxShadow,
-            // the export's formats, side by side
+            // 导出卡片里并排的格式芯片
             turns: [...document.querySelector('.chip')!.parentElement!.querySelectorAll(':scope > .chip')].map(chip => parseFloat(getComputedStyle(chip).rotate)),
             hollow: getComputedStyle(document.querySelector('.hover-hollow')!).display,
           };
         };
-        // the button's own shadow fades out as the layer takes it
+        // 外形层接手阴影时，按钮自己的阴影是淡出的
         const drawn = await page.until('the button drawn by its layer, not itself', s => s.lift === 'rest'
           && s.own === 'relative isolate none rgba(0, 0, 0, 0) none true' && s.layer === '"" true true', look);
         if (drawn.turns.length < 5 || drawn.turns.some(turn => !(Math.abs(turn) <= 3)) || new Set(drawn.turns).size < drawn.turns.length) {
@@ -304,11 +302,11 @@ export const checks: Check[] = [
     },
   },
   {
-    // no skin decorates yet: the page is given a skin's tokens of its own (Backdrop.tsx, motion.ts pageIn)
+    // 不依赖已登记的皮肤：给页面加上检查自己的装饰和进入动画的令牌（Backdrop.tsx、motion.ts 的 pageIn）
     name: 'decoration: under the page and out of the way, another at each page turn, the skin’s page-in; still with reduced motion (#832)',
     async run(page) {
       await conversations(page);
-      // none for neumorphism
+      // 新拟态没有装饰层
       const none = await page.eval(() => document.querySelectorAll('.backdrop').length);
       if (none) throw new Error(`${none} decoration layers under neumorphism`);
       await page.eval(() => {
@@ -325,20 +323,20 @@ export const checks: Check[] = [
           layer: layer && look ? [layer.getAttribute('aria-hidden'), look.position, look.zIndex, look.pointerEvents].join(' ') : 'none',
           turn: layer?.dataset.turn,
           playing: panel.getAnimations().some(animation => (animation as CSSAnimation).animationName === 'probe-in'),
-          // given back to the style sheets once over
+          // 动画放完后交还给样式表
           own: (panel as HTMLElement).style.animation,
           page: panel.getAttribute('aria-label'),
         };
       };
       try {
-        // the layer comes at the next turn, the second decoration up
+        // 装饰层在下一次换页时出现，显示第二张装饰
         await page.click('.sidebar .nav-item', '朋友圈');
         const shown = await page.until('the next decoration, the page brought in by the skin', s => s.page === '朋友圈浏览' && s.turn === '1' && s.playing, state);
         if (shown.layer !== 'true fixed -1 none') throw new Error('the decoration: ' + shown.layer);
         await page.until('the page in, its animation given back', s => !s.playing && s.own === '', state);
         await page.click('.sidebar .nav-item', '微信支付');
         await page.until('the decoration after it, the first again, the page in', s => s.page === '微信支付浏览' && s.turn === '0' && !s.playing, state);
-        // reduced motion: no animation, and the decoration stays
+        // 减少动画时：不播放动画，装饰也不换
         await page.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
         await page.click('.sidebar .nav-item', '聊天');
         const still = await page.until('the records again', s => Boolean(s.page?.endsWith('记录浏览')), state);
@@ -370,7 +368,7 @@ export const checks: Check[] = [
       await page.until('the preview closed', p => !p.open, preview);
       await page.click(picture(16));
       await page.until('⑧ in the preview again', p => p.open && p.place === '8 / 9' && p.decoded, preview);
-      // ⑧ flies back into its thumbnail; a click on the thumbnail meanwhile opens it again (#844)
+      // ⑧ 飞回缩略图；飞行途中点缩略图会再次打开它（#844）
       const thumb = await page.eval(selector => {
         const box = document.querySelector(selector)!.getBoundingClientRect();
         return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
@@ -449,7 +447,7 @@ export const checks: Check[] = [
     },
   },
   {
-    // 周舟's chat ends with two link cards (dev_account.rs): Preact passes any address to href as it is
+    // 周舟的会话最后是两张链接卡片（dev_account.rs）：Preact 把任何地址原样交给 href
     name: 'link cards: a web page opens in a new tab, javascript: is no link (#818)',
     async run(page) {
       const policy = await page.eval(async () => (await fetch(location.pathname)).headers.get('content-security-policy') ?? '');
@@ -483,27 +481,25 @@ export const checks: Check[] = [
     },
   },
   {
-    // Chrome opens six connections at most to a server, for all its tabs, and each page holds an event stream: one in
-    // the background lets go of it after a while (src/api/presence.ts)
+    // Chrome 对同一个服务端最多开六条连接，所有标签页共用，而每个页面都占着一条事件流：
+    // 在后台的页面过一会儿就放开它（src/api/presence.ts）
     name: 'tabs: eight in one browser, the newest still reads its records (#799)',
     async run(page, browsing) {
       await conversations(page);
-      // five tabs hold five streams and leave a connection for the requests; a sixth opened before the first lets go
-      // would wait for it, up to HIDDEN_MS (#878)
+      // 五个标签页占五条事件流，留一条连接给请求；在第一个放开事件流之前打开第六个，它就要等，最长等 HIDDEN_MS（#878）
       const tabs = [page];
       for (let n = 2; n <= 5; n++) {
         const tab = await browsing.open();
         await conversations(tab);
         tabs.push(tab);
       }
-      // the four behind the newest let go HIDDEN_MS after they were hidden, or later where Chrome slows down the timers
-      // of a busy machine's background tabs
+      // 最新的标签页后面的四个在隐藏 HIDDEN_MS 之后放开事件流；机器忙时 Chrome 会放慢后台标签页的定时器，放开得更晚
       await released(tabs.slice(0, -1));
       for (let n = 6; n <= 8; n++) await conversations(await browsing.open());
     },
   },
   {
-    // the page left goes into the back/forward cache, where it holds no event stream
+    // 离开的页面进入往返缓存（back/forward cache），在那里不占事件流
     name: 'the page left and opened again, seven times in one tab (#799)',
     async run(page, browsing) {
       await conversations(page);
@@ -516,7 +512,7 @@ export const checks: Check[] = [
   },
 ];
 
-/** On a server whose language is English: the page in English, its English chunk loaded. */
+/** 在语言为英文的服务端上运行：网页显示英文，英文的 chunk 已经加载。 */
 export const englishChecks: Check[] = [
   {
     name: 'English: the navigation, a page and the console',

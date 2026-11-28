@@ -5,8 +5,8 @@ const src = join(import.meta.dir, '..', 'src');
 
 describe('the imports from React (#783)', () => {
   it('names what the page takes from react and react-dom', async () => {
-    // `React.StrictMode` reads preact/compat's default export, which holds the whole layer; the build then keeps
-    // lazy, Suspense, hydrate and the rest of it
+    // `React.StrictMode` 读的是 preact/compat 的默认导出，它包含整个兼容层，构建就会保留 lazy、Suspense、hydrate
+    // 等其余部分
     const whole = /^import\s+(?!type\b)(?:\w+|\*\s*as\s+\w+)\s*(?:,\s*\{[^}]*\})?\s*from\s*['"]react(?:-dom)?(?:\/[\w-]+)?['"]/m;
     const offending: string[] = [];
     for await (const path of new Bun.Glob('**/*.{ts,tsx}').scan({ cwd: src })) {

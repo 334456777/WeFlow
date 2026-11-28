@@ -1,11 +1,11 @@
-// The little of the Chrome DevTools Protocol the smoke test (#789) needs, over Bun's own WebSocket: Chrome is started
-// headless with a profile of its own, one tab is opened in it and driven with real input events (the built page is
-// rendered by Preact, which listens to native events), and what the page logs as an error is gathered.
+// 冒烟测试（#789）用到的一小部分 Chrome DevTools Protocol，经 Bun 自己的 WebSocket 发送：以无头模式、
+// 用单独的 profile 启动 Chrome，在其中打开标签页，用真实的输入事件操作（构建出的网页由 Preact 渲染，它监听原生事件），
+// 并收集页面报出的错误。
 import { mkdirSync, rmSync } from 'node:fs';
 
 type Message = { id?: number; method?: string; params?: any; result?: any; error?: { message: string }; sessionId?: string };
 
-/** Where Chrome usually is: `CHROME` first, else the stable channel's place on each system. */
+/** Chrome 通常所在的位置：先看 `CHROME`，再看各系统上稳定版的安装位置；都找不到时抛出异常。 */
 export function findChrome(): string {
   const candidates = [
     process.env.CHROME,
@@ -44,7 +44,7 @@ export class Browser {
     });
   }
 
-  /** Chrome headless on a debugging port it picks, with an empty profile in `profile` (removed on close), and `flags`. */
+  /** 以无头模式启动 Chrome，调试端口由它自己选，`profile` 里是空的 profile（关闭时删除），另加 `flags`。 */
   static async launch(chrome: string, profile: string, flags: string[] = []): Promise<Browser> {
     rmSync(profile, { recursive: true, force: true });
     mkdirSync(profile, { recursive: true });
@@ -53,7 +53,7 @@ export class Browser {
       '--no-first-run', '--no-default-browser-check', '--disable-background-networking', '--disable-extensions',
       '--disable-sync', '--password-store=basic', '--use-mock-keychain', '--mute-audio', ...flags, 'about:blank',
     ], { stdin: 'ignore', stdout: 'ignore', stderr: 'pipe' });
-    // Chrome writes the address of its debugging endpoint on stderr; the rest is read and dropped
+    // Chrome 把调试端点的地址写在 stderr 上；其余输出读出后丢弃
     const address = await new Promise<string>((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error('Chrome did not open its debugging port')), 30_000);
       (async () => {
@@ -92,9 +92,8 @@ export class Browser {
   }
 
   /**
-   * A new tab, attached to on the same connection. `isolated`: in a window and a browser context of its own, with its
-   * own storage and connections, and shown however many others are open (only the front tab of a window is visible);
-   * the context goes with the tab.
+   * 新开一个标签页，在同一条连接上附加到它。`isolated` 时，标签页有自己的窗口和浏览器上下文，存储和连接都是自己的，
+   * 不论开着多少别的标签页都处于显示状态（一个窗口里只有最前面的标签页可见）；上下文随标签页一起关闭。
    */
   async newPage({ isolated = false } = {}): Promise<Page> {
     const context = isolated ? (await this.send('Target.createBrowserContext')).browserContextId as string : undefined;
@@ -109,12 +108,12 @@ export class Browser {
     try {
       await Promise.race([this.send('Browser.close'), Bun.sleep(5_000)]);
     } catch {
-      // gone already
+      // 已经不在了
     }
     this.socket.close();
     this.process.kill();
     await this.process.exited;
-    // Chrome's helpers may hold the profile's files a moment longer
+    // Chrome 的辅助进程可能还会占用 profile 的文件一小会儿
     for (let attempt = 0; attempt < 10; attempt++) {
       try {
         rmSync(this.profile, { recursive: true, force: true });
@@ -126,14 +125,14 @@ export class Browser {
   }
 }
 
-/** Something the page logged or threw, or a request of it that failed. */
+/** 页面报出的错误、抛出的异常，或者页面的一个失败的请求。 */
 export type Problem = { source: string; text: string };
 
 export class Page {
-  /** Errors since the page was opened: console.error, uncaught exceptions and failed loads. */
+  /** 打开页面以来的错误：console.error 和 console.assert、未捕获的异常和加载失败。 */
   readonly problems: Problem[] = [];
   private loaded = Promise.withResolvers<void>();
-  /** The requests sent and not answered yet, by id: the address and its kind (`Fetch`, `EventSource`, `Image`…). */
+  /** 已经发出、还没有回答的请求，以 id 为键：地址和请求的种类（`Fetch`、`EventSource`、`Image` 等）。 */
   private readonly requests = new Map<string, { url: string; type: string }>();
   private readonly unlisten: () => void;
 
@@ -178,18 +177,17 @@ export class Page {
     await Promise.all(['Page.enable', 'Runtime.enable', 'Log.enable', 'Network.enable'].map(method => this.send(method)));
   }
 
-  /** The requests of the page still waiting for their answer, event streams left out: what a check waiting in vain may
-   * be waiting for. */
+  /** 页面上还在等回答的请求，不含事件流：一项检查一直等不到结果时，可能就是在等它们。 */
   waiting(): string[] {
     return [...this.requests.values()].filter(request => request.type !== 'EventSource').map(request => request.url);
   }
 
-  /** The paths of the event streams the page holds open, each one of Chrome's six connections to the server (#799). */
+  /** 页面开着的事件流的路径，每条占用 Chrome 与服务端之间六条连接中的一条（#799）。 */
   streams(): string[] {
     return [...this.requests.values()].filter(request => request.type === 'EventSource').map(request => new URL(request.url).pathname);
   }
 
-  /** `document.visibilityState`, or `unknown` when the page does not answer within a second (frozen, gone). */
+  /** `document.visibilityState`；页面一秒内没有回答（被冻结或已经关闭）时为 `unknown`。 */
   async visibility(): Promise<string> {
     try {
       return await Promise.race([this.eval(() => document.visibilityState as string), Bun.sleep(1_000).then(() => 'unknown')]);
@@ -198,7 +196,7 @@ export class Page {
     }
   }
 
-  /** Opens `url` in the tab; fails when it has not loaded in fifteen seconds (its requests may be waiting their turn). */
+  /** 在这个标签页里打开 `url`；15 秒内没有加载完时失败（它的请求可能在排队等连接）。 */
   async goto(url: string): Promise<void> {
     this.loaded = Promise.withResolvers<void>();
     this.requests.clear();
@@ -216,7 +214,7 @@ export class Page {
     }
   }
 
-  /** The value of `fn(...args)` run in the page (awaited when it is a promise). */
+  /** 在页面里运行 `fn(...args)` 得到的值（是 promise 时等它完成）；页面里抛出异常时失败。 */
   async eval<T, A extends unknown[] = []>(fn: (...args: A) => T | Promise<T>, ...args: A): Promise<T> {
     const { result, exceptionDetails } = await this.send('Runtime.evaluate', {
       expression: `(${fn})(...${JSON.stringify(args)})`, returnByValue: true, awaitPromise: true,
@@ -226,8 +224,8 @@ export class Page {
   }
 
   /**
-   * Runs `fn(...args)` in the page (awaited when it is a promise) until `ok` takes its value, and returns that value.
-   * After ten seconds it fails with `what` and the last value: what the page showed instead.
+   * 在页面里反复运行 `fn(...args)`（是 promise 时等它完成），直到 `ok` 接受它的值，返回这个值。
+   * 十秒后仍不接受时失败，报出 `what` 和最后一次的值，即页面实际给出的内容。
    */
   async until<T, A extends unknown[] = []>(what: string, ok: (value: T) => boolean, fn: (...args: A) => T | Promise<T>, ...args: A): Promise<T> {
     const deadline = Date.now() + 10_000;
@@ -239,58 +237,57 @@ export class Page {
     }
   }
 
-  /** {@link until} the value is truthy. */
+  /** 用 {@link until} 等到值为真，返回这个值。 */
   waitFor<T, A extends unknown[] = []>(what: string, fn: (...args: A) => T | Promise<T>, ...args: A): Promise<NonNullable<T>> {
     return this.until(what, Boolean, fn, ...args) as Promise<NonNullable<T>>;
   }
 
-  /** The visible text of each element `selector` matches, in order. */
+  /** `selector` 匹配的每个元素的可见文字，按文档中的顺序。 */
   texts(selector: string): Promise<string[]> {
     return this.eval(selector => [...document.querySelectorAll<HTMLElement>(selector)].map(element => element.innerText.trim()), selector);
   }
 
-  /** Waits until the texts of `selector` pass `ok`, and returns them. */
+  /** 等到 `selector` 匹配的元素的文字通过 `ok`，返回这些文字。 */
   untilTexts(what: string, selector: string, ok: (texts: string[]) => boolean): Promise<string[]> {
     return this.until(what, ok, selector => [...document.querySelectorAll<HTMLElement>(selector)].map(element => element.innerText.trim()), selector);
   }
 
   /**
-   * A click with the mouse in the middle of the first element `selector` matches whose text or label has `text`, once
-   * it stays in place and nothing covers that point: an element out of view is scrolled to first (a list may scroll
-   * it back, so it is measured again until it stays).
+   * 用鼠标点击 `selector` 匹配的元素中，第一个文字或 `aria-label` 含有 `text` 的元素的中心，等它停在原处、
+   * 那一点没有被盖住时才点：不在视野里的元素先滚动过去（列表可能把它滚回去，所以一直重新测量，直到它停住）。
    */
   async click(selector: string, text?: string): Promise<void> {
     await this.clickAt(await this.point(selector, text));
   }
 
-  /** A click with the mouse at `point`, on whatever is there. */
+  /** 用鼠标点击 `point` 处，不论那里是什么。 */
   async clickAt(point: { x: number; y: number }): Promise<void> {
     await this.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point });
     await this.send('Input.dispatchMouseEvent', { type: 'mousePressed', ...point, button: 'left', clickCount: 1 });
     await this.send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...point, button: 'left', clickCount: 1 });
   }
 
-  /** The mouse moved over the middle of the element, found as {@link click} finds it, and left there. */
+  /** 把鼠标移到元素的中心并停在那里，元素的找法与 {@link click} 相同。 */
   async hover(selector: string, text?: string): Promise<void> {
     await this.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...await this.point(selector, text) });
   }
 
-  /** The left button pressed in the middle of the element, found as {@link click} finds it, and held down. */
+  /** 在元素的中心按下左键并按住不放，元素的找法与 {@link click} 相同。 */
   async hold(selector: string, text?: string): Promise<void> {
     const point = await this.point(selector, text);
     await this.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point });
     await this.send('Input.dispatchMouseEvent', { type: 'mousePressed', ...point, button: 'left', clickCount: 1 });
   }
 
-  /** The button held down by {@link hold} carried to `at` and let go there: what was pressed gets no click. */
+  /** 把 {@link hold} 按住的键移到 `at` 再松开：按下的那个元素不会收到点击。 */
   async letGo(at: { x: number; y: number }): Promise<void> {
     await this.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...at, button: 'left', buttons: 1 });
     await this.send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...at, button: 'left', clickCount: 1 });
   }
 
   /**
-   * Where {@link click} clicks the element: its middle, once it has not moved for 50 ms (a list scrolling smoothly to
-   * the element focused, #844) and nothing covers it.
+   * {@link click} 点击元素的位置：元素的中心。等元素 50 毫秒内不再移动（列表可能正平滑地滚向获得焦点的元素，#844）、
+   * 中心没有被盖住时才返回。
    */
   point(selector: string, text?: string): Promise<{ x: number; y: number }> {
     return this.waitFor(`${selector}${text ? ` with 「${text}」` : ''} to click`, async (selector, text) => {
@@ -310,7 +307,7 @@ export class Page {
     }, selector, text ?? '');
   }
 
-  /** Turns the mouse wheel over the middle of the element `selector` matches: `deltaY` below 0 scrolls up. */
+  /** 在 `selector` 匹配的元素中心转动鼠标滚轮：`deltaY` 小于 0 时向上滚。 */
   async wheel(selector: string, deltaY: number): Promise<void> {
     const point = await this.waitFor(`${selector} to scroll`, selector => {
       const box = document.querySelector(selector)?.getBoundingClientRect();
@@ -319,12 +316,12 @@ export class Page {
     await this.send('Input.dispatchMouseEvent', { type: 'mouseWheel', ...point, deltaX: 0, deltaY });
   }
 
-  /** Types `text` into the focused element, as an IME would commit it. */
+  /** 像输入法提交文字那样，把 `text` 输入获得焦点的元素。 */
   async type(text: string): Promise<void> {
     await this.send('Input.insertText', { text });
   }
 
-  /** Presses and lets go of a key: Enter submits a form, Backspace deletes what is selected. */
+  /** 按下再松开一个键：Enter 提交表单，Backspace 删除选中的内容。 */
   async press(key: 'Escape' | 'Enter' | 'Backspace'): Promise<void> {
     const code = { Escape: 27, Enter: 13, Backspace: 8 }[key];
     const text = key === 'Enter' ? { text: '\r' } : {};
@@ -332,27 +329,27 @@ export class Page {
     await this.send('Input.dispatchKeyEvent', { type: 'keyUp', key, code: key, windowsVirtualKeyCode: code });
   }
 
-  /** Empties the text field `selector` matches as a person would: selects what is in it and deletes it. */
+  /** 像人那样清空 `selector` 匹配的输入框：选中其中的内容再删除。 */
   async clear(selector: string): Promise<void> {
     await this.click(selector);
     await this.eval(selector => document.querySelector<HTMLInputElement>(selector)?.select(), selector);
     await this.press('Backspace');
   }
 
-  /** The viewport as a PNG, or only `clip` of it (in CSS pixels). */
+  /** 视口的 PNG 截图，或者只截其中的 `clip` 区域（以 CSS 像素计）。 */
   async screenshot(clip?: { x: number; y: number; width: number; height: number }): Promise<Uint8Array> {
     const { data } = await this.send('Page.captureScreenshot', { format: 'png', ...(clip ? { clip: { ...clip, scale: 1 } } : {}) });
     return Uint8Array.fromBase64(data);
   }
 
-  /** Closes the tab, and with it the page's connections; an isolated tab's context too. */
+  /** 关闭标签页，页面的连接随之关闭；独立的标签页连同它的上下文一起关闭。 */
   async close(): Promise<void> {
     this.unlisten();
     try {
       await this.browser.send('Target.closeTarget', { targetId: this.targetId });
       if (this.context) await this.browser.send('Target.disposeBrowserContext', { browserContextId: this.context });
     } catch {
-      // gone already
+      // 已经不在了
     }
   }
 }
