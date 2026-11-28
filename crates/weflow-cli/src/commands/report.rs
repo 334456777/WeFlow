@@ -1,4 +1,4 @@
-//! `weflow report`: the annual and the dual report.
+//! `weflow report`：年度报告和双人报告。
 
 use clap::{Args, Subcommand};
 
@@ -54,6 +54,7 @@ pub(crate) enum DualSubcommand {
     },
 }
 
+/// 生成年度报告或双人报告；`report annual years` 由 `read_of` 作为读取运行。
 pub(crate) fn handle_report(command: &ReportCommand, hub: &ServiceHub) -> AppResult<Value> {
     match &command.command {
         ReportSubcommand::Annual { command } => match command {

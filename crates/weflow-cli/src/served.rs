@@ -1,8 +1,8 @@
-//! What `weflow serve` tells a command it runs in a child process: the environment variables it sets, each saying
-//! what the command's stdin carries. The server sets them (`serve_api::child`); the command reads them.
+//! `weflow serve` 在子进程中运行命令时设置的环境变量，每个说明命令的 stdin 有什么用途。
+//! 服务（`serve_api::child`）设置它们，命令读取它们。
 
-/// Set for a command whose stdin carries the database keys the server derived (see `serve_api::child::spawn`).
+/// 命令的 stdin 传来服务派生出的页密钥时设置（见 `serve_api::child::spawn`）。
 pub(crate) const KEYS_ON_STDIN: &str = "WEFLOW_KEYS_ON_STDIN";
 
-/// Set for a command that ends by itself once its stdin ends (see `serve_api::child::ends_by_itself`).
+/// 命令在 stdin 结束后会自行结束时设置（见 `serve_api::child::ends_by_itself`）。
 pub(crate) const CANCEL_ON_STDIN: &str = "WEFLOW_CANCEL_ON_STDIN";

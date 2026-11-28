@@ -1,4 +1,4 @@
-//! `weflow video`: the files of a video message.
+//! `weflow video`：视频消息的文件。
 
 use clap::{Args, Subcommand};
 

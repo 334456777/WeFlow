@@ -1,4 +1,4 @@
-//! `weflow chat`: conversations, contacts, messages and the media of messages.
+//! `weflow chat`：会话、联系人、消息和消息的媒体。
 
 use std::path::PathBuf;
 
@@ -308,13 +308,14 @@ pub(crate) struct PageArgs {
     pub(crate) parsed: bool,
 }
 
+/// 运行 `chat` 中不是读取的子命令：写出消息媒体文件的命令由 `media_of` 转成媒体读取，其余的在这里调用服务层。
 pub(crate) async fn handle_chat(command: ChatCommand, hub: &ServiceHub) -> AppResult<Value> {
     use weflow_core::contract::MediaWritten;
     let command = match media_of(command.command) {
         Ok((read, out)) => {
             let file = read.fetch(hub.clone()).await?;
             let Some(path) = out else {
-                // only `voice-data` goes without `--out`: the WAV in base64
+                // 只有 `voice-data` 可以不给 `--out`：这时回答 base64 编码的 WAV
                 use base64::Engine;
                 let MediaBody::Bytes(wav) = file.body else {
                     unreachable!("a voice is decoded in memory")
@@ -332,11 +333,11 @@ pub(crate) async fn handle_chat(command: ChatCommand, hub: &ServiceHub) -> AppRe
         Err(command) => command,
     };
     match &command {
-        // taken by `media_of` above
+        // 已由上面的 `media_of` 处理
         ChatSubcommand::VoiceData { .. }
         | ChatSubcommand::ImageData { .. }
         | ChatSubcommand::VideoData { .. } => unreachable!("a media command"),
-        // run as a `Read` by `run`
+        // 由 `run` 作为 `Read` 运行
         ChatSubcommand::Sessions { .. }
         | ChatSubcommand::Messages(_)
         | ChatSubcommand::Search { .. }

@@ -1,4 +1,4 @@
-//! `weflow backup`: create, inspect and restore backups of the current account.
+//! `weflow backup`：创建、查看和恢复当前账号的备份。
 
 use std::path::{Path, PathBuf};
 
@@ -49,6 +49,7 @@ enum BackupSubcommand {
     },
 }
 
+/// 运行 `backup` 的子命令：`create` 写出 zip 文件，`inspect` 列出备份的内容，`restore` 把备份恢复到文件夹。
 pub(crate) fn handle_backup(command: &BackupCommand, hub: &ServiceHub) -> AppResult<Value> {
     match &command.command {
         BackupSubcommand::Create {
@@ -58,7 +59,7 @@ pub(crate) fn handle_backup(command: &BackupCommand, hub: &ServiceHub) -> AppRes
             files,
             emojis,
         } => {
-            // checked before anything is read: a backup of the media takes minutes
+            // 在读取任何数据之前先检查输出的位置：带媒体的备份要花几分钟
             let default_name = format!(
                 "weflow-backup-{}.zip",
                 chrono::Local::now().format("%Y%m%d-%H%M%S")

@@ -1,10 +1,9 @@
-//! The human-readable views of the answers people read most: a table for a list, a card for one thing, a chat log
-//! for messages and bars for statistics.
+//! 最常读的几种回答的视图，供人阅读：列表用表格，单项用卡片，消息用聊天记录，统计用条形图。
 //!
-//! A view shows what a reader needs: names rather than wxids, times and kinds in words, each line fitted to the
-//! terminal, and under it a grey note on stderr saying what was left out and how to see more. `--verbose` shows the
-//! answer as [`weflow_core::render`] does, every field of it, and `--json` the document itself; an answer without
-//! the shape a view expects is shown that way too.
+//! 视图只显示读者需要的内容：写名字而不是 wxid，时间和种类写成文字，每行适合终端的宽度，
+//! 下面在 stderr 上用灰色的附注说明省去了什么、怎样看到更多。
+//! `--verbose` 按 [`weflow_core::render`] 的方式显示回答的每个字段，`--json` 显示文档本身；
+//! 回答不是视图预期的形状时，同样按 [`weflow_core::render`] 的方式显示。
 
 mod chat;
 mod layout;
@@ -28,21 +27,21 @@ use crate::commands::sns::{SnsCommand, SnsSubcommand};
 
 pub(crate) use layout::{Glyphs, Style};
 
-/// What the chat window calls a username: a contact's remark or nickname, a member's group nickname, a group's
-/// name. A username missing from it has no name to show.
+/// 聊天窗口为各个用户名显示的名字：联系人的备注或昵称、成员的群昵称、群的名字。
+/// 不在其中的用户名没有可显示的名字。
 pub(crate) type Names = HashMap<String, String>;
 
-/// What a view prints: its lines for stdout, and the note for stderr.
+/// 视图打印的内容：写到 stdout 的各行，以及写到 stderr 的附注。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Shown {
-    /// The lines, ending with a newline.
+    /// 各行，以换行符结尾。
     pub(crate) body: String,
-    /// What was left out and how to see more, ending with a newline.
+    /// 省去了什么、怎样看到更多，以换行符结尾。
     pub(crate) note: Option<String>,
 }
 
 impl Shown {
-    /// `lines`, each ended with a newline, and `note`.
+    /// 由 `lines`（每行都以换行符结尾）和 `note` 组成。
     fn of(lines: Vec<String>, note: Option<String>) -> Self {
         let mut body = lines.join("\n");
         body.push('\n');
@@ -50,7 +49,7 @@ impl Shown {
     }
 }
 
-/// The days of a range (`--start`, `--end`), as the command was given them.
+/// 时间范围（`--start`、`--end`）的两端，保持命令收到的原样。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Span {
     start: Option<String>,
@@ -58,6 +57,7 @@ pub(crate) struct Span {
 }
 
 impl Span {
+    /// 命令的 `--start` 和 `--end`。
     fn of(start: &Option<String>, end: &Option<String>) -> Self {
         Self {
             start: start.clone(),
@@ -65,7 +65,7 @@ impl Span {
         }
     }
 
-    /// `全部时间`, `2026-01-01 ~ 2026-03-31`, `2026-01-01 起` or `至 2026-03-31`.
+    /// 写成文字的范围：`全部时间`、`2026-01-01 ~ 2026-03-31`、`2026-01-01 起` 或 `至 2026-03-31`。
     fn words(&self, style: &Style) -> String {
         match (&self.start, &self.end) {
             (None, None) => style.tr("all time", "全部时间").to_string(),
@@ -76,63 +76,63 @@ impl Span {
     }
 }
 
-/// The view a command's answer is shown in.
+/// 显示命令的回答所用的视图。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum View {
-    /// `chat sessions`, at most `limit` of them (0: all).
+    /// `chat sessions`，最多显示 `limit` 个（0 表示全部）。
     Sessions { limit: usize },
-    /// `chat contacts`.
+    /// `chat contacts`：按种类分成几个表格的联系人。
     Contacts,
-    /// `chat contact`.
+    /// `chat contact`：一个联系人的卡片。
     Contact,
-    /// `chat tab-counts`.
+    /// `chat tab-counts`：每类联系人的数量。
     TabCounts,
-    /// `chat detail`.
+    /// `chat detail`：会话的详情卡片。
     Detail,
-    /// `chat messages`: a page of at most `limit` messages of `session_id`.
+    /// `chat messages`：`session_id` 的一页消息，最多 `limit` 条。
     Messages { session_id: String, limit: i32 },
-    /// `chat message`.
+    /// `chat message`：`session_id` 中的一条消息。
     Message { session_id: String },
-    /// `chat search`: at most `limit` hits of `keyword`, after skipping `offset`.
+    /// `chat search`：跳过 `offset` 条之后，`keyword` 的最多 `limit` 条结果。
     Search {
         keyword: String,
         limit: i32,
         offset: i32,
     },
-    /// `group list`.
+    /// `group list`：群聊的表格。
     GroupList,
-    /// `group members`.
+    /// `group members`：`chatroom_id` 的成员，`counts` 时带各自的消息数。
     GroupMembers { chatroom_id: String, counts: bool },
-    /// `group ranking`, the first `limit` (0: all).
+    /// `group ranking`，显示前 `limit` 名（0 表示全部）。
     GroupRanking { limit: usize, span: Span },
-    /// `group hours`.
+    /// `group hours`：群的消息按小时的分布。
     GroupHours { span: Span },
-    /// `group media`.
+    /// `group media`：群的消息按种类的分布。
     GroupMedia { span: Span },
-    /// `group member`.
+    /// `group member`：一位成员的统计。
     GroupMember { span: Span },
-    /// `group member-messages`.
+    /// `group member-messages`：一位成员的一页消息。
     MemberMessages {
         chatroom_id: String,
         username: String,
         limit: usize,
     },
-    /// `analytics overall`.
+    /// `analytics overall`：私聊的整体统计。
     AnalyticsOverall,
-    /// `analytics rankings`, the first `limit` (0: all).
+    /// `analytics rankings`，显示前 `limit` 名（0 表示全部）。
     AnalyticsRankings { limit: usize, span: Span },
-    /// `analytics time`.
+    /// `analytics time`：私聊的消息的时间分布。
     AnalyticsTime,
-    /// `biz accounts`.
+    /// `biz accounts`：关注的公众号。
     BizAccounts,
-    /// `sns users`.
+    /// `sns users`：发过朋友圈的人。
     SnsUsers,
-    /// `sns stats`.
+    /// `sns stats`：朋友圈的统计。
     SnsStats,
 }
 
 impl View {
-    /// The view of `command`'s answer; none for a command shown as [`weflow_core::render`] shows any answer.
+    /// `command` 的回答所用的视图；按 [`weflow_core::render`] 显示任意回答的方式显示的命令为 `None`。
     pub(crate) fn of(command: &Commands) -> Option<Self> {
         Some(match command {
             Commands::Chat(ChatCommand { command }) => match command {
@@ -217,8 +217,8 @@ impl View {
         })
     }
 
-    /// The read this view is drawn from, for `read` of its command: messages and contacts parsed as the chat window
-    /// shows them, and a list the view cuts to the limit itself read whole, so it can say how many there are in all.
+    /// 这个视图用的读取，由命令的读取 `read` 改成：消息和联系人按聊天窗口的显示解析；
+    /// 视图自己截到上限的列表整个读出，视图才能说出一共有多少。
     pub(crate) fn read(&self, read: Read) -> Read {
         match (self, read) {
             (Self::Sessions { .. }, Read::ChatSessions { .. }) => Read::ChatSessions { limit: 0 },
@@ -288,8 +288,7 @@ impl View {
         }
     }
 
-    /// The names the view shows for the usernames in `data`, looked up on `hub`; none for a view without usernames
-    /// to name.
+    /// 视图为 `data` 中的用户名显示的名字，在 `hub` 上查找；视图里没有要显示名字的用户名时为空。
     pub(crate) fn names(&self, hub: &ServiceHub, data: &Value) -> Names {
         let usernames = |items: &mut dyn Iterator<Item = &Value>, key: &str| -> Vec<String> {
             let mut seen: Vec<String> = Vec::new();
@@ -340,7 +339,7 @@ impl View {
         }
     }
 
-    /// `data` in this view; none when `data` does not have the shape the view expects.
+    /// 用这个视图显示 `data`；`data` 不是视图预期的形状时为 `None`。
     pub(crate) fn render(&self, data: &Value, names: &Names, style: &Style) -> Option<Shown> {
         match self {
             Self::Sessions { limit } => chat::sessions(data, *limit, style),
@@ -381,12 +380,12 @@ impl View {
     }
 }
 
-/// The text of `value[key]`; empty when it is none or not text.
+/// `value[key]` 的文字，去掉首尾的空白；没有或不是文字时为空。
 fn text<'v>(value: &'v Value, key: &str) -> &'v str {
     value[key].as_str().unwrap_or("").trim()
 }
 
-/// The number `value[key]`; 0 when it is none or not a number.
+/// `value[key]` 的数；没有或不是整数时为 0。
 fn number(value: &Value, key: &str) -> i64 {
     value[key].as_i64().unwrap_or(0)
 }
@@ -396,6 +395,7 @@ mod tests {
     use super::*;
     use clap::Parser;
 
+    /// 命令行 `args`（从程序名开始）的视图。
     fn view(args: &[&str]) -> Option<View> {
         View::of(&crate::cli::Cli::try_parse_from(args).unwrap().command)
     }
@@ -444,7 +444,7 @@ mod tests {
             View::Sessions { limit: 30 }.read(Read::ChatSessions { limit: 30 }),
             Read::ChatSessions { limit: 0 }
         );
-        // a view leaves a read of another kind as it is
+        // 视图不改动其他种类的读取
         assert_eq!(
             View::Contacts.read(Read::ChatTabCounts),
             Read::ChatTabCounts

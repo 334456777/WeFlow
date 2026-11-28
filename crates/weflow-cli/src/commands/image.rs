@@ -1,4 +1,4 @@
-//! `weflow image`: decrypting images and the automatic download hook.
+//! `weflow image`：解密图片，以及原图自动下载的钩子。
 
 use clap::{ArgGroup, Args, Subcommand};
 
@@ -39,6 +39,7 @@ pub(crate) struct ImageTarget {
 }
 
 impl ImageTarget {
+    /// 转成服务层的 `ImagePayload`；`force` 即 `image decrypt` 的 `--force`。
     pub(crate) fn payload(&self, force: bool) -> weflow_core::services::ImagePayload {
         weflow_core::services::ImagePayload {
             session_id: self.session.clone(),

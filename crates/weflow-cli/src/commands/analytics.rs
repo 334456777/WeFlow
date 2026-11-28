@@ -1,4 +1,4 @@
-//! `weflow analytics`: statistics of the private chats.
+//! `weflow analytics`：私聊的统计。
 
 use clap::{Args, Subcommand};
 
@@ -41,6 +41,8 @@ pub(crate) enum AnalyticsSubcommand {
     ExcludeCandidates,
 }
 
+/// 运行 `analytics` 中不是读取的子命令：带 `--set` 的 `analytics excluded` 保存排除列表，略去空的用户名；
+/// 其余的由 `read_of` 作为读取运行。
 pub(crate) fn handle_analytics(command: &AnalyticsCommand, hub: &ServiceHub) -> AppResult<Value> {
     match &command.command {
         AnalyticsSubcommand::Excluded { set: Some(list) } => Ok(json!(hub
@@ -55,6 +57,7 @@ pub(crate) fn handle_analytics(command: &AnalyticsCommand, hub: &ServiceHub) -> 
     }
 }
 
+/// 命令的 `--start`、`--end` 对应的 Unix 秒，两端都包含；规则和错误见 `weflow_core::reads::day_span`。
 pub(super) fn day_span(start: &Option<String>, end: &Option<String>) -> AppResult<(i64, i64)> {
     weflow_core::reads::day_span(start.as_deref(), end.as_deref())
 }

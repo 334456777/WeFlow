@@ -1,5 +1,5 @@
-//! `weflow serve`: the command API and the WebUI, and with `--insight` the AI insight engine; the image
-//! auto-download whitelist it shares with `image auto-download`.
+//! `weflow serve`：命令 API 和 WebUI，带 `--insight` 时还有 AI 见解引擎，在 Windows x64 上还有原图自动下载的钩子；
+//! 以及它与 `image auto-download` 共用的白名单。
 
 use std::path::PathBuf;
 
@@ -55,8 +55,8 @@ pub(crate) struct ServeCommand {
 }
 
 impl ServeCommand {
-    /// These options, with those the command line does not give taken from the config file (#406): a saved switch
-    /// turns on what its flag turns on.
+    /// 命令行没有给出的选项取配置文件中保存的值（#406）：保存的开关与对应的标志作用相同，
+    /// 只能打开、不能关掉命令行给出的标志。
     fn or_saved(mut self, saved: &weflow_core::config::ServeSettings) -> Self {
         self.host = self.host.or_else(|| saved.host.clone());
         self.port = self.port.or(saved.port);
@@ -70,8 +70,8 @@ impl ServeCommand {
     }
 }
 
-/// The background engine of `serve --insight`: polls for new messages (WeFlow's desktop app reacts to
-/// database-change events) and runs the silence scan on its own schedule.
+/// `serve --insight` 的后台引擎：轮询新消息（桌面版是响应数据库变化的事件），并按自己的周期运行沉默扫描。
+/// 每 5 秒检查一次新消息；启动 3 分钟后第一次扫描，之后按 `insight_scan_interval` 的间隔扫描。
 fn spawn_insight_engine(hub: ServiceHub, stop: std::sync::Arc<std::sync::atomic::AtomicBool>) {
     use std::sync::atomic::Ordering;
     std::thread::spawn(move || {
@@ -108,6 +108,7 @@ fn spawn_insight_engine(hub: ServiceHub, stop: std::sync::Arc<std::sync::atomic:
     });
 }
 
+/// 配置的 `auto_download_whitelist`：去掉每项首尾的空白，略去空的项。
 pub(crate) fn config_whitelist(hub: &ServiceHub) -> Vec<String> {
     hub.config_value("auto_download_whitelist")
         .as_array()
@@ -122,8 +123,8 @@ pub(crate) fn config_whitelist(hub: &ServiceHub) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// The address `--host` (or `serve_host`) and the port name ([`keys::listen_host`]): a host name takes the first
-/// address it resolves to.
+/// `--host`（或 `serve_host`）和端口指定的监听地址，写法见 [`keys::listen_host`]：主机名取它解析出的第一个地址。
+/// 写法不对或解析不出地址时返回用法错误。
 async fn listen_address(host: &str, port: u16) -> AppResult<std::net::SocketAddr> {
     let shown = host.trim();
     let invalid = |why: String| AppError::usage(format!("invalid listen address {shown}: {why}"));
@@ -137,8 +138,7 @@ async fn listen_address(host: &str, port: u16) -> AppResult<std::net::SocketAddr
     }
 }
 
-/// `serve` runs the command API (every CLI command over HTTP, see `serve_api`), next to the optional insight and image
-/// auto-download services.
+/// `serve` 运行命令 API（通过 HTTP 调用每一条命令，见 `serve_api`），以及可选的见解引擎和原图自动下载服务。
 pub(crate) async fn handle_serve(command: ServeCommand, hub: &ServiceHub) -> AppResult<Value> {
     use weflow_core::sync::RwLockExt;
     let command = command.or_saved(hub.serve_settings());
@@ -161,8 +161,8 @@ pub(crate) async fn handle_serve(command: ServeCommand, hub: &ServiceHub) -> App
     };
     let host = command.host.unwrap_or_else(|| "127.0.0.1".into());
     let port = command.port.unwrap_or(serve_api::DEFAULT_PORT);
-    // an empty one is none: `WEFLOW_HTTP_TOKEN: ${WEFLOW_HTTP_TOKEN}` of a compose file that has no value for it
-    // would otherwise let in anyone who gives an empty `access_token` (#808)
+    // 空的令牌当作没有：否则 compose 文件中没有取值的 `WEFLOW_HTTP_TOKEN: ${WEFLOW_HTTP_TOKEN}`
+    // 会让给出空 `access_token` 的任何人通过（#808）
     let token = command
         .api_token
         .as_deref()
@@ -170,18 +170,18 @@ pub(crate) async fn handle_serve(command: ServeCommand, hub: &ServiceHub) -> App
         .filter(|t| !t.is_empty())
         .map(str::to_string)
         .or_else(|| cfg_str("http_api_token"));
-    // without a configured token the command API makes one up
+    // 没有配置令牌时，命令 API 随机生成一个
     let generated_token = token.is_none().then(serve_api::http::generate_token);
     let addr = listen_address(&host, port).await?;
     let listener = tokio::net::TcpListener::bind(addr)
         .await
         .map_err(|err| AppError::runtime(format!("failed to bind HTTP server: {err}")))?;
     let bound = listener.local_addr().unwrap_or(addr);
-    // the command API runs every request in this same executable
+    // 命令 API 用同一个可执行文件运行每个请求
     let exe = std::env::current_exe()
         .map_err(|err| AppError::runtime(format!("cannot locate the weflow executable: {err}")))?;
 
-    // On Windows x64 the hook is on unless `serve_image_auto_download` is false; elsewhere it is skipped.
+    // Windows x64 上除非 `serve_image_auto_download` 为 false，否则启动钩子；其他平台上跳过。
     let auto_download_enabled = weflow_core::image_download::supported()
         && hub.serve_settings().image_auto_download.unwrap_or(true);
     let auto_download = if auto_download_enabled {
@@ -207,8 +207,7 @@ pub(crate) async fn handle_serve(command: ServeCommand, hub: &ServiceHub) -> App
         spawn_insight_engine(hub.clone(), insight_stop.clone());
     }
 
-    // files returned by servers that have stopped are not needed any more; another server running on this home
-    // keeps its own (#815)
+    // 已经停止的服务返回过的文件不再需要；用同一个 WeFlow 文件夹运行的另一个服务保留它自己的文件（#815）
     let files_root = hub.serve_files_dir();
     let (_, failed) = weflow_core::serve_files::remove_unheld(&files_root);
     for failure in failed {
@@ -217,7 +216,7 @@ pub(crate) async fn handle_serve(command: ServeCommand, hub: &ServiceHub) -> App
             weflow_core::locale::tr("cannot clear ", "无法清除 ")
         ));
     }
-    // held until the server stops, then removed with what is in it
+    // 一直持有到服务停止，然后连同其中的文件一起删除
     let serve_files = weflow_core::serve_files::ServeFiles::hold(&files_root)
         .map_err(|err| {
             weflow_core::output::warn(&format!(
@@ -245,8 +244,8 @@ pub(crate) async fn handle_serve(command: ServeCommand, hub: &ServiceHub) -> App
     if let Some(generated) = &generated_token {
         started["generatedToken"] = json!(generated);
     }
-    // the page's address carries the token, as Jupyter's does; the page keeps it for its tab and drops it from the
-    // address bar. A server listening on every address is still reached here as 127.0.0.1.
+    // 网页的地址带着令牌；网页为自己的标签页保存令牌，并从地址栏中去掉它。
+    // 监听所有地址的服务，在本机仍通过 127.0.0.1 访问。
     let page_url = {
         let at = if bound.ip().is_unspecified() {
             std::net::SocketAddr::new(std::net::Ipv4Addr::LOCALHOST.into(), bound.port())
@@ -261,7 +260,7 @@ pub(crate) async fn handle_serve(command: ServeCommand, hub: &ServiceHub) -> App
                 .unwrap_or_default()
         )
     };
-    // only its version: a clone of the page kept here would hold its version after the page is replaced
+    // 只取版本号：在这里留下网页的克隆，网页被替换后它仍会占用那个版本（见 `WebStore::hold`）
     let shown = ui
         .read_or_panic()
         .page()
@@ -287,8 +286,7 @@ pub(crate) async fn handle_serve(command: ServeCommand, hub: &ServiceHub) -> App
             "命令 API 监听在本机以外的地址\n持有令牌的人可以在这台机器上运行任何 weflow 命令。",
         ));
     }
-    // the version wanted is downloaded beside the server, which shows it once it is in place; a line says so and
-    // ends with how the download went
+    // 想要的版本在服务运行时下载，下载完成后服务就显示它；终端上用一行显示正在下载，结束时写出下载的结果
     if let Some(version) = fetch {
         let (store, ui, page_url, had_page) = (
             hub.web_store(),
@@ -335,7 +333,7 @@ pub(crate) async fn handle_serve(command: ServeCommand, hub: &ServiceHub) -> App
                     downloading.finish(tr("failed", "失败"), Role::Error);
                     let error = weflow_core::locale::localize(e.message.clone());
                     {
-                        // a page shown meanwhile stays
+                        // 下载期间已经显示的网页保持不变
                         let mut shown = ui.write_or_panic();
                         if shown.page().is_none() {
                             *shown = serve_api::ui::Ui::Pending(serve_api::ui::Pending::Failed {
@@ -381,18 +379,18 @@ pub(crate) async fn handle_serve(command: ServeCommand, hub: &ServiceHub) -> App
         };
         stopped.map_err(|err| AppError::runtime(format!("HTTP server stopped: {err}")))
     };
-    // whichever request stops it (Ctrl+C, `systemctl stop`, a closed window, #810) takes this way out: the jobs'
-    // processes end as the server is dropped, and the insight engine and the auto-download hook stop below
+    // 不论哪种请求让服务停止（Ctrl+C、`systemctl stop`、关闭窗口，#810），都从这里退出：
+    // 服务被丢弃时作业的进程随之结束，见解引擎和原图自动下载的钩子在下面停止
     let outcome = tokio::select! {
         result = server => result,
         stop = crate::stop::requested() => {
-            // the open event streams end with `bye`, so a page tells a server that stopped from one it lost
+            // 打开着的事件流以 `bye` 结束，网页才能分辨服务是停止了还是断开了连接
             farewell.say(std::time::Duration::from_millis(500)).await;
             match stop {
                 crate::stop::Stop::Interrupt => {
                     Err(AppError::new("user_interrupt", "interrupted by user", 130))
                 }
-                // a service asked to end ends well: `systemctl` counts any other code as a failure
+                // 被要求结束的服务正常退出：`systemctl` 把其他退出码都算作失败
                 crate::stop::Stop::End => Ok(()),
             }
         }
@@ -419,7 +417,7 @@ mod tests {
         assert_eq!(at("::1").await.unwrap(), addr("[::1]:18108"));
         assert_eq!(at("[::1]").await.unwrap(), addr("[::1]:18108"));
         assert_eq!(at("::").await.unwrap(), addr("[::]:18108"));
-        // a name: the first address it resolves to
+        // 主机名：取它解析出的第一个地址
         let local = at("localhost").await.unwrap();
         assert!(local.ip().is_loopback(), "{local}");
         assert_eq!(local.port(), 18108);
