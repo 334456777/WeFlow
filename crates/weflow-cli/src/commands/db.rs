@@ -1,4 +1,4 @@
-//! `weflow db`: WeChat's data directories, their accounts and the connection test.
+//! `weflow db`：微信的数据目录、其中的账号和连接测试。
 
 use clap::{Args, Subcommand};
 
@@ -30,6 +30,7 @@ pub(crate) enum DbSubcommand {
     },
 }
 
+/// 运行 `db` 中不是读取的子命令（`db scan`）；其余的由 `read_of` 作为读取运行。
 pub(crate) fn handle_db(command: &DbCommand, hub: &ServiceHub) -> AppResult<Value> {
     match &command.command {
         DbSubcommand::Scan { root } => Ok(json!(hub.db_scan(root))),

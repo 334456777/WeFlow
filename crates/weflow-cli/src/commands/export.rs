@@ -1,4 +1,4 @@
-//! `weflow export`: messages in each format, media, and the session and contact lists.
+//! `weflow export`：各种格式的消息、媒体，以及会话列表和联系人列表。
 
 use std::path::{Path, PathBuf};
 
@@ -45,7 +45,7 @@ enum ExportSubcommand {
         /// Pack the export and its media folder into one zip; when `--out` is a folder, <list>.zip goes in it
         #[expect(
             rustdoc::invalid_html_tags,
-            reason = "the comment is the --help text, where <list> stands for the list's name"
+            reason = "这段文档注释就是 --help 的文字，其中 <list> 表示列表的名字"
         )]
         #[arg(long)]
         zip: bool,
@@ -73,7 +73,7 @@ enum ExportSubcommand {
         /// Pack the export and its media folder into one zip; when `--out` is a folder, <list>.zip goes in it
         #[expect(
             rustdoc::invalid_html_tags,
-            reason = "the comment is the --help text, where <list> stands for the list's name"
+            reason = "这段文档注释就是 --help 的文字，其中 <list> 表示列表的名字"
         )]
         #[arg(long)]
         zip: bool,
@@ -124,7 +124,7 @@ enum ExportSubcommand {
         /// Output file; with several formats a folder, or with --zip the zip, and for a folder <conversation>.zip goes in it
         #[expect(
             rustdoc::invalid_html_tags,
-            reason = "the comment is the --help text, where <conversation> stands for the conversation's name"
+            reason = "这段文档注释就是 --help 的文字，其中 <conversation> 表示会话的名字"
         )]
         #[arg(long)]
         out: PathBuf,
@@ -153,6 +153,7 @@ enum ExportSubcommand {
     },
 }
 
+/// 运行 `export` 的子命令；不认识的格式和媒体种类在读取任何数据之前就拒绝。
 pub(crate) async fn handle_export(command: ExportCommand, hub: &ServiceHub) -> AppResult<Value> {
     match command.command {
         ExportSubcommand::Sessions {
@@ -163,7 +164,7 @@ pub(crate) async fn handle_export(command: ExportCommand, hub: &ServiceHub) -> A
             no_avatar_download,
             zip,
         } => {
-            // an unknown format or media kind is refused before anything is read
+            // 不认识的格式或媒体种类在读取任何数据之前就拒绝
             let format = ListFormat::named(format.as_deref())?;
             let avatars = list_avatars(&media, no_avatar_download, format.0)?;
             let mut data = hub.sessions_with_names()?;
@@ -207,8 +208,8 @@ pub(crate) async fn handle_export(command: ExportCommand, hub: &ServiceHub) -> A
             start,
             end,
         } => {
-            // the footprint is a summary with lists in it: JSON as it is, CSV and Excel as its timeline; the other
-            // formats are for messages, and are refused before anything is read (#315)
+            // 足迹是含有列表的汇总：JSON 原样写出，CSV 和 Excel 写出它的时间线；
+            // 其他格式是给消息用的，在读取任何数据之前就拒绝（#315）
             let format = format.as_deref().unwrap_or("json").to_ascii_lowercase();
             let extension = match format.as_str() {
                 "json" => "json",
@@ -309,7 +310,7 @@ pub(crate) async fn handle_export(command: ExportCommand, hub: &ServiceHub) -> A
                     }
                 })
             };
-            // json and arkme-json write the same extension: two of them would take one file
+            // json 和 arkme-json 写出的扩展名相同：同时给出时会写到同一个文件
             let mut exts: Vec<&str> = Vec::new();
             for f in &formats {
                 let e = ext_of(f)?;
@@ -336,7 +337,7 @@ pub(crate) async fn handle_export(command: ExportCommand, hub: &ServiceHub) -> A
             let request = weflow_core::services::MessageExportRequest {
                 session_id,
                 format: fmt,
-                // the request's end is the last second taken: the second before the midnight after `--end`
+                // 请求的结束时间是包含在内的最后一秒：`--end` 那天之后的午夜的前一秒
                 start: start_ts,
                 end: end_ts.map(|e| e - 1),
                 sender,
@@ -368,8 +369,8 @@ pub(crate) async fn handle_export(command: ExportCommand, hub: &ServiceHub) -> A
     }
 }
 
-/// The formats `--format` names for `export messages`: trimmed, lowercased, each once, in the order given. Never
-/// empty: `--format ""` (or only commas) stands for the default, txt, as leaving `--format` out does.
+/// `export messages` 的 `--format` 给出的格式：去掉首尾空白、转成小写、去掉重复，保持给出的顺序。
+/// 结果不会为空：`--format ""`（或只有逗号）与不给 `--format` 一样，表示默认的 txt。
 fn message_formats(given: &[String]) -> Vec<String> {
     let mut formats: Vec<String> = Vec::new();
     for f in given
@@ -387,12 +388,12 @@ fn message_formats(given: &[String]) -> Vec<String> {
     formats
 }
 
-/// `export messages` in several formats or packed (#342): every format into one folder, the media in its `media/`
-/// folder; with `zip`, the folder (beside the zip, taken away after) packed into the zip, whose path is the result's
-/// `out`, the formats' files and their media folder named inside it.
+/// 多种格式或打包的 `export messages`（#342）：所有格式写进同一个文件夹，媒体放在其中的 `media/` 文件夹；
+/// 带 `zip` 时，这个文件夹（建在 zip 旁边，打包后删除）打包进 zip，结果的 `out` 是 zip 的路径，
+/// 各格式的文件和媒体文件夹写成它们在 zip 里的路径。
 #[expect(
     clippy::too_many_arguments,
-    reason = "what the command was given: the request, the formats and where they go"
+    reason = "都是命令收到的内容：请求、格式和写出的位置"
 )]
 async fn export_messages_bundle(
     hub: &ServiceHub,
@@ -442,7 +443,7 @@ async fn export_messages_bundle(
         weflow_core::export::zip_folder(&folder, &zip_path).map_err(|err| {
             AppError::runtime(format!("failed to write {}: {err:#}", zip_path.display()))
         })?;
-        // the files and their media are inside the zip now: their paths there
+        // 文件和媒体现在都在 zip 里：写成它们在 zip 里的路径
         for (file, (_, path)) in files.iter_mut().zip(&outs) {
             file.out = path.file_name().map(PathBuf::from).unwrap_or_default();
             if let Some(copied) = file.media.as_mut().filter(|m| m.dir.starts_with(&folder)) {
@@ -462,8 +463,8 @@ async fn export_messages_bundle(
     }))
 }
 
-/// `--media image,voice` / `--media all` → the media kinds to copy next to a message export.
-/// The media `--media` names; the avatars, when named, come from `avatars`.
+/// `--media image,voice` / `--media all` → 导出消息时要复制到旁边的媒体种类。
+/// 给出了头像时，头像的来源是 `avatars`；不认识的种类返回用法错误。
 fn parse_media_selection(
     values: &[String],
     avatars: weflow_core::api::AvatarSource,
@@ -508,7 +509,7 @@ fn parse_media_selection(
     Ok(opts)
 }
 
-/// A format `export sessions` and `export contacts` write a list in.
+/// `export sessions` 和 `export contacts` 写出列表所用的格式。
 #[derive(Clone, Copy)]
 enum ListFormat {
     Json,
@@ -520,8 +521,8 @@ enum ListFormat {
 }
 
 impl ListFormat {
-    /// The format `--format` names (JSON without one), and the name as it was given, in lower case. The formats
-    /// for messages (ChatLab, WeClone) are refused: a list has no senders or texts to put in them (#659).
+    /// `--format` 指定的格式（不给时为 JSON），以及转成小写的格式名。
+    /// 消息用的格式（ChatLab、WeClone）被拒绝：列表里没有可以写进这些格式的发送者和文字（#659）。
     fn named(format: Option<&str>) -> AppResult<(Self, String)> {
         let name = format.unwrap_or("json").to_ascii_lowercase();
         let format = match name.as_str() {
@@ -540,6 +541,7 @@ impl ListFormat {
         Ok((format, name))
     }
 
+    /// 这种格式的文件扩展名。
     fn extension(self) -> &'static str {
         match self {
             Self::Json => "json",
@@ -552,8 +554,8 @@ impl ListFormat {
     }
 }
 
-/// Where the avatars of a list's HTML page come from, as `--media` and `--no-avatar-download` ask (`None`: no
-/// avatars). Only avatars go with a list, and only on its HTML page.
+/// 按 `--media` 和 `--no-avatar-download` 决定列表的 HTML 页面上的头像从哪里来（`None` 表示不要头像）。
+/// 列表只能带头像，而且只在 HTML 页面上；要了其他媒体或用了其他格式时返回用法错误。
 fn list_avatars(
     media: &[String],
     no_download: bool,
@@ -586,9 +588,9 @@ fn list_avatars(
     }))
 }
 
-/// Writes the list as [`write_list`] does; with `zip`, into a folder beside the zip (taken away after) that is packed
-/// into the zip (`out`, or `<list>.zip` in the folder `out`): the list's file and its `media/` folder. The result's
-/// `out` is then the zip.
+/// 按 [`write_list`] 写出列表。带 `zip` 时先写进 zip 旁边的一个文件夹（打包后删除），
+/// 再把列表的文件和它的 `media/` 文件夹打包进 zip（`out`，或文件夹 `out` 里的 `<list>.zip`），
+/// 这时结果的 `out` 是 zip 的路径。
 async fn export_list(
     hub: &ServiceHub,
     kind: ListKind,
@@ -610,7 +612,7 @@ async fn export_list(
             .unwrap_or_default()
     ));
     let _ = std::fs::remove_dir_all(&folder);
-    // the file itself: the folder's name has a dot, which would make it a file's
+    // 给出文件本身的路径：文件夹的名字带点号，作为 `out` 会被当成文件名
     let file = folder.join(format!("{}.{}", kind.name(), format.0.extension()));
     let packed = async {
         let written = write_list(hub, kind, format, &file, value, avatars).await?;
@@ -627,9 +629,8 @@ async fn export_list(
     })
 }
 
-/// Writes the list `value` to `out` (the file named after the list, with the format's extension, when `out` is a
-/// folder): as it is in JSON and text, and as a table whose columns are the rows' keys in the other formats; on the
-/// HTML page, the avatars of its rows when `avatars` says where from.
+/// 把列表 `value` 写进 `out`（`out` 是文件夹时，写进其中以列表命名、带格式扩展名的文件）：JSON 和文本原样写出，
+/// 其他格式写成以各行的键为列的表格；`avatars` 给出来源时，HTML 页面上带各行的头像。
 async fn write_list(
     hub: &ServiceHub,
     kind: ListKind,
@@ -684,7 +685,7 @@ async fn write_list(
     })
 }
 
-/// The usernames of a list's rows, each once, in the list's order.
+/// 列表各行的用户名，每个只出现一次，按列表的顺序。
 fn list_users(list: &Value) -> Vec<String> {
     let mut seen = std::collections::HashSet::new();
     list.as_array()
@@ -696,11 +697,11 @@ fn list_users(list: &Value) -> Vec<String> {
         .collect()
 }
 
-/// The rows of the session list whose `username` is one of `ids`, compared exactly (#664).
+/// 会话列表中 `username` 是 `ids` 之一的行，逐字比较（#664）。
 ///
 /// # Errors
 ///
-/// When no row is one of `ids`, rather than writing an empty list.
+/// 没有一行属于 `ids` 时返回用法错误，而不是写出一个空列表。
 fn sessions_named(list: Value, ids: &[String]) -> AppResult<Value> {
     let Value::Array(rows) = list else {
         return Ok(list);
@@ -741,7 +742,7 @@ mod tests {
         );
         assert!(list_avatars(&media(&["image"]), false, html).is_err());
         assert!(list_avatars(&media(&["avatar"]), false, ListFormat::Json).is_err());
-        // nothing asked for: any format
+        // 没有要媒体时，任何格式都可以
         assert_eq!(list_avatars(&[], true, ListFormat::Csv).unwrap(), None);
     }
 

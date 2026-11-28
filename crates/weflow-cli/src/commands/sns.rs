@@ -1,4 +1,4 @@
-//! `weflow sns`: Moments and their media.
+//! `weflow sns`：朋友圈及其媒体。
 
 use std::path::{Path, PathBuf};
 
@@ -68,7 +68,7 @@ pub(crate) enum SnsSubcommand {
         /// Output folder, made when missing; the export is written in it as 朋友圈导出_<time>.json or .html, the files of --media in its media folder
         #[expect(
             rustdoc::invalid_html_tags,
-            reason = "the comment is the --help text, where <time> stands for the local time of the export"
+            reason = "这段文档注释就是 --help 的文字，其中 <time> 表示导出时的本地时间"
         )]
         #[arg(long)]
         out: PathBuf,
@@ -123,11 +123,13 @@ pub(crate) enum SnsSubcommand {
     },
 }
 
+/// 运行 `sns` 中不是读取的子命令；`sns users`、`sns stats`、`sns post-counts` 和不带 `--with-media` 的
+/// `sns timeline` 由 `read_of` 作为读取运行。
 pub(crate) async fn handle_sns(command: SnsCommand, hub: &ServiceHub) -> AppResult<Value> {
     use weflow_core::services::{SnsExportOptions, SnsTimelineQuery};
     match command.command {
         SnsSubcommand::DebugResource { url } => Ok(json!(hub.sns_debug_resource(&url).await?)),
-        // with its media: without them the timeline is a read
+        // 带媒体的时间线；不带媒体时是读取，由 `read_of` 运行
         SnsSubcommand::Timeline {
             limit,
             offset,
@@ -202,8 +204,8 @@ pub(crate) async fn handle_sns(command: SnsCommand, hub: &ServiceHub) -> AppResu
     }
 }
 
-/// Writes what `sns media` fetched to `path`: the bytes it holds, or a copy of its file in the cache when only the
-/// file was kept (a video found in the cache). Returns the size written.
+/// 把 `sns media` 取得的内容写进 `path`：有字节时写入字节；只留下了缓存中的文件时（如在缓存中找到的视频），
+/// 复制这个文件。返回写出的大小。
 fn save_media(fetched: &SnsMediaFetch, path: &Path) -> AppResult<usize> {
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent).map_err(|e| {
@@ -225,7 +227,7 @@ fn save_media(fetched: &SnsMediaFetch, path: &Path) -> AppResult<usize> {
     }
 }
 
-/// The size of what `sns media` fetched: the bytes it holds, or its file in the cache.
+/// `sns media` 取得的内容的大小：取得的字节数，或缓存中文件的大小。
 fn media_size(fetched: &SnsMediaFetch) -> AppResult<usize> {
     match (&fetched.data, &fetched.cache_path) {
         (Some(data), _) => Ok(data.len()),

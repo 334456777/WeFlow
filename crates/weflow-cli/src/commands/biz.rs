@@ -1,4 +1,4 @@
-//! `weflow biz`: official accounts and WeChat Pay notices (reads of `weflow_core::reads`, run by `read_of`).
+//! `weflow biz`：公众号和微信支付的通知（属于 `weflow_core::reads` 的读取，由 `read_of` 运行）。
 
 use clap::{Args, Subcommand};
 

@@ -1,4 +1,4 @@
-//! `weflow insight`: the AI insights and the footprint.
+//! `weflow insight`：AI 见解和足迹。
 
 use clap::{Args, Subcommand};
 
@@ -94,6 +94,7 @@ pub(crate) enum InsightSubcommand {
     },
 }
 
+/// 把命令行的筛选条件转成见解记录的 `RecordFilters`。
 fn insight_filters(
     session: Option<String>,
     keyword: Option<String>,
@@ -102,8 +103,7 @@ fn insight_filters(
     limit: Option<i64>,
     offset: Option<i64>,
 ) -> weflow_core::insight::RecordFilters {
-    // `--start` and `--end` are Unix seconds and the records' times milliseconds (#1157): `--end` takes the whole of
-    // its second; 0 or none is no limit
+    // `--start` 和 `--end` 是 Unix 秒，记录的时间是毫秒（#1157）：`--end` 包含它那一整秒；为 0 或不给时不限
     let millis = |seconds: Option<i64>, within: i64| {
         seconds
             .filter(|s| *s > 0)
@@ -119,8 +119,8 @@ fn insight_filters(
     }
 }
 
-/// Asks on the terminal before `insight clear` deletes `count` records, of the conversation `session` or of all when
-/// it is empty; only `y` or `yes` goes ahead. Without a terminal to ask on, `--yes` is required (#1243).
+/// `insight clear` 删除 `count` 条记录之前在终端上提问；`session` 为空时删除的是全部会话的记录。
+/// 只有回答 `y` 或 `yes` 才继续。没有可以提问的终端时必须给出 `--yes`，否则返回用法错误（#1243）。
 fn confirm_clear(count: usize, session: &str) -> AppResult<bool> {
     use weflow_core::colour::{Paint, Role, Stream};
     use weflow_core::locale::tr;
@@ -154,10 +154,12 @@ fn confirm_clear(count: usize, session: &str) -> AppResult<bool> {
     ))
 }
 
+/// 把一条新生成的见解作为 `insight` 事件写出。
 pub(crate) fn print_insight(r: &weflow_core::insight::InsightRecord) {
     weflow_core::output::event(json!({ "type": "insight", "record": r.summary() }));
 }
 
+/// 运行 `insight` 中不是读取的子命令；`insight get` 和 `insight footprint` 由 `read_of` 作为读取运行。
 pub(crate) async fn handle_insight(command: InsightCommand, hub: &ServiceHub) -> AppResult<Value> {
     use weflow_core::contract::InsightScan;
     match command.command {

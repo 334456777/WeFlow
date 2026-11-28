@@ -1,4 +1,4 @@
-//! `weflow config`: the config file and its keys, and the progress settings it holds.
+//! `weflow config`：配置文件和其中的键，以及配置中的进度设置。
 
 use std::path::PathBuf;
 
@@ -57,13 +57,13 @@ pub(crate) enum ConfigSubcommand {
     },
 }
 
-/// Progress bar settings from the config (`no_progress`, `progress_delay_seconds`) and `WEFLOW_PROGRESS_DELAY`;
-/// `--progress` keeps NDJSON events whatever the config says.
+/// 按配置（`no_progress`、`progress_delay_seconds`）和 `WEFLOW_PROGRESS_DELAY` 设置进度条，
+/// 环境变量优先于配置；带 `--progress` 时不论配置如何都输出 NDJSON 事件。
 pub(crate) fn apply_progress_settings(
     config: &ConfigStore,
     progress: weflow_core::output::ProgressMode,
 ) {
-    // `ConfigStore::load` has given `progress_delay_seconds` the type `set_key` keeps it in
+    // `ConfigStore::load` 已经把 `progress_delay_seconds` 转成 `set_key` 保存它时用的类型，下面可以直接按数读取
     if progress == weflow_core::output::ProgressMode::Auto
         && config.setting(None, &weflow_core::config::keys::NO_PROGRESS)
     {
@@ -78,9 +78,9 @@ pub(crate) fn apply_progress_settings(
     }
 }
 
-/// For `config path` and `db test`: a line on stderr for the config file and the folder of WeFlow's files when other
-/// users of the machine may read them (#812). What WeFlow makes is its owner's only; what was there before, or was
-/// changed since, keeps its mode until the config is saved again (the file) or the user changes it (the folder).
+/// 用于 `config path` 和 `db test`：机器上的其他用户可以读取配置文件或 WeFlow 的文件夹时，
+/// 在 stderr 上警告（#812）。WeFlow 创建的文件和文件夹只有所有者能访问；
+/// 不是 WeFlow 创建的、或之后被改过权限的，保持现有的权限，直到配置再次保存（配置文件）或用户自己修改（文件夹）。
 pub(crate) fn warn_if_open_to_others(ctx: &AppContext) {
     use weflow_core::locale::tr;
     use weflow_core::private_files::open_to_others;
@@ -104,6 +104,8 @@ pub(crate) fn warn_if_open_to_others(ctx: &AppContext) {
     }
 }
 
+/// 运行 `config` 中不是读取的子命令。`config_path` 不在配置文件里：`config set config_path` 和
+/// `config unset config_path` 改的是默认位置旁边记下的配置文件路径。
 pub(crate) fn handle_config(
     command: ConfigCommand,
     ctx: &AppContext,
@@ -158,7 +160,7 @@ pub(crate) fn handle_config(
             Ok(written(Some(ctx.config_path.clone())))
         }
         ConfigSubcommand::RemoveProfile { name, yes } => {
-            // the refusals come before the question: nothing is asked about what cannot be done
+            // 先检查能不能删除，再提问：做不到的事不问
             config.clone().remove_profile(&name)?;
             if !confirm_profile_removal(&name, yes)? {
                 return Ok(json!(weflow_core::contract::Cancelled { cancelled: true }));
@@ -169,8 +171,8 @@ pub(crate) fn handle_config(
     }
 }
 
-/// Asks on stderr for `y` before the profile `name` is removed: its account settings and keys go from the config
-/// file. `yes` skips the question; without a terminal to ask on, it is required.
+/// 删除档案 `name` 之前在 stderr 上要求输入 `y` 确认：它的账号设置和密钥会从配置文件中删除。
+/// `yes` 跳过提问；没有可以提问的终端时必须给出 `yes`，否则返回用法错误。
 fn confirm_profile_removal(name: &str, yes: bool) -> AppResult<bool> {
     use weflow_core::locale::tr;
 
@@ -194,7 +196,7 @@ mod tests {
     use clap::CommandFactory;
     use weflow_core::config::keys;
 
-    /// The lines of `config set --help` that name a key, in English and in Chinese.
+    /// `config set --help` 中列出键的各行，英文和中文成对。
     fn key_lines() -> Vec<(String, String)> {
         let cli = crate::cli::Cli::command();
         let set = cli
@@ -217,8 +219,8 @@ mod tests {
         named(&help).into_iter().zip(named(&zh)).collect()
     }
 
-    /// `config set --help` lists every key `config set` knows and no other, and writes the bounds and defaults of the
-    /// keys with a description as their descriptions say, in both languages (#1265).
+    /// `config set --help` 列出 `config set` 认识的每个键，不多也不少；有取值范围和默认值的键，
+    /// 两种语言的帮助写出的范围和默认值都与 `config/keys.rs` 中的描述一致（#1265）。
     #[test]
     fn the_help_lists_every_key_with_its_bounds_and_default() {
         let lines = key_lines();
