@@ -1,5 +1,4 @@
-//! The views of the statistics: counts with their share as a bar, the hours of the day as a sparkline, and the
-//! rankings as tables.
+//! 统计的视图：计数和用条形图表示的占比、用迷你图表示的一天中的各个小时，以及用表格表示的排名。
 
 use serde_json::Value;
 use weflow_core::colour::Role;
@@ -9,18 +8,18 @@ use super::layout::{
 };
 use super::{number, text, when, Shown, Span};
 
-/// The cells of a bar of shares.
+/// 占比条形图的格数。
 const BAR_CELLS: usize = 20;
-/// The cells of a bar of a weekday.
+/// 星期条形图的格数。
 const WEEKDAY_CELLS: usize = 16;
-/// The narrowest width bars are drawn at; below it only the numbers are shown.
+/// 画条形图的最小行宽；更窄时只显示数字。
 const BARS_FROM: usize = 56;
-/// The months `analytics time` shows at most, the latest ones.
+/// `analytics time` 最多显示的月数，取最近的几个月。
 const MONTHS: usize = 24;
-/// The columns lines under a heading are indented by.
+/// 标题下面的各行缩进的宽度。
 const INDENT: &str = "  ";
 
-/// `lines`, each indented under a heading.
+/// 把 `lines` 缩进到标题下面，空行不缩进。
 fn indented(lines: Vec<String>) -> Vec<String> {
     lines
         .into_iter()
@@ -34,17 +33,17 @@ fn indented(lines: Vec<String>) -> Vec<String> {
         .collect()
 }
 
-/// A heading, bold.
+/// 加粗的标题。
 fn heading(words: &str, style: &Style) -> String {
     style.paint.paint(Role::Strong, words)
 }
 
-/// Whether the width leaves room for bars.
+/// 行宽是否放得下条形图。
 fn bars(style: &Style) -> bool {
     style.width >= BARS_FROM
 }
 
-/// Kinds of message and how many of each, the most first but "other" last, with their share of `total` as a bar.
+/// 各类消息及其数量，多的在前，「其他」放在最后，并用条形图表示各占 `total` 的比例。
 fn kinds(
     mut rows: Vec<(String, i64)>,
     other: Option<(String, i64)>,
@@ -74,7 +73,7 @@ fn kinds(
     table.lines(style)
 }
 
-/// The values of `map` by the hour, 0 to 23 (a missing hour has none).
+/// `map` 中 0 到 23 点各小时的值（缺少的小时为 0）。
 fn by_hour(map: &Value) -> [i64; 24] {
     let mut hours = [0; 24];
     for (n, slot) in hours.iter_mut().enumerate() {
@@ -83,7 +82,7 @@ fn by_hour(map: &Value) -> [i64; 24] {
     hours
 }
 
-/// The hours of the day as a sparkline, the hours under it, and the busiest and quietest hour.
+/// 一天中各小时的迷你图、下方的小时刻度，以及消息最多和最少的小时。
 fn hours(map: &Value, style: &Style) -> Vec<String> {
     let hours = by_hour(map);
     let axis = "0     6     12    18   23";
@@ -115,7 +114,7 @@ fn hours(map: &Value, style: &Style) -> Vec<String> {
     lines
 }
 
-/// Labelled counts with a bar each against the largest: the weekdays, the months.
+/// 带标签的计数，每个配一条以最大值为满格的条形图：用于星期和月份。
 fn against_largest(rows: &[(String, i64)], cells: usize, style: &Style) -> Vec<String> {
     let top = rows.iter().map(|(_, n)| *n).max().unwrap_or(0);
     let mut table = Table::new(&[("", Align::Left), ("", Align::Right), ("", Align::Left)]);
@@ -130,11 +129,11 @@ fn against_largest(rows: &[(String, i64)], cells: usize, style: &Style) -> Vec<S
             },
         ]);
     }
-    // the header row of empty headers is a blank line
+    // 表头都为空，表头行是空行，所以去掉
     table.lines(style).split_off(1)
 }
 
-/// The messages counted, the days with one and the time they span: `12,345 条 · 活跃 300 天 · 2025-09-01 ~ 2026-11-23`.
+/// 消息数、有消息的天数和时间跨度：`12,345 条 · 活跃 300 天 · 2025-09-01 ~ 2026-11-23`。
 fn totals(total: i64, days: i64, first: i64, last: i64, style: &Style) -> Text {
     let mut line = Text::plain(style.count(total, "message", "messages", "条"));
     if days > 0 {
@@ -157,7 +156,7 @@ fn totals(total: i64, days: i64, first: i64, last: i64, style: &Style) -> Text {
     line
 }
 
-/// The kinds `analytics overall` and `group member` count, with their names.
+/// `analytics overall` 和 `group member` 统计的各类消息及其名称，「其他」单独给出。
 fn counted_kinds(stats: &Value, style: &Style) -> (Vec<(String, i64)>, (String, i64)) {
     let kinds = [
         ("textMessages", style.tr("text", "文本")),
@@ -179,7 +178,7 @@ fn counted_kinds(stats: &Value, style: &Style) -> (Vec<(String, i64)>, (String, 
     )
 }
 
-/// `analytics overall`: the private chats' messages, who sent them and of which kinds.
+/// `analytics overall`：私聊的消息数、发出和收到的各有多少、各是哪种消息。
 pub(super) fn overall(data: &Value, style: &Style) -> Option<Shown> {
     data.get("totalMessages")?;
     let total = number(data, "totalMessages");
@@ -225,7 +224,7 @@ pub(super) fn overall(data: &Value, style: &Style) -> Option<Shown> {
     Some(Shown::of(lines, note(&[hint.to_string()], style)))
 }
 
-/// `analytics time`: the private chats' messages by the hour, the weekday and the month.
+/// `analytics time`：私聊的消息按小时、星期和月份的分布。
 pub(super) fn time(data: &Value, style: &Style) -> Option<Shown> {
     let hourly = data.get("hourlyDistribution")?;
     let mut lines = vec![heading(style.tr("By the hour", "按小时（0~23 点）"), style)];
@@ -287,7 +286,7 @@ pub(super) fn time(data: &Value, style: &Style) -> Option<Shown> {
     Some(Shown::of(lines, note(&parts, style)))
 }
 
-/// `Top 15 of 194 chats`, or `194 chats` when they are all there.
+/// 只显示了一部分时为 `前 15 / 194 位联系人`，全部显示时为 `194 位联系人`。
 fn shown_of(
     shown: usize,
     all: usize,
@@ -307,7 +306,7 @@ fn shown_of(
     }
 }
 
-/// `analytics rankings`: the private chats with the most messages, a line each.
+/// `analytics rankings`：消息最多的私聊，每个一行。
 pub(super) fn rankings(data: &Value, limit: usize, span: &Span, style: &Style) -> Option<Shown> {
     let all = data.as_array()?;
     let shown = &all[..if limit > 0 {
@@ -351,7 +350,7 @@ pub(super) fn rankings(data: &Value, limit: usize, span: &Span, style: &Style) -
     Some(Shown::of(table.lines(style), note(&parts, style)))
 }
 
-/// `group ranking`: the members who sent the most, with their share of the group's messages.
+/// `group ranking`：发消息最多的成员，以及各占群消息的比例。
 pub(super) fn group_ranking(
     data: &Value,
     limit: usize,
@@ -399,7 +398,7 @@ pub(super) fn group_ranking(
     Some(Shown::of(table.lines(style), note(&parts, style)))
 }
 
-/// `group hours`: a group's messages by the hour.
+/// `group hours`：群的消息按小时的分布。
 pub(super) fn group_hours(data: &Value, span: &Span, style: &Style) -> Option<Shown> {
     let hourly = data.get("hourlyDistribution")?;
     let mut lines = vec![heading(style.tr("By the hour", "按小时（0~23 点）"), style)];
@@ -407,7 +406,7 @@ pub(super) fn group_hours(data: &Value, span: &Span, style: &Style) -> Option<Sh
     Some(Shown::of(lines, note(&[span.words(style)], style)))
 }
 
-/// `group media`: a group's messages by kind.
+/// `group media`：群的消息按种类的分布。
 pub(super) fn group_media(data: &Value, span: &Span, style: &Style) -> Option<Shown> {
     let counts = data["typeCounts"].as_array()?;
     let total = number(data, "total");
@@ -428,7 +427,7 @@ pub(super) fn group_media(data: &Value, span: &Span, style: &Style) -> Option<Sh
     Some(Shown::of(lines, note(&[span.words(style)], style)))
 }
 
-/// `group member`: what one member sent, of which kinds, at which hours, and what they say most.
+/// `group member`：一位成员发了多少消息、各是哪种、在哪些小时发的，以及常说的话和常用的表情。
 pub(super) fn group_member(data: &Value, span: &Span, style: &Style) -> Option<Shown> {
     let stats = data.get("statistics")?;
     let total = number(stats, "totalMessages");
@@ -504,7 +503,7 @@ mod tests {
              \x20 视频     0  ░░░░░░░░░░░░░░░░░░░░    0%\n\
              \x20 其他     5  █░░░░░░░░░░░░░░░░░░░    5%\n"
         );
-        // too narrow for bars: the numbers alone
+        // 太窄放不下条形图时只显示数字
         let narrow = overall(&data, &style(Lang::Zh, 40)).unwrap();
         assert!(!narrow.body.contains('█'), "{}", narrow.body);
     }
@@ -533,7 +532,7 @@ mod tests {
             "{}",
             shown.body
         );
-        // the months in order
+        // 月份按先后排列
         let may = shown.body.find("2026-05").unwrap();
         assert!(shown.body.find("2026-06").unwrap() > may);
         assert_eq!(shown.note, None);

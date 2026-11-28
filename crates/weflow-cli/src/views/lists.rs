@@ -1,4 +1,4 @@
-//! The views of the other lists: the groups, a group's members, the official accounts, and who posts on Moments.
+//! 其他列表的视图：群聊、群的成员、公众号，以及谁发过朋友圈。
 
 use serde_json::Value;
 use weflow_core::colour::Role;
@@ -6,10 +6,10 @@ use weflow_core::colour::Role;
 use super::layout::{digits, note, one_line, verbose_hint, Align, Style, Table, Text};
 use super::{number, text, when, Names, Shown};
 
-/// The columns a name of a grid of names takes at most.
+/// 名字网格中每个名字最多占的列数。
 const GRID_NAME: usize = 20;
 
-/// `group list`: the groups, the largest first.
+/// `group list`：各个群聊，成员多的在前。
 pub(super) fn groups(data: &Value, style: &Style) -> Option<Shown> {
     let all = data.as_array()?;
     let mut table = Table::new(&[
@@ -40,7 +40,7 @@ pub(super) fn groups(data: &Value, style: &Style) -> Option<Shown> {
     Some(Shown::of(table.lines(style), note(&parts, style)))
 }
 
-/// `group members`: the owner first, then the friends, then by their messages.
+/// `group members`：群主在前，其次是好友，再按消息数排列。
 pub(super) fn members(
     data: &Value,
     chatroom_id: &str,
@@ -60,7 +60,7 @@ pub(super) fn members(
     .cap(1, 20);
     for member in members {
         let nickname = one_line(text(member, "groupNickname"));
-        // the name the group shows, else (when it has nothing a terminal shows) another name of theirs
+        // 群里显示的名字；其中没有终端能显示的字符时，用这位成员的其他名字
         let shown = ["displayName", "groupNickname", "nickname", "username"]
             .into_iter()
             .map(|key| one_line(text(member, key)))
@@ -116,7 +116,7 @@ pub(super) fn members(
     Some(Shown::of(lines, note(&parts, style)))
 }
 
-/// `biz accounts`: the official accounts followed, with their WeChat ID and their last push.
+/// `biz accounts`：关注的公众号，带微信号和最近一次推送的时间。
 pub(super) fn biz_accounts(data: &Value, style: &Style) -> Option<Shown> {
     let accounts = data["accounts"].as_array()?;
     let mut table = Table::new(&[
@@ -152,7 +152,7 @@ pub(super) fn biz_accounts(data: &Value, style: &Style) -> Option<Shown> {
     Some(Shown::of(table.lines(style), note(&parts, style)))
 }
 
-/// `sns users`: who has posts on Moments, by name, in columns across the width.
+/// `sns users`：发过朋友圈的人，写出名字，按终端的宽度排成几列。
 pub(super) fn sns_users(data: &Value, names: &Names, style: &Style) -> Option<Shown> {
     let users = data["usernames"].as_array()?;
     let shown: Vec<Text> = users
@@ -187,14 +187,13 @@ pub(super) fn sns_users(data: &Value, names: &Names, style: &Style) -> Option<Sh
         i64::try_from(shown.len()).unwrap_or(0),
         "person posts",
         "people post",
-        // the account itself among them: not all of them are friends (#1158)
+        // 其中包括账号本人：不都是好友（#1158）
         "人发过朋友圈",
     )];
     Some(Shown::of(lines, note(&parts, style)))
 }
 
-/// `sns stats`: the posts on Moments, how many people posted them (the account itself among them), and how many are
-/// mine.
+/// `sns stats`：朋友圈的动态数、发过动态的人数（包括账号本人）和其中自己发的条数。
 pub(super) fn sns_stats(data: &Value, style: &Style) -> Option<Shown> {
     data.get("totalPosts")?;
     let line = match style.lang {
@@ -263,7 +262,7 @@ mod tests {
         assert_eq!(shown.body, "阿甲  Bob\nc\n");
     }
 
-    /// The people who posted include the account itself, so they are not called friends (#1158).
+    /// 发过动态的人包括账号本人，所以不称为好友（#1158）。
     #[test]
     fn moments_stats_count_people_not_friends() {
         let data = json!({ "totalPosts": 5, "totalFriends": 3, "myPosts": 2 });

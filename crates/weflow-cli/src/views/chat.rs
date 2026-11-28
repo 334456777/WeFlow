@@ -1,5 +1,4 @@
-//! The views of the chat reads: the conversation list, the contacts, one contact, the contact counts and a
-//! conversation's details.
+//! 聊天读取的视图：会话列表、联系人、单个联系人、各类联系人的数量和会话的详情。
 
 use serde_json::Value;
 use weflow_core::colour::Role;
@@ -9,11 +8,10 @@ use super::layout::{
 };
 use super::{number, text, when, Shown};
 
-/// The columns a name takes in a list at most, however wide the terminal is.
+/// 列表中一个名字最多占的列数，不论终端有多宽。
 const NAME_COLUMNS: usize = 24;
 
-/// What kind of conversation `username` is, as a grey tag after its name: `群` for a group, `公众号` for an official
-/// account, nothing for a person.
+/// `username` 是哪种会话，写成名字后面的灰色标签：群为 `群`，公众号为 `公众号`，个人没有标签。
 fn kind_tag(username: &str, style: &Style) -> &'static str {
     if username.ends_with("@chatroom") {
         style.tr("group", "群")
@@ -24,7 +22,7 @@ fn kind_tag(username: &str, style: &Style) -> &'static str {
     }
 }
 
-/// `name`, cut to [`NAME_COLUMNS`], with its kind tag after it.
+/// 截到 [`NAME_COLUMNS`] 列的 `name`，后面加上种类标签。
 fn tagged_name(name: &str, username: &str, style: &Style) -> Text {
     let tag = kind_tag(username, style);
     let room = if tag.is_empty() {
@@ -33,7 +31,7 @@ fn tagged_name(name: &str, username: &str, style: &Style) -> Text {
         NAME_COLUMNS - 1 - weflow_core::render::display_width(tag)
     };
     let name = match one_line(name) {
-        // a name of nothing a terminal shows
+        // 名字里没有终端能显示的字符
         shown if shown.is_empty() => Text::styled(Role::Muted, username),
         shown => Text::plain(shown),
     }
@@ -45,7 +43,7 @@ fn tagged_name(name: &str, username: &str, style: &Style) -> Text {
     }
 }
 
-/// `chat sessions`: one line a conversation, the newest first.
+/// `chat sessions`：每个会话一行，最新的在前。
 pub(super) fn sessions(data: &Value, limit: usize, style: &Style) -> Option<Shown> {
     let all = data.as_array()?;
     let shown = if limit > 0 {
@@ -105,7 +103,7 @@ pub(super) fn sessions(data: &Value, limit: usize, style: &Style) -> Option<Show
     Some(Shown::of(table.lines(style), note(&parts, style)))
 }
 
-/// A conversation's last message, after who sent it in a group: `我：[视频]`.
+/// 会话的最后一条消息；群聊中前面加上发送者：`我：[视频]`。
 fn last_message(session: &Value, style: &Style) -> Text {
     let summary = with_kind(&one_line(text(session, "summary")));
     if !text(session, "username").ends_with("@chatroom") {
@@ -127,8 +125,8 @@ fn last_message(session: &Value, style: &Style) -> Text {
     }
 }
 
-/// A contact's name: the remark, then the nickname in grey when it is another name; when the name has nothing a
-/// terminal shows, the WeChat ID or the username, grey.
+/// 联系人的名字：显示名（有备注时是备注），有备注且昵称与它不同时，在后面用灰色写出昵称；
+/// 显示名里没有终端能显示的字符时，用灰色写出微信号或用户名。
 fn contact_name(contact: &Value) -> Text {
     let shown = one_line(text(contact, "displayName"));
     let nickname = one_line(text(contact, "nickname"));
@@ -152,7 +150,7 @@ fn contact_name(contact: &Value) -> Text {
     name
 }
 
-/// `chat contacts`: the friends, the groups, the official accounts and the former friends, a table each.
+/// `chat contacts`：好友、群聊、公众号和已删好友，各一个表格。
 pub(super) fn contacts(data: &Value, style: &Style) -> Option<Shown> {
     let all = data.as_array()?;
     let kinds = [
@@ -220,7 +218,7 @@ pub(super) fn contacts(data: &Value, style: &Style) -> Option<Shown> {
     Some(Shown::of(lines, note(&parts, style)))
 }
 
-/// What a contact row of WeChat's `contact` table is: a group, an official account, a friend or someone else.
+/// 微信的 `contact` 表中的一行是什么：群聊、公众号、好友或其他人。
 fn row_kind(row: &Value, style: &Style) -> &'static str {
     let username = text(row, "username");
     if username.ends_with("@chatroom") {
@@ -234,7 +232,7 @@ fn row_kind(row: &Value, style: &Style) -> &'static str {
     }
 }
 
-/// `chat contact`: the names of one contact row as WeChat keeps it.
+/// `chat contact`：微信原样保存的一行联系人记录中的名字、微信号、类型和简介。
 pub(super) fn contact(data: &Value, style: &Style) -> Option<Shown> {
     let row = data.as_object()?;
     if row.is_empty() {
@@ -274,7 +272,7 @@ pub(super) fn contact(data: &Value, style: &Style) -> Option<Shown> {
     Some(Shown::of(lines, note(&[verbose_hint(style)], style)))
 }
 
-/// `chat tab-counts`: how many contacts of each kind.
+/// `chat tab-counts`：每类联系人各有多少个。
 pub(super) fn tab_counts(data: &Value, style: &Style) -> Option<Shown> {
     data.as_object()?;
     let mut table = Table::new(&[("", Align::Left), ("", Align::Right)]);
@@ -289,11 +287,11 @@ pub(super) fn tab_counts(data: &Value, style: &Style) -> Option<Shown> {
             Text::plain(digits(number(data, key))),
         ]);
     }
-    // the header row of two empty headers is a blank line
+    // 两个表头都为空，表头行是空行，所以去掉
     Some(Shown::of(table.lines(style).split_off(1), None))
 }
 
-/// `chat detail`: who the conversation is with, how many messages it has, over what time, and where they are kept.
+/// `chat detail`：会话的对象、消息数、时间跨度和消息存放的位置。
 pub(super) fn detail(data: &Value, style: &Style) -> Option<Shown> {
     data.as_object()?;
     let username = text(data, "wxid");
