@@ -1,17 +1,16 @@
-//! `YYYY-MM-DD` dates in the machine's local time zone, as the commands take them (`--start`, `--end`).
+//! 命令接受的 `YYYY-MM-DD` 日期（`--start`、`--end`），按本机的本地时区解读。
 
 use std::ops::RangeInclusive;
 
 use crate::error::{AppError, AppResult};
 
-/// The years a date or a report can be for.
+/// 日期和报告可以取的年份。
 pub(crate) const YEARS: RangeInclusive<i32> = 1970..=2100;
 
-/// `YYYY-MM-DD` → (year, month, day), validated.
+/// 把 `YYYY-MM-DD` 解析成（年，月，日）并校验。
 ///
 /// # Errors
-/// A usage error that says which part of `s` is wrong. The errors are made here, with their own text, so that the
-/// catalog of their Chinese is checked against them (#1154).
+/// 用法错误，写明 `s` 的哪一部分不对。报错在这里用各自的文字生成，以便核对它们在中文对照表中的译文（#1154）。
 fn parse_date_parts(s: &str) -> AppResult<(i32, u32, u32)> {
     let parts: Vec<&str> = s.splitn(3, '-').collect();
     if parts.len() != 3 {
@@ -58,25 +57,27 @@ fn parse_date_parts(s: &str) -> AppResult<(i32, u32, u32)> {
     Ok((y, m, d))
 }
 
-/// The usage error of a date that the local time zone skips.
+/// 本地时区跳过的日期的用法错误。
 fn not_in_the_zone(s: &str) -> AppError {
     AppError::usage(format!("'{s}' does not exist in the local time zone"))
 }
 
-/// Unix time of 00:00 on that date in the machine's local time zone (the zone `chat dates` and the statistics use).
+/// 这个日期在本机本地时区中 0 点的 Unix 时间（与 `chat dates` 和统计使用的时区相同）。
 fn parse_date_local(s: &str) -> AppResult<i64> {
     let (y, m, d) = parse_date_parts(s)?;
     crate::message::time::local_midnight(y, m, d).ok_or_else(|| not_in_the_zone(s))
 }
 
-/// Unix time of 00:00 on the day after that date (a 23- or 25-hour day is handled by the zone rules).
+/// 这个日期的下一天 0 点的 Unix 时间（23 或 25 小时的一天按时区规则处理）。
 fn parse_next_date_local(s: &str) -> AppResult<i64> {
     let (y, m, d) = parse_date_parts(s)?;
     crate::message::time::local_midnight_after(y, m, d).ok_or_else(|| not_in_the_zone(s))
 }
 
-/// Parses an optional `--start` / `--end` pair (`end` becomes the exclusive next-midnight bound) and rejects a start
-/// that is after the end.
+/// 解析可选的 `--start` 和 `--end`（`end` 变成不含在内的下一天 0 点），并拒绝晚于结束日期的开始日期。
+///
+/// # Errors
+/// 日期无效、在本地时区中不存在，或者 `--start` 晚于 `--end` 时，返回用法错误。
 pub fn date_range_args(
     start: Option<&str>,
     end: Option<&str>,
@@ -117,7 +118,7 @@ mod tests {
         }
     }
 
-    /// Every error of a date has its Chinese (#1154).
+    /// 日期的每个报错都有中文（#1154）。
     #[test]
     fn the_errors_of_a_date_are_in_chinese() {
         for (bad, zh) in [

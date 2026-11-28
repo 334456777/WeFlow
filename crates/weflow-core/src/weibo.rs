@@ -1,4 +1,4 @@
-//! Recent public Weibo posts of a bound UID, used as extra context for AI insights.
+//! 绑定的 UID 最近发的公开微博，作为 AI 见解的额外上下文。
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -14,12 +14,12 @@ const CACHE_TTL: Duration = Duration::from_secs(30 * 60);
 const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36";
 const MOBILE_USER_AGENT: &str = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1";
 
-/// A post, as the insight's prompt quotes it.
+/// 见解的提示词引用的一条微博。
 #[derive(Debug, Clone, PartialEq)]
 pub struct WeiboPost {
-    /// When it was posted, as Weibo writes it.
+    /// 发布时间，微博给出的原文。
     pub created_at: String,
-    /// Its text, without markup.
+    /// 微博的文字，不含标记。
     pub text: String,
 }
 
@@ -31,7 +31,9 @@ fn cache() -> &'static Mutex<HashMap<String, CacheEntry>> {
     CACHE.get_or_init(Default::default)
 }
 
-/// The `Cookie` header of a browser-exported JSON cookie array, or a raw `Cookie:` header.
+/// 把浏览器导出的 JSON cookie 数组或原样的 `Cookie:` 请求头整理成 `Cookie` 请求头的值。
+///
+/// JSON 中只取域名含 `weibo.com`、`weibo.cn` 或没有域名的项，同名的取最后一个；没有可用的项时返回错误。
 fn normalize_cookie_input(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -88,7 +90,7 @@ fn normalize_cookie_input(raw: &str) -> Result<String, String> {
     Ok(body.trim().to_string())
 }
 
-/// The UID of a numeric UID or a `weibo.com/u/<uid>` / `m.weibo.cn/u/<uid>` link.
+/// 从数字 UID 或 `weibo.com/u/<uid>`、`m.weibo.cn/u/<uid>` 链接中取出 UID，至少 5 位数字。
 fn normalize_uid(input: &str) -> Result<String, String> {
     let t = input.trim();
     if t.len() >= 5 && t.bytes().all(|b| b.is_ascii_digit()) {
@@ -101,7 +103,7 @@ fn normalize_uid(input: &str) -> Result<String, String> {
     Err("please enter a valid Weibo UID: digits only".into())
 }
 
-/// A post's text without zero-width characters, short links and runs of blank space.
+/// 去掉微博文字中的零宽字符和 `t.cn` 短链接，把连续的空格合成一个、连续的多个空行合成一个，并去掉首尾空白。
 fn sanitize_text(text: &str) -> String {
     let t: String = text
         .chars()
@@ -119,6 +121,7 @@ fn sanitize_text(text: &str) -> String {
     t.trim().to_string()
 }
 
+/// 微博的文字，转发的微博带上原文；自己没写文字（或只有默认的「转发微博」）时只写原文。
 fn merge_retweet_text(item: &Value) -> String {
     let base = sanitize_text(item.get("text_raw").and_then(Value::as_str).unwrap_or(""));
     let retweet = sanitize_text(
@@ -172,6 +175,7 @@ async fn request_json(
     serde_json::from_str(&text).map_err(|_| "Weibo API returned a non-JSON response".to_string())
 }
 
+/// 与 JavaScript 的 `encodeURIComponent` 一样编码 `s`。
 fn enc(s: &str) -> String {
     let mut out = String::new();
     for b in s.bytes() {
@@ -214,6 +218,7 @@ async fn fetch_timeline(uid: &str, cookie: &str) -> Result<Vec<Value>, String> {
     }
 }
 
+/// 没有 cookie 时从移动版 `m.weibo.cn` 的接口读取 `uid` 的微博列表（容器 ID 为 `107603<uid>`）。
 async fn fetch_mobile_timeline(uid: &str) -> Result<Vec<Value>, String> {
     let container = format!("107603{uid}");
     let v = request_json(
@@ -272,6 +277,7 @@ async fn fetch_detail(id: &str, cookie: &str) -> Result<Value, String> {
     Ok(v)
 }
 
+/// 字符串原样返回，数字转成文字，其他为空。
 fn js_string(v: Option<&Value>) -> String {
     match v {
         Some(Value::String(s)) => s.clone(),
@@ -280,7 +286,12 @@ fn js_string(v: Option<&Value>) -> String {
     }
 }
 
-/// The recent posts of a UID, with a 30-minute cache per (uid, count, cookie).
+/// 读取 UID 最近的微博（1～5 条），按（UID、条数、cookie）缓存 30 分钟。
+///
+/// 有 cookie 时读 `weibo.com` 的接口，长微博另取全文；没有时读移动版的接口。
+///
+/// # Errors
+/// UID 或 cookie 无效、请求失败，或者微博的回答不是预期的格式时，返回原因。
 pub async fn fetch_recent_posts(
     uid_input: &str,
     cookie_input: &str,

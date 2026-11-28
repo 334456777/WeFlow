@@ -1,5 +1,4 @@
-//! Chinese translations of runtime error messages. `{}` matches any text (see `locale::translate_with`).
-//! Messages without an entry are shown in English.
+//! 运行时报错的中文译文。`{}` 匹配任意文字（见 `locale::translate_with`）。没有条目的报错显示英文。
 
 use crate::locale::translate_with;
 
@@ -13,7 +12,7 @@ const CATALOG: &[(&str, &str)] = &[
     ("No valid V2 thumbnail found in the selected account; open a few images in WeChat first", "选定账号中未找到有效 V2 缩略图模板；请先在微信里打开几张图片"),
     ("The cached codes do not match the selected account's V2 samples", "缓存 code 与选定账号的 V2 样本不匹配"),
     ("Multiple distinct image-key pairs match the selected account; no pair was chosen", "多个不同图片密钥组合匹配选定账号，未选择任何组合"),
-    // CLI
+    // 命令行
     ("this removes files; add --yes to confirm", "此操作会删除文件；请加上 --yes 确认"),
     ("this removes a profile; add --yes to confirm", "此操作会删除档案；请加上 --yes 确认"),
     ("this deletes insight records; add --yes to confirm", "此操作会删除洞察记录；请加上 --yes 确认"),
@@ -77,7 +76,7 @@ const CATALOG: &[(&str, &str)] = &[
     ("the media came back empty", "取回的媒体为空"),
     ("url must be an https address of WeChat's Moments media servers", "url 必须是微信朋友圈媒体服务器的 https 地址"),
     ("the media could not be read", "无法读取该媒体"),
-    // WebUI
+    // 网页的版本
     ("WebUI {} cannot run with this weflow: it needs API {}, this weflow serves API {}", "网页 {} 无法在这个 weflow 上运行：它需要 API {}，这个 weflow 提供 API {}"),
     ("WebUI {} cannot run with this weflow: it needs weflow {} or newer, this is {}", "网页 {} 无法在这个 weflow 上运行：它需要 weflow {} 或更新的版本，当前是 {}"),
     ("WebUI {} cannot run with this weflow: {}", "网页 {} 无法在这个 weflow 上运行：{}"),
@@ -107,7 +106,7 @@ const CATALOG: &[(&str, &str)] = &[
     ("cannot open WebUI {} in {}", "无法打开 {1} 中的网页 {0}"),
     ("unknown digest {}", "未知的摘要 {}"),
     ("the WebUI package is bigger than its manifest says", "网页安装包比清单中写的大"),
-    // config
+    // 配置
     ("invalid value '{}' for lang; use en or zh", "lang 的值 '{}' 无效；请使用 en 或 zh"),
     ("invalid value {} for {}; use a whole number from {} to {}", "{1} 的值 {0} 无效；请使用 {2} 到 {3} 之间的整数"),
     ("the config file path must include a parent directory", "配置文件路径必须包含上级目录"),
@@ -140,7 +139,7 @@ const CATALOG: &[(&str, &str)] = &[
     ("no account or database path configured", "未配置账号或数据库路径"),
     ("account directory not found", "未找到账号目录"),
     ("no current account configured: wxid is not set, so there is nothing to clear", "未配置当前账号：没有设置 wxid，没有可清理的内容"),
-    // services
+    // 各个服务
     ("failed to create HTTP client: {}", "创建 HTTP 客户端失败：{}"),
     ("failed to download image: {}", "下载图片失败：{}"),
     ("image download failed with status {}", "图片下载失败，状态码 {}"),
@@ -216,7 +215,7 @@ const CATALOG: &[(&str, &str)] = &[
     ("SILK decode failed: {}", "SILK 解码失败：{}"),
     ("message timestamp not found", "未找到消息时间戳"),
     ("voice data not found\nPlay the voice message in WeChat once first.", "未找到语音数据\n请先在微信中播放一次该语音消息。"),
-    // progress
+    // 进度
     ("downloading emojis", "正在下载表情"),
     ("creating backup", "正在创建备份"),
     ("restoring backup", "正在恢复备份"),
@@ -244,7 +243,7 @@ const CATALOG: &[(&str, &str)] = &[
     ("exporting {} media", "正在导出{}媒体"),
     ("reading messages", "正在读取消息"),
     ("writing formats", "正在写出各个格式"),
-    // result fields and hints
+    // 结果中的字段和提示
     ("waiting for WeChat to start", "正在等待微信启动"),
     ("hook failed", "挂钩失败"),
     ("missing = media messages whose file is not on disk, as WeChat has not downloaded it, or could not be resolved; stickers need network access.\nthumbOnly = exported images that are only the thumbnail; open the original in WeChat, then export again for the HD image.", "missing = 文件不在磁盘上的媒体消息，即微信还没有下载，或无法解析；表情需要联网。\nthumbOnly = 导出的图片只有缩略图；请先在微信中打开原图，再重新导出以获得高清图。"),
@@ -258,11 +257,11 @@ const CATALOG: &[(&str, &str)] = &[
     ("image cache", "图片缓存"),
     ("record id is empty", "记录 ID 为空"),
     ("Telegram push failed for chat {}: {}", "Telegram 推送到聊天 {0} 失败：{1}"),
-    // backup and Weibo
+    // 备份和微博
     ("refusing to restore through the link {}: it may point outside {}", "拒绝通过链接 {0} 恢复：它可能指向 {1} 以外的位置"),
     ("cannot read {} of the account's database files, so no backup was written: {}", "无法读取账号的 {0} 个数据库文件，没有写出备份：{1}"),
     ("please enter a valid Weibo UID: digits only", "请输入有效的微博 UID：只能是数字"),
-    // the command API's own answers (#1090)
+    // 命令 API 自己的回答（#1090）
     ("this server only answers requests to localhost, 127.0.0.1 or [::1]; to reach it by another name, start it with --host", "此服务只回答发往 localhost、127.0.0.1 或 [::1] 的请求；要用其他名字访问它，请用 --host 启动"),
     ("invalid or missing access token", "访问令牌无效或缺失"),
     ("no such command", "没有这个命令"),
@@ -298,7 +297,7 @@ const CATALOG: &[(&str, &str)] = &[
     ("no WebUI is served; start serve with --ui-dir <a built WebUI>", "没有托管网页；请用 --ui-dir <构建好的网页> 启动 serve"),
     ("the WebUI's files are read-only; use GET", "网页的文件是只读的；请使用 GET"),
     ("no such file in the WebUI", "网页中没有这个文件"),
-    // files: last, so that the messages above that begin the same way match first
+    // 文件相关的放在最后，让上面开头相同的报错先匹配
     ("cannot create {}: {}", "无法创建 {}：{}"),
     ("cannot open {}: {}", "无法打开 {}：{}"),
     ("cannot read {}: {}", "无法读取 {}：{}"),
@@ -307,7 +306,7 @@ const CATALOG: &[(&str, &str)] = &[
     ("cannot lock {}: {}", "无法锁定 {}：{}"),
 ];
 
-/// The Chinese of the English error `message`, with the texts its `{}` matched put in; `None` when it has no entry.
+/// 英文报错 `message` 的中文，填入 `{}` 匹配到的文字；没有条目时为 `None`。
 pub fn translate(message: &str) -> Option<String> {
     translate_with(CATALOG, message)
 }
@@ -320,7 +319,7 @@ mod tests {
     use super::*;
     use std::path::Path;
 
-    /// The text of every `.rs` file under `dir`, but this catalog's.
+    /// `dir` 下除这个对照表以外每个 `.rs` 文件的内容。
     fn sources_under(dir: &Path, text: &mut String) {
         let Ok(entries) = std::fs::read_dir(dir) else {
             return;
@@ -337,8 +336,8 @@ mod tests {
         }
     }
 
-    /// `source` with each string literal continued on the next line (a `\` at the end of the line) put on one line, as
-    /// the literal's text is: the line break and the indent after it taken out.
+    /// 把 `source` 中续到下一行的字符串字面量（行末有 `\`）合成一行，与字面量的实际文字一样：
+    /// 去掉换行和它后面的缩进。
     fn continued_lines_joined(source: &str) -> String {
         let source = source.replace("\r\n", "\n");
         let mut joined = String::with_capacity(source.len());
@@ -359,8 +358,7 @@ mod tests {
         );
     }
 
-    /// Every message the catalog translates is still said somewhere in the source: an entry whose message was
-    /// reworded or removed would never be used again.
+    /// 对照表翻译的每个报错都仍出现在源码中的某处：报错改了说法或删掉后，它的条目就再也用不上了。
     #[test]
     fn every_entry_has_a_message_in_the_source() {
         let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
@@ -369,7 +367,7 @@ mod tests {
             sources_under(&crates.join(krate).join("src"), &mut sources);
         }
         let sources = continued_lines_joined(&sources);
-        // a piece between placeholders as a string literal writes it
+        // 占位符之间的一段，写成字符串字面量中的样子
         let said = |piece: &str| {
             sources.contains(
                 &piece
@@ -384,10 +382,10 @@ mod tests {
                 .max_by_key(|p| p.len())
                 .unwrap_or(en)
                 .trim_matches(['`', '\'', ' ']);
-            // a message of contexts joined by `: ` is put together from each of them
+            // 用 `: ` 连接几层上下文的报错，由各层分别拼出
             en.split("{}").flat_map(|p| p.split(": ")).any(|piece| {
-                // the code may put in the first words itself (`{what} cannot be converted…`), or the quotes around a
-                // value with the value (`the WebUI package is refused: {what}`)
+                // 代码可能自己补上开头的几个词（`{what} cannot be converted…`），
+                // 或者把值和它两边的引号一起填进去（`the WebUI package is refused: {what}`）
                 let mut rest = piece.trim_matches(['`', '\'', ' ']);
                 for _ in 0..3 {
                     if (rest.trim().chars().count() >= 12 || rest == longest) && said(rest) {
@@ -442,7 +440,7 @@ mod tests {
         assert_eq!(translate("not in the catalog"), None);
     }
 
-    /// The command API's own answers (#1090), the templated ones with what the server puts in.
+    /// 命令 API 自己的回答（#1090），带模板的条目填入服务端放进去的内容。
     #[test]
     fn the_command_api_s_own_errors_are_translated() {
         for (en, zh) in [
@@ -469,7 +467,7 @@ mod tests {
         }
     }
 
-    /// The entries for any file come last: a message that begins the same way keeps its own entry.
+    /// 文件相关的通用条目放在最后：开头相同的报错用它自己的条目。
     #[test]
     fn a_message_about_a_file_keeps_its_own_entry() {
         assert_eq!(
@@ -489,8 +487,8 @@ mod tests {
         );
     }
 
-    /// `config set <profile>.<key>` for a profile there is not names what it can suggest: nothing, `current_profile`,
-    /// the setting spelt with an underscore, or both. Each way is told in Chinese.
+    /// 对不存在的档案执行 `config set <profile>.<key>` 时，报错给出能给的建议：没有建议、`current_profile`、
+    /// 用下划线写的设置，或者两者都有。每种情况都有中文。
     #[test]
     fn a_missing_profile_is_told_in_chinese_whatever_is_suggested() {
         let mut store = crate::config::ConfigStore::default();

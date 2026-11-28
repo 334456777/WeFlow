@@ -1,7 +1,7 @@
-//! OpenAI's Chat Completions (`POST {base}/chat/completions`), as its OpenAPI description gives it: the key in
-//! `Authorization: Bearer`, the instructions as a `system` message (which the services compatible with OpenAI read
-//! too), the limit in `max_completion_tokens` (`max_tokens` is deprecated and refused by reasoning models), and no
-//! `temperature`, whose non-default values reasoning models refuse. The answer is `choices[0].message.content`.
+//! 按 OpenAPI 描述实现的 OpenAI 的 Chat Completions（`POST {base}/chat/completions`）：密钥放在
+//! `Authorization: Bearer` 中，系统指令作为 `system` 消息（兼容 OpenAI 的服务也读它），上限放在
+//! `max_completion_tokens` 中（`max_tokens` 已弃用，推理模型拒绝它），不发送 `temperature`（推理模型拒绝非默认的值）。
+//! 回答是 `choices[0].message.content`。
 use serde_json::{json, Value};
 
 use super::{text_of, Answer, ModelApiError, ModelApiFormat, ModelInfo, Prompt};
@@ -11,7 +11,7 @@ pub(super) const REQUEST_ID_HEADER: &str = "x-request-id";
 
 const CHAT_PATH: &str = "/chat/completions";
 
-/// `{base}/chat/completions`; a base that is that address already is taken as it is.
+/// `{base}/chat/completions`；基础地址本身就是这个地址时原样使用。
 pub(super) fn endpoint(base: &str) -> String {
     if base.ends_with(CHAT_PATH) {
         base.to_string()
@@ -20,12 +20,12 @@ pub(super) fn endpoint(base: &str) -> String {
     }
 }
 
-/// `{base}/models`.
+/// `{base}/models`；基础地址以 `/chat/completions` 结尾时先去掉它。
 pub(super) fn models_endpoint(base: &str) -> String {
     format!("{}/models", base.strip_suffix(CHAT_PATH).unwrap_or(base))
 }
 
-/// The key, when there is one: a service of one's own may take none.
+/// 有密钥时的认证头：自建的服务可能不要密钥。
 pub(super) fn headers(key: &str) -> Vec<(&'static str, String)> {
     if key.is_empty() {
         return Vec::new();
@@ -33,6 +33,7 @@ pub(super) fn headers(key: &str) -> Vec<(&'static str, String)> {
     vec![("authorization", format!("Bearer {key}"))]
 }
 
+/// 请求体：模型、非空的系统提示词和用户的消息、`max_completion_tokens`，不用流式回答。
 pub(super) fn request(model: &str, prompt: &Prompt<'_>, max_tokens: u64) -> Value {
     let mut messages = Vec::with_capacity(2);
     if let Some(system) = prompt.system.filter(|s| !s.trim().is_empty()) {
@@ -47,10 +48,10 @@ pub(super) fn request(model: &str, prompt: &Prompt<'_>, max_tokens: u64) -> Valu
     })
 }
 
-/// The answer of a chat completion (`body` is `value`'s text, quoted when it is not one).
+/// 从 Chat Completions 的回答中取出文字（`body` 是 `value` 的原文，回答不是预期的格式时引用它）。
 pub(super) fn answer(value: &Value, body: &str) -> Result<Answer, ModelApiError> {
     let Some(choice) = value["choices"].get(0) else {
-        // a compatible service that answers an error with a success status
+        // 兼容服务用成功的状态码回答错误
         if value["error"].is_object() || value["error"].is_string() {
             return Err(ModelApiError::Status(Box::new(super::StatusError::read(
                 200, body, None,
@@ -81,7 +82,7 @@ pub(super) fn answer(value: &Value, body: &str) -> Result<Answer, ModelApiError>
     })
 }
 
-/// The text of `content`: a string, or the `text` parts of an array (as some compatible services answer).
+/// `content` 的文字：字符串本身，或者数组中 `text` 部分的文字（有的兼容服务这样回答）。
 fn content_text(content: &Value) -> String {
     match content {
         Value::String(text) => text.trim().to_string(),
@@ -96,7 +97,8 @@ fn content_text(content: &Value) -> String {
     }
 }
 
-/// `GET /models`: `{"object": "list", "data": [{"id", "created", "owned_by"}]}`, the newest first.
+/// `GET /models` 的回答：`{"object": "list", "data": [{"id", "created", "owned_by"}]}`，按 `created` 排列，
+/// 最新的在前。
 pub(super) fn models(value: &Value) -> Option<Vec<ModelInfo>> {
     let mut listed: Vec<(i64, ModelInfo)> = value["data"]
         .as_array()?

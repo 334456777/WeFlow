@@ -1,34 +1,32 @@
-//! Which failures are tried again, and after what pause, as the official SDKs of both services do: a lost connection,
-//! 408, 409, 429 and the 5xx statuses (Anthropic's 529 among them), twice, after the pause the service asks for in
-//! `retry-after-ms` or `retry-after`, else after a short exponential backoff. A quota or a credit that is used up is
-//! not tried again: waiting does not restore it.
+//! 按两家官方 SDK 的做法决定哪些失败重试、等待多久：连接中断、408、409、429 和 5xx（包括 Anthropic 的 529）
+//! 最多再试两次，等待服务在 `retry-after-ms` 或 `retry-after` 中要求的时间，没有要求时按较短的指数退避等待。
+//! 额度或余额用完时不重试：等待不会让它恢复。
 use std::time::Duration;
 
 use reqwest::header::{HeaderMap, RETRY_AFTER};
 
 use super::{ModelApiFormat, StatusError};
 
-/// The requests tried again after the first one, as both SDKs' `max_retries`.
+/// 第一次请求之后最多重试的次数，与两家 SDK 的 `max_retries` 相同。
 pub(super) const MAX_RETRIES: u32 = 2;
 
-/// The pause before the first retry when the service asks for none; it doubles each time.
+/// 服务没有要求等待时，第一次重试前的等待时间；之后每次翻倍。
 const FIRST_BACKOFF: Duration = Duration::from_millis(500);
 
-/// The longest pause of the backoff.
+/// 退避的最长等待时间。
 const LONGEST_BACKOFF: Duration = Duration::from_secs(8);
 
-/// The longest pause a service may ask for and still be waited for; a longer one ends the request with its error,
-/// which says to try later.
+/// 服务要求的等待时间中会照做的最长时间；更长时不再等待，直接以这个错误结束请求，报错提示稍后再试。
 const LONGEST_REQUESTED: Duration = Duration::from_secs(60);
 
-/// Whether a 429 says that a quota, a credit or a spend limit is used up, which waiting does not restore: its error
-/// names one, or it is Anthropic's, which for a spend limit carries no `retry-after`. `asked`: the answer gave a pause.
+/// 429 是否表示额度、余额或消费上限已用完（等待不会恢复）：错误中提到其中之一，或者是 Anthropic 的 429，
+/// 它在达到消费上限时不带 `retry-after`。`asked` 表示回答给出了等待时间。
 pub(super) fn used_up(format: ModelApiFormat, failure: &StatusError, asked: bool) -> bool {
     failure.status == 429
         && (failure.out_of_quota() || (format == ModelApiFormat::Anthropic && !asked))
 }
 
-/// Whether the failure is a transient one, worth trying again.
+/// 失败是否是暂时性的、值得重试。
 pub(super) fn worth_retrying(failure: &StatusError) -> bool {
     match failure.status {
         408 | 409 | 500..=599 => true,
@@ -37,7 +35,7 @@ pub(super) fn worth_retrying(failure: &StatusError) -> bool {
     }
 }
 
-/// The pause the answer asks for: `retry-after-ms` (milliseconds), else `retry-after` (seconds, or an HTTP date).
+/// 回答要求的等待时间：`retry-after-ms`（毫秒），没有时为 `retry-after`（秒数或 HTTP 日期）。
 pub(super) fn requested_wait(headers: &HeaderMap) -> Option<Duration> {
     let text = |name| {
         headers
@@ -57,12 +55,13 @@ pub(super) fn requested_wait(headers: &HeaderMap) -> Option<Duration> {
     Some(Duration::from_millis(u64::try_from(ms).unwrap_or(0)))
 }
 
+/// `secs` 秒的时长，最多 10⁹ 秒；不是有限的非负数时为 `None`。
 fn seconds(secs: f64) -> Option<Duration> {
     (secs.is_finite() && secs >= 0.0).then(|| Duration::from_secs_f64(secs.min(1e9)))
 }
 
-/// The pause before retry number `retries + 1`: the one asked for, unless it is longer than [`LONGEST_REQUESTED`]
-/// (`None`: do not retry), else the backoff.
+/// 第 `retries + 1` 次重试前的等待时间：回答要求了等待时照做，但超过 [`LONGEST_REQUESTED`] 时不重试（`None`）；
+/// 没有要求时按退避。
 pub(super) fn pause(asked: Option<Duration>, retries: u32) -> Option<Duration> {
     match asked {
         Some(wait) if wait > LONGEST_REQUESTED => None,
@@ -71,8 +70,8 @@ pub(super) fn pause(asked: Option<Duration>, retries: u32) -> Option<Duration> {
     }
 }
 
-/// The backoff before retry number `retries + 1`: [`FIRST_BACKOFF`] doubled each time up to [`LONGEST_BACKOFF`], less
-/// up to a quarter at random, so that clients that failed together do not retry together.
+/// 第 `retries + 1` 次重试前的退避时间：[`FIRST_BACKOFF`] 每次翻倍，最多 [`LONGEST_BACKOFF`]，
+/// 再随机缩短至多四分之一，使一起失败的客户端不会同时重试。
 pub(super) fn backoff(retries: u32) -> Duration {
     let full = FIRST_BACKOFF
         .saturating_mul(2u32.saturating_pow(retries))
@@ -89,7 +88,7 @@ mod tests {
         StatusError::read(status, body, None)
     }
 
-    /// `failure`, marked used up as the request marks it.
+    /// 与请求时一样标记了是否用完的 `failure`。
     fn read(format: ModelApiFormat, status: u16, body: &str, asked: bool) -> StatusError {
         let mut failure = failure(status, body);
         failure.used_up = used_up(format, &failure, asked);
@@ -121,7 +120,7 @@ mod tests {
             quota,
             true
         )));
-        // Anthropic's spend limit: a 429 without retry-after
+        // Anthropic 的消费上限：不带 retry-after 的 429
         let limit = r#"{"type":"error","error":{"type":"rate_limit_error","message":"limit"}}"#;
         let spent = read(ModelApiFormat::Anthropic, 429, limit, false);
         assert!(spent.used_up && !worth_retrying(&spent));

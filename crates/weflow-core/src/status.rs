@@ -1,11 +1,10 @@
-//! Lines on stderr that say what a command is doing: one that is under way and how it ended ([`Pending`]), and
-//! plain lines ([`say`]) that never run into it.
+//! 在 stderr 上说明命令正在做什么的行：正在进行的事和它的结果（[`Pending`]，下面称为进行中的行），
+//! 以及不会混进它里面的普通行（[`say`]）。
 //!
-//! On a terminal a pending line stays open: its head (`Downloading WebUI 0.3.0…`) is written first, a countdown may
-//! stand after it meanwhile, and the outcome (`done`) ends the same line. Any other line printed before then ends
-//! the open line first, and the outcome is written later on a line that repeats the head. Elsewhere (a pipe, a log)
-//! the head is a line of its own and the outcome follows on a line that repeats it, so every line reads alone. With
-//! `--json` nothing is printed here: commands report in events.
+//! 在终端上，进行中的行保持打开：先写出开头（`Downloading WebUI 0.3.0…`），其间后面可能显示倒计时，
+//! 结果（`done`）写在同一行的末尾。在此之前输出的其他行会先结束这一行，结果之后写在重复开头的一行上。
+//! 在其他地方（管道、日志），开头单独占一行，结果写在重复开头的另一行上，每一行都能单独读懂。
+//! 带 `--json` 时这里什么也不输出：命令用事件报告。
 
 use std::io::{IsTerminal, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -14,20 +13,21 @@ use std::sync::Mutex;
 use crate::colour::{Paint, Role, Stream};
 use crate::render::display_width;
 
-/// The line a [`Pending`] keeps open at the end of the terminal.
+/// [`Pending`] 在终端末尾保持打开的那一行。
 #[derive(Debug)]
 struct Open {
     id: u64,
     head: String,
-    /// columns written after the head (a countdown and the spaces that blanked a longer one)
+    /// 开头之后写过的列数（倒计时，以及盖住更长的旧倒计时的空格）
     after: usize,
 }
 
+/// 当前打开着的行。
 static OPEN: Mutex<Option<Open>> = Mutex::new(None);
+/// 下一个 [`Pending`] 的编号。
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
-/// Something under way, said on stderr; see the module documentation. Dropped without [`finish`](Self::finish), it
-/// only ends its line.
+/// 在 stderr 上说明的一件正在进行的事，见模块文档。没有调用 [`finish`](Self::finish) 就丢弃时，只结束它的那一行。
 #[derive(Debug)]
 #[must_use = "the line ends when this is dropped"]
 pub struct Pending {
@@ -36,7 +36,7 @@ pub struct Pending {
     shown: bool,
 }
 
-/// Starts a pending line that says `head`, such as `Downloading WebUI 0.3.0…`.
+/// 开始显示进行中的行，开头为 `head`，如 `Downloading WebUI 0.3.0…`。
 pub fn begin(head: impl Into<String>) -> Pending {
     let head = head.into();
     let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
@@ -48,7 +48,7 @@ pub fn begin(head: impl Into<String>) -> Pending {
 }
 
 impl Pending {
-    /// Shows `tail` (a countdown) grey after the head, in place of the one before; a terminal only.
+    /// 在开头后面用灰色显示 `tail`（倒计时），替换上一个；只在终端上显示。
     pub fn tick(&self, tail: &str) {
         if !self.shown {
             return;
@@ -63,7 +63,7 @@ impl Pending {
         });
     }
 
-    /// Ends the line with `outcome`, such as `done`, shown as `role`.
+    /// 用 `outcome`（如 `done`）结束这一行，按 `role` 显示。
     pub fn finish(mut self, outcome: &str, role: Role) {
         if !self.shown {
             return;
@@ -81,7 +81,7 @@ impl Drop for Pending {
         if !self.shown {
             return;
         }
-        // best effort: a poisoned lock leaves the line as it is
+        // 尽力而为：锁中毒时保持这一行不变
         let Ok(mut open) = OPEN.lock() else {
             return;
         };
@@ -91,12 +91,12 @@ impl Drop for Pending {
     }
 }
 
-/// Ends the open pending line, if any, so that what follows starts on a line of its own.
+/// 结束打开着的进行中的行（如果有），让后面的内容从新的一行开始。
 pub fn break_line() {
     write_with(|open, _| break_text(open));
 }
 
-/// Prints `text` on stderr as a line of its own (or several, one per line of `text`).
+/// 在 stderr 上把 `text` 输出为单独的一行（`text` 有几行就输出几行）。
 pub fn say(text: &str) {
     write_with(|open, _| {
         let mut out = break_text(open);
@@ -108,11 +108,11 @@ pub fn say(text: &str) {
     });
 }
 
-/// Writes what `text` makes of the open line on stderr, under the lock that keeps lines whole.
+/// 在保证各行完整的锁内，把 `text` 根据打开的行生成的内容写到 stderr。
 fn write_with(text: impl FnOnce(&mut Option<Open>, bool) -> String) {
     let terminal = std::io::stderr().is_terminal();
     let mut open = OPEN.lock().unwrap_or_else(|poisoned| {
-        // a thread that panicked mid-write leaves at worst a broken line
+        // 写到一半 panic 的线程最多留下一行不完整的内容
         poisoned.into_inner()
     });
     let out = text(&mut open, terminal);
@@ -123,7 +123,7 @@ fn write_with(text: impl FnOnce(&mut Option<Open>, bool) -> String) {
     }
 }
 
-/// Ends the open line: the head alone stays, as a countdown after it would soon be out of date.
+/// 结束打开的行：只留下开头，因为后面的倒计时很快就会过时。
 fn break_text(open: &mut Option<Open>) -> String {
     match open.take() {
         Some(line) if line.after > 0 => format!("\r{}{}\n", line.head, " ".repeat(line.after)),
@@ -132,6 +132,7 @@ fn break_text(open: &mut Option<Open>) -> String {
     }
 }
 
+/// 开始显示进行中的行时要写的内容：先结束打开的行；在终端上让这一行保持打开，其他地方直接换行。
 fn begin_text(open: &mut Option<Open>, id: u64, head: &str, terminal: bool) -> String {
     let mut out = break_text(open);
     out.push_str(head);
@@ -147,10 +148,11 @@ fn begin_text(open: &mut Option<Open>, id: u64, head: &str, terminal: bool) -> S
     out
 }
 
+/// 显示倒计时 `tail` 时要写的内容：回到行首重写开头和倒计时，用空格盖住更长的旧倒计时。
 fn tick_text(open: &mut Option<Open>, id: u64, head: &str, tail: &str, width: usize) -> String {
     let (mut out, after) = match open.as_ref() {
         Some(line) if line.id == id => ("\r".to_string(), line.after),
-        // another line came in between: start this one again below it
+        // 中间插进了别的行：在它下面重新开始这一行
         _ => (break_text(open), 0),
     };
     let blank = after.saturating_sub(width + 1);
@@ -163,6 +165,7 @@ fn tick_text(open: &mut Option<Open>, id: u64, head: &str, tail: &str, width: us
     out
 }
 
+/// 写出结果 `outcome` 时要写的内容：这一行还打开着时写在它的末尾，否则另起一行，重复开头再写结果。
 fn finish_text(
     open: &mut Option<Open>,
     id: u64,
@@ -188,7 +191,7 @@ fn finish_text(
 mod tests {
     use super::*;
 
-    /// What a terminal shows after `writes`: `\r` returns to the start of the line, which is then overwritten.
+    /// 终端在 `writes` 之后显示的内容：`\r` 回到行首，之后的字符覆盖原来的内容。
     fn screen(writes: &[String]) -> Vec<String> {
         let mut lines = vec![String::new()];
         let mut column = 0;
@@ -249,7 +252,7 @@ mod tests {
         let writes = vec![
             begin_text(&mut open, 1, "Waiting…", true),
             tick_text(&mut open, 1, "Waiting…", "120 s left", 10),
-            // the countdown is out of date once the line is left: the head alone stays
+            // 离开这一行后倒计时就过时了：只留下开头
             break_text(&mut open),
             "a warning\n".to_string(),
             tick_text(&mut open, 1, "Waiting…", "5 s left", 8),

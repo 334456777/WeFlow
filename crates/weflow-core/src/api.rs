@@ -1,45 +1,43 @@
-//! Small helpers the services share: JavaScript-style number parsing, file names that are safe on every platform,
-//! and which media a message export copies.
+//! 各个服务共用的小工具：按 JavaScript 的方式解析数字、在各平台都安全的文件名，以及消息导出复制哪些媒体。
 
 use crate::message::xml::rx;
 
-/// JS `parseInt(value, 10)`, NaN → `None`.
+/// 与 JavaScript 的 `parseInt(value, 10)` 一样读取开头的整数，结果为 NaN 时为 `None`。
 pub fn js_parse_int(s: &str) -> Option<i64> {
     rx(r"^\s*[+-]?\d+")
         .find(s)
         .and_then(|m| m.as_str().trim().parse().ok())
 }
 
-/// The media a message export copies next to the messages.
+/// 消息导出在消息旁边复制哪些媒体。
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ApiMediaOptions {
-    /// Whether any media is copied.
+    /// 是否复制媒体。
     pub enabled: bool,
-    /// The images.
+    /// 图片。
     pub images: bool,
-    /// The voice messages, decoded.
+    /// 语音消息，解码后复制。
     pub voices: bool,
-    /// The videos.
+    /// 视频。
     pub videos: bool,
-    /// The stickers.
+    /// 表情。
     pub emojis: bool,
-    /// The files sent and received (documents, archives …: app messages of type 6).
+    /// 收发的文件（文档、压缩包等，即类型为 6 的 app 消息）。
     pub files: bool,
-    /// The avatars of who speaks in the conversation, for the HTML page; `None`: none.
+    /// HTML 页面用的会话中发言者的头像；为 `None` 时不导出头像。
     pub avatars: Option<AvatarSource>,
 }
 
-/// Where an export's avatars come from.
+/// 导出的头像从哪里来。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AvatarSource {
-    /// Only those WeChat keeps on this computer (`head_image.db`).
+    /// 只用微信保存在这台电脑上的头像（`head_image.db`）。
     Local,
-    /// Those on this computer, and the others downloaded from the address in the contact.
+    /// 用这台电脑上的头像，其余的按联系人中的地址下载。
     Download,
 }
 
-/// `value` with the characters no file name may hold replaced by `_` and trailing dots dropped; `fallback` when
-/// nothing is left.
+/// 把 `value` 中文件名不能含的字符换成 `_`，去掉首尾空白和末尾的点；什么都不剩时为 `fallback`。
 pub fn sanitize_file_name(value: &str, fallback: &str) -> String {
     let replaced: String = value
         .trim()
@@ -62,18 +60,18 @@ pub fn sanitize_file_name(value: &str, fallback: &str) -> String {
     }
 }
 
-/// A media file a message export copied.
+/// 消息导出复制的一个媒体文件。
 #[derive(Clone, Debug)]
 pub struct ApiExportedMedia {
-    /// `image`, `voice`, `video`, `emoji` or `file`.
+    /// 种类：`image`、`voice`、`video`、`emoji` 或 `file`。
     pub kind: &'static str,
-    /// The file's name.
+    /// 文件名。
     pub file_name: String,
-    /// The file.
+    /// 文件的完整路径。
     pub full_path: String,
-    /// The file from the export's folder: `<conversation>/<kind>s/<name>`.
+    /// 相对导出文件夹的路径：`<conversation>/<kind>s/<name>`。
     pub relative_path: String,
-    /// image only: the exported file is the thumbnail (the original is not on disk)
+    /// 只用于图片：导出的文件是缩略图（原图不在磁盘上）。
     pub thumbnail: bool,
 }
 

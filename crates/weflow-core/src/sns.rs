@@ -1,6 +1,5 @@
-//! Moments (朋友圈) besides the network and the databases:
-//! timeline enrichment, XML parsing, HTML / JSON export builders and media decryption helpers.
-//! Network and database access live in `services/sns.rs`.
+//! 朋友圈中网络和数据库以外的部分：补全时间线、解析 XML、生成 HTML 导出、判断媒体的类型和解密评论表情。
+//! 网络和数据库的访问在 `services/sns.rs`。
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -14,9 +13,10 @@ use crate::contract::{SnsComment, SnsEmoji, SnsLivePhoto, SnsLocation, SnsMedia,
 use crate::image::ImageFormat;
 use crate::message::xml::rx;
 
-// ───────────────────────── small JS-compat helpers ─────────────────────────
+// ───────────────────────── 与 JavaScript 行为一致的小函数 ─────────────────────────
 
-/// `typeof value === 'string' && trim().length > 0 ? trimmed : undefined`
+/// 是字符串且去掉首尾空白后不为空时为去掉空白的文字，否则为 `None`，即 JavaScript 的
+/// `typeof value === 'string' && trim().length > 0 ? trimmed : undefined`。
 pub fn to_optional_string(v: Option<&Value>) -> Option<String> {
     let t = v?.as_str()?.trim();
     (!t.is_empty()).then(|| t.to_string())
@@ -27,7 +27,7 @@ fn opt_str(s: &str) -> Option<String> {
     (!t.is_empty()).then(|| t.to_string())
 }
 
-/// JS `parseFloat` (leading numeric prefix).
+/// 与 JavaScript 的 `parseFloat` 一样读取开头的数字部分；读不出有限的数时为 `None`。
 pub fn parse_float(s: &str) -> Option<f64> {
     let m = rx(r"^\s*[+-]?(?:\d+\.?\d*(?:[eE][+-]?\d+)?|\.\d+(?:[eE][+-]?\d+)?)").find(s)?;
     m.as_str()
@@ -37,13 +37,13 @@ pub fn parse_float(s: &str) -> Option<f64> {
         .filter(|f| f.is_finite())
 }
 
-/// JS `parseInt(x)` with NaN → `None`.
+/// 与 JavaScript 的 `parseInt(x)` 一样读取开头的整数，结果为 NaN 时为 `None`。
 fn parse_int(s: &str) -> Option<i64> {
     let m = rx(r"^\s*[+-]?\d+").find(s)?;
     m.as_str().trim().parse::<i64>().ok()
 }
 
-/// A JS number as JSON writes it: a whole one as an integer.
+/// 按 JavaScript 写 JSON 的方式表示一个数：整数写成整数。
 fn json_number(f: f64) -> Option<serde_json::Number> {
     if f.fract() == 0.0 && f.abs() < 9.0e15 {
         Some(crate::num::saturating_i64(f).into())
@@ -52,6 +52,7 @@ fn json_number(f: f64) -> Option<serde_json::Number> {
     }
 }
 
+/// 去掉 CDATA 标记并解开 XML 实体，每个实体只解一次。
 fn decode_xml_text(text: &str) -> String {
     if text.is_empty() {
         return String::new();
@@ -60,15 +61,18 @@ fn decode_xml_text(text: &str) -> String {
     crate::xml::decode_entities(&t).into_owned()
 }
 
-/// [`decode_xml_text`] of the text of an element, without the white space around it.
+/// 元素的文字经 [`decode_xml_text`] 解码后去掉首尾空白。
 fn decode_trimmed(text: &str) -> String {
     decode_xml_text(text).trim().to_string()
 }
 
+/// 给没有 ID 的评论编号用的计数器。
 static CMT_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-// ───────────────────────── URL / mime helpers ─────────────────────────
+// ───────────────────────── 地址和 MIME 类型 ─────────────────────────
 
+/// 按桌面版的方式修正媒体地址：`http://` 改为 `https://`；图片地址末尾的 `/150` 改为 `/0`，取得原图；
+/// 有 token 且地址中还没有 `token=` 时加上 `token=<token>&idx=1`，视频的 token 放在其他查询参数之前。
 fn fix_sns_url(url: &str, token: Option<&str>, is_video: bool) -> String {
     if url.is_empty() {
         return url.to_string();
@@ -94,11 +98,10 @@ fn fix_sns_url(url: &str, token: Option<&str>, is_video: bool) -> String {
     format!("{fixed}{connector}token={token}&idx=1")
 }
 
-/// Whether `url` is an https address of WeChat's Moments media servers.
+/// `url` 是否是微信朋友圈媒体服务器的 https 地址。
 ///
-/// Images are on `*.qpic.cn` (and `*.c2c.wechat.com` for accounts abroad), videos and their covers on
-/// `*.video.qq.com` and `*.tc.qq.com`. A route that fetches media for a page takes only these, so it cannot be made
-/// to fetch whatever a page names.
+/// 图片在 `*.qpic.cn`（海外账号在 `*.c2c.wechat.com`），视频和封面在 `*.video.qq.com` 和 `*.tc.qq.com`。
+/// 为网页取媒体的路由只接受这些地址，所以不能被用来访问网页给出的任意地址。
 pub fn is_wechat_media_url(url: &str) -> bool {
     const SERVERS: &[&str] = &[".qpic.cn", ".wechat.com", ".video.qq.com", ".tc.qq.com"];
     let Ok(parsed) = reqwest::Url::parse(url) else {
@@ -114,7 +117,7 @@ pub fn is_wechat_media_url(url: &str) -> bool {
         && SERVERS.iter().any(|s| host.ends_with(s))
 }
 
-/// Whether a Moments address names a video rather than a picture or a video's cover (`vweixinthumb`).
+/// 朋友圈的地址指向的是否是视频，而不是图片或视频封面（`vweixinthumb`）。
 pub fn is_video_url(url: &str) -> bool {
     if url.is_empty() || url.contains("vweixinthumb") {
         return false;
@@ -122,7 +125,8 @@ pub fn is_video_url(url: &str) -> bool {
     url.contains("snsvideodownload") || url.contains("video") || url.contains(".mp4")
 }
 
-/// The MIME type of `buf` by its first bytes: an image's, `video/mp4` for another ISO media file, else `fallback`.
+/// 按开头的字节判断 `buf` 的 MIME 类型：图片的类型，其他 ISO 媒体文件为 `video/mp4`，
+/// 否则为 `fallback`（`fallback` 含 `video` 或 `mp4` 时为 `video/mp4`）。
 pub fn detect_image_mime(buf: &[u8], fallback: &str) -> String {
     if buf.len() < 4 {
         return fallback.to_string();
@@ -152,7 +156,7 @@ pub fn detect_image_mime(buf: &[u8], fallback: &str) -> String {
     fallback.to_string()
 }
 
-/// Valid image header check used for emoji payloads.
+/// `buf` 是否以有效的图片文件头开头（包括 AVIF、HEIC），用来检查表情的数据。
 pub fn is_valid_image_buffer(buf: &[u8]) -> bool {
     if buf.len() < 12 {
         return false;
@@ -171,13 +175,14 @@ pub fn is_valid_image_buffer(buf: &[u8]) -> bool {
     false
 }
 
-/// The extension an emoji is saved under: its format's, `.gif` when it is none of the four.
+/// 保存表情用的扩展名：它的图片格式的扩展名，不是 GIF、PNG、JPEG、WebP 之一时为 `.gif`。
 pub fn image_ext_from_buffer(buf: &[u8]) -> &'static str {
     ImageFormat::of(buf).map_or(".gif", ImageFormat::extension)
 }
 
-// ───────────────────────── XML parsing ─────────────────────────
+// ───────────────────────── 解析 XML ─────────────────────────
 
+/// XML 中 `<enc key="…">` 给出的视频密钥（十进制数字）。
 fn extract_video_key(xml: &str) -> Option<String> {
     if xml.is_empty() {
         return None;
@@ -187,11 +192,13 @@ fn extract_video_key(xml: &str) -> Option<String> {
         .map(|c| c[1].to_string())
 }
 
+/// `block` 中正则 `pattern` 第一次匹配的第一个捕获组。
 fn tag_value(block: &str, pattern: &str) -> Option<String> {
     rx(pattern).captures(block).map(|c| c[1].to_string())
 }
 
-/// The comments of a post's XML, incl. emoji payloads and reply references.
+/// 动态 XML 中的评论，包括表情和回复的对象。只保留有昵称、又有文字或表情的评论；
+/// 没有 ID 的评论生成一个 `cmt_<毫秒>_<序号>`。
 pub fn parse_comments_from_xml(xml: &str) -> Vec<SnsComment> {
     if xml.is_empty() {
         return Vec::new();
@@ -278,7 +285,7 @@ pub fn parse_comments_from_xml(xml: &str) -> Vec<SnsComment> {
         }
     }
 
-    // second pass: fill refNickname from refUsername
+    // 第二遍：按 `ref_username` 补上被回复者的昵称
     let user_map: std::collections::HashMap<String, String> = items
         .iter()
         .filter_map(|c| match (&c.username, c.nickname.as_str()) {
@@ -297,15 +304,16 @@ pub fn parse_comments_from_xml(xml: &str) -> Vec<SnsComment> {
     items
 }
 
-/// Someone who liked a post, as its XML names them.
+/// 动态 XML 中写的一个点赞者。
 #[derive(Clone, Debug, Default)]
 pub struct LikeUser {
-    /// Their wxid; none when the XML leaves it out.
+    /// 点赞者的 wxid；XML 中没有时为 `None`。
     pub username: Option<String>,
-    /// Their name; none when the XML leaves it out.
+    /// 点赞者的昵称；XML 中没有时为 `None`。
     pub nickname: Option<String>,
 }
 
+/// XML 中点赞列表元素的内容。
 fn like_list(xml: &str) -> Option<String> {
     [
         r"(?is)<LikeUserList>(.*?)</LikeUserList>",
@@ -318,10 +326,11 @@ fn like_list(xml: &str) -> Option<String> {
     .map(|c| c[1].to_string())
 }
 
+/// 点赞列表中一项的正则。
 const LIKE_ITEM: &str =
     r"(?is)<(?:LikeUser|likeUser|user_comment)>(.*?)</(?:LikeUser|likeUser|user_comment)>";
 
-/// Who liked the post `xml`, in its order; empty when it lists none.
+/// 动态 `xml` 的点赞者，按 XML 中的顺序；没有列出时为空。
 pub fn parse_like_users_from_xml(xml: &str) -> Vec<LikeUser> {
     if xml.is_empty() {
         return Vec::new();
@@ -347,10 +356,9 @@ pub fn parse_like_users_from_xml(xml: &str) -> Vec<LikeUser> {
     out
 }
 
-// ───────────────────────── location ─────────────────────────
+// ───────────────────────── 位置 ─────────────────────────
 
-/// The `<location>` of a post, its attributes first and then its child tags; none when it
-/// says nothing.
+/// 动态的 `<location>`：先读属性，再读子元素；什么都没写时为 `None`。
 fn parse_location_from_xml(xml: &str) -> Option<SnsLocation> {
     if xml.is_empty() {
         return None;
@@ -394,7 +402,7 @@ fn parse_location_from_xml(xml: &str) -> Option<SnsLocation> {
         }
         None
     };
-    // JS order is attr(a) || attr(b) || tag(a) || tag(b)
+    // 与桌面版 JavaScript 的顺序相同：attr(a) || attr(b) || tag(a) || tag(b)
     let num = |names: &[&str]| {
         first(names)
             .and_then(|s| parse_float(&s))
@@ -425,19 +433,18 @@ fn parse_location_from_xml(xml: &str) -> Option<SnsLocation> {
     said.then_some(location)
 }
 
-// ───────────────────────── timeline enrichment ─────────────────────────
+// ───────────────────────── 补全时间线 ─────────────────────────
 
-/// What the timeline knows of a poster from their contact.
+/// 时间线从联系人中得到的发布者信息。
 #[derive(Clone, Debug, Default)]
 pub struct CachedContact {
-    /// Their name, as WeFlow's cache of contacts has it.
+    /// WeFlow 的联系人缓存中的名称。
     pub display_name: Option<String>,
-    /// The address of their avatar.
+    /// 头像的地址。
     pub avatar_url: Option<String>,
 }
 
-/// One post of the timeline as read: the addresses of its media fixed and their keys, its comments
-/// and location from its XML, the poster's name and avatar from `contact`.
+/// 补全读到的一条动态：修正媒体的地址并配上密钥，从 XML 中读出评论和位置，从 `contact` 中取发布者的名称和头像。
 pub fn enrich_post(post: weflow_native::sns::SnsPost, contact: Option<&CachedContact>) -> SnsPost {
     let is_video_post = post.kind == 15;
     let video_key = extract_video_key(&post.raw_xml).or_else(|| post.video_key.clone());
@@ -445,8 +452,8 @@ pub fn enrich_post(post: weflow_native::sns::SnsPost, contact: Option<&CachedCon
         .media
         .into_iter()
         .map(|m| {
-            // A video in a post of another type (a row of type 1 holding one) opens with the post's video key too:
-            // its own key opens neither the video nor its cover (#202)
+            // 其他类型的动态中的视频（类型为 1 的行中有视频）也用动态的视频密钥解开：
+            // 它自己的密钥既解不开视频，也解不开封面（#202）
             let is_video = is_video_post || is_video_url(&m.url);
             let live_photo = m.live_photo.map(|lp| SnsLivePhoto {
                 url: fix_sns_url(&lp.url, lp.token.as_deref(), true),
@@ -505,17 +512,18 @@ pub fn enrich_post(post: weflow_native::sns::SnsPost, contact: Option<&CachedCon
     }
 }
 
-/// The files an export saved next to it of one medium of a post: the picture or video, and a live photo's video.
+/// 导出时为动态的一个媒体保存在旁边的文件：图片或视频，以及实况照片的视频。
 #[derive(Clone, Debug, Default)]
 pub struct SavedMedia {
-    /// The picture or video, as a path from the page; none when it was not saved.
+    /// 图片或视频，相对网页的路径；没有保存时为 `None`。
     pub file: Option<String>,
-    /// A live photo's video, as a path from the page; none when there is none or it was not saved.
+    /// 实况照片的视频，相对网页的路径；没有或没有保存时为 `None`。
     pub live: Option<String>,
 }
 
-// ───────────────────────── HTML export ─────────────────────────
+// ───────────────────────── HTML 导出 ─────────────────────────
 
+/// 解码后的位置文字，连续的空白合成一个空格，并去掉首尾空白。
 fn normalize_location_text(v: Option<&String>) -> String {
     rx(r"\s+")
         .replace_all(&decode_xml_text(v.map_or("", String::as_str)), " ")
@@ -523,6 +531,8 @@ fn normalize_location_text(v: Option<&String>) -> String {
         .to_string()
 }
 
+/// 网页上显示的位置：POI 名称、地址名称、标签、地址中第一个不为空的，后面加上 ` · <国家> <城市>`（已经包含时不加）；
+/// 只有国家和城市时只写它们。
 fn resolve_location_text(location: Option<&SnsLocation>) -> String {
     let Some(loc) = location else {
         return String::new();
@@ -553,7 +563,7 @@ fn resolve_location_text(location: Option<&SnsLocation>) -> String {
     }
 }
 
-/// `toLocaleString('zh-CN')` → `2026/9/30 15:04:05`
+/// 与 `toLocaleString('zh-CN')` 相同的写法，如 `2026/9/30 15:04:05`。
 fn zh_locale_string(dt: chrono::DateTime<chrono::Local>) -> String {
     use chrono::{Datelike, Timelike};
     format!(
@@ -567,8 +577,8 @@ fn zh_locale_string(dt: chrono::DateTime<chrono::Local>) -> String {
     )
 }
 
-/// The local time of the Unix seconds `ts` as `toLocaleString('zh-CN')` writes it, `2026/9/30 15:04:05`; empty
-/// for a time that cannot be.
+/// Unix 秒 `ts` 的本地时间，写法与 `toLocaleString('zh-CN')` 相同，如 `2026/9/30 15:04:05`；
+/// 不是有效的时间时为空。
 pub fn zh_locale_from_ts(ts: i64) -> String {
     use chrono::TimeZone;
     chrono::Local
@@ -578,10 +588,12 @@ pub fn zh_locale_from_ts(ts: i64) -> String {
         .unwrap_or_default()
 }
 
-/// The HTML page of `posts` (see [`crate::export_msg::MomentsPage`]).
+/// `posts` 的 HTML 页面（见 [`crate::export_msg::MomentsPage`]）。
 ///
-/// `saved` holds, post by post and medium by medium, the files saved of their media, and `avatars` the avatars saved,
-/// by username, as paths from the page.
+/// `saved` 按动态、按媒体给出保存的媒体文件，`avatars` 按用户名给出保存的头像，都是相对网页的路径。
+///
+/// # Errors
+/// 写出页面失败时。
 pub fn generate_html(
     posts: &[SnsPost],
     saved: &[Vec<SavedMedia>],
@@ -618,7 +630,7 @@ pub fn generate_html(
                 )
             })
             .collect();
-        // a reply names whom it answers, or only the comment it answers: then that comment's writer
+        // 回复写了回复谁，或者只写了回复的评论：这时取那条评论的作者
         let answered = |c: &SnsComment| {
             c.ref_nickname
                 .clone()
@@ -655,7 +667,7 @@ pub fn generate_html(
     Ok(html)
 }
 
-// ───────────────────────── emoji decryption ─────────────────────────
+// ───────────────────────── 表情的解密 ─────────────────────────
 
 fn md5_bytes(data: &[u8]) -> Vec<u8> {
     let mut h = Md5::new();
@@ -663,7 +675,8 @@ fn md5_bytes(data: &[u8]) -> Vec<u8> {
     h.finalize().to_vec()
 }
 
-/// Lenient base64 (Node's `Buffer.from(x, 'base64')` skips unknown characters and stops at `=`).
+/// 宽松的 base64 解码：与 Node 的 `Buffer.from(x, 'base64')` 一样跳过不认识的字符，遇到 `=` 停止；
+/// 也接受 URL 安全的 `-` 和 `_`。
 pub fn lenient_base64(input: &str) -> Vec<u8> {
     let mut out = Vec::new();
     let (mut acc, mut bits) = (0u32, 0u32);
@@ -687,6 +700,8 @@ pub fn lenient_base64(input: &str) -> Vec<u8> {
     out
 }
 
+/// 依次尝试的 AES 密钥：前 32 个十六进制字符解码出的 16 字节和这 32 个字符本身、密钥文字的前 16 字节、
+/// 密钥文字的 MD5，以及按 base64 解码出的前 16 字节。
 fn build_key_tries(aes_key: &str) -> Vec<Vec<u8>> {
     let mut tries = Vec::new();
     let hex: String = aes_key.chars().filter(|c| !c.is_whitespace()).collect();
@@ -712,6 +727,7 @@ fn build_key_tries(aes_key: &str) -> Vec<Vec<u8>> {
     tries
 }
 
+/// 把 `data` 分别按 zlib 和 gzip 解压的结果，解不开的不算。
 fn inflate_variants(data: &[u8]) -> Vec<Vec<u8>> {
     use flate2::read::{GzDecoder, ZlibDecoder};
     use std::io::Read;
@@ -727,8 +743,9 @@ fn inflate_variants(data: &[u8]) -> Vec<Vec<u8>> {
     out
 }
 
+/// 用 AES-GCM 解密，通过校验时返回明文：明文不是图片时先试解压，解压后也不是图片时仍返回明文。
 fn try_gcm_decrypt(key: &[u8], nonce: &[u8], ciphertext: &[u8], tag: &[u8]) -> Option<Vec<u8>> {
-    // not a 12-byte nonce: not this layout
+    // nonce 不是 12 字节：不是这种布局
     let n = &Nonce::try_from(nonce).ok()?;
     let mut joined = Vec::with_capacity(ciphertext.len() + tag.len());
     joined.extend_from_slice(ciphertext);
@@ -759,12 +776,14 @@ fn try_gcm_decrypt(key: &[u8], nonce: &[u8], ciphertext: &[u8], tag: &[u8]) -> O
     Some(decrypted)
 }
 
+/// 加密数据的一种 AES-GCM 布局：nonce、密文和 tag 各在哪里。
 struct GcmLayout<'a> {
     nonce: Vec<u8>,
     ciphertext: &'a [u8],
     tag: &'a [u8],
 }
 
+/// `enc` 可能的 AES-GCM 布局，按尝试的顺序。
 fn build_gcm_layouts(enc: &[u8]) -> Vec<GcmLayout<'_>> {
     let mut layouts = Vec::new();
     let n = enc.len();
@@ -808,7 +827,7 @@ fn build_gcm_layouts(enc: &[u8]) -> Vec<GcmLayout<'_>> {
     layouts
 }
 
-/// A comment sticker decrypted: GCM layouts → CBC/ECB fallbacks across several key derivations.
+/// 解密评论中的表情：用几种派生的密钥依次尝试 AES-GCM 的各种布局，再退回 CBC 和 ECB；都解不开时为 `None`。
 pub fn decrypt_emoji_aes(enc: &[u8], aes_key: &str) -> Option<Vec<u8>> {
     if enc.len() <= 16 {
         return None;
@@ -884,7 +903,7 @@ pub fn decrypt_emoji_aes(enc: &[u8], aes_key: &str) -> Option<Vec<u8>> {
     None
 }
 
-// ───────────────────────── tests ─────────────────────────
+// ───────────────────────── 测试 ─────────────────────────
 
 #[cfg(test)]
 mod tests {
@@ -1080,14 +1099,14 @@ mod tests {
         assert_eq!(e.media[0].thumb, "https://t/0?token=T&idx=1");
         assert_eq!(e.comments[1].ref_nickname.as_deref(), Some("A"));
         assert_eq!(e.location.and_then(|l| l.city).as_deref(), Some("X"));
-        // no contact: the username
+        // 没有联系人信息时用用户名
         assert_eq!(enrich_post(native_post(1, ""), None).nickname, "wxid_a");
     }
 
     #[test]
     fn a_video_in_a_post_of_another_type_takes_the_video_key() {
-        // seen on real accounts: a row of type 1 whose medium is a video; only the post's video key opens the
-        // video and its cover (#202), while an image of such a row keeps its own
+        // 真实账号上有这样的行：类型为 1，媒体却是视频；只有动态的视频密钥能解开视频和封面（#202），
+        // 这种行中的图片仍用自己的密钥
         let mut post = native_post(1, "");
         post.video_key = Some("888".into());
         post.media = vec![

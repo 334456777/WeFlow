@@ -1,34 +1,33 @@
-//! `cache clear --web` (#1139): every entry of the store except what a running `weflow serve` or an install under way
-//! still uses.
+//! `cache clear --web`（#1139）：删除存放处中的所有条目，正在运行的 `weflow serve` 或正在进行的安装还在用的除外。
 //!
-//! - A version goes through [`WebStore::remove`], under its exclusive lock: the version a server shows (see
-//!   [`WebStore::hold`]) stays, with its lock file and, when it is the one picked, `current`.
-//! - A download folder or a half-written pick stays while the process that writes it may be running.
-//! - A lock file without its version goes when nobody holds it: an install lock is held for as long as the install of
-//!   that version runs.
-//! - Anything else in the store is left over from an earlier WeFlow and goes.
+//! - 版本通过 [`WebStore::remove`] 在它的独占锁下删除：服务正在显示的版本（见 [`WebStore::hold`]）保留，
+//!   连同它的锁文件；它是选定的版本时 `current` 也保留。
+//! - 下载文件夹和写了一半的选定记录，在写它的进程可能还在运行时保留。
+//! - 没有对应版本的锁文件在没人持有时删除：安装锁在这个版本的安装运行期间一直被持有。
+//! - 存放处中的其他内容是旧版 WeFlow 留下的，删除。
 
 use std::fs::{self, File, TryLockError};
 use std::path::{Path, PathBuf};
 
 use super::{download_pid, valid_version, WebStore};
 
-/// An entry of the store, by its name.
+/// 按名称区分的存放处中的条目。
 #[derive(Debug, PartialEq, Eq)]
 enum Entry {
-    /// `<version>/`: a version kept.
+    /// `<version>/`：保存的一个版本。
     Version(String),
-    /// `.lock-<version>` or `.install-<version>`: the lock of a version, or of its install.
+    /// `.lock-<version>` 或 `.install-<version>`：版本的锁或它的安装锁。
     Lock(String),
-    /// `.download-<version>-<pid>-<nonce>/` or `.current-<pid>`: written by process `pid`.
+    /// `.download-<version>-<pid>-<nonce>/` 或 `.current-<pid>`：由进程 `pid` 写入。
     Scratch(u32),
-    /// `current`: the version picked.
+    /// `current`：选定的版本。
     Current,
-    /// Anything else.
+    /// 其他内容。
     Other,
 }
 
 impl Entry {
+    /// 名为 `name` 的条目是哪一种；`is_dir` 表示它是文件夹。
     fn of(name: &str, is_dir: bool) -> Self {
         if name == "current" {
             return Self::Current;
@@ -50,7 +49,7 @@ impl Entry {
     }
 }
 
-/// The process in `<version>-<pid>-<nonce>`, the rest of a download's name; the version may hold dashes itself.
+/// 下载文件夹名的其余部分 `<version>-<pid>-<nonce>` 中的进程号；版本本身可能含短横线。
 fn download_owner(rest: &str) -> Option<u32> {
     let (head, nonce) = rest.rsplit_once('-')?;
     let (version, pid) = head.rsplit_once('-')?;
@@ -60,7 +59,7 @@ fn download_owner(rest: &str) -> Option<u32> {
     download_pid(&format!("{pid}-{nonce}"))
 }
 
-/// Whether someone holds a lock on the file at `path`; a lock file that is not there is held by nobody.
+/// 是否有人持有 `path` 处文件的锁；不存在的锁文件算没人持有。
 fn is_locked(path: &Path) -> bool {
     let Ok(file) = File::open(path) else {
         return false;
@@ -68,7 +67,7 @@ fn is_locked(path: &Path) -> bool {
     matches!(file.try_lock(), Err(TryLockError::WouldBlock))
 }
 
-/// Removes a file or folder; what went, or why it could not.
+/// 删除一个文件或文件夹：删掉的记进 `removed`，删不掉的原因记进 `warnings`。
 fn remove_entry(path: &Path, removed: &mut Vec<PathBuf>, warnings: &mut Vec<String>) {
     let gone = if path.is_dir() {
         fs::remove_dir_all(path)
@@ -81,7 +80,7 @@ fn remove_entry(path: &Path, removed: &mut Vec<PathBuf>, warnings: &mut Vec<Stri
     }
 }
 
-/// Removes the lock file at `path` while holding it, so no process can be taking it; one held is left.
+/// 在持有锁的同时删除 `path` 处的锁文件，这样不会有进程正在取它；有人持有的保留。
 fn remove_unheld_lock(path: &Path, removed: &mut Vec<PathBuf>, warnings: &mut Vec<String>) {
     let file = match File::options().write(true).open(path) {
         Ok(file) => file,
@@ -98,7 +97,7 @@ fn remove_unheld_lock(path: &Path, removed: &mut Vec<PathBuf>, warnings: &mut Ve
 }
 
 impl WebStore {
-    /// The entries of the store, sorted, with what each one is.
+    /// 存放处中的条目，按路径排序，附上每个条目的种类。
     fn entries(&self) -> Vec<(PathBuf, Entry)> {
         let Ok(read) = fs::read_dir(&self.root) else {
             return Vec::new();
@@ -115,14 +114,13 @@ impl WebStore {
         entries
     }
 
-    /// Whether a running `weflow serve` shows `version` now ([`WebStore::hold`]).
+    /// 正在运行的 `weflow serve` 现在是否在显示 `version`（[`WebStore::hold`]）。
     pub fn is_held(&self, version: &str) -> bool {
         valid_version(version) && is_locked(&self.lock_path(version))
     }
 
-    /// What [`WebStore::clear`] would remove now: the versions no running `weflow serve` shows, with the pick when it
-    /// names none that stays, and what downloads and installs that ended left. A version's lock files go with it and
-    /// are not listed.
+    /// [`WebStore::clear`] 现在会删除的内容：没有被运行中的 `weflow serve` 显示的版本，选定的版本不保留时的 `current`，
+    /// 以及已结束的下载和安装留下的东西。版本的锁文件随版本一起删除，不单独列出。
     pub fn clearable(&self) -> Vec<PathBuf> {
         let stays = |version: &str| self.dir(version).is_dir() && self.is_held(version);
         self.entries()
@@ -138,11 +136,11 @@ impl WebStore {
             .collect()
     }
 
-    /// Removes [`WebStore::clearable`]; returns what was removed, and what was left with why. A version a running
-    /// `weflow serve` shows is left with a warning that says so.
+    /// 删除 [`WebStore::clearable`] 列出的内容；返回删掉的路径，以及保留下来的内容和原因。
+    /// 运行中的 `weflow serve` 正在显示的版本保留，并给出说明这一点的警告。
     pub fn clear(&self) -> (Vec<PathBuf>, Vec<String>) {
         let (mut removed, mut warnings) = (Vec::new(), Vec::new());
-        // the versions first, each while its exclusive lock is taken
+        // 先删版本，每个都在取得它的独占锁后删除
         for (path, entry) in self.entries() {
             let Entry::Version(version) = entry else {
                 continue;
@@ -156,7 +154,7 @@ impl WebStore {
                 Err(e) => warnings.push(e.message.clone()),
             }
         }
-        // then what is left beside them: a version still here is one that stays
+        // 再删它们旁边的其他内容：这时还在的版本就是保留的版本
         for (path, entry) in self.entries() {
             match entry {
                 Entry::Version(_) => {}
@@ -231,7 +229,7 @@ mod tests {
         keep(&store, "0.6.0");
         store.choose("0.6.0").unwrap();
         let hold = store.hold("0.6.0").unwrap();
-        // a download by a process that is gone, the lock of an install that ended, and an earlier WeFlow's file
+        // 已经不在的进程的下载、已结束的安装的锁，以及旧版 WeFlow 留下的文件
         let gone_pid = u32::MAX - 1;
         let stale = store
             .root()
@@ -240,7 +238,7 @@ mod tests {
         fs::write(store.root().join(".install-0.7.0"), b"").unwrap();
         fs::write(store.root().join("notes.txt"), b"x").unwrap();
 
-        // in the order of their names
+        // 按名称排序
         let want = [
             stale,
             store.root().join(".install-0.7.0"),
@@ -262,7 +260,7 @@ mod tests {
         assert_eq!(store.chosen().as_deref(), Some("0.6.0"));
         assert!(store.clearable().is_empty());
 
-        // once the server stops, everything goes
+        // 服务停止后全部删除
         drop(hold);
         assert!(!store.is_held("0.6.0"));
         let (removed, warnings) = store.clear();

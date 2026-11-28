@@ -1,35 +1,36 @@
-//! Output language selection for the native CLI.
+//! 选择命令行输出的语言。
 //!
-//! The language follows the system. Chinese is used when the locale asks for it, English otherwise
-//! (English and Chinese are the only translations). In order of precedence:
+//! 语言跟随系统：区域设置要求中文时用中文，否则用英文（只有英文和中文两种）。优先顺序如下：
 //!
-//! 1. the environment variable `WEFLOW_LANG`;
-//! 2. the language saved with `weflow lang` (set by the command line parser);
-//! 3. the environment: `LC_ALL`, `LC_MESSAGES`, `LANG`, `LANGUAGE` (the first variable that is set and not empty
-//!    decides; `C`/`POSIX` and any non-Chinese locale resolve to English);
-//! 4. when none of those is set (typical on Windows), the operating system's display language:
-//!    Windows `GetUserDefaultUILanguage`, macOS `AppleLanguages`;
-//! 5. English.
+//! 1. 环境变量 `WEFLOW_LANG`；
+//! 2. 用 `weflow lang` 保存的语言（解析命令行时设置）；
+//! 3. 环境变量 `LC_ALL`、`LC_MESSAGES`、`LANG`、`LANGUAGE`（第一个设置了且不为空的变量决定；`C`、`POSIX`
+//!    和其他非中文的区域设置都按英文）；
+//! 4. 这些都没有设置时（Windows 上通常如此），用操作系统的显示语言：Windows 读 `GetUserDefaultUILanguage`，
+//!    macOS 读 `AppleLanguages`；
+//! 5. 英文。
 
 use std::sync::OnceLock;
 
-/// The language of the output.
+/// 输出的语言。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Lang {
-    /// English.
+    /// 英文。
     En,
-    /// Chinese.
+    /// 中文。
     Zh,
 }
 
+/// 这次运行的语言，第一次用到时确定。
 static CURRENT: OnceLock<Lang> = OnceLock::new();
 
+/// 按优先顺序读取的环境变量。
 const ENV_PRECEDENCE: [&str; 5] = ["WEFLOW_LANG", "LC_ALL", "LC_MESSAGES", "LANG", "LANGUAGE"];
 
 impl Lang {
-    /// Parse a locale string such as `zh_CN.UTF-8`, `zh-TW`, `zh-Hans-CN`, `en_US` or `zh`.
+    /// 解析 `zh_CN.UTF-8`、`zh-TW`、`zh-Hans-CN`、`en_US` 或 `zh` 这样的区域设置：`zh` 开头的为中文，其他为英文。
     fn from_locale(value: &str) -> Lang {
-        // LANGUAGE may hold a colon-separated priority list: use its first entry.
+        // LANGUAGE 可能是用冒号分隔的优先列表：取第一项。
         let first = value
             .split(':')
             .next()
@@ -47,7 +48,7 @@ impl Lang {
         }
     }
 
-    /// The environment decides when any of the variables is set; otherwise `system` (the OS display language).
+    /// 设置了其中任何一个环境变量时由环境决定，否则由 `system`（操作系统的显示语言）决定。
     fn detect_with(
         get: impl Fn(&str) -> Option<String>,
         system: impl Fn() -> Option<String>,
@@ -62,17 +63,17 @@ impl Lang {
         system().map_or(Lang::En, |s| Lang::from_locale(&s))
     }
 
-    /// The language of this run's environment and system, in the order of the module's list.
+    /// 按模块文档列出的顺序，由这次运行的环境和系统得出的语言。
     pub fn detect() -> Lang {
         Lang::detect_with(|key| std::env::var(key).ok(), system_locale)
     }
 }
 
-/// The operating system's display language as a locale string (`zh-CN`, `en-US`, ...), if it can be determined.
-// The `return`s stay: each platform block is compiled alone, but only the last one is a tail expression.
+/// 操作系统的显示语言，写成区域设置的文字（`zh-CN`、`en-US` 等）；判断不了时为 `None`。
+// 保留 `return`：每个平台的代码块单独编译，但只有最后一个是尾表达式。
 #[allow(
     clippy::needless_return,
-    reason = "on Linux no block returns, so `expect` would not be met there"
+    reason = "Linux 上没有代码块用 return，`expect` 在那里会落空"
 )]
 fn system_locale() -> Option<String> {
     #[cfg(windows)]
@@ -81,9 +82,9 @@ fn system_locale() -> Option<String> {
         extern "system" {
             fn GetUserDefaultUILanguage() -> u16;
         }
-        // SAFETY: a plain Win32 call without arguments.
+        // SAFETY: 不带参数的普通 Win32 调用。
         let langid = unsafe { GetUserDefaultUILanguage() };
-        // The primary language lives in the low 10 bits; 0x04 is Chinese (all scripts and regions).
+        // 主语言在低 10 位；0x04 是中文（所有文字和地区）。
         return Some(if langid & 0x3ff == 0x04 {
             "zh".to_string()
         } else {
@@ -104,10 +105,10 @@ fn system_locale() -> Option<String> {
     }
 }
 
-/// First entry of `defaults read -g AppleLanguages` output, e.g. `(\n    "zh-Hans-CN",\n    "en-CN"\n)`.
+/// `defaults read -g AppleLanguages` 输出中的第一项，输出形如 `(\n    "zh-Hans-CN",\n    "en-CN"\n)`。
 #[cfg_attr(
     not(any(target_os = "macos", test)),
-    expect(dead_code, reason = "only macOS has `defaults`")
+    expect(dead_code, reason = "只有 macOS 有 `defaults`")
 )]
 fn first_apple_language(output: &str) -> Option<String> {
     output
@@ -117,18 +118,18 @@ fn first_apple_language(output: &str) -> Option<String> {
         .map(str::to_string)
 }
 
-/// Force the language (the one saved with `weflow lang`). Must run before the first `current()`.
+/// 强制设定语言（用 `weflow lang` 保存的语言）。必须在第一次调用 `current()` 之前执行。
 pub fn set(lang: Lang) {
     let _ = CURRENT.set(lang);
 }
 
-/// The language of this run: the one [`set`] forced, else the one [`Lang::detect`] finds; English in unit tests.
+/// 这次运行的语言：[`set`] 设定的语言，否则为 [`Lang::detect`] 得出的语言；单元测试中为英文。
 pub fn current() -> Lang {
-    // the unit tests compare English texts: they must not depend on the language of the machine they run on
+    // 单元测试比较的是英文文字，不能受运行它们的机器的语言影响
     *CURRENT.get_or_init(|| if cfg!(test) { Lang::En } else { Lang::detect() })
 }
 
-/// Pick the string for the active language.
+/// 按当前的语言选出对应的文字。
 pub fn tr(en: &'static str, zh: &'static str) -> &'static str {
     match current() {
         Lang::En => en,
@@ -136,11 +137,10 @@ pub fn tr(en: &'static str, zh: &'static str) -> &'static str {
     }
 }
 
-/// Translate `text` with a catalog of `(english template, chinese template)` pairs.
+/// 用（英文模板，中文模板）对照表翻译 `text`。
 ///
-/// A `{}` in the English template matches any text (the pieces are captured in order); the Chinese template
-/// refers to them with `{}` (next capture) or `{0}`, `{1}`, ... (by position). Returns `None` when no template
-/// matches, so callers keep the original text.
+/// 英文模板中的 `{}` 匹配任意文字（按顺序捕获）；中文模板用 `{}`（下一个捕获）或 `{0}`、`{1}` 等（按位置）
+/// 引用它们。没有模板匹配时返回 `None`，调用方保留原文。
 pub fn translate_with(catalog: &[(&str, &str)], text: &str) -> Option<String> {
     for (en, zh) in catalog {
         if let Some(captures) = match_template(en, text) {
@@ -150,6 +150,7 @@ pub fn translate_with(catalog: &[(&str, &str)], text: &str) -> Option<String> {
     None
 }
 
+/// `text` 与英文模板 `template` 匹配时，按顺序返回各个 `{}` 捕获的文字。
 fn match_template<'a>(template: &str, text: &'a str) -> Option<Vec<&'a str>> {
     let parts: Vec<&str> = template.split("{}").collect();
     if parts.len() == 1 {
@@ -169,6 +170,7 @@ fn match_template<'a>(template: &str, text: &'a str) -> Option<Vec<&'a str>> {
     Some(captures)
 }
 
+/// 把捕获的文字填进中文模板 `template`；引用不到的占位符原样保留。
 fn fill_template(template: &str, captures: &[&str]) -> String {
     let mut out = String::with_capacity(template.len() + 16);
     let mut next = 0;
@@ -198,10 +200,9 @@ fn fill_template(template: &str, captures: &[&str]) -> String {
     out
 }
 
-/// Localise the human-readable fields (`error`, `message`, `note`, `hint`, `warnings`, `errors`) of a command's
-/// JSON document for the active language. The CLI's `--json` output and the command API's answers both go through
-/// this; the API's own process and the children it runs commands in take the server's language, so its answers are
-/// in that language whatever a request asks for.
+/// 把命令的 JSON 文档中给人看的字段（`error`、`message`、`note`、`hint`、`warnings`、`errors`）译成当前的语言。
+/// 命令行的 `--json` 输出和命令 API 的回答都经过这里；API 的进程和它运行命令的子进程都用服务端的语言，
+/// 所以不论请求要什么语言，回答都是服务端的语言。
 pub fn localize_json(value: &mut serde_json::Value) {
     use serde_json::Value;
     if current() == Lang::En {
@@ -224,6 +225,7 @@ pub fn localize_json(value: &mut serde_json::Value) {
     }
 }
 
+/// 翻译字符串，或者数组中的每个字符串。
 fn localize_strings(value: &mut serde_json::Value) {
     use serde_json::Value;
     match value {
@@ -233,7 +235,7 @@ fn localize_strings(value: &mut serde_json::Value) {
     }
 }
 
-/// Localise a runtime message (errors) for the active language; English text passes through unchanged.
+/// 把运行时的消息（报错）译成当前的语言；当前为英文或找不到译文时原样返回。
 pub fn localize(message: String) -> String {
     if current() == Lang::En {
         return message;
@@ -333,7 +335,7 @@ mod tests {
             Lang::Zh,
             "blank variables do not count as set"
         );
-        // any environment variable beats the system language, in either direction
+        // 不论哪个方向，任何环境变量都优先于系统语言
         assert_eq!(detect(&[("LANG", "en_US.UTF-8")], Some("zh-CN")), Lang::En);
         assert_eq!(detect(&[("WEFLOW_LANG", "zh")], Some("en-US")), Lang::Zh);
     }
