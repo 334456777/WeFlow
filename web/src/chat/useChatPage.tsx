@@ -150,6 +150,7 @@ export function useChatPage(shell: Shell, prefs: Preferences): ChatPage {
     if (!session || !formats.length) return;
     setExportError(''); setExportJobId(null);
     try {
+      // 几种格式或附带媒体时，服务端把各格式的文件和 media 文件夹打包成一个 zip，完成后下载的就是这个 zip
       const job = await runJob(t('导出 {name} · {formats}', { name, formats: formatsLabel(formats) }), 'POST', 'export/messages', {
         'session-id': session.username, format: formats, start: range.from || undefined, end: range.to || undefined,
         media: includeMedia ? mediaKinds : undefined, zip: packed(formats, includeMedia) ? true : undefined,
@@ -181,10 +182,7 @@ export function useChatPage(shell: Shell, prefs: Preferences): ChatPage {
           ? <><ExportControl stage={stage} result={exportResult} ready={formats.length > 0} onStart={exportRecords} onCancel={cancelExport} />
             {stage === 'error' && <p className="card-note" role="alert">{exportJob ? jobDetail(exportJob) : exportError}</p>}
             {stage === 'exporting' && exportJob && <p className="card-note" aria-live="polite">{exportJob.status === 'queued' ? t('排队中：前面的任务完成后开始。') : jobDetail(exportJob)}</p>}
-            {stage === 'exporting' && <FormatLanes progress={exportJob?.progress} />}
-            {stage === 'done' && packed(formats, includeMedia) && <p className="card-note">{formats.length > 1
-              ? includeMedia ? t('各个格式的文件和 media 文件夹打包在这个 zip 里。') : t('各个格式的文件打包在这个 zip 里。')
-              : includeMedia ? t('导出文件和 media 文件夹打包在这个 zip 里。') : t('导出文件打包在这个 zip 里。')}</p>}</>
+            {stage === 'exporting' && <FormatLanes progress={exportJob?.progress} />}</>
           : <><button type="button" className="primary-button large export-pending" disabled><DownloadSimple size={18} />{t('开始导出')}</button><p className="card-note">{t('选择一个会话后导出。')}</p></>}
       </>,
     },

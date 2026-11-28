@@ -69,8 +69,9 @@ export function BackupPage({ jobs }: { jobs: JobsState }) {
     if (!manifest || !target.trim()) return;
     setBusy('restore'); setLookNote(null);
     try {
+      // `backup restore` 先按清单校验备份里每个文件的 SHA-256，全部通过后才写入目标文件夹
       await runJob(t('恢复备份'), 'POST', 'backup/restore', { path: manifest.path, out: target.trim() }, false);
-      setLookNote({ text: t('已开始恢复：先完整校验备份，校验通过才写入。进度在任务中心。') });
+      setLookNote({ text: t('已开始恢复，进度在任务中心。') });
     } catch (problem) {
       setLookNote({ text: reason(problem, t('没有开始，请重试。')), error: true });
     } finally {
@@ -81,12 +82,13 @@ export function BackupPage({ jobs }: { jobs: JobsState }) {
   return <div className="backup-page">
     <section className="backup-block" aria-label={t('创建备份')}>
       <h2><Archive size={18} />{t('创建备份')}</h2>
-      <p className="muted">{t('把当前账号的数据库打包成一个 zip，在服务端生成，完成后从浏览器下载。')}</p>
+      <p className="muted">{t('把当前账号的数据库打包成一个 zip。')}</p>
       <p className="muted">{t('数据库里已经有聊天记录和语音。图片、视频和文件可能很大，需要时再勾选。')}</p>
+      {/* 图片、视频和文件是账号目录下的 msg/attach、msg/video 和 msg/file（见 api/backup.ts 的 `backupParts`） */}
       <div className="backup-parts">
-        <Check3 label={t('图片')} hint={t('微信保存的聊天图片（msg/attach）')} checked={parts.images} onChange={images => setParts(p => ({ ...p, images }))} />
-        <Check3 label={t('视频')} hint={t('微信保存的视频（msg/video）')} checked={parts.videos} onChange={videos => setParts(p => ({ ...p, videos }))} />
-        <Check3 label={t('文件')} hint={t('收发的文件（msg/file）')} checked={parts.files} onChange={files => setParts(p => ({ ...p, files }))} />
+        <Check3 label={t('图片')} hint={t('微信保存的聊天图片')} checked={parts.images} onChange={images => setParts(p => ({ ...p, images }))} />
+        <Check3 label={t('视频')} hint={t('微信保存的视频')} checked={parts.videos} onChange={videos => setParts(p => ({ ...p, videos }))} />
+        <Check3 label={t('文件')} hint={t('收发的文件')} checked={parts.files} onChange={files => setParts(p => ({ ...p, files }))} />
         <Check3 label={t('表情')} hint={t('WeFlow 下载的表情，恢复时放回表情缓存')} checked={parts.emojis} onChange={emojis => setParts(p => ({ ...p, emojis }))} />
       </div>
       <button type="button" className="primary-button large export-pending" disabled={busy === 'create'} onClick={create}>{busy === 'create' ? <CircleNotch size={18} className="spin" /> : <Archive size={18} />}{t('创建备份')}</button>
@@ -108,7 +110,7 @@ export function BackupPage({ jobs }: { jobs: JobsState }) {
 
     <section className="backup-block" aria-label={t('查看与恢复')}>
       <h2><ArrowCounterClockwise size={18} />{t('查看与恢复')}</h2>
-      <p className="muted">{t('备份在运行 weflow serve 的电脑上：填它的完整路径，或者在上面点「查看内容」。网页还不能上传备份包。')}</p>
+      <p className="muted">{t('备份在运行 weflow serve 的电脑上：填它的完整路径，或者在上面点「查看内容」。')}</p>
       <form className="token-form" onSubmit={event => { event.preventDefault(); void inspect(path); }}>
         <label className="token-input"><Archive size={16} aria-hidden="true" />
           <input type="text" spellCheck={false} aria-label={t('备份的路径')} placeholder={t('备份 zip 在服务端的完整路径')} value={path} onChange={event => setPath(event.target.value)} /></label>
@@ -127,7 +129,8 @@ export function BackupPage({ jobs }: { jobs: JobsState }) {
             <input type="text" spellCheck={false} aria-label={t('恢复到的文件夹')} placeholder={t('恢复到服务端的哪个文件夹')} value={target} onChange={event => setTarget(event.target.value)} /></label>
           <button type="submit" className="secondary-button" disabled={!target.trim() || busy === 'restore'}>{busy === 'restore' ? <CircleNotch size={12} className="spin" /> : <ArrowCounterClockwise size={12} />}{t('恢复')}</button>
         </form>
-        <p className="card-note">{t('恢复会先校验备份里每个文件的 SHA-256，全部通过才写入这个文件夹。不要选微信正在使用的数据目录。')}</p>
+        {/* 恢复会覆盖文件夹里同名的文件 */}
+        <p className="card-note">{t('不要选微信正在使用的数据目录。')}</p>
       </div>}
       <NoteLine note={lookNote} />
     </section>

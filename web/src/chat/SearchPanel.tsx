@@ -155,7 +155,7 @@ export function SearchPanel({ session, sessions, search, onOpenHit, onJumpDay }:
         : state.status === 'loading' ? <ResultsSkeleton label={t('正在搜索')} />
           : state.status === 'error' ? <p className="empty-text">{state.error}</p>
             : state.hits.length
-              ? <><p className="results-count">{foundIn(state)}<span>{t('点击可定位到消息')}</span></p>
+              ? <><p className="results-count">{foundIn(state)}</p>
                 {state.hits.map(hit => <button className="search-result as-row" type="button" key={hit._session_id + ' ' + hit._cursor} onClick={() => onOpenHit(hit)}>
                   <span className={'search-result-copy' + (state.query?.sessionId ? '' : ' stacked')}><strong className="clamp-1">{titleOf(hit)}</strong><span className="clamp-1"><Marked text={hit.parsedContent} keyword={keyword} /></span></span>
                   <time>{dayOf(hit.createTime)} {formatClock(hit.createTime)}</time><ArrowSquareOut size={14} />

@@ -24,7 +24,8 @@ export function PaymentsFilter({ filter, onChange }: { filter: PayFilter; onChan
   return <div className="moments-filter">
     <div className="search-date-row"><span className="field-label">{t('时间范围')}</span>
       <DateRange label={t('支付记录的时间范围')} from={filter.from} to={filter.to} onChange={range => onChange({ ...filter, ...range })} /></div>
-    {filter.merchant && <p className="card-note">{t('只看「{merchant}」，在左侧列表里换一个商户或选「全部商户」。', { merchant: filter.merchant })}</p>}
+    {/* 商户在页面的商户列表里选（选「全部商户」不按商户筛选），这里只显示选中的那个，和时间范围排在一起 */}
+    {filter.merchant && <div className="search-date-row"><span className="field-label">{t('商户')}</span><span className="pay-filter-merchant clamp-1">{filter.merchant}</span></div>}
     {narrowed && <button type="button" className="text-button moments-clear" onClick={() => onChange({ merchant: null, from: '', to: '' })}>
       <X size={12} />{t('清除筛选')}</button>}
   </div>;

@@ -826,6 +826,12 @@ describe('App', () => {
     fireEvent.click(screen.getByRole('button', { name: '只看街角咖啡，2 笔' }));
     expect(Array.from(document.querySelectorAll('.pay-amount'), n => n.textContent)).toEqual(['-28.00', '+5.00']);
     expect(within(list).getByRole('button', { name: '只看街角咖啡，2 笔' }).textContent).toContain('¥23.00');
+    // 筛选卡片里，选中的商户与时间范围各占一行，标签在前
+    const rows = document.querySelectorAll('[data-card="pay-filter"] .search-date-row');
+    expect(Array.from(rows, row => row.querySelector('.field-label')?.textContent)).toEqual(['时间范围', '商户']);
+    expect(rows[1].textContent).toBe('商户街角咖啡');
+    fireEvent.click(within(list).getByRole('button', { name: /^全部商户/ }));
+    expect(document.querySelectorAll('[data-card="pay-filter"] .search-date-row')).toHaveLength(1);
   });
 
   it('switches the colour theme from the settings and remembers it (#252)', async () => {

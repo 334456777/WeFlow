@@ -139,7 +139,7 @@ export function BizPushes({ session }: { session: ChatSession }) {
   return <div className="biz-feed">
     <header className="biz-head">
       <Avatar name={session.displayName || id} url={session.avatarUrl} />
-      <div><h2>{session.displayName || id}</h2><p><Article size={12} />{t('公众号 · 最新的推送在最上面')}</p></div>
+      <div><h2>{session.displayName || id}</h2><p><Article size={12} />{t('公众号')}</p></div>
     </header>
     {feed.pushes.length
       ? feed.pushes.map(push => <PushCard key={keyOf(push)} push={push} />)
