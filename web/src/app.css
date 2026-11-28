@@ -1,21 +1,19 @@
 /*
- * The workspace from the #130 prototype, built on the tokens of styles/tokens.css and the skin's roles only (#192,
- * #193, #828): no borders, fills or rules of its own. Every surface takes the role of what it is (a button, a row, a
- * field, a card, …) in the state it is in; the skin (styles/neumorphism.css by default) draws them. List rows show
- * their hover and selection inside themselves, so lists stay dense.
+ * 工作台（按 #130 的原型），只用 styles/tokens.css 的令牌和皮肤的角色令牌搭建（#192、#193、#828）：
+ * 不另画边框、底色或分隔线。每个表面都按它是什么（按钮、行、输入框、卡片等）取对应的角色，按所处的状态显示，
+ * 由皮肤画出（默认是 styles/neumorphism.css）。列表行在自身范围内显示悬停和选中，列表因此保持紧凑。
  */
 @layer app {
 * { box-sizing: border-box; }
 /*
- * The page's background is the root's, under everything; then the skin's decoration (Backdrop.tsx, #832), fixed to the
- * window under all the content, which takes no pointer. The body has no background of its own, which would cover it.
+ * 页面背景画在根元素上，位于最底下；其上是皮肤的装饰层（Backdrop.tsx，#832），固定在窗口上、在所有内容之下，
+ * 不接收指针。body 没有自己的背景，否则会盖住装饰层。
  */
 html { background: var(--page-bg); }
 .backdrop { position: fixed; inset: 0; z-index: -1; pointer-events: none; }
 /*
- * Above a phone the layout fills the window and its parts scroll themselves; the page itself never does, so a part
- * a fraction of a pixel too tall (a popover near the bottom, rounding) cannot bring up the browser's scrollbar (#344).
- * Below the layout's least height (.workspace) the page scrolls.
+ * 比手机宽时，布局铺满窗口，各部分自己滚动；页面本身从不滚动，所以某个部分高出零点几像素
+ * （靠近底部的弹出层、舍入误差）也不会让浏览器显示滚动条（#344）。窗口低于布局的最小高度（.workspace）时页面滚动。
  */
 @media (min-width: 641px) and (min-height: 520px) { html, body { overflow: hidden; } }
 body {
@@ -33,22 +31,21 @@ img { display: block; max-width: 100%; }
 svg { flex-shrink: 0; }
 time, .num { font-variant-numeric: tabular-nums; }
 
-/* Multi-line truncation. */
+/* 多行截断。 */
 .clamp-1, .clamp-2, .clamp-3 { display: -webkit-box; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
 .clamp-1 { -webkit-line-clamp: 1; }
 .clamp-2 { -webkit-line-clamp: 2; }
 .clamp-3 { -webkit-line-clamp: 3; }
 
 /*
- * The look of the buttons, the options and the rows in their states, their transitions and the shrink of a press are
- * in styles/roles.css (#829); the rules here give their size, their layout and their text.
+ * 按钮、可选的项和行在各状态下的样子、过渡和按下时的缩小在 styles/roles.css（#829）；
+ * 这里的规则只给出它们的尺寸、布局和文字。
  */
 .scroll-area { overflow: auto; overscroll-behavior: contain; scrollbar-width: none; }
 .scroll-area::-webkit-scrollbar { display: none; }
 /*
- * The page's own scrollbar (Scrollbar.tsx) floats over the right edge of a scroll area and takes no width, so the
- * content keeps its size when it appears. A thumb, shown while the pointer is over the area or it scrolls; it widens
- * under the pointer and takes its pressed look while dragged. Only the thumb takes the pointer.
+ * 页面自绘的滚动条（Scrollbar.tsx）浮在滚动区的右边缘上，不占宽度，所以滚动条出现时内容的尺寸不变。
+ * 它只有一个滑块，指针在滚动区上或者正在滚动时显示；指针移到滑块上时变宽，拖动时显示按下的样子。只有滑块接收指针。
  */
 .scrollbar {
   position: absolute; z-index: 3; display: none; width: 10px; pointer-events: none;
@@ -56,13 +53,12 @@ time, .num { font-variant-numeric: tabular-nums; }
 }
 .scrollbar.scrollable { display: block; }
 /*
- * The edges of a scroll area fade while there is more that way (#194, #831). Over the area lies a frame of its size
- * and its shape (Scrollbar.tsx copies its corners and its clip), with a band at its top and one at its bottom, 28px
- * each, painted with what lies under the area (`--fade-bg`, a picture as well as a colour) and masked to fade away from
- * the edge, eased rather than a straight ramp. The bands keep 2px clear down each side and round their corners 2px
- * less, along the rim of a hollow area: they lie in a box 2px larger at the top and the bottom with a clear border of
- * 2px, whose inside is the area less its sides and whose inner corners are the area's, 2px in. The bands, not the
- * area's content, carry the mask: in a scroll area with a mask, Chrome loads no lazy picture before it is in sight.
+ * 滚动区还能往某一端滚时，那一端渐隐（#194、#831）。滚动区上面盖着一个同尺寸、同形状的框
+ * （Scrollbar.tsx 照搬它的圆角和裁剪），框的顶部和底部各有一条 28px 的带子，用滚动区下面的东西填充
+ * （`--fade-bg`，可以是颜色，也可以是图片），再用遮罩从边缘向里渐隐，渐变先快后慢，而不是直线。
+ * 带子两侧各留出 2px，圆角比滚动区小 2px，沿着凹陷区域的边：带子放在一个上下各外扩 2px、四边有 2px 透明边框的框里，
+ * 框的内边距盒正好是滚动区去掉两侧各 2px，内圆角是滚动区的圆角向内 2px。
+ * 遮罩加在带子上，不加在滚动区的内容上：滚动区本身带遮罩时，Chrome 不会预先加载还没进入视野的懒加载图片。
  */
 .scroll-fades { position: absolute; z-index: 1; display: none; pointer-events: none; }
 .scroll-fades.scrollable { display: block; }
@@ -86,7 +82,7 @@ time, .num { font-variant-numeric: tabular-nums; }
 .scrollbar-thumb:hover, .scrollbar.dragging .scrollbar-thumb { right: 1px; width: 8px; }
 .scrollbar.dragging .scrollbar-thumb { box-shadow: var(--scrollbar-shadow-pressed); }
 
-/* Buttons. The main action is drawn like the rest, only larger; its icon, words and place make it the main one. */
+/* 按钮。主要操作比其他按钮大，样子由皮肤的按钮角色给出（新拟态里与其他按钮画法相同，靠图标、文字和位置表明它是主要的）。 */
 .primary-button {
   display: inline-flex; align-items: center; justify-content: center; gap: var(--space-2);
   height: var(--control-md); padding: 0 var(--space-4); border-radius: var(--radius-full);
@@ -112,7 +108,7 @@ time, .num { font-variant-numeric: tabular-nums; }
   font-size: var(--text-2xs); white-space: nowrap;
 }
 
-/* Segmented control: a track with a thumb under the selected option that slides with the snap curve (#50). */
+/* 分段控件：轨道里有一个垫在选中项下面的滑块，按 `--ease-snap` 的曲线滑动（#50）。 */
 .segmented {
   --count: 3; --index: 0;
   position: relative; display: grid; grid-template-columns: repeat(var(--count), minmax(0, 1fr));
@@ -121,7 +117,7 @@ time, .num { font-variant-numeric: tabular-nums; }
 .segmented-thumb {
   position: absolute; top: 3px; bottom: 3px; left: 3px; width: calc((100% - 6px) / var(--count));
   border-radius: var(--radius-full); background: var(--thumb-bg); box-shadow: var(--thumb-shadow);
-  /* `translate`, not `transform`, so that a press shrinks the thumb about its own centre */
+  /* 用 `translate` 而不是 `transform`，按下时滑块才绕自己的中心缩小 */
   translate: calc(100% * var(--index)) 0;
   transition: translate var(--duration-snap) var(--ease-snap), box-shadow var(--duration-hover) var(--ease-out), scale var(--duration-micro) var(--ease-out);
 }
@@ -132,8 +128,8 @@ time, .num { font-variant-numeric: tabular-nums; }
 }
 .segmented > button:hover { color: var(--fg); }
 /*
- * Held down, an option takes the thumb's pressed look and shrinks: in the track itself, or, the selected one, its
- * thumb, which takes it and shrinks with its label instead of the label shrinking alone on a thumb that stays put.
+ * 按住时，选项显示滑块按下的样子并缩小：未选中的选项直接在轨道上显示；选中的选项则由下面的滑块显示按下的样子，
+ * 滑块和标签一起缩小，而不是只有标签在不动的滑块上缩小。
  */
 .segmented > button:active { box-shadow: var(--thumb-shadow-pressed); }
 .segmented > button:is([aria-pressed='true'], [aria-selected='true']):active { box-shadow: var(--shadow-none); }
@@ -141,7 +137,7 @@ time, .num { font-variant-numeric: tabular-nums; }
   box-shadow: var(--thumb-shadow-pressed); scale: var(--press-scale); transition-duration: var(--duration-snap), var(--duration-micro), var(--duration-micro);
 }
 .segmented [aria-selected='true'], .segmented [aria-pressed='true'] { color: var(--thumb-fg); font-weight: var(--weight-semibold); }
-/* Layout. The sidebar folds into a rail of icons; the icons keep their place while the width changes. */
+/* 布局。侧栏可以收起成一列图标；宽度变化时图标的位置不变。 */
 .workspace {
   height: 100dvh; min-height: 520px; display: grid; grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
   transition: grid-template-columns var(--duration-panel) var(--ease-snap);
@@ -158,20 +154,19 @@ time, .num { font-variant-numeric: tabular-nums; }
 .nav-item.selected { font-weight: var(--weight-semibold); }
 .nav-label { transition: opacity var(--duration-base) var(--ease-out); }
 
-/* Under a skin with shapes, a role's shape layer (styles/roles.css) lies in it: positioned where it stands, unless its
-   page positions it otherwise (this layer is below the pages'). */
+/* 在有外形层的皮肤下，角色的外形层（styles/roles.css）画在元素里面：元素在原处设为定位元素，
+   除非它的页面另有定位（这一层低于页面的层）。 */
 :where(:root[data-shapes]) :where(.primary-button, .as-button, .secondary-button, .icon-button, .as-control, .chip, .as-option, .nav-item, .conversation-row, .as-row) {
   position: relative;
 }
 /*
- * The hover hollow that slides (HoverTrack.tsx, #232): in a group it draws the rows' hover in their place. It lies
- * under the items (first in the group, the items positioned after it) and slides with the snap curve, like the
- * segmented control's thumb; it fades in and out, and over a selected item it fades away instead of doubling its
- * look. Held down, an item still shows the press in itself.
+ * 会滑动的悬停凹陷（HoverTrack.tsx，#232）：在一组行里代替各行画出悬停。它位于各项之下（是这一组的第一个子元素，
+ * 各项在它之后并设为定位元素），像分段控件的滑块一样按 `--ease-snap` 的曲线滑动；它淡入淡出，
+ * 移到选中的项上时淡出，不让两层样子叠在一起。选中的项被按住时自己显示按下的样子；其他项见下文。
  */
 .hover-track-host { position: relative; }
 :where(.hover-track-host) > :where(:not(.hover-hollow)) { position: relative; }
-/* A skin without it (`--row-hover-track: none`) has the rows show their own hover. */
+/* 不用悬停凹陷的皮肤（`--row-hover-track: none`）由各行自己显示悬停。 */
 .hover-hollow {
   position: absolute; top: 0; left: 0; display: var(--row-hover-track); width: 0; height: 0; pointer-events: none; opacity: 0;
   box-shadow: var(--row-shadow-hover);
@@ -182,26 +177,24 @@ time, .num { font-variant-numeric: tabular-nums; }
 }
 .hover-hollow[data-state='on'] { opacity: 1; }
 /*
- * Held down, the hollow takes the press and shrinks with the item, which stays at rest over it; let go on an item that
- * becomes the selection, the hollow fades out in the look of the selection, so one passes into the other.
+ * 按住时，凹陷显示按下的样子并随这一项缩小，这一项本身在凹陷上面保持静止的样子；在一项上松开、它成为选中的项时，
+ * 凹陷以选中的样子淡出，从一种样子平滑地过渡到另一种。
  */
 .hover-hollow[data-state='quiet'] { background: var(--row-bg-selected); box-shadow: var(--row-shadow-selected); }
 .hover-hollow[data-pressed] {
   box-shadow: var(--row-shadow-pressed);
   transition-duration: var(--duration-snap), var(--duration-snap), var(--duration-snap), var(--duration-hover), var(--duration-micro), var(--duration-micro);
 }
-/* it shrinks with its items, the rows, as they shrink when held down (styles/roles.css) */
+/* 凹陷随所在的行一起缩小，与行按住时的缩小相同（styles/roles.css） */
 .hover-track-host:has(> :is(.nav-item, .conversation-row, .as-row), > .virtual-row > :is(.conversation-row, .as-row)) > .hover-hollow[data-pressed] { scale: var(--press-scale); }
 /*
- * Folded, the rail's inside (56px less 8px each side) is the 40px of a button, so an item fills its sidebar either
- * way and only the sidebar moves: an item of its own width transition went from 40px to a 100% of the sidebar as it
- * was that frame, and the selected one's hollow lagged behind the sidebar opening (#343).
+ * 收起时，图标栏的内宽（56px 减去两侧各 8px）正好是按钮的 40px，所以导航项不论收起与否都撑满侧栏，变化的只有侧栏本身：
+ * 导航项自己的宽度要是有过渡，就会从 40px 过渡到每一帧当时侧栏宽度的 100%，选中项的凹陷会落后于展开的侧栏（#343）。
  */
 .sidebar-collapsed .nav-label { opacity: 0; }
 /*
- * Bottom row: the fold button on the left, the connection on the right; stacked in the rail. Everything is placed
- * from the left edge, never centred, so nothing slides while the width changes: the button's middle and the dot's
- * middle sit 28px from the edge, the middle of the 56px rail.
+ * 底部一行：左边是收起按钮，右边是连接状态；收起成图标栏时上下叠放。所有东西都从左边缘排起，不居中，
+ * 宽度变化时就没有东西滑动：按钮的中心和圆点的中心都在离左边缘 28px 处，即 56px 宽的图标栏的中线。
  */
 .sidebar-footer { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); margin-top: auto; }
 .sidebar-toggle { flex-shrink: 0; margin-left: var(--space-1); }
@@ -211,7 +204,7 @@ time, .num { font-variant-numeric: tabular-nums; }
   color: var(--fg-muted); font-size: var(--text-xs); white-space: nowrap;
   transition: opacity var(--duration-base) var(--ease-out), visibility 0s;
 }
-/* A steady connection fades away; it comes back as soon as it changes. */
+/* 连接稳定后，连接状态淡出；状态一变就立即重新出现。 */
 .connection.quiet { opacity: 0; visibility: hidden; transition: opacity var(--duration-panel) var(--ease-out), visibility 0s var(--duration-panel); }
 .sidebar-collapsed .connection { padding: 0 0 0 var(--space-4); }
 .sidebar-collapsed .connection-label { display: none; }
@@ -220,9 +213,8 @@ time, .num { font-variant-numeric: tabular-nums; }
 .connection.offline .connection-dot { background: var(--state-idle); }
 .connection.incompatible .connection-dot, .connection.unauthorized .connection-dot { background: var(--state-danger); }
 /*
- * Records in the middle, the console in a full-height column on the right (#130). Raised
- * surfaces cast about 18px of shadow, so panels and cards keep 20px apart, and the console's scroll box reaches
- * out over the gap and the page margin so its cards' shadows are drawn inside it instead of being cut off.
+ * 记录在中间，操作控制台是右侧一整列（#130）。新拟态里凸起的表面投出约 18px 的阴影，所以面板和卡片之间相隔 20px，
+ * 操作控制台的滚动框伸到间隔和页面边距上面，卡片的阴影画在滚动框之内，不会被截断。
  */
 .main-area {
   --gutter: var(--space-5);
@@ -231,14 +223,14 @@ time, .num { font-variant-numeric: tabular-nums; }
 }
 .panel { position: relative; min-width: 0; min-height: 0; background: var(--panel-bg); box-shadow: var(--panel-shadow); border-radius: var(--radius-xl); }
 
-/* Records: conversation list and messages. */
+/* 记录：会话列表和消息。 */
 .browser-panel { display: grid; grid-template-columns: var(--list-width) minmax(0, 1fr); overflow: hidden; }
 .conversation-list { display: flex; flex-direction: column; gap: 2px; padding: var(--space-2); }
 .conversation-row {
   position: relative; display: flex; align-items: center; gap: var(--space-3); width: 100%; min-height: 56px; flex-shrink: 0;
   padding: var(--space-2) var(--space-3); border-radius: var(--radius-md); text-align: left;
 }
-/* the selection bar; a row's ::before is its shape under a skin with shapes (styles/roles.css) */
+/* 选中条；行的 ::before 在有外形层的皮肤下是它的外形层（styles/roles.css） */
 .conversation-row.active::after {
   content: ''; position: absolute; left: 0; top: 50%; width: 3px; height: 20px; margin-top: -10px;
   border-radius: var(--radius-full); background: var(--row-fg-selected); animation: indicator-in var(--duration-snap) var(--ease-snap);
@@ -254,10 +246,10 @@ time, .num { font-variant-numeric: tabular-nums; }
 .conversation-time { flex-shrink: 0; color: var(--fg-subtle); font-size: var(--text-2xs); }
 .conversation-preview { color: var(--fg-muted); font-size: var(--text-xs); line-height: var(--leading-xs); }
 
-/* The conversation list of the chat page (#197): search and filter on top, the rows below in a virtual list. */
+/* 聊天页的会话列表（#197）：上面是搜索和筛选，下面是虚拟列表里的行。 */
 .session-pane { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .session-tools { display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-3) var(--space-3) var(--space-1); }
-/* under a list's tools: the records are the sample's (#879) */
+/* 列表工具栏下面的说明：显示的是示例数据（#879） */
 .session-note { color: var(--fg-subtle); font-size: var(--text-2xs); line-height: var(--leading-2xs); }
 .session-search { flex: none; }
 .session-filter { height: var(--control-sm); }
@@ -267,7 +259,7 @@ time, .num { font-variant-numeric: tabular-nums; }
 .virtual-space { position: relative; }
 .virtual-row { position: absolute; top: 0; left: var(--space-2); right: var(--space-3); }
 .virtual-row > .conversation-row { height: calc(100% - 2px); }
-/* Loading placeholders (#282, Skeleton.tsx): each takes the place and the shape of what it waits for. */
+/* 加载占位（#282，Skeleton.tsx）：每个占位都占着它所等内容的位置和形状。 */
 .list-skeleton { flex: 1; overflow: hidden; padding: 8px; }
 .skeleton-row { display: flex; align-items: center; gap: var(--space-3); height: 58px; flex-shrink: 0; padding: 0 var(--space-3); }
 .skeleton-row > span:last-child, .media-skeleton > span:last-child, .grid-skeleton-cell, .moment-skeleton-copy { display: flex; flex: 1; flex-direction: column; gap: var(--space-2); min-width: 0; }
@@ -296,15 +288,15 @@ time, .num { font-variant-numeric: tabular-nums; }
 .payments-skeleton { overflow: hidden; }
 .pane-message { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--space-1); height: 100%; color: var(--fg-muted); font-size: var(--text-sm); text-align: center; }
 .pane-message strong { color: var(--fg); font-size: var(--text-md); }
-/* The messages sit in a well inside the panel. */
+/* 消息放在面板里的凹陷区域中。 */
 .message-pane { min-width: 0; margin: var(--space-2); padding: var(--space-3) var(--space-5) var(--space-4); border-radius: var(--radius-lg); box-shadow: var(--well-shadow); scroll-behavior: smooth; }
 .date-separator { width: fit-content; margin: var(--space-3) auto var(--space-2); color: var(--fg-subtle); font-size: var(--text-2xs); line-height: var(--leading-2xs); }
 /*
- * An official account's pushes (#203): a column of cards, each its lead article (a wide cover, the title, the
- * summary) and the other articles of the push as rows with a small cover; hovering an article presses it.
+ * 公众号的推送（#203）：一列卡片，每张是一次推送：头条文章（宽的封面、标题、摘要），以及推送里的其他文章，
+ * 后者是带小封面的行；有链接的文章是 `as-row` 的行，悬停时显示行的悬停样子。这些规则在 chat/chat.css。
  */
 
-/* Chat analytics (#207): blocks down the page, bars in the progress bar's grey, nothing coloured. */
+/* 聊天分析（#207）：页面上一块一块往下排；柱子和进度条一样用 `--fg-muted`，不用彩色。 */
 .analytics-page { display: flex; flex-direction: column; gap: var(--space-8); max-width: 880px; margin-top: var(--space-4); }
 .analytics-block { display: flex; flex-direction: column; gap: var(--space-3); min-width: 0; }
 .analytics-block h2 { font-size: var(--text-md); font-weight: var(--weight-semibold); }
@@ -351,19 +343,18 @@ time, .num { font-variant-numeric: tabular-nums; }
 .report { margin-top: var(--space-6); }
 .report-label { color: var(--fg-subtle); font-size: var(--text-xs); line-height: var(--leading-xs); }
 
-/* The resource browser (#206): the filters, then tiles grouped by month; the next page is read near the end. */
+/* 资源浏览（#206）；筛选和资源格子的样式在 resources/resources.css。 */
 .resources { margin-top: var(--space-4); }
 
 .footprint { margin-top: var(--space-6); }
 
-/* Insights (#210): a column of cards, an unread one marked by a dot; how it was written, folded under it. */
+/* 灵感信箱（#210）：一列见解卡片；卡片的样式在 insights/insights.css。 */
 .insights { display: flex; flex-direction: column; gap: var(--space-3); max-width: 560px; margin: 0 auto; }
 
-/* Moments (#202): a column of posts, each a card; pictures in WeChat's grid of up to nine. */
+/* 朋友圈（#202）：一列动态，每条一张卡片；动态里的图片（最多九张的宫格）等在 moments/moments.css。 */
 .moments { display: flex; flex-direction: column; gap: var(--space-4); max-width: 560px; margin: 0 auto; }
 .moment { display: flex; gap: var(--space-3); padding: var(--space-3); border-radius: var(--radius-lg); background: var(--card-bg); box-shadow: var(--card-shadow); }
 .moments-end { display: flex; justify-content: center; padding: var(--space-2) 0 var(--space-4); color: var(--fg-subtle); font-size: var(--text-xs); }
-/* Contacts (#205): the count of each kind under its name in the filter, and one contact's card beside the list. */
 .picked { max-width: 560px; margin: 0 auto; }
 .picked h2 { margin: var(--space-2) 0 var(--space-3); font-size: var(--text-sm); font-weight: var(--weight-semibold); }
 .picked ul { display: flex; flex-direction: column; gap: var(--space-2); margin: 0; padding: 0; list-style: none; }
@@ -376,8 +367,8 @@ time, .num { font-variant-numeric: tabular-nums; }
 .chip:hover { color: var(--fg); }
 .chip[aria-pressed='true'] { font-weight: var(--weight-semibold); }
 /*
- * A label set bold when chosen (Chip.tsx: a chip, a step of the setup) is as wide as its bold text all the time: the
- * text again, bold, unseen and of no height, under it, so that choosing one doesn't push the ones after it along.
+ * 选中时加粗的标签（Chip.tsx：芯片、配置向导的步骤）始终按粗体文字的宽度占位：
+ * 标签下面放一份看不见、高度为 0 的粗体副本，选中一项时就不会把后面的项挤开。
  */
 .steady-label { display: inline-flex; flex-direction: column; align-items: center; }
 .steady-label::after { content: attr(data-label); height: 0; overflow: hidden; visibility: hidden; font-weight: var(--weight-semibold); }
@@ -390,10 +381,10 @@ time, .num { font-variant-numeric: tabular-nums; }
 .mobile-bar { display: none; }
 
 /*
- * Real messages (#198). The edge of the history keeps one height whether it loads or not, so nothing above the
- * messages jumps. In a group the sender's picture and name lead their first message in a row.
+ * 真实的消息（#198）。历史的边缘不论是否正在加载都保持同一高度，消息上方的东西就不会跳动；群聊里，
+ * 发送者的头像和名字放在他连续几条消息的第一条前面。这两条的规则在 chat/chat.css，这里是几个页面共用的消息行规则。
  */
-/* Neither the edge nor a day's heading anchors the scroll: older messages arrive between them and the rest. */
+/* 历史的边缘和日期标题都不作为滚动锚点：更早的消息会加载到它们和其余消息之间。 */
 .history-edge, .messages.live .date-separator { overflow-anchor: none; }
 .message-row .avatar { width: 32px; height: 32px; font-size: var(--text-sm); }
 .message-row.system { justify-content: center; }
@@ -405,14 +396,15 @@ time, .num { font-variant-numeric: tabular-nums; }
 }
 .preview-video { display: block; max-width: min(960px, calc(100vw - var(--preview-room-x))); max-height: calc(100dvh - var(--preview-room-y)); margin: 0 auto; }
 
-/* A voice's row of bars, in the chat window and the resources alike (MessageMedia.tsx), which pulse while it plays. */
+/* 语音的一排竖条，聊天窗口和资源浏览共用（MessageMedia.tsx），播放时闪动。 */
 .voice-wave { flex: 1; height: 10px; background: repeating-linear-gradient(90deg, currentColor 0 2px, transparent 2px 5px); opacity: .35; border-radius: 1px; }
 .voice-bubble.playing .voice-wave, .resource-voice.playing .voice-wave { animation: pulse var(--loop-pulse) ease-in-out infinite; }
 .text-button { align-self: flex-start; color: var(--fg-muted); font-size: var(--text-xs); text-decoration: underline; text-underline-offset: 3px; }
 .text-button:hover { color: var(--fg); }
 
 /*
- * Operations console: a column of cards on the page, panels of their own. Each card opens and closes from its header (the body's grid row runs from 0fr to 1fr) and can be dragged into place.
+ * 操作控制台：页面上的一列卡片，每张卡片自成一块面板。点标题栏展开或收起（卡片内容的网格行在 0fr 和 1fr 之间过渡），
+ * 可以拖动调整位置。
  */
 .console { display: flex; flex-direction: column; min-width: 0; min-height: 0; margin: calc(-1 * var(--gutter)); padding: var(--gutter); }
 .card-stack { display: flex; flex-direction: column; gap: var(--space-5); }
@@ -436,23 +428,22 @@ time, .num { font-variant-numeric: tabular-nums; }
 .card.collapsed .card-summary { opacity: 1; }
 .card-body { display: grid; grid-template-rows: 1fr; transition: grid-template-rows var(--duration-panel) var(--ease-snap); }
 .card.collapsed .card-body { grid-template-rows: 0fr; }
-/* The body clips only while it folds and once folded: open, the controls in it cast their shadows past its edges,
-   which a clip would cut square (#354). Opening, it clips until it has opened all the way. Folded away, the loading
-   sweeps in it stop (`--sweep`, below) once it has folded all the way, and go on as it starts to open. */
+/* 卡片内容只在折叠过程中和折叠后裁剪：展开时，其中控件的阴影会伸出边缘，裁剪会把阴影切成直角（#354）。
+   展开过程中一直裁剪，直到完全展开。折叠后，其中加载占位的扫光在完全折叠时暂停（`--sweep`，见下文），
+   开始展开时立即继续。 */
 .card-inner { min-height: 0; overflow: visible; transition: overflow 0s var(--duration-panel) allow-discrete, --sweep 0s allow-discrete; }
 .card.collapsed .card-inner { overflow: hidden; --sweep: paused; transition-delay: 0s, var(--duration-panel); }
-/* The body clips while it folds, so the content keeps 4px above it: room for the focus ring of a field at the top. */
+/* 卡片内容在折叠时裁剪，所以内容上方留 4px：给顶部输入框的焦点框留出位置。 */
 .card-content { container-type: inline-size; padding: var(--space-1) var(--space-4) var(--space-4); }
 .card-lead { display: flex; align-items: center; gap: var(--space-2); min-width: 0; margin-bottom: var(--space-3); color: var(--fg-muted); font-size: var(--text-xs); }
 .form-row { display: flex; align-items: center; gap: var(--space-3); margin-bottom: var(--space-3); }
 .format-row { flex-wrap: wrap; row-gap: var(--space-2); }
-/* Chips stay beside the label and wrap among themselves, so the note under them keeps lining up with them;
-   the label sits on the baseline of their first line. */
+/* 芯片留在标签旁边，只在芯片之间换行，下面的说明因此仍与芯片对齐；标签与芯片第一行的基线对齐。 */
 .format-row:has(> .choice-chips) { align-items: baseline; }
 .format-row > .choice-chips { flex: 1 1 0; }
-/* a row whose chips start on the line under the label, however wide the card */
+/* 芯片从标签下面一行开始排的一行，不论卡片多宽 */
 .chips-below > .field-label { flex-basis: 100%; }
-/* a line under a row's choices, lined up with them */
+/* 一行选项下面的说明，与选项对齐 */
 .field-note { flex-basis: 100%; padding-left: calc(56px + var(--space-3)); color: var(--fg-subtle); font-size: var(--text-xs); }
 .field-label { flex-shrink: 0; min-width: 56px; color: var(--fg-muted); font-size: var(--text-xs); }
 .date-range { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
@@ -460,14 +451,13 @@ time, .num { font-variant-numeric: tabular-nums; }
   position: relative; display: flex; align-items: center; gap: 6px; min-width: 0; height: var(--control-md);
   padding: 0 var(--space-3) 0 var(--space-2); border-radius: var(--radius-md); box-shadow: var(--field-shadow); color: var(--fg-muted);
 }
-/* A field held down only shrinks a little (styles/roles.css); while its calendar is open, its icon lights. */
+/* 按住日期框时只稍微缩小（styles/roles.css）；悬停或它的日历打开时，图标换成正文的颜色。 */
 .date-field:hover, .date-field.open { color: var(--fg); }
 .date-display { color: var(--fg); font-size: var(--text-sm); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .range-arrow { color: var(--fg-subtle); }
 
 /*
- * Floating layers anchored to a control (Popover.tsx): they float over the page, grow out of the control with the
- * base duration and leave with the exit one.
+ * 依附在控件上的浮层（Popover.tsx）：浮在页面上，用 `--duration-base` 从控件处放大出现，用 `--duration-exit` 退出。
  */
 .popover {
   position: fixed; z-index: 40; padding: var(--space-3); border-radius: var(--radius-lg);
@@ -479,9 +469,8 @@ time, .num { font-variant-numeric: tabular-nums; }
 @keyframes popover-out { to { opacity: 0; transform: scale(var(--enter-scale)); } }
 
 /*
- * The calendar (#224). Days and the months and years to pick are rows: under the pointer and inside a range they show
- * the hover, the chosen days the selection and bold text. Today has a short bar above its number, days with messages
- * a dot below it, and with marks the days without messages turn quieter (still to pick).
+ * 日历（#224）。日子和可选的年份、月份都是行：悬停时和在范围里时显示悬停的样子，选中的日子显示选中的样子并加粗。
+ * 今天在数字上方有一条短横线，有消息的日子在数字下方有一个圆点；有标记时，没有消息的日子颜色变淡（仍然可以选）。
  */
 .calendar { --cell: 40px; width: calc(7 * var(--cell) + 6 * 2px); }
 .calendar-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); margin-bottom: var(--space-2); }
@@ -489,7 +478,7 @@ time, .num { font-variant-numeric: tabular-nums; }
   display: inline-flex; align-items: center; height: var(--control-sm); padding: 0 var(--space-3); border-radius: var(--radius-full);
   font-size: var(--text-sm); font-weight: var(--weight-semibold); font-variant-numeric: tabular-nums;
 }
-/* the days, the months and years and the title, small: held down they shrink more (styles/roles.css) */
+/* 日子、年份、月份和标题都小，按住时缩得更多（styles/roles.css） */
 .calendar-title, .calendar-day, .calendar-choice { --press: var(--press-scale-sm); }
 .calendar-grid { width: 100%; border-collapse: separate; border-spacing: 2px; margin: -2px; table-layout: fixed; }
 .calendar-grid th { height: 28px; padding: 0; color: var(--fg-subtle); font-size: var(--text-2xs); font-weight: var(--weight-medium); }
@@ -503,15 +492,15 @@ time, .num { font-variant-numeric: tabular-nums; }
 .calendar-day.chosen { font-weight: var(--weight-semibold); }
 .calendar-day.quiet:not(.chosen, .between) { color: var(--fg-subtle); }
 .calendar-day[aria-disabled] { color: var(--fg-subtle); opacity: .45; cursor: default; }
-/* Today's bar and a marked day's dot, placed in the day by its number's pseudo-elements: the day's own ::before is its
-   shape under a skin with shapes (styles/roles.css). */
+/* 今天的横线和有标记的日子的圆点，用日期数字的伪元素画在日子里：日子自己的 ::before 在有外形层的皮肤下
+   是它的外形层（styles/roles.css）。 */
 .calendar-day.today > span::before, .calendar-day.marked > span::after {
   content: ''; position: absolute; left: 50%; transform: translateX(-50%); background: currentColor; pointer-events: none;
 }
 .calendar-day.today { font-weight: var(--weight-semibold); }
 .calendar-day.today > span::before { top: 8px; width: 12px; height: 2px; border-radius: var(--radius-full); }
 .calendar-day.marked > span::after { bottom: 5px; width: 4px; height: 4px; border-radius: 50%; opacity: .7; }
-/* The busier the day, the bigger its dot (chat date-counts, in three steps). */
+/* 那天的消息越多，圆点越大（`chat date-counts`，分三档）。 */
 .calendar-day[data-heat='1'] > span::after { width: 3px; height: 3px; }
 .calendar-day[data-heat='3'] > span::after { width: 6px; height: 6px; bottom: 4px; }
 .calendar-choices { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-2); }
@@ -521,7 +510,7 @@ time, .num { font-variant-numeric: tabular-nums; }
 .calendar-choice.chosen { font-weight: var(--weight-semibold); }
 .calendar-choice:disabled { opacity: .45; }
 .format-group { width: 216px; }
-/* Our own check box, with a tick when checked. */
+/* 网页自己画的勾选框，勾上时显示对勾。 */
 .checkbox { position: relative; display: flex; align-items: center; gap: var(--space-2); min-width: 0; cursor: pointer; font-size: var(--text-sm); }
 .checkbox input { position: absolute; left: 0; top: 50%; width: 18px; height: 18px; margin: -9px 0 0; opacity: 0; cursor: pointer; }
 .checkbox-box {
@@ -536,7 +525,7 @@ time, .num { font-variant-numeric: tabular-nums; }
 .card-note { margin-top: var(--space-3); color: var(--fg-muted); font-size: var(--text-xs); line-height: var(--leading-xs); }
 .export-pending { width: 240px; max-width: 100%; margin-top: var(--space-4); }
 
-/* Narrow cards: labels above their fields, and the search button an icon, by the width alone (#254). */
+/* 窄的卡片：标签放到输入框上方，搜索按钮只显示图标，只按卡片的宽度判断（#254）。 */
 @container (max-width: 340px) {
   .search-button { width: var(--control-md); padding: 0; }
   .search-button-label { display: none; }
@@ -547,12 +536,12 @@ time, .num { font-variant-numeric: tabular-nums; }
   .date-field { flex: 1; }
   .format-group { flex: 1 1 100%; width: auto; }
 }
-/* Task timeline. */
+/* 任务的时间线。 */
 .task-list { margin: 0; padding: 0; list-style: none; }
 .task { position: relative; display: flex; align-items: flex-start; gap: var(--space-2); padding-bottom: var(--space-3); }
 .task.last { padding-bottom: 0; }
 .task-icon { display: flex; align-items: center; justify-content: center; width: 20px; height: 20px; flex-shrink: 0; border-radius: 50%; color: var(--fg-subtle); transition: box-shadow var(--duration-base) var(--ease-out), color var(--duration-base) var(--ease-glow); }
-/* A finished step is checked like a check box, with a tick. */
+/* 完成的步骤像勾选框一样勾上，显示对勾。 */
 .task.complete .task-icon { box-shadow: var(--check-shadow-on); color: var(--check-fg-on); }
 .task > div { flex: 1; min-width: 0; }
 .task strong { display: block; font-size: var(--text-sm); line-height: 20px; font-weight: var(--weight-medium); }
@@ -560,7 +549,7 @@ time, .num { font-variant-numeric: tabular-nums; }
 .task time { flex-shrink: 0; color: var(--fg-subtle); font-size: var(--text-2xs); line-height: 20px; }
 .task.error strong, .task.error .task-icon { color: var(--state-danger); }
 .download-link { display: inline-block; margin-top: 2px; color: var(--fg); font-size: var(--text-xs); text-underline-offset: 3px; }
-/* The task centre (#211): one row per job of the server, a bar while it runs, its file and a way off the list. */
+/* 任务中心（#211）：服务端的每个作业一行，运行时显示进度条，另有它的文件和把它从列表上去掉的按钮。 */
 .jobs .task { padding-bottom: var(--space-3); }
 .jobs .task:last-child { padding-bottom: 0; }
 .job-bar { display: block; height: 6px; margin-top: var(--space-1); overflow: hidden; border-radius: var(--radius-full); box-shadow: var(--track-shadow); }
@@ -571,8 +560,7 @@ time, .num { font-variant-numeric: tabular-nums; }
 .spin { animation: spin var(--loop-spin) linear infinite; }
 
 /*
- * Search: the field, the button and the dates toggle side by side. Nothing moves when the field takes focus, so a
- * click that focuses it lands where it was aimed (#254).
+ * 搜索：输入框、搜索按钮和日期的开关并排。输入框获得焦点时没有东西移动，点击输入框时就落在瞄准的位置（#254）。
  */
 .search-form { display: flex; align-items: center; gap: var(--space-2); }
 .search-form .icon-button { flex-shrink: 0; }
@@ -591,7 +579,7 @@ time, .num { font-variant-numeric: tabular-nums; }
   padding: 6px var(--space-2); border-radius: var(--radius-md); color: var(--fg-subtle); text-align: left;
 }
 .search-result:hover { color: var(--fg); }
-/* The keyword in a hit: bold and underlined, not coloured. */
+/* 搜索结果里的关键词：加粗并加下划线，不用颜色。 */
 .search-result mark { background: none; color: inherit; font-weight: var(--weight-semibold); text-decoration: underline; text-underline-offset: 3px; }
 .search-result time { flex-shrink: 0; color: var(--fg-subtle); font-size: var(--text-2xs); }
 
@@ -602,19 +590,19 @@ time, .num { font-variant-numeric: tabular-nums; }
 .members { position: relative; margin-top: var(--space-4); }
 .media-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: var(--space-2); }
 
-/* Settings. */
+/* 设置。 */
 .settings-panel { display: block; overflow: auto; padding: var(--space-6) var(--space-8); }
 .settings-heading { display: flex; align-items: center; gap: var(--space-2); margin-bottom: var(--space-1); }
 .settings-heading h1 { font-size: var(--text-xl); line-height: var(--leading-xl); font-weight: var(--weight-semibold); }
 .muted { color: var(--fg-muted); font-size: var(--text-sm); }
 .card-note.setting-warning { color: var(--state-danger); }
-/* Accounts (#215): the profiles, a card each, the current one marked; what clearing removes, shown before it asks. */
+/* 账号（#215）：每个档案一张卡片，当前的档案加上标记；清除会删掉哪些东西，在确认之前列出来。 */
 .accounts { display: flex; flex-direction: column; gap: var(--space-3); margin-top: var(--space-3); }
 .account { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); padding: var(--space-2) var(--space-3); border-radius: var(--radius-md); box-shadow: var(--card-shadow); }
 .account.current { background: var(--card-bg-marked); box-shadow: var(--card-shadow-marked); }
 .account-copy { display: flex; flex: 1 1 200px; flex-direction: column; gap: 2px; min-width: 0; }
 .account-copy strong { display: flex; align-items: center; gap: var(--space-2); font-size: var(--text-sm); font-weight: var(--weight-semibold); }
-/* a line of its own in a cache part's row (settings.css), never wider than the row: its paths cut short there (#1072) */
+/* 在缓存某一部分的行里（settings.css）独占一行，不比这一行宽：路径在行的边缘截断（#1072） */
 .clear-plan { flex-basis: 100%; min-width: 0; display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-3); border-radius: var(--radius-md); box-shadow: var(--well-shadow); font-size: var(--text-xs); line-height: var(--leading-xs); }
 .clear-plan ul { display: flex; flex-direction: column; gap: 2px; margin: 0; padding: 0; list-style: none; }
 .clear-plan li { display: flex; gap: var(--space-3); min-width: 0; }
@@ -623,7 +611,7 @@ time, .num { font-variant-numeric: tabular-nums; }
 .primary-button.danger { color: var(--state-danger); }
 .cache-text { color: var(--fg-muted); font-size: var(--text-xs); line-height: var(--leading-xs); }
 .account .skeleton.line { height: 10px; }
-/* as tall as a row of an account: its name, wxid and folder */
+/* 与账号的一行一样高：名称、wxid 和文件夹 */
 .accounts[aria-busy] .account-copy { gap: 9px; padding: 4px 0; }
 .token-form { display: flex; align-items: center; gap: var(--space-2); max-width: 420px; margin-top: var(--space-2); }
 .token-input {
@@ -639,7 +627,7 @@ time, .num { font-variant-numeric: tabular-nums; }
 .token-prompt code { font-family: var(--font-mono); font-size: .92em; }
 .toggle { position: relative; display: inline-flex; flex-shrink: 0; cursor: pointer; }
 .toggle input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
-/* Switch: a track and a thumb; when on, the thumb slides right and lights a dot in its middle. */
+/* 开关：轨道和旋钮；打开时旋钮滑到右边，中间亮起一个圆点。 */
 .toggle span { display: block; width: 40px; height: 22px; padding: 3px; border-radius: var(--radius-full); box-shadow: var(--track-shadow); pointer-events: none; }
 .toggle span::after {
   content: ''; display: block; width: 16px; height: 16px; border-radius: 50%;
@@ -647,14 +635,14 @@ time, .num { font-variant-numeric: tabular-nums; }
   box-shadow: var(--thumb-shadow); transition: transform var(--duration-snap) var(--ease-snap), background-size var(--duration-snap) var(--ease-snap), box-shadow var(--duration-micro) var(--ease-out);
 }
 .toggle input:checked + span::after { transform: translateX(18px); background-size: 100% 100%, auto; }
-/* Held down, the thumb looks pressed and shrinks a little where it is. */
+/* 按住时旋钮显示按下的样子，在原处稍微缩小。 */
 .toggle:active span::after { box-shadow: var(--thumb-shadow-pressed); transform: scale(var(--press-scale-sm)); }
 .toggle:active input:checked + span::after { transform: translateX(18px) scale(var(--press-scale-sm)); }
 .toggle input:focus-visible + span { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 .settings-footnote { display: block; margin-top: var(--space-4); color: var(--fg-subtle); font-size: var(--text-2xs); }
 .settings-tabs { width: 160px; margin-left: auto; }
 
-/* Notice. */
+/* 提示条。 */
 .toast {
   position: fixed; z-index: 15; left: 50%; bottom: var(--space-5); display: flex; align-items: center; gap: var(--space-2);
   height: var(--control-lg); padding: 0 var(--space-4); border-radius: var(--radius-full);
@@ -664,9 +652,8 @@ time, .num { font-variant-numeric: tabular-nums; }
 .toast[data-state='closing'] { animation: toast-out var(--duration-exit) var(--ease-out) both; }
 
 /*
- * Loading placeholder: a sweep of light over it, for pages that wait on the API. The sweep is painted again at each of
- * its frames, and the page's styles worked out again for it: where it cannot be seen, in a card folded away (above),
- * `--sweep` pauses it, so that the frames of the rest of the page do not carry it (#961).
+ * 加载占位：上面扫过一道光，用于等待 API 的页面。扫光的每一帧都要重绘，并为它重新计算页面的样式：
+ * 在看不见的地方（折叠起来的卡片里，见上文）由 `--sweep` 暂停，页面其他部分的每一帧就不必带着它（#961）。
  */
 @property --sweep { syntax: 'running | paused'; inherits: true; initial-value: running; }
 .skeleton {
@@ -688,19 +675,18 @@ time, .num { font-variant-numeric: tabular-nums; }
 @keyframes pulse { 50% { opacity: .35; } }
 @keyframes shimmer { from { background-position: 100% 0; } to { background-position: 0 0; } }
 
-/* Narrow screens: a shorter conversation list (App folds the sidebar below 1100px). */
+/* 窄屏：会话列表变窄（宽度不超过 1100px 时侧栏收起，见 shell/Sidebar.tsx）。 */
 @media (max-width: 1100px) {
   .browser-panel { --list-width: 240px; }
 }
-/* Too narrow for three columns: the console moves below the records. */
+/* 放不下三栏时，操作控制台移到记录下面。 */
 @media (max-width: 960px) {
   .main-area { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1.5fr) minmax(300px, 1fr); }
   .browser-panel { --list-width: 200px; }
 }
 /*
- * Phones (#335): one column. The tab bar along the bottom takes the sidebar's place; a list fills the first screen and
- * the console's cards follow below it. A detail (a conversation, a contact, …) takes the whole screen under a bar with
- * the way back, and the tab bar steps aside for it. The insets keep clear of a notch and of the home indicator.
+ * 手机（#335）：一栏。底部的标签栏取代侧栏；列表占满第一屏，操作控制台的卡片接在它下面。
+ * 详情（会话、联系人等）占满整个屏幕，上方是带返回按钮的一栏，标签栏这时隐藏。内边距避开刘海和主屏幕指示条。
  */
 @media (max-width: 640px) {
   .workspace { display: block; height: auto; min-height: 100dvh; }
@@ -730,7 +716,7 @@ time, .num { font-variant-numeric: tabular-nums; }
 .mobile-bar { align-items: center; gap: var(--space-2); flex-shrink: 0; padding: var(--space-2) var(--space-3) var(--space-1) var(--space-2); }
 .mobile-bar strong { min-width: 0; font-size: var(--text-md); font-weight: var(--weight-semibold); }
 
-/* The phone's tab bar and the sheet of the other pages (MobileNav.tsx, #335). */
+/* 手机的标签栏，以及放其他页面的导航面板（MobileNav.tsx，#335）。 */
 .mobile-nav {
   position: fixed; z-index: 30; right: 0; bottom: 0; left: 0; display: flex; gap: var(--space-1);
   padding: var(--space-1) calc(var(--space-2) + env(safe-area-inset-right)) calc(var(--space-1) + env(safe-area-inset-bottom)) calc(var(--space-2) + env(safe-area-inset-left));
@@ -757,19 +743,19 @@ time, .num { font-variant-numeric: tabular-nums; }
 }
 .nav-sheet-item.selected { font-weight: var(--weight-semibold); }
 .nav-sheet-footer { display: flex; justify-content: center; margin-top: var(--space-4); }
-/* the sheet shows the state in words, as the open sidebar does (the folded one keeps only the dot) */
+/* 导航面板像展开的侧栏一样用文字显示连接状态（收起的侧栏只保留圆点），连接稳定时也不淡出 */
 .nav-sheet-footer .connection { padding: 0 var(--space-2); }
 .nav-sheet-footer .connection.quiet { opacity: 1; visibility: visible; }
 .nav-sheet-footer .connection-label { display: inline; }
 @keyframes sheet-in { from { transform: translateY(100%); } }
 @keyframes sheet-out { to { transform: translateY(100%); } }
 
-/* Touch screens: inputs at 16px so iOS does not zoom in on focus. */
+/* 触屏：输入框用 16px 的字号，iOS 在它获得焦点时就不会放大页面。 */
 @media (pointer: coarse) {
   input, select, textarea { font-size: var(--text-input-touch) !important; }
 }
 
-/* Reduced motion: the tokens drop every duration to 0ms; looping effects stop, the spinner keeps turning. */
+/* 减少动画：令牌把所有时长降为 0ms；连接状态闪烁的圆点和加载占位的扫光停止，转圈的图标继续转；消息区不平滑滚动。 */
 @media (prefers-reduced-motion: reduce) {
   .connection.checking .connection-dot, .skeleton { animation: none; }
   .message-pane { scroll-behavior: auto; }

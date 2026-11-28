@@ -1,13 +1,12 @@
-// The cascade layers of the style sheets (#827): tokens.css names them in their order before any rule, main.tsx loads
-// it before anything else, and every rule of a sheet is in that sheet's layer, since a rule outside every layer would
-// win over all of them.
+// 样式表的层叠层（#827）：tokens.css 在任何规则之前按顺序声明各层，main.tsx 最先加载它，
+// 每个样式表的全部规则都在所属的层里，因为不在任何层里的规则会胜过所有的层。
 import { describe, expect, test } from 'bun:test';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 
 const src = join(import.meta.dir, '..');
 const ORDER = '@layer tokens, app, pages, roles, skin;';
-/** The skins other than the default, a sheet each, named by the skin (skin.ts). */
+/** 默认以外的皮肤的样式表所在的目录，每个皮肤一个样式表，以皮肤的 id 命名（skin.ts）。 */
 const SKINS = 'styles/skins/';
 
 const read = (path: string) => readFileSync(join(src, path), 'utf8');
@@ -19,7 +18,7 @@ function sheets(dir: string): string[] {
     : entry.name.endsWith('.css') ? [relative(src, join(dir, entry.name)).replaceAll('\\', '/')] : []);
 }
 
-/** Whether `css` is one `@layer <name> { … }` block and nothing else. */
+/** `css` 是否只有一个 `@layer <name> { … }` 块，没有别的。 */
 function inLayer(css: string, name: string): boolean {
   const head = `@layer ${name} {`;
   if (!css.startsWith(head) || !css.endsWith('}')) return false;
@@ -31,7 +30,7 @@ function inLayer(css: string, name: string): boolean {
   return false;
 }
 
-/** The selectors of the style rules in `css`, wherever they are nested (in a layer, a media query); keyframes left out. */
+/** `css` 中样式规则的选择器，不论嵌套在哪里（层、媒体查询）；不含关键帧。 */
 function selectors(css: string): string[] {
   const found: string[] = [];
   let depth = 0;
@@ -41,7 +40,7 @@ function selectors(css: string): string[] {
     if (css[i] === '{') {
       const prelude = css.slice(start, i).trim();
       if (prelude.startsWith('@keyframes') && keyframes < 0) keyframes = depth;
-      // the commas between selectors, not those inside :is() and the like
+      // 选择器之间的逗号，不是 :is() 等里面的逗号
       else if (!prelude.startsWith('@') && keyframes < 0) found.push(...prelude.split(/,(?![^(]*\))/).map(selector => selector.trim()));
       depth += 1;
       start = i + 1;
@@ -74,7 +73,7 @@ describe('cascade layers', () => {
   });
 
   test('every rule is in its sheet’s layer', () => {
-    // the default skin's tokens are the ground every skin builds on, so they are tokens too
+    // 默认皮肤的令牌是每个皮肤的基础，所以也在 tokens 层
     const layer = (path: string) => path === 'styles/neumorphism.css' ? 'tokens'
       : path === 'styles/roles.css' ? 'roles' : path.startsWith(SKINS) ? 'skin' : path === 'app.css' ? 'app' : 'pages';
     const outside = sheets(src).filter(path => path !== 'styles/tokens.css')
