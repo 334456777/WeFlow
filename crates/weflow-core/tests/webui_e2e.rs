@@ -1,9 +1,6 @@
-//! WebUI versions (issue #148) against a registry on this machine that answers as GHCR does: an anonymous token
-//! after a `401`, tags, manifests and blobs.
-#![expect(
-    clippy::unwrap_used,
-    reason = "test helpers fail the test by panicking"
-)]
+//! 网页版本（#148）：从本机一个回答方式与 GHCR 相同的 OCI 仓库下载，仓库在 `401` 之后发匿名 token，
+//! 提供 tag、manifest 和 blob。
+#![expect(clippy::unwrap_used, reason = "测试辅助函数用 panic 让测试失败")]
 
 use std::collections::HashMap;
 use std::io::Write;
@@ -27,7 +24,7 @@ const BACKEND: Backend<'_> = Backend {
     version: "5.0.0-rc.5",
 };
 
-/// One version as published: its package, the size and digest its manifest gives, and its annotations.
+/// 发布的一个版本：它的 zip 包、manifest 给出的大小和摘要，以及它的注解（annotations）。
 #[derive(Clone)]
 struct Version {
     package: Vec<u8>,
@@ -36,6 +33,7 @@ struct Version {
     annotations: serde_json::Value,
 }
 
+/// 本机的 OCI 仓库：发布的各个版本，以及发出 token 和 blob 的次数。
 #[derive(Default)]
 struct Registry_ {
     versions: Mutex<HashMap<String, Version>>,
@@ -50,7 +48,7 @@ fn sha(bytes: &[u8]) -> String {
         .collect()
 }
 
-/// A package: the page, an asset and the metadata, plus `extra` entries (name, content).
+/// 一个 zip 包：页面、一个资源文件和元数据，再加上 `extra` 中的条目（名字，内容）。
 fn package(version: &str, api: &str, min: &str, extra: &[(&str, &str)]) -> Vec<u8> {
     let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
     let opts = zip::write::SimpleFileOptions::default();
@@ -163,11 +161,11 @@ async fn serve(reg: Arc<Registry_>) -> String {
     format!("http://{addr}")
 }
 
-/// A store in a folder that does not exist yet, inside a directory of the test's own.
+/// 网页版本的存储（`WebStore`），放在测试自己的目录下一个还不存在的文件夹里。
 ///
-/// Every test takes its store before its first install, so this is also where the language is fixed.
+/// 每个测试都在第一次安装之前取得存储，所以也在这里固定语言。
 fn temp_store(tag: &str) -> (TestDir, WebStore) {
-    // the tests compare English texts: they must not depend on the language of the machine they run on
+    // 测试比较的是英文的文字，不能随运行测试的机器的语言而变
     weflow_core::locale::set(weflow_core::locale::Lang::En);
     let dir = TestDir::new_in(
         std::path::Path::new(env!("CARGO_TARGET_TMPDIR")),
@@ -177,8 +175,7 @@ fn temp_store(tag: &str) -> (TestDir, WebStore) {
     (dir, store)
 }
 
-/// Names in the store's folder (the versions, `current`, and any download left behind), but the install locks,
-/// which stay (`WebStore::installing`).
+/// 存储文件夹中的名字（各个版本、`current` 和留下的下载），不含一直保留的安装锁（`WebStore::installing`）。
 fn entries(store: &WebStore) -> Vec<String> {
     let mut names: Vec<String> = std::fs::read_dir(store.root())
         .into_iter()
@@ -214,7 +211,7 @@ async fn a_version_is_downloaded_checked_and_kept() {
     let registry = Registry::new(&base, REPO).unwrap();
     let (_dir, store) = temp_store("install");
 
-    // tags: versions only, newest first; one anonymous token for all the requests
+    // tag：只列版本，最新的在前；所有请求共用一个匿名 token
     assert_eq!(registry.versions().await.unwrap(), ["0.2.0-rc.1", "0.1.0"]);
     let meta = webui::install(&store, &registry, "v0.1.0", BACKEND, QUIET)
         .await
@@ -229,13 +226,13 @@ async fn a_version_is_downloaded_checked_and_kept() {
     assert_eq!(store.meta("0.1.0").unwrap(), meta);
     assert_eq!(entries(&store), ["0.1.0"]);
 
-    // kept: no second download
+    // 已经保存：不下载第二次
     webui::install(&store, &registry, "0.1.0", BACKEND, QUIET)
         .await
         .unwrap();
     assert_eq!(reg.blobs.load(Ordering::SeqCst), 1);
 
-    // picked, listed, removed
+    // 选定、列出、删除
     webui::install(&store, &registry, "0.2.0-rc.1", BACKEND, QUIET)
         .await
         .unwrap();
@@ -247,7 +244,7 @@ async fn a_version_is_downloaded_checked_and_kept() {
     assert_eq!(store.chosen(), None);
     assert_eq!(entries(&store), ["0.1.0"]);
 
-    // not published
+    // 没有发布的版本
     let err = webui::install(&store, &registry, "9.9.9", BACKEND, QUIET)
         .await
         .unwrap_err();
@@ -271,7 +268,7 @@ async fn installs_of_one_version_at_once_download_it_once() {
     let base = serve(reg.clone()).await;
     let registry = Registry::new(&base, REPO).unwrap();
     let (_dir, store) = temp_store("at-once");
-    // two stores on one folder: their locks are two files open, as in two processes (#332)
+    // 同一文件夹上的两个存储：它们的锁是两个打开的文件，与两个进程时一样（#332）
     let other = WebStore::new(store.root().to_path_buf());
 
     let (a, b) = tokio::join!(
@@ -282,7 +279,7 @@ async fn installs_of_one_version_at_once_download_it_once() {
     assert_eq!(b.unwrap().version, "0.1.0");
     assert_eq!(reg.blobs.load(Ordering::SeqCst), 1);
     assert_eq!(entries(&store), ["0.1.0"]);
-    // removed, it takes its install lock along
+    // 删除版本时连同它的安装锁一起删掉
     assert!(store.remove("0.1.0").unwrap());
     assert!(std::fs::read_dir(store.root()).unwrap().next().is_none());
 }
@@ -300,7 +297,7 @@ async fn an_install_clears_the_downloads_of_its_version_left_by_gone_processes()
     let base = serve(reg.clone()).await;
     let registry = Registry::new(&base, REPO).unwrap();
     let (_dir, store) = temp_store("stale-downloads");
-    // a pid above any system's highest; this process's own; another version's; not a download's name
+    // 依次是：pid 比任何系统的最大值都大的、本进程自己的、另一个版本的、不是下载目录名的
     let me = std::process::id();
     let left = [
         ".download-0.1.0-2147483647-9f0a".to_string(),
@@ -333,7 +330,7 @@ async fn damaged_and_incompatible_versions_change_nothing() {
         "1",
         "5.0.0-rc.5",
     );
-    // the manifest's digest does not match the package
+    // manifest 的摘要与 zip 包对不上
     publish(
         &reg,
         "0.2.0",
@@ -347,7 +344,7 @@ async fn damaged_and_incompatible_versions_change_nothing() {
         .get_mut("0.2.0")
         .unwrap()
         .digest = format!("sha256:{}", sha(b"something else"));
-    // a package cut short of what its manifest says
+    // 比 manifest 所说的短的 zip 包
     let mut cut = package("0.2.1", "1", "5.0.0-rc.5", &[]);
     let full = cut.len() as u64;
     publish(&reg, "0.2.1", cut.clone(), "1", "5.0.0-rc.5");
@@ -358,7 +355,7 @@ async fn damaged_and_incompatible_versions_change_nothing() {
         v.package = cut;
         v.size = full;
     }
-    // for another API, said in the manifest: refused before the download
+    // 适用于另一个 API 版本，写在 manifest 里：下载之前就拒绝
     publish(
         &reg,
         "1.0.0",
@@ -366,7 +363,7 @@ async fn damaged_and_incompatible_versions_change_nothing() {
         "2",
         "5.0.0-rc.5",
     );
-    // for a newer weflow, said only inside the package
+    // 需要更新的 weflow，只写在 zip 包里
     publish(
         &reg,
         "0.3.0",
@@ -374,7 +371,7 @@ async fn damaged_and_incompatible_versions_change_nothing() {
         "1",
         "5.0.0-rc.5",
     );
-    // holding another version
+    // 包里装的是另一个版本
     publish(
         &reg,
         "0.4.0",
@@ -410,7 +407,7 @@ async fn damaged_and_incompatible_versions_change_nothing() {
                 "downloaded although refused"
             );
         }
-        // what was there stays, and nothing is left of the attempt
+        // 原有的保留，这次尝试什么都没留下
         assert_eq!(entries(&store), ["0.1.0", "current"], "{version}");
         assert_eq!(store.chosen().as_deref(), Some("0.1.0"));
     }

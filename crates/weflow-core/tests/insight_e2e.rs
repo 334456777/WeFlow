@@ -1,5 +1,4 @@
-//! The AI insights against the fake model service: the connection test, triggers, the silence scan and the
-//! footprint's summary, in both API formats.
+//! 用假模型服务测试 AI 见解：连接测试、触发、活动分析与冷却、静默扫描和足迹的总结，两种接口格式都测。
 #![cfg(target_os = "linux")]
 mod common;
 
@@ -7,7 +6,7 @@ use serde_json::json;
 use weflow_core::insight::RecordFilters;
 use weflow_fake_model::{FakeModel, KEY};
 
-/// The model API settings of the fake in `format` with `model`, and insights on for the conversations of `filter`.
+/// 指向假模型服务的模型接口设置（接口格式 `format`、模型 `model`），并为 `filter` 中的会话打开见解。
 fn hub_with_ai(
     tag: &str,
     fake: &FakeModel,
@@ -21,7 +20,7 @@ fn hub_with_ai(
     common::mock_hub_with(tag, ai_settings(fake, format, model, filter))
 }
 
-/// The settings [`hub_with_ai`] gives the profile.
+/// [`hub_with_ai`] 给档案的设置。
 fn ai_settings(
     fake: &FakeModel,
     format: &str,
@@ -51,8 +50,8 @@ fn ai_settings(
     }
 }
 
-/// A hub over the standard account in `root`, as a new process would make it: the state of an earlier hub over the
-/// same folder is not shared, only the files.
+/// 连到 `fixture` 的账号的 hub，输出放在 `root` 下，与新进程建的一样：之前连到同一文件夹的 hub 的状态不共享，
+/// 只共享文件。
 fn hub_over(
     root: &std::path::Path,
     fixture: &weflow_native::fixture::Fixture,
@@ -67,8 +66,7 @@ fn hub_over(
     )
 }
 
-/// The messages a conversation had when the engine started are not activity, neither on the first passes nor after a
-/// restart: no model is asked and no insight written (#1140).
+/// 引擎启动时会话里已有的消息不算活动，前几次检查和重启之后都不算：不请求模型，也不写见解（#1140）。
 #[tokio::test]
 async fn activity_starts_from_the_messages_there_when_the_engine_starts() {
     let fake = FakeModel::start().unwrap();
@@ -76,7 +74,7 @@ async fn activity_starts_from_the_messages_there_when_the_engine_starts() {
     let fixture = weflow_native::fixture::Fixture::standard(&root.join("data"));
     let filter = ["wxid_bob", "room1@chatroom"];
     for _ in 0..2 {
-        // a new hub is a restart
+        // 新建一个 hub 就是重启
         let hub = hub_over(
             &root,
             &fixture,
@@ -94,7 +92,7 @@ async fn activity_starts_from_the_messages_there_when_the_engine_starts() {
     );
     assert_eq!(hub.insight_list_records(&RecordFilters::default()).total, 0);
 
-    // the same with the conversations the engine picks itself, the recent ones that no blacklist leaves out
+    // 由引擎自己选会话（最近的、没被黑名单排除的会话）时也一样
     let hub = hub_over(&root, &fixture, |p| {
         ai_settings(&fake, "openai", "fake-chat", &[])(p);
         p.extra
@@ -106,15 +104,14 @@ async fn activity_starts_from_the_messages_there_when_the_engine_starts() {
     assert!(fake.requests().is_empty(), "{:?}", fake.requests());
 }
 
-/// A message newer than the engine's start is activity once; after a restart the cooldown, read from the records,
-/// keeps it from being written again (#1140).
+/// 比引擎启动更晚的消息只算一次活动；重启后，从记录中读出的冷却时间让它不会再写一次见解（#1140）。
 #[tokio::test]
 async fn a_new_message_is_activity_once_across_restarts() {
     use weflow_native::fixture::{ContactSpec, MsgSpec, SessionSpec};
     let fake = FakeModel::start().unwrap();
     let root = common::temp_dir("ins-activity-new");
     let fixture = weflow_native::fixture::Fixture::new(&root.join("data"), "wxid_me_ab12");
-    // after the engine's start, which is now: the clock of the test and of the hub are the same
+    // 在引擎启动（即现在）之后：测试和 hub 用的是同一个时钟
     let later = chrono::Utc::now().timestamp() + 600;
     fixture.contact_db(
         &[
@@ -257,9 +254,8 @@ async fn a_message_during_the_cooldown_is_activity_when_it_ends() {
     }
 }
 
-/// The conversations the engine picks itself, with no list to follow, are people: the file helper and an official
-/// account are newer in the list and silent as long, yet `insight trigger` without a conversation, the silence scan
-/// and the activity scan pass them by (#1249).
+/// 没有名单可依时，引擎自己选的会话都是人：文件传输助手和公众号在会话列表中更靠前，静默的时间也一样长，
+/// 但不指定会话的 `insight trigger`、静默扫描和活动分析都跳过它们（#1249）。
 #[tokio::test]
 async fn the_engine_picks_people_itself_not_the_file_helper_or_official_accounts() {
     use weflow_native::fixture::{ContactSpec, MsgSpec, SessionSpec};
@@ -267,9 +263,9 @@ async fn the_engine_picks_people_itself_not_the_file_helper_or_official_accounts
     let root = common::temp_dir("ins-picks-people");
     let now = chrono::Utc::now().timestamp();
     let silent = now - 10 * 86_400;
-    // after the engine's start, which is now: the clock of the test and of the hub are the same
+    // 在引擎启动（即现在）之后：测试和 hub 用的是同一个时钟
     let later = now + 600;
-    // the file helper first in the list, then the official account, then the person
+    // 列表中先是文件传输助手，再是公众号，最后是这个人
     let ids = [("filehelper", 2), ("gh_news", 1), ("wxid_bob", 0)];
     let account = |root: &std::path::Path, base: i64| {
         let fixture = weflow_native::fixture::Fixture::new(&root.join("data"), "wxid_me_ab12");
@@ -333,8 +329,7 @@ async fn the_engine_picks_people_itself_not_the_file_helper_or_official_accounts
     assert_eq!(got, ["wxid_bob"]);
 }
 
-/// A silence is told once: a second scan, and a scan after a restart, write nothing more while no message ends it
-/// (#1140).
+/// 一段静默只提醒一次：在新消息结束这段静默之前，第二次扫描和重启后的扫描都不再写见解（#1140）。
 #[tokio::test]
 async fn a_silence_is_told_once() {
     let fake = FakeModel::start().unwrap();

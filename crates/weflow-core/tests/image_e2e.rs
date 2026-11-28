@@ -1,12 +1,8 @@
-//! The images of a synthetic account: decrypting and caching them, the thumbnail and the original, and copying them
-//! into exports.
-#![expect(
-    clippy::unwrap_used,
-    reason = "test helpers fail the test by panicking"
-)]
+//! 合成账号上的图片：解密和缓存、缩略图与原图，以及复制到导出中。
+#![expect(clippy::unwrap_used, reason = "测试辅助函数用 panic 让测试失败")]
 #![expect(
     clippy::cast_possible_truncation,
-    reason = "test values are known to fit, or are meant to wrap"
+    reason = "测试用的值都放得下，或者本来就要回绕"
 )]
 
 mod common;
@@ -19,7 +15,7 @@ use weflow_native::fixture::TestDir;
 const MD5: &str = "0123456789abcdef0123456789abcdef";
 const KEY: &str = "0123456789abcdef";
 
-/// A stand-in JPEG of `len` bytes: SOI and an APP0 marker, bytes from `seed`, EOI.
+/// 长 `len` 字节的替身 JPEG：SOI 和 APP0 标记，由 `seed` 生成的字节，EOI。
 fn jpeg(len: usize, seed: u8) -> Vec<u8> {
     let mut v = vec![0xFF, 0xD8, 0xFF, 0xE0];
     v.extend((0..len - 6).map(|i| ((i as u8).wrapping_mul(7)).wrapping_add(seed) | 1));
@@ -27,7 +23,7 @@ fn jpeg(len: usize, seed: u8) -> Vec<u8> {
     v
 }
 
-/// A JPEG of `width` × `height` pixels from `seed` that `image::ending` can walk to its end, unlike [`jpeg`].
+/// 由 `seed` 生成的 `width` × `height` 像素的 JPEG；与 [`jpeg`] 不同，`image::ending` 能一直解析到它的结尾。
 fn picture(width: u16, height: u16, seed: u8) -> Vec<u8> {
     let pixels: Vec<u8> = (0..usize::from(width) * usize::from(height) * 3)
         .map(|i| (i as u8).wrapping_mul(31) ^ seed)
@@ -39,7 +35,7 @@ fn picture(width: u16, height: u16, seed: u8) -> Vec<u8> {
     out
 }
 
-/// V2 `.dat`: 1 KiB AES-ECB head (PKCS7), raw middle, XOR-ed tail.
+/// V2 的 `.dat`：开头 1 KiB 用 AES-ECB 加密（PKCS7 填充），中间是原文，末尾异或。
 fn encrypt_v2(plain: &[u8], key: &[u8; 16], xor: u8) -> Vec<u8> {
     let aes_len = 1024.min(plain.len());
     let xor_len = 100;
@@ -61,8 +57,7 @@ fn encrypt_v2(plain: &[u8], key: &[u8; 16], xor: u8) -> Vec<u8> {
     out
 }
 
-/// A folder opened so that its times can be set (Windows opens a folder only with backup semantics, and setting times
-/// needs the write-attributes right).
+/// 以能设置时间的方式打开的文件夹（Windows 只能以备份语义打开文件夹，设置时间需要写属性的权限）。
 fn open_dir_to_set_times(dir: &std::path::Path) -> std::fs::File {
     #[cfg(windows)]
     {
@@ -153,11 +148,11 @@ fn decrypts_the_hd_variant_and_caches_it() {
     );
     assert_eq!(r.is_thumb, Some(false));
 
-    // resolving from the cache now succeeds without touching the .dat files
+    // 现在从缓存取图就能成功，不再读 `.dat` 文件
     let again = hub.image_resolve_cache(&p);
     assert_eq!(again.local_path.as_deref(), Some(path.as_str()));
 
-    // without preferFilePath the result is a data URL
+    // 不带 `preferFilePath` 时结果是 data URL
     let data = hub.image_resolve_cache(&ImagePayload {
         prefer_file_path: false,
         ..p.clone()
@@ -167,7 +162,7 @@ fn decrypts_the_hd_variant_and_caches_it() {
         .unwrap()
         .starts_with("data:image/jpeg;base64,"));
 
-    // batch: one row per payload, duplicates answered identically
+    // 批量：每个请求一行，重复的请求回答相同
     let batch = serde_json::to_value(hub.image_resolve_cache_batch(&[
         p.clone(),
         p,
@@ -192,8 +187,7 @@ fn a_username_with_a_folder_like_suffix_is_looked_for_whole_then_cut() {
     let (_root, hub, account, _img_dir) = setup("img-suffix");
     let key: [u8; 16] = KEY.as_bytes().try_into().unwrap();
     let month = weflow_core::image::year_month_from_create_time(Some(1_700_000_000));
-    // `name_1998` keeps its images under md5 of the whole username; `name_2001`'s are under md5("name"), where the
-    // desktop app looked (#657)
+    // `name_1998` 的图片在整个用户名的 md5 下；`name_2001` 的在 `md5("name")` 下，即桌面版查找的位置（#657）
     for (session, folder, seed) in [("name_1998", "name_1998", 4), ("name_2001", "name", 5)] {
         let dir = account
             .join("msg/attach")
@@ -201,7 +195,7 @@ fn a_username_with_a_folder_like_suffix_is_looked_for_whole_then_cut() {
             .join(&month)
             .join("Img");
         std::fs::create_dir_all(&dir).unwrap();
-        // an image md5 of its own, so that neither finds the other's in the cache
+        // 各用自己的图片 md5，两者都不会在缓存里找到对方的图片
         let image_md5 = md5_hex(session);
         let image = jpeg(2000, seed);
         std::fs::write(
@@ -250,14 +244,14 @@ fn falls_back_to_the_thumbnail_and_promotes_it_when_hd_appears() {
     assert!(path.ends_with(&format!("{MD5}_t.jpg")), "{path}");
     assert_eq!(r.is_thumb, Some(true));
 
-    // force with no HD file still succeeds, falling back to the thumbnail
+    // 没有原图文件时 `force` 仍然成功，退回缩略图
     let forced = hub.image_decrypt(&ImagePayload {
         force: true,
         ..p.clone()
     });
     assert!(forced.is_ok());
 
-    // the HD file shows up later: resolving the cache upgrades the thumbnail in place
+    // 之后出现了原图文件：从缓存取图时就地把缩略图换成原图
     let hd = jpeg(3000, 4);
     std::fs::write(
         img_dir.join(format!("{MD5}_h.dat")),
@@ -302,7 +296,7 @@ fn the_cache_sees_files_changed_by_another_process() {
     assert_eq!(std::fs::read(&path).unwrap(), mine);
     let cache_dir = path.parent().unwrap();
 
-    // another process caches the second image: the folder's time changes and its names are read again
+    // 另一个进程缓存了第二张图片：文件夹的时间变了，于是重新读取其中的文件名
     std::fs::write(cache_dir.join(format!("{other}_hd.jpg")), &theirs).unwrap();
     open_dir_to_set_times(cache_dir)
         .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(60))
@@ -315,7 +309,7 @@ fn the_cache_sees_files_changed_by_another_process() {
         "the file of the other process is used, not decrypted again"
     );
 
-    // and removes the first one: it is decrypted again
+    // 它又删掉了第一张：第一张被重新解密
     std::fs::remove_file(&path).unwrap();
     let again = hub.image_decrypt(&ImagePayload {
         force: true,
@@ -339,7 +333,7 @@ fn reports_missing_files_keys_and_bad_keys() {
     assert!(!missing.is_ok());
     assert_eq!(missing.failure_kind, Some("not_found"));
 
-    // a payload that names no image, not even with an empty md5 or .dat name, is a usage error (#1076)
+    // 没有指明图片的请求是用法错误，md5 或 `.dat` 名为空字符串时也一样（#1076）
     for unnamed in [
         ImagePayload::default(),
         ImagePayload {
@@ -369,13 +363,13 @@ fn reports_missing_files_keys_and_bad_keys() {
             assert!(err.details.is_none(), "{what}: {:?}", err.details);
         }
     }
-    // in a batch it is that payload's row, the batch itself is answered
+    // 在批量请求中只是那个请求的一行报错，整批照常回答
     let batch =
         serde_json::to_value(hub.image_resolve_cache_batch(&[ImagePayload::default()])).unwrap();
     assert_eq!(batch["rows"][0]["failureKind"], "invalid_arguments");
     assert_eq!(batch["rows"][0]["error"], "missing image identifier");
 
-    // wrong AES key: the strict padding check rejects it
+    // AES 密钥不对：严格的填充检查拒绝它
     let plain = jpeg(2000, 5);
     std::fs::write(
         img_dir.join(format!("{MD5}.dat")),
@@ -386,19 +380,18 @@ fn reports_missing_files_keys_and_bad_keys() {
     assert!(!bad.is_ok());
     assert!(bad.error.unwrap().contains("decrypt failed"));
 
-    // no xor key configured at all
+    // 完全没有配置 XOR 密钥
     let (_root2, hub2) = common::mock_hub("img-nokeys");
     let r = hub2.image_decrypt(&p);
     assert!(!r.is_ok());
 }
 
-/// The first `keep` bytes of `file`: what is on disk while WeChat is writing it.
+/// `file` 的前 `keep` 个字节：微信还在写入时磁盘上的内容。
 fn cut(file: &[u8], keep: usize) -> &[u8] {
     &file[..keep]
 }
 
-/// The HD file of an image that WeChat is still writing (#1112): the thumbnail is shown instead, nothing incomplete is
-/// cached, and the finished file replaces the thumbnail.
+/// 微信还在写入的原图文件（#1112）：显示的是缩略图，不缓存不完整的内容，写完的文件随后取代缩略图。
 #[test]
 fn an_image_wechat_is_still_writing_gives_way_to_its_thumbnail() {
     let (_root, hub, _account, img_dir) = setup("img-incomplete");
@@ -419,8 +412,8 @@ fn an_image_wechat_is_still_writing_gives_way_to_its_thumbnail() {
         ..p.clone()
     };
 
-    // shorter than the XOR-ed tail the header declares; then cuts the header allows, where the picture stops
-    // before its end and the bytes taken for the tail are the middle's
+    // 先截到比文件头声明的异或末尾还短；再截到文件头允许的长度，这时画面在结尾之前就断了，
+    // 被当作末尾的字节其实属于中间部分
     for keep in [15 + 1040 + 50, full_dat.len() / 2, full_dat.len() - 50] {
         std::fs::write(&hd_dat, cut(&full_dat, keep)).unwrap();
         for payload in [&p, &forced] {
@@ -445,7 +438,7 @@ fn an_image_wechat_is_still_writing_gives_way_to_its_thumbnail() {
     )
     .unwrap();
     for payload in [&forced, &p] {
-        // the second is answered from the cache, which does not say `isThumb`
+        // 第二次从缓存回答，缓存的回答不带 `isThumb`
         let path = hub.image_decrypt(payload).local_path.unwrap();
         assert!(
             path.ends_with(&format!("{MD5}_t.jpg")),
@@ -462,8 +455,7 @@ fn an_image_wechat_is_still_writing_gives_way_to_its_thumbnail() {
     assert_eq!(std::fs::read(&path).unwrap(), full);
 }
 
-/// A JPEG cut short in the image cache, as a build that took a file WeChat was still writing cached it, is not used:
-/// the image is decrypted again.
+/// 图片缓存中被截短的 JPEG（例如较早的构建缓存了微信还在写入的文件）不会被使用：图片重新解密。
 #[test]
 fn a_cut_short_image_in_the_cache_is_decrypted_again() {
     let (_root, hub, _account, img_dir) = setup("img-cut-cache");
@@ -489,8 +481,7 @@ fn a_cut_short_image_in_the_cache_is_decrypted_again() {
     assert_eq!(std::fs::read(&path).unwrap(), full);
 }
 
-/// Two image messages from 2023-11-14 in `wxid_bob`'s chat, image keys configured; returns the hub and the
-/// `Img` directory where `.dat` files belong.
+/// `wxid_bob` 的聊天中有两条 2023-11-14 的图片消息，配置了图片密钥；返回 hub 和放 `.dat` 文件的 `Img` 目录。
 fn export_world(
     tag: &str,
 ) -> (
@@ -502,7 +493,7 @@ fn export_world(
     (root, hub, img_dir)
 }
 
-/// [`export_world`], with the fixture, so that another hub can open the same account as a later process would.
+/// 同 [`export_world`]，另外返回 `Fixture`，让另一个 hub 能像之后启动的进程那样打开同一个账号。
 fn export_world_with_fixture(
     tag: &str,
 ) -> (
@@ -593,7 +584,7 @@ async fn export_media_copies_images_of_a_conversation() {
         .is_err());
 }
 
-/// The files in the image cache of `hub` (not those being written).
+/// `hub` 的图片缓存中的文件（不含正在写入的）。
 fn cached_images(hub: &weflow_core::services::ServiceHub) -> Vec<std::path::PathBuf> {
     fn walk(dir: &std::path::Path, found: &mut Vec<std::path::PathBuf>) {
         for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
@@ -624,7 +615,7 @@ async fn an_export_caches_only_the_images_it_converted_from_wxgf() {
         ..Default::default()
     };
 
-    // decrypting it again is as quick as reading it back: written where it goes, and not cached
+    // 重新解密和从缓存读回一样快：直接写到目标位置，不缓存
     let (root, hub, img_dir) = export_world("img-export-uncached");
     let plain = jpeg(3000, 21);
     std::fs::write(
@@ -644,15 +635,15 @@ async fn an_export_caches_only_the_images_it_converted_from_wxgf() {
         plain
     );
     assert_eq!(cached_images(&hub), Vec::<std::path::PathBuf>::new());
-    // cached when it is shown
+    // 显示时才缓存
     let shown_now = hub.image_decrypt(&shown);
     assert_eq!(std::fs::read(shown_now.local_path.unwrap()).unwrap(), plain);
     assert_eq!(cached_images(&hub).len(), 1);
 
-    // converted from WXGF: cached too, so that the next export or view does not convert it again
+    // 由 WXGF 转换的图片也缓存，下次导出或查看时不必再转换
     let (root, hub, img_dir) = export_world("img-export-wxgf-cached");
     let mut blob = b"wxgf".to_vec();
-    blob.extend([0x24u8, 0x01, 0x00, 0x46, 0x00, 0x2e]); // a header, before the HEVC stream
+    blob.extend([0x24u8, 0x01, 0x00, 0x46, 0x00, 0x2e]); // HEVC 流之前的文件头
     blob.extend(include_bytes!("../testdata/wxgf/full_range.hevc"));
     std::fs::write(
         img_dir.join(format!("{md5}_h.dat")),
@@ -678,9 +669,8 @@ async fn an_export_caches_only_the_images_it_converted_from_wxgf() {
     );
 }
 
-/// The same image (md5) shown by two messages: the older one, from a month whose folder has no file, and the newer
-/// one, whose month has it as `<md5><rendition>.dat` (`_h` the original, `_t` the thumbnail). The threads of an export
-/// reach them in either order.
+/// 两条消息显示同一张图片（md5 相同）：较早的一条所在月份的文件夹里没有文件，较新的一条所在月份有
+/// `<md5><rendition>.dat`（`_h` 为原图，`_t` 为缩略图）。导出的线程处理这两条消息的先后不定。
 fn shared_image_world(
     tag: &str,
     rendition: &str,
@@ -735,8 +725,7 @@ fn shared_image_world(
 
 #[tokio::test]
 async fn a_shared_image_is_exported_for_every_message_whatever_the_thread_order() {
-    // the order the two messages are looked at in is up to the threads: run it a few times; the thumbnail found for
-    // one message is still the image of the other, whose folder has nothing
+    // 两条消息谁先处理取决于线程，所以多跑几次；为一条消息找到的缩略图，也是另一条消息（它的文件夹里没有文件）的图片
     for (round, rendition) in (0..5).flat_map(|round| [(round, "_h"), (round, "_t")]) {
         let (root, hub, plain) =
             shared_image_world(&format!("img-shared{rendition}-{round}"), rendition);
@@ -792,7 +781,7 @@ async fn a_shared_image_is_exported_for_every_message_whatever_the_thread_order(
 #[tokio::test]
 async fn a_wxgf_image_the_built_in_decoder_cannot_read_says_why_and_is_counted_missing() {
     let md5 = "aabbccddeeff00112233445566778899";
-    // a WXGF blob without any HEVC picture in it
+    // 不含任何 HEVC 画面的 WXGF 数据
     let wxgf = {
         let mut blob = b"wxgf".to_vec();
         blob.extend([0x11u8; 1300]);
@@ -830,7 +819,7 @@ async fn a_wxgf_image_the_built_in_decoder_cannot_read_says_why_and_is_counted_m
         "nothing was cached from the unconverted file"
     );
 
-    // an export: the image is missing like one whose file is not on disk, and nothing else is said about it
+    // 导出时：这张图片与磁盘上没有文件的图片一样算作缺失，不另外说明
     let r = serde_json::to_value(
         hub.export_media(Some("wxid_bob"), &root.join("media"), "image", None, None)
             .await
@@ -867,10 +856,10 @@ async fn a_wxgf_image_the_built_in_decoder_cannot_read_says_why_and_is_counted_m
     assert_eq!(r["media"]["exported"], 0, "{r}");
     assert!(r["media"].get("ffmpegMissing").is_none(), "{r}");
 
-    // a WXGF picture the built-in decoder reads
+    // 内置解码器能读的 WXGF 画面
     let (root3, hub, img_dir) = export_world("img-wxgf-builtin");
     let mut blob = b"wxgf".to_vec();
-    blob.extend([0x24u8, 0x01, 0x00, 0x46, 0x00, 0x2e]); // a header, before the HEVC stream
+    blob.extend([0x24u8, 0x01, 0x00, 0x46, 0x00, 0x2e]); // HEVC 流之前的文件头
     blob.extend(include_bytes!("../testdata/wxgf/full_range.hevc"));
     std::fs::write(
         img_dir.join(format!("{md5}_h.dat")),
@@ -901,7 +890,7 @@ async fn a_wxgf_image_the_built_in_decoder_cannot_read_says_why_and_is_counted_m
 async fn export_media_reports_thumbnail_only_images() {
     let (root, hub, img_dir) = export_world("img-export-thumb");
     let md5 = "aabbccddeeff00112233445566778899";
-    // only the thumbnail rendition exists on disk
+    // 磁盘上只有缩略图
     let thumb = jpeg(1500, 9);
     std::fs::write(
         img_dir.join(format!("{md5}_t.dat")),
@@ -936,8 +925,8 @@ async fn export_media_reports_thumbnail_only_images() {
     assert_eq!(r["files"][0]["isThumb"], true);
 }
 
-/// An image whose HD file WeChat is still writing (#1112) is exported as its thumbnail, and the HD variant of the
-/// message says the file is incomplete rather than answering with the thumbnail.
+/// 原图文件还在被微信写入的图片（#1112）导出为缩略图；按原图（`Hd`）请求这条消息时说明文件不完整，
+/// 而不是回答缩略图。
 #[tokio::test]
 async fn an_export_takes_the_thumbnail_of_an_image_wechat_is_still_writing() {
     use weflow_core::services::ImageVariant;
@@ -997,8 +986,8 @@ async fn an_export_takes_the_thumbnail_of_an_image_wechat_is_still_writing() {
     assert_eq!(best, thumb);
 }
 
-/// An image exported and shown (which caches it) while only its thumbnail was on disk, then opened in WeChat: the next
-/// export takes the image WeChat downloaded, not the cached thumbnail, in the same process and in a later one (#858).
+/// 磁盘上只有缩略图时导出并显示过（显示会缓存它）的图片，之后在微信中打开：下一次导出取微信下载的图片，
+/// 不取缓存的缩略图，在同一个进程和之后的进程中都一样（#858）。
 #[tokio::test]
 async fn an_image_downloaded_after_its_thumbnail_was_cached_is_exported_whole() {
     let md5 = "aabbccddeeff00112233445566778899";
@@ -1016,7 +1005,7 @@ async fn an_image_downloaded_after_its_thumbnail_was_cached_is_exported_whole() 
             .unwrap()
         }
     };
-    // `<md5>.dat` written next to the thumbnail, with the folder's time moved on as a later write would
+    // 在缩略图旁写入 `<md5>.dat`，并像之后的一次写入那样把文件夹的时间往后调
     let download = |img_dir: &std::path::Path| {
         std::fs::write(
             img_dir.join(format!("{md5}.dat")),
@@ -1090,7 +1079,7 @@ async fn an_image_downloaded_after_its_thumbnail_was_cached_is_exported_whole() 
 async fn export_media_honours_the_date_range_and_reports_missing_by_kind() {
     let (root, hub, _img_dir) = export_world("img-export-range");
     let out = root.join("media-range");
-    // both image messages are from 2023-11-14; a later window matches nothing
+    // 两条图片消息都在 2023-11-14，更晚的时间段一条也匹配不到
     let none = serde_json::to_value(
         hub.export_media(Some("wxid_bob"), &out, "image", Some(1_800_000_000), None)
             .await
@@ -1115,7 +1104,7 @@ async fn export_media_honours_the_date_range_and_reports_missing_by_kind() {
     assert_eq!(all["missingByKind"]["image"], 2);
 }
 
-/// bob's chat: text, an image on disk, an image that was never downloaded, a voice message and a sticker.
+/// bob 的聊天：一条文字、一张在磁盘上的图片、一张从未下载的图片、一条语音和一个表情。
 fn embed_world(tag: &str) -> (TestDir, weflow_core::services::ServiceHub) {
     use weflow_native::fixture::{MsgSpec, SessionSpec, VoiceSpec, T0};
     let md5 = "aabbccddeeff00112233445566778899";
@@ -1212,7 +1201,7 @@ async fn message_exports_point_at_copied_media_in_every_format_that_has_room_for
     let dir = root.join("exp");
     std::fs::create_dir_all(&dir).unwrap();
     let image_rel = "media/chat/images/aabbccddeeff00112233445566778899.jpg";
-    // named by the voice message's send time and local id
+    // 以语音消息的发送时间和本地 ID 命名
     let voice_rel = "media/chat/voices/voice_1700000200_4.wav";
 
     let r = serde_json::to_value(
@@ -1267,7 +1256,7 @@ async fn message_exports_point_at_copied_media_in_every_format_that_has_room_for
         "stickers keep their caption text"
     );
 
-    // chatlab only has room for images
+    // chatlab 只能放图片
     hub.export_messages_with_media(
         &media_request("chatlab"),
         &dir.join("chat.chatlab.json"),
@@ -1284,14 +1273,14 @@ async fn message_exports_point_at_copied_media_in_every_format_that_has_room_for
         .iter()
         .map(|m| m["content"].as_str().unwrap_or(""))
         .collect();
-    // the media folder is named after the output file (`chat.chatlab.json` -> `media/chat.chatlab/`)
+    // 媒体文件夹以输出文件命名（`chat.chatlab.json` 对应 `media/chat.chatlab/`）
     assert!(
         contents.contains(&"media/chat.chatlab/images/aabbccddeeff00112233445566778899.jpg")
             && !contents.iter().any(|c| c.ends_with(".wav")),
         "{contents:?}"
     );
 
-    // txt rows, weclone `src`, html tags
+    // txt 的行、weclone 的 `src` 列和 html 的页面数据
     hub.export_messages_with_media(&media_request("txt"), &dir.join("chat.txt"), &opts)
         .await
         .unwrap();
@@ -1313,7 +1302,7 @@ async fn message_exports_point_at_copied_media_in_every_format_that_has_room_for
         "the page's data points the picture and the voice message at their files"
     );
 
-    // without media nothing is copied and the placeholders stay
+    // 不带媒体时什么都不复制，占位文字保留
     let plain_dir = root.join("plain");
     std::fs::create_dir_all(&plain_dir).unwrap();
     hub.export_messages_with_media(
@@ -1328,7 +1317,7 @@ async fn message_exports_point_at_copied_media_in_every_format_that_has_room_for
 
 #[tokio::test]
 async fn several_formats_without_media_are_what_each_writes_alone() {
-    // #628: read once and written side by side, each file as the streaming export of that format writes it
+    // #628：读一次、同时写出几种格式，每个文件与该格式单独流式导出时写出的相同
     let (root, hub) = embed_world("formats-alone");
     let (together, alone) = (root.join("together"), root.join("alone"));
     std::fs::create_dir_all(&together).unwrap();
@@ -1360,7 +1349,7 @@ async fn several_formats_without_media_are_what_each_writes_alone() {
         let single = alone.join(out.file_name().unwrap());
         hub.export_messages(&media_request(format), &single)
             .unwrap();
-        // all but the line with the time of the export, which may fall in another second
+        // 除了写导出时间的那一行（可能落在另一秒），其余都相同
         let written = std::fs::read_to_string(out).unwrap();
         let by_itself = std::fs::read_to_string(&single).unwrap();
         assert_eq!(
@@ -1379,7 +1368,7 @@ async fn several_formats_without_media_are_what_each_writes_alone() {
 
 #[tokio::test]
 async fn several_formats_share_one_media_folder_and_pack_into_one_zip() {
-    // #342: the messages read and the media copied once, every format pointing at the same files
+    // #342：消息只读一次，媒体只复制一次，每种格式都指向同一批文件
     let (root, hub) = embed_world("formats-zip");
     let opts = weflow_core::api::ApiMediaOptions {
         enabled: true,
@@ -1437,8 +1426,7 @@ async fn several_formats_share_one_media_folder_and_pack_into_one_zip() {
     assert_eq!(image, std::fs::read(dir.join(image_rel)).unwrap());
 }
 
-/// A local id is unique only within one message database: two voice messages of a conversation with the same local
-/// id, in two databases, are copied to two files, under the same names in every export.
+/// 本地 ID 只在一个消息库内唯一：一个会话在两个库中本地 ID 相同的两条语音复制成两个文件，每次导出的文件名都相同。
 #[tokio::test]
 async fn voices_of_one_local_id_in_two_message_databases_get_their_own_files() {
     use weflow_native::fixture::{MsgSpec, SessionSpec, VoiceSpec, T0};
@@ -1462,7 +1450,7 @@ async fn voices_of_one_local_id_in_two_message_databases_get_their_own_files() {
         }]);
         f.message_shard(0, &[("wxid_bob", vec![voice(5000, T0)])]);
         f.message_shard(1, &[("wxid_bob", vec![voice(5001, T0 + 100)])]);
-        // two different recordings: a tone encoded at two sample rates
+        // 两段不同的录音：同一个音以两种采样率编码
         let row = |svr_id: i64, create_time: i64, rate: i32| VoiceSpec {
             chat: "wxid_bob",
             create_time,
@@ -1504,8 +1492,7 @@ async fn voices_of_one_local_id_in_two_message_databases_get_their_own_files() {
     assert_ne!(first, second, "each file holds its own message's voice");
 }
 
-/// A sticker whose address redirects is downloaded from where the redirects end, and when its bytes do not tell its
-/// format, that address's name does.
+/// 地址会重定向的表情从重定向的终点下载；从内容看不出格式时，按终点地址的文件名确定格式。
 #[tokio::test]
 async fn a_redirected_sticker_takes_its_extension_from_the_final_address() {
     use std::io::{Read, Write};
@@ -1565,8 +1552,7 @@ async fn a_redirected_sticker_takes_its_extension_from_the_final_address() {
     );
 }
 
-/// `chat emoji` counts the stickers it could not download (#923): one the server refuses is in `failed`, not in
-/// `files`.
+/// `chat emoji` 统计下载失败的表情（#923）：服务器拒绝的表情计入 `failed`，不在 `files` 中。
 #[tokio::test]
 async fn chat_emoji_counts_the_stickers_it_could_not_download() {
     use std::io::{Read, Write};
@@ -1626,22 +1612,21 @@ async fn chat_emoji_counts_the_stickers_it_could_not_download() {
     assert!(out.join(format!("{ok}.gif")).is_file());
 }
 
-/// WeChat's media index (`hardlink.db`) only adds to what the folders of the conversation hold (#651): a better
-/// rendition it names wins, an image only it knows is found, and what the folders find is kept otherwise, also for
-/// the many images the index has no row for.
+/// 微信的媒体索引（`hardlink.db`）只是会话文件夹之外的补充（#651）：它指向更好的版本时用它的，
+/// 只有它知道的图片也能找到，其余情况保留文件夹找到的，索引里没有记录的大量图片也是这样。
 #[test]
 fn the_media_index_adds_to_what_the_folders_hold() {
     use weflow_native::fixture::{Fixture, HardlinkSpec};
     let (root, hub, account, img_dir) = setup("img-hardlink");
     let key: [u8; 16] = KEY.as_bytes().try_into().unwrap();
     let talker = md5_hex("wxid_bob");
-    // a month folder the message's month does not name
+    // 不是消息所在月份的月份文件夹
     let elsewhere = account.join("msg/attach").join(&talker).join("2020-01/Img");
     std::fs::create_dir_all(&elsewhere).unwrap();
     let put = |dir: &std::path::Path, name: &str, image: &[u8]| {
         std::fs::write(dir.join(name), encrypt_v2(image, &key, 0x5a)).unwrap();
     };
-    // (md5, what the folders hold, what the index names elsewhere, the image expected)
+    // 四种情况各有：md5、文件夹里的文件、索引指向别处的文件、期望得到的图片
     let [only_thumb, tie, no_row, only_linked] = ["thumb", "tie", "no-row", "linked"].map(md5_hex);
     let (thumb, original, listed, renamed, plain, hd) = (
         jpeg(1200, 1),
@@ -1668,7 +1653,7 @@ fn the_media_index_adds_to_what_the_folders_hold() {
             "2020-01",
         ),
         HardlinkSpec::image(&only_linked, &hd_file, &talker, "2020-01"),
-        // a row whose file is gone changes nothing
+        // 文件已不在的行不起作用
         HardlinkSpec::image(
             &no_row,
             "fedcba9876543210fedcba9876543210_h.dat",
@@ -1719,7 +1704,7 @@ fn the_media_index_adds_to_what_the_folders_hold() {
         assert_eq!(r.is_thumb, Some(is_thumb), "{why}");
     }
 
-    // the index is read whole once, and again when WeChat changes it
+    // 索引整个读一次，微信改动它之后再重读
     let later = md5_hex("later");
     let later_image = jpeg(2900, 7);
     put(&elsewhere, &file(&later), &later_image);
@@ -1745,8 +1730,8 @@ fn the_media_index_adds_to_what_the_folders_hold() {
     assert_eq!(std::fs::read(r.local_path.unwrap()).unwrap(), later_image);
 }
 
-/// A video whose file is named otherwise than the message's md5 is not in the month folders under that name; WeChat's
-/// media index says where it is (#651). A video the folders find stays the one they find.
+/// 文件名与消息的 md5 不同的视频，在月份文件夹里按 md5 找不到，由微信的媒体索引给出它的位置（#651）。
+/// 月份文件夹里找得到的视频，仍用文件夹里的那个。
 #[test]
 fn a_video_the_folders_miss_is_found_through_the_media_index() {
     use weflow_native::fixture::{Fixture, HardlinkSpec, MsgSpec};
@@ -1769,7 +1754,7 @@ fn a_video_the_folders_miss_is_found_through_the_media_index() {
             ],
         )],
     );
-    // the first is on disk under another name, with its cover beside it; the second under its md5
+    // 第一条在磁盘上用的是另一个名字，封面在它旁边；第二条用的是它的 md5
     let other = "ffeeddccbbaa99887766554433221100";
     std::fs::write(folder.join(format!("{other}.mp4")), b"renamed video").unwrap();
     std::fs::write(folder.join(format!("{other}.jpg")), b"\xFF\xD8cover").unwrap();
@@ -1805,8 +1790,7 @@ fn a_video_the_folders_miss_is_found_through_the_media_index() {
     assert_eq!(std::fs::read(&kept.video).unwrap(), b"listed video");
 }
 
-/// A media export copies the video kept in the folder of the month its message was sent, and one kept in another
-/// month folder.
+/// 媒体导出既复制放在消息发送月份文件夹里的视频，也复制放在别的月份文件夹里的视频。
 #[tokio::test]
 async fn video_exports_find_videos_in_their_month_and_in_others() {
     use weflow_native::fixture::{Fixture, MsgSpec};
@@ -1863,9 +1847,9 @@ async fn video_exports_find_videos_in_their_month_and_in_others() {
     );
 }
 
-/// A file message's file is copied below `files/<month>/`, as WeChat keeps it: found through WeChat's media index,
-/// else by its name in the month it was sent. Files of one name from different months stay apart, a file sent twice
-/// is copied once, and one not on disk is counted missing (#694).
+/// 文件消息的文件复制到 `files/<month>/` 下，与微信存放的位置一致：
+/// 先经微信的媒体索引查找，找不到时按文件名在发送的月份里找。不同月份的同名文件分开存放，发了两次的文件只复制一次，
+/// 磁盘上没有的计为缺失（#694）。
 #[tokio::test]
 async fn file_messages_copy_their_files() {
     use weflow_native::fixture::{HardlinkSpec, MsgSpec, SessionSpec, T0};
@@ -1876,7 +1860,7 @@ async fn file_messages_copy_their_files() {
              <fileext>pdf</fileext></appattach><md5>{md5}</md5></appmsg></msg>"
         )
     };
-    // the second is sent a month and a half later, in another month folder
+    // 第二条在一个半月后发送，在另一个月份文件夹里
     let later = T0 + 45 * 86_400;
     let (root, hub, fixture) = common::custom_hub_with(
         "files",
@@ -1910,7 +1894,7 @@ async fn file_messages_copy_their_files() {
     let month = |t: i64| weflow_core::image::year_month_from_create_time(Some(t));
     let (first, second) = (month(T0), month(later));
     assert_ne!(first, second);
-    // the indexed one lies in a folder its send time does not name
+    // 索引里有的那个文件放在与发送时间不符的月份文件夹里
     let files = fixture.account_dir.join("msg/file");
     for (dir, body) in [("2019-01", "first"), (second.as_str(), "second")] {
         std::fs::create_dir_all(files.join(dir)).unwrap();
@@ -1967,7 +1951,7 @@ async fn file_messages_copy_their_files() {
     );
     assert_eq!(msgs[2]["n"], "gone.pdf", "a file not copied keeps its card");
 
-    // `export media --type file`: the same files, below the conversation's folder
+    // `export media --type file`：同样的文件，放在会话的文件夹下
     let out = root.join("media-out");
     let r = hub
         .export_media(Some("wxid_bob"), &out, "file", None, None)
@@ -1989,8 +1973,8 @@ async fn file_messages_copy_their_files() {
     );
 }
 
-/// The avatars on the HTML page (#700): WeChat's copy on this computer first; the others from the contact's
-/// avatar address unless asked not to download; who has none keeps the page's initial.
+/// HTML 页面上的头像（#700）：先用微信在本机保存的副本；其余的从联系人的头像地址下载，要求不下载时除外；
+/// 两者都没有的保留页面上的首字母。
 #[tokio::test]
 async fn html_pages_carry_the_avatars() {
     use base64::Engine as _;
@@ -2024,7 +2008,7 @@ async fn html_pages_carry_the_avatars() {
         },
         |_| {},
     );
-    // the head image is kept for Bob; the user has only an address
+    // 本机保存了 Bob 的头像；账号所有者只有头像地址
     fixture.head_image_db(&[("wxid_bob", &local)]);
     let me = ContactSpec {
         avatar: &address,
@@ -2099,8 +2083,8 @@ async fn html_pages_carry_the_avatars() {
     );
 }
 
-/// The lists' HTML pages (#704): `export sessions` names each conversation after its `username`, and the avatars of
-/// a list's rows go to `media/<out name>/avatars/` beside the page, WeChat's copy on this computer first.
+/// 列表的 HTML 页面（#704）：`export sessions` 在每个会话的 `username` 之后写出它的名字，列表各行的头像放在页面旁的
+/// `media/<out name>/avatars/`，先用微信在本机保存的副本。
 #[tokio::test]
 async fn list_pages_name_the_sessions_and_carry_their_avatars() {
     use weflow_native::fixture::{ContactSpec, SessionSpec, T0};

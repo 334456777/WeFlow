@@ -1,4 +1,4 @@
-//! The group reads on a synthetic account: the members panel, the group list and one member's analytics and exports.
+//! 合成账号上群聊的读取：群成员面板、群列表，以及一位成员的统计和导出。
 mod common;
 
 #[test]
@@ -17,7 +17,7 @@ fn members_panel_is_sorted_and_enriched() {
         vec!["wxid_bob", "wxid_me", "wxid_quiet"],
         "the owner (bob), then the others by their messages and names"
     );
-    // the account's own row is a friend's in WeChat's contacts; the account is not its own friend (#1079)
+    // 账号自己在微信联系人中的那一行与好友的一样，但账号不是自己的好友（#1079）
     assert_eq!(entries[1]["isFriend"], false, "{}", entries[1]);
     assert_eq!(entries[0]["messageCount"], 1);
     assert_eq!(entries[0]["isFriend"], true);
@@ -33,7 +33,7 @@ fn members_panel_is_sorted_and_enriched() {
     assert_eq!(entries[2]["messageCount"], 1);
     let (without_counts, _) = hub.group_members_panel("room1@chatroom", false).unwrap();
     assert_eq!(without_counts[0].message_count, 0);
-    // the panel stored my own count as a hint
+    // 成员面板把我自己的消息数存了下来，`group_hint` 读到的就是它
     assert_eq!(hub.group_hint("room1@chatroom").unwrap().count, Some(1));
 }
 
@@ -135,7 +135,7 @@ fn member_analytics_and_exports() {
     assert_eq!(page["messages"][0]["senderUsername"], "wxid_bob");
 }
 
-/// The group exports write `.csv` or `.xlsx`, in any case, and refuse any other name before they read anything (#1136).
+/// 群的导出只写 `.csv` 或 `.xlsx`（扩展名不分大小写），其他文件名在读取任何数据之前就被拒绝（#1136）。
 #[test]
 fn group_exports_take_a_csv_or_xlsx_name_only() {
     let (root, hub) = common::mock_hub("group-export-names");
@@ -171,7 +171,7 @@ fn group_exports_take_a_csv_or_xlsx_name_only() {
         );
         assert!(out.is_file(), "{name}");
     }
-    // the case of the extension picks the format as the lower case does
+    // 大写的扩展名选出的格式与小写的相同
     let csv = std::fs::read(root.join("members.CSV")).unwrap();
     assert_eq!(
         csv[..3],
@@ -182,8 +182,8 @@ fn group_exports_take_a_csv_or_xlsx_name_only() {
     assert_eq!(xlsx[..4], *b"PK\x03\x04", "a workbook is a zip");
 }
 
-/// A message longer than a cell of a workbook holds (the XML of a forwarded chat, say) is cut to 32 000 characters
-/// in a member's messages written as `.xlsx`, rather than failing the whole export (#1136).
+/// 成员的消息写成 `.xlsx` 时，超出工作簿单元格容量的消息（如转发的聊天记录的 XML）截到 32 000 个字符，
+/// 而不让整个导出失败（#1136）。
 #[test]
 fn a_member_message_longer_than_a_cell_is_cut_in_the_workbook() {
     use weflow_native::fixture::{ContactSpec, MsgSpec, RoomSpec, SessionSpec, T0};
@@ -232,8 +232,7 @@ fn a_member_message_longer_than_a_cell_is_cut_in_the_workbook() {
     assert_eq!(longest, 32_000, "the message is cut to 32 000 characters");
 }
 
-/// A reply's phrase and emojis are those of what it says, its title, and not of its XML, whose `<![CDATA[…]]>` is no
-/// emoji (#1092).
+/// 回复的常用语和表情取自它说的话（标题），不取自它的 XML：XML 里的 `<![CDATA[…]]>` 不是表情（#1092）。
 #[test]
 fn a_replys_phrase_and_emojis_come_from_its_text_not_its_xml() {
     use weflow_native::fixture::{ContactSpec, MsgSpec, RoomSpec, SessionSpec, T0};
@@ -275,7 +274,7 @@ fn a_replys_phrase_and_emojis_come_from_its_text_not_its_xml() {
                 vec![
                     MsgSpec::text(1, "wxid_me", T0, "明天见"),
                     MsgSpec::text(2, "wxid_bob", T0 + 10, reply).of_type(REPLY),
-                    // a bracket with a space or markup in it is no emoji
+                    // 方括号里有空格或标记时不是表情
                     MsgSpec::text(
                         3,
                         "wxid_bob",
@@ -307,7 +306,7 @@ fn a_replys_phrase_and_emojis_come_from_its_text_not_its_xml() {
     assert!(!phrases.iter().any(|p| p.contains('<')), "{phrases:?}");
 }
 
-/// A page of a member's messages holds 1 to 100 of them: any other `limit` is a usage error (#1067).
+/// 一页成员消息有 1 到 100 条：其他的 `limit` 都是用法错误（#1067）。
 #[test]
 fn a_member_messages_limit_outside_1_to_100_is_a_usage_error() {
     let (_root, hub) = common::mock_hub("group-limit");
@@ -322,13 +321,13 @@ fn a_member_messages_limit_outside_1_to_100_is_a_usage_error() {
         );
         assert_eq!(err.message, format!("invalid limit {limit}; use 1-100"));
     }
-    // the ends of the range, and what is between them, answer the one message Bob has sent
+    // 范围的两端和中间的值都回答 Bob 发过的那一条消息
     for limit in [1, 2, 50, 100] {
         let page = page(limit).unwrap();
         assert_eq!(page.messages.len(), 1, "limit {limit}");
         assert!(!page.has_more, "limit {limit}");
     }
-    // the same through the typed read the command and the command API run
+    // 经命令和命令 API 共用的类型化读取也一样
     let read = |limit: usize| {
         weflow_core::reads::Read::GroupMemberMessages {
             chatroom_id: "room1@chatroom".into(),
