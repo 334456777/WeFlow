@@ -1,13 +1,12 @@
-//! The `git status` with which `build.rs` tells a dirty checkout from a clean one.
+//! `build.rs` 用来判断工作副本有没有未提交修改的 `git status`。
 //!
-//! The file is included by `build.rs` and by `tests/build_script.rs` (`#[path]`), as build scripts take no part in
-//! `cargo test`.
+//! `build.rs` 和 `tests/build_script.rs` 都用 `#[path]` 引入这个文件，因为 `cargo test` 不测试构建脚本。
 
-/// The arguments of the git command that prints nothing for a clean checkout and the modified tracked files otherwise.
+/// git 命令的参数：工作副本没有修改时它什么也不打印，否则列出修改过的受版本控制的文件。
 ///
-/// `--no-optional-locks` keeps git from writing the stat data it refreshed back to the index. A checkout whose files
-/// were written in the same second as the index has stale stat data, and the index is a file `build.rs` has cargo
-/// watch: a write by the script itself reads as a change after the build and runs the script again.
+/// `--no-optional-locks` 让 git 不把刷新过的 stat 信息写回索引（`index`）。文件与索引在同一秒内写入的工作副本，
+/// 索引里的 stat 信息是过期的；而索引是 `build.rs` 让 cargo 监视的文件：脚本运行的 git 一旦写了它，
+/// 构建之后就算作改动，下次构建会再次运行脚本。
 pub const DIRTY_CHECK: [&str; 4] = [
     "--no-optional-locks",
     "status",

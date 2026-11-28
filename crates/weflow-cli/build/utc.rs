@@ -1,12 +1,11 @@
-//! The build time `build.rs` stamps into `weflow --version`, worked out here rather than by the external `date`, which
-//! Windows does not have outside Git Bash.
+//! `build.rs` 写进 `weflow --version` 的构建时间。在这里自己算，不调用外部的 `date`：
+//! Windows 上只有 Git Bash 里才有它。
 //!
-//! The file is included by `build.rs` and by `tests/build_script.rs` (`#[path]`), as build scripts take no part in
-//! `cargo test`.
+//! `build.rs` 和 `tests/build_script.rs` 都用 `#[path]` 引入这个文件，因为 `cargo test` 不测试构建脚本。
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// `time` in UTC as `YYYY-MM-DD HH:MMZ`, or `None` for a time before 1970.
+/// `time` 的 UTC 时间，写成 `YYYY-MM-DD HH:MMZ`；1970 年以前的时间为 `None`。
 pub fn utc_stamp(time: SystemTime) -> Option<String> {
     let secs = time.duration_since(UNIX_EPOCH).ok()?.as_secs();
     let minutes_of_day = secs % 86_400 / 60;
@@ -18,8 +17,8 @@ pub fn utc_stamp(time: SystemTime) -> Option<String> {
     ))
 }
 
-/// The Gregorian `(year, month, day)` of the day `days` after 1970-01-01 (Howard Hinnant's `civil_from_days`): it counts
-/// from 0000-03-01 in eras of 400 years (146097 days) so that the leap day is the last day of a year.
+/// 从 1970-01-01 往后 `days` 天那一天的公历 `(year, month, day)`（Howard Hinnant 的 `civil_from_days`）：
+/// 从 0000-03-01 起以 400 年（146097 天）为一个周期计数，这样闰日是一年中的最后一天。
 fn civil_from_days(days: u64) -> (u64, u64, u64) {
     let shifted = days + 719_468;
     let era = shifted / 146_097;

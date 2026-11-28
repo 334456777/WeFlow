@@ -1,5 +1,5 @@
-//! Reads run in the server's process: the same answers and failures as in a child, compression and `?fields=`,
-//! `Server-Timing`, and a profile changed in between.
+//! 在服务进程内执行的读取（进程内路由）：回答和失败与子进程路由的相同，用法错误在进程内回答，
+//! 压缩和 `?fields=`，`Server-Timing` 和 `--log-requests`，以及中途换了档案。
 
 use std::io::Read;
 use std::path::PathBuf;
@@ -61,7 +61,7 @@ fn reads_run_in_process_with_the_same_answers() {
         "/chat/detail?session-id=wxid_bob&fast=true",
         "/chat/resources",
         "/chat/resources?session=wxid_bob&type=image&limit=1",
-        // the rest of the details, and the timeline with its media, from the child process
+        // 不带 `fast` 的详情经 `/api/` 时也交给子进程运行；之后的朋友圈读取不带 `with-media`，在进程内执行
         "/chat/detail?session-id=wxid_bob",
         "/sns/timeline",
         "/sns/timeline?limit=1&offset=1&user=wxid_bob",
@@ -72,7 +72,7 @@ fn reads_run_in_process_with_the_same_answers() {
         "/sns/post-counts",
         "/sns/post-counts?prefer-cache=true",
         "/sns/post-counts?user=wxid_bob",
-        // #413: the other reads the WebUI asks for
+        // #413：网页请求的其他读取
         "/chat/statuses?sessions=wxid_bob&sessions=room1%40chatroom",
         "/chat/statuses",
         "/chat/tab-counts",
@@ -106,8 +106,7 @@ fn reads_run_in_process_with_the_same_answers() {
         let r = same(target);
         assert_eq!(r.status, 200, "{target}: {}", r.body);
     }
-    // what is not there (an insight record, a message, a voice, a backup) is a 404 from either side, and a value no
-    // command line can carry a 400 (#822)
+    // 不存在的东西（见解记录、消息、语音、备份）在两边都是 404，命令行传不了的值（含 NUL 的路径）是 400（#822）
     assert_eq!(same("/insight/get?id=none").status, 404);
     for target in [
         "/api/chat/image-info?session-id=wxid_bob&local-id=999",
@@ -127,9 +126,9 @@ fn reads_run_in_process_with_the_same_answers() {
     let r = server.call("GET", "/backup/inspect?path=a%00b.zip", "");
     assert_eq!(r.status, 400, "{}", r.body);
     assert_eq!(r.json()["error"]["code"], "invalid_arguments");
-    // a cursor that is not one fails the same way
+    // 格式不对的游标在两边同样失败
     assert_eq!(same("/chat/resources?before=1.2.3").status, 400);
-    // A media list lookup has exactly the parsed shape and cursor of the conversation page.
+    // 从媒体列表查到的消息，与会话页里这条消息解析后的形状和游标完全相同
     let parsed = same("/chat/messages?session-id=wxid_bob&parsed=true").json();
     let lookup = same("/chat/message?session-id=wxid_bob&local-id=2&parsed=true").json();
     assert_eq!(
@@ -140,7 +139,7 @@ fn reads_run_in_process_with_the_same_answers() {
             .find(|m| m["localId"] == 2),
         Some(&lookup["data"])
     );
-    // a page from a message's cursor: the one before Bob's message 4 (in message_1.db) goes on in message_0.db
+    // 从一条消息的游标读一页：Bob 的消息 4（在 message_1.db 中）之前的那一页接着读 message_0.db
     {
         use weflow_native::fixture::{DAY, T0};
         let latest = same("/chat/messages?session-id=wxid_bob&limit=2").json();
@@ -165,7 +164,7 @@ fn reads_run_in_process_with_the_same_answers() {
             400
         );
     }
-    // the footprint says how long it took
+    // 足迹的回答带着它用了多长时间（`elapsed_ms`），比较之前去掉
     for target in [
         "/insight/footprint",
         "/insight/footprint?start=2020-01-01&end=2099-12-31",
@@ -179,7 +178,7 @@ fn reads_run_in_process_with_the_same_answers() {
         };
         assert_eq!(timed(&format!("/api{target}")), timed(target), "{target}");
     }
-    // the member panel carries the time it was made, and is built anew every time
+    // 成员面板带着生成它的时间，每次都重新生成
     let target = "/group/members?chatroom-id=room1%40chatroom";
     let panel = |path: &str| {
         let r = server.call("GET", path, "");
@@ -197,7 +196,7 @@ fn reads_run_in_process_with_the_same_answers() {
         400,
         "refresh is no parameter of the route"
     );
-    // failures answer the same too: from the command, and from parsing (left to the child process)
+    // 失败的回答也相同：命令报的失败，以及解析参数时的失败（进程内路由由 clap 回答，#432）
     assert_eq!(same("/chat/message?session-id=wxid_bob").status, 400);
     assert_eq!(same("/chat/messages").status, 400);
     assert_eq!(
@@ -205,7 +204,7 @@ fn reads_run_in_process_with_the_same_answers() {
         400
     );
 
-    // a changed config is read again
+    // 改过的配置会被重新读取
     let r = server.call(
         "PUT",
         "/config/set",
@@ -214,7 +213,7 @@ fn reads_run_in_process_with_the_same_answers() {
     assert_eq!(r.status, 200, "{}", r.body);
     assert_ne!(same("/chat/sessions").status, 200);
 
-    // only the listed reads, as plain --json
+    // `/api/` 只提供列出的读取，只回答普通的 `--json` 文档（不接受 `std` 和 `Prefer: respond-async`）
     let r = server.call("POST", "/api/export/sessions", "");
     assert_eq!(r.status, 404);
     assert_eq!(server.call("GET", "/api/config/list", "").status, 404);
@@ -239,7 +238,7 @@ fn answers_are_compressed_when_asked_and_cut_to_fields() {
     let server = start(&home, &["--api-token", TOKEN]);
     let auth = format!("Bearer {TOKEN}");
 
-    // gzip or br as the client takes them, the same answer once decoded; nothing without `Accept-Encoding`
+    // 按客户端接受的方式用 gzip 或 br 压缩，解压后是同样的回答；没有 `Accept-Encoding` 时不压缩
     for target in ["/chat/contacts", "/api/chat/contacts"] {
         let plain = server.call("GET", target, "");
         assert_eq!(plain.status, 200, "{}", plain.body);
@@ -269,7 +268,7 @@ fn answers_are_compressed_when_asked_and_cut_to_fields() {
         assert_eq!(ask("identity").headers.get("content-encoding"), None);
     }
 
-    // `fields`: only those keys of each row, the same from both routes, however the names are given
+    // `fields`：每行只留这些键，两种路由的结果相同；名字重复给、带空格或有空项时都一样
     let rows = |target: &str| {
         let child = server.call("GET", target, "");
         let own = server.call("GET", &format!("/api{target}"), "");
@@ -301,7 +300,7 @@ fn answers_are_compressed_when_asked_and_cut_to_fields() {
         .unwrap()
         .keys()
         .eq(["username"])));
-    // a failure as it is
+    // 失败的回答原样返回
     let failed = server.call("GET", "/chat/messages?fields=local_id", "");
     assert_eq!(
         (failed.status, &failed.body),
@@ -322,8 +321,8 @@ fn answers_are_compressed_when_asked_and_cut_to_fields() {
     assert_eq!(r.status, 400);
 }
 
-/// An `/api/` request with parameters the command line refuses gets clap's error from the server's process, the one
-/// the route without `/api/` answers from a child process, without starting one (#432).
+/// 参数被命令行拒绝的 `/api/` 请求，由服务进程回答 clap 的错误，与不带 `/api/` 的路由从子进程得到的相同，
+/// 但不启动子进程（#432）。
 #[test]
 fn usage_errors_are_answered_in_process() {
     let root = temp_root("usage-errors");
@@ -356,8 +355,7 @@ fn usage_errors_are_answered_in_process() {
     }
 }
 
-/// The message of a usage error says which arguments are missing and which values an argument takes, in the process
-/// of the server and in a child's (#1041).
+/// 用法错误的报错说明缺了哪些参数、参数可以取哪些值，在服务进程内和子进程中都一样（#1041）。
 #[test]
 fn usage_errors_say_what_is_missing_and_what_is_possible() {
     let root = temp_root("usage-details");
@@ -372,12 +370,12 @@ fn usage_errors_say_what_is_missing_and_what_is_possible() {
             .unwrap_or_default()
             .to_string()
     };
-    // a child process: the route has no `/api/` form
+    // 子进程：这个路由没有 `/api/` 的形式
     assert_eq!(
         message("/chat/transfer-names?chatroom-id=a"),
         "the following required arguments were not provided: <PAYER>, <RECEIVER>"
     );
-    // the process of the server, which says what a child says
+    // 服务进程：报错与子进程的相同
     for target in ["/api/chat/messages?limit=1", "/chat/messages?limit=1"] {
         assert_eq!(
             message(target),
@@ -389,7 +387,7 @@ fn usage_errors_say_what_is_missing_and_what_is_possible() {
         message("/api/chat/image-data?session-id=wxid_bob&local-id=1&variant=bogus"),
         "invalid value 'bogus' for '--variant <VARIANT>'; possible values: best, thumb, normal, hd"
     );
-    // an error of one line is that line
+    // 只有一行的错误，报错就是那一行
     assert_eq!(
         message("/api/chat/messages?session-id=wxid_bob&limit=many"),
         "invalid value 'many' for '--limit <LIMIT>': invalid digit found in string"
@@ -401,7 +399,7 @@ fn answers_tell_where_the_time_went() {
     let root = temp_root("timing");
     let home = account_home(&root);
     let server = start(&home, &["--api-token", TOKEN, "--log-requests"]);
-    // `Server-Timing`: what ran the command and how long it took, then the total
+    // `Server-Timing`：命令在哪里运行、用了多久，最后是总时间
     let stages = |target: &str| {
         let r = server.call("GET", target, "");
         assert_eq!(r.status, 200, "{target}: {}", r.body);
@@ -441,7 +439,7 @@ fn answers_tell_where_the_time_went() {
     );
     assert!(local.headers["access-control-expose-headers"].contains("Server-Timing"));
 
-    // `--log-requests`: one line each, with the path and without the query, which may hold ids
+    // `--log-requests`：每个请求一行，有路径，没有查询串（其中可能有 ID）
     let r = server.call("GET", "/chat/messages?session-id=wxid_bob&limit=1", "");
     assert_eq!(r.status, 200);
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
@@ -467,11 +465,10 @@ fn answers_tell_where_the_time_went() {
     assert_eq!(events.len(), 5, "{lines:?}");
 }
 
-// The regression matrix of the refactoring in #391 (#403): behaviour the shared business entry point (#397) and the
-// job and HTTP layers (#398) must keep; the scenarios and the baseline are in #403.
+// #403 的回归矩阵：共用的读取入口（#397）以及作业和 HTTP 层（#398）要保持的行为，场景和基线见 #403。
 
-/// A failed read answers the same through `/api/` as through the child process: status, body and error headers, for
-/// the ways a request goes wrong before, while and after its command runs.
+/// 失败的读取经 `/api/` 和经子进程的回答相同：状态码、正文和错误的头，
+/// 覆盖请求在命令运行之前、之中和之后出错的各种情形。
 #[test]
 fn reads_fail_the_same_in_process_and_in_a_child() {
     let root = temp_root("errors");
@@ -497,15 +494,14 @@ fn reads_fail_the_same_in_process_and_in_a_child() {
     let auth = format!("Bearer {TOKEN}");
     let with_token: &[(&str, &str)] = &[("Authorization", &auth)];
     for target in [
-        // the command line is refused: a required argument missing, a value of the wrong type, arguments that
-        // exclude each other
+        // 命令行被拒绝：缺少必填参数、值的类型不对、互斥的参数同时给出
         "/chat/messages",
         "/chat/messages?session-id=wxid_bob&limit=many",
         "/chat/messages?session-id=wxid_bob&offset=1&before=1",
-        // the server refuses a name the command does not have, and a switch that is neither true nor false
+        // 服务拒绝命令没有的参数名，以及既不是真也不是假的开关值
         "/chat/messages?session-id=wxid_bob&bogus=1",
         "/chat/sessions?parsed=maybe",
-        // the command itself refuses
+        // 命令自己拒绝
         "/sns/timeline?limit=x",
         "/chat/resources?before=1.2.3",
     ] {
@@ -514,7 +510,7 @@ fn reads_fail_the_same_in_process_and_in_a_child() {
         assert_eq!(r.json()["success"], false, "{target}");
         assert_eq!(r.json()["error"]["code"], "invalid_arguments", "{target}");
     }
-    // nothing found is a success with nothing in it
+    // 什么也没找到时是成功的空回答
     for target in [
         "/chat/messages?session-id=wxid_nobody",
         "/chat/search?keyword=qzxwvk",
@@ -523,7 +519,7 @@ fn reads_fail_the_same_in_process_and_in_a_child() {
         let r = same("GET", target, with_token);
         assert_eq!(r.status, 200, "{target}: {}", r.body);
     }
-    // the method, and the token: refused before any command runs
+    // 请求方法或令牌不对：在运行任何命令之前就被拒绝
     let r = same("POST", "/chat/sessions", with_token);
     assert_eq!((r.status, r.headers["allow"].as_str()), (405, "GET"));
     for headers in [&[][..], &[("Authorization", "Bearer wrong")][..]] {
@@ -538,7 +534,7 @@ fn reads_fail_the_same_in_process_and_in_a_child() {
         );
         assert_eq!(r.status, 401);
     }
-    // what `/api/` does not take
+    // `/api/` 不接受的请求
     for target in [
         "/api/chat/sessions?std=in",
         "/api/chat/sessions?return=file",
@@ -560,15 +556,14 @@ fn reads_fail_the_same_in_process_and_in_a_child() {
         .contains("/config/path"));
 }
 
-/// Another profile, another account: the reads of both routes answer from the account the config names now, right
-/// after it changed, also when the names of the profiles are as long as each other (the hub tells a changed config by
-/// the time and size of its file).
+/// 换了档案就换了账号：配置一改，两种路由的读取立刻从配置现在指定的账号回答，两个档案名一样长时也一样。
+/// hub 按配置文件的修改时间和大小判断它是否变了，修改后的一个时钟刻度之内还比较内容（见 `Stamp`）。
 #[test]
 fn reads_follow_the_profile_right_after_it_changes() {
     use weflow_native::fixture::{MsgSpec, SessionSpec, T0};
     let root = temp_root("profiles");
     let (home, first) = account(&root);
-    // the second account: Carol only
+    // 第二个账号：会话只有 Carol
     let other = Fixture::standard(&root.join("data-b"));
     other.session_db(&[SessionSpec {
         username: "wxid_carol",
@@ -596,7 +591,7 @@ fn reads_follow_the_profile_right_after_it_changes() {
         }
     };
     profile("pb", &other);
-    // the first account again, under a name as long as the second's
+    // 再换回第一个账号，档案名与第二个的一样长
     profile("pa", &first);
     let server = start(&home, &["--api-token", TOKEN]);
     let sessions = |route: &str| -> Vec<String> {
@@ -624,7 +619,7 @@ fn reads_follow_the_profile_right_after_it_changes() {
             &json!({ "key": "current_profile", "value": name }).to_string(),
         );
         assert_eq!(r.status, 200, "{}", r.body);
-        // at once, without waiting for anything
+        // 立刻读，不等待任何东西
         let own = sessions("/api");
         assert_eq!(
             own.iter().any(|s| s == "wxid_carol"),
@@ -638,7 +633,7 @@ fn reads_follow_the_profile_right_after_it_changes() {
         assert_eq!(found > 0, in_b, "round {round}: {}", r.body);
     }
 
-    // another config file chosen (#413): its profile at once, and the config reads say so
+    // 选用另一个配置文件（#413）：立刻用它的档案，读配置的回答也给出这个文件
     let config: Value =
         serde_json::from_str(&std::fs::read_to_string(home.join("config.json")).unwrap()).unwrap();
     let mut moved = config;
@@ -658,8 +653,8 @@ fn reads_follow_the_profile_right_after_it_changes() {
     assert_eq!(sessions(""), own);
     for route in ["/api", ""] {
         let r = server.call("GET", &format!("{route}/config/get?key=config_path"), "");
-        // as paths: `config set` makes the path absolute, which on Windows also writes every separator as `\`,
-        // while the target folder the test runs in may be written with `/` (#655)
+        // 按路径比较：`config set` 把路径变成绝对路径，在 Windows 上还把分隔符都写成 `\`，
+        // 而测试所在的 target 文件夹可能是用 `/` 写的（#655）
         let read = r.json()["data"].as_str().map(PathBuf::from);
         assert_eq!(read.as_deref(), Some(other.as_path()), "{route}");
     }

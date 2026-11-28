@@ -1,5 +1,8 @@
-//! Commands run in a child process: answered as the terminal answers, the account commands, the refused ones and
-//! the keys the server hands over.
+//! 子进程路由运行的命令，以及直接在终端上运行的对照：
+//! - 回答与终端上的相同，参数的检查和被拒绝的请求，帮助和解析错误的语言；
+//! - 配置的档案、开关的写法和写错的配置文件；
+//! - 账号的命令，清除账号的数据，服务交给命令的页密钥，`key db` 随标准输入结束；
+//! - 消息文字的第一行，朋友圈导出的格式，见解记录的时间范围、清除和今天的统计。
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -9,7 +12,7 @@ use serde_json::{json, Value};
 
 use super::common::{account_home, account_home_with, run_cli, start, temp_root, weflow, TOKEN};
 
-/// An answer that nothing reads any more is dropped, and the command exits with its own code (#989).
+/// 已经没有人读的回答被丢弃，命令以它自己的退出码退出（#989）。
 #[test]
 fn answers_nobody_reads_are_dropped() {
     let root = temp_root("no-reader");
@@ -24,7 +27,7 @@ fn answers_nobody_reads_are_dropped() {
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        // the reader is gone before the command gets to its answer
+        // 命令写出回答之前，读的一方已经关掉了
         drop(child.stdout.take());
         let out = child.wait_with_output().unwrap();
         let stderr = String::from_utf8_lossy(&out.stderr);
@@ -33,8 +36,8 @@ fn answers_nobody_reads_are_dropped() {
     }
 }
 
-/// Help and parse errors are in the language of the run, the help texts of the command tree included, and a command
-/// line that parses runs in either language: the tree is translated only for help and errors (`i18n::parse`).
+/// 帮助和解析错误使用这次运行的语言，命令树里的帮助文字也一样；能解析的命令行在两种语言下都能运行：
+/// 命令树只在显示帮助和报错时才翻译（`i18n::parse`）。
 #[test]
 fn help_and_parse_errors_follow_the_language() {
     let root = temp_root("help-language");
@@ -68,7 +71,7 @@ fn help_and_parse_errors_follow_the_language() {
         let (code, stdout, _) = run(lang, &["config", "--help"]);
         assert_eq!(code, Some(0), "{lang}");
         assert!(stdout.contains(path_help), "{lang}: {stdout}");
-        // a command given none of its required arguments shows its help as an error
+        // 一个必填参数都没给的命令把它的帮助当作错误显示
         let (code, _, stderr) = run(lang, &["config", "set"]);
         assert_eq!(code, Some(2), "{lang}");
         assert!(stderr.contains(set_about), "{lang}: {stderr}");
@@ -87,14 +90,14 @@ fn commands_answer_like_the_terminal() {
     let server = start(&root, &["--api-token", TOKEN]);
     let home = &server.home;
 
-    // the default answer is the `--json` document itself
+    // 默认的回答就是 `--json` 打印的文档本身
     let r = server.call("GET", "/config/path", "");
     let (exit, stdout, _) = run_cli(home, &["--json", "config", "path"]);
     assert_eq!((r.status, exit), (200, 0));
     assert_eq!(r.body, stdout);
     assert_eq!(r.headers["x-weflow-exit-code"], "0");
 
-    // a setting goes in with PUT and comes back with GET
+    // 设置用 PUT 写入，用 GET 读回
     let r = server.call(
         "PUT",
         "/config/set",
@@ -106,14 +109,14 @@ fn commands_answer_like_the_terminal() {
     let (_, stdout, _) = run_cli(home, &["--json", "config", "get", "no_progress"]);
     assert_eq!(r.body, stdout);
 
-    // `std=in` shows the command without running it
+    // `std=in` 只显示要运行的命令，不运行它
     let r = server.call("GET", "/config/get?key=no_progress&std=in", "");
     assert_eq!(
         r.json(),
         json!({ "argv": ["weflow", "--json", "config", "get", "--", "no_progress"], "stdin": null })
     );
 
-    // `std=out` / `std=err` carry the human-readable run
+    // `std=out`、`std=err` 给出不带 `--json` 运行时的标准输出或标准错误
     let r = server.call("GET", "/config/get?key=no_progress&std=out", "");
     let (_, stdout, stderr) = run_cli(home, &["config", "get", "no_progress"]);
     assert_eq!(r.json(), json!({ "exitCode": 0, "stdout": stdout }));
@@ -122,7 +125,7 @@ fn commands_answer_like_the_terminal() {
     let r = server.call("GET", "/config/path?std=all", "");
     assert_eq!(r.status, 400);
 
-    // the command checks its arguments as on a terminal: exit code 2 is 400
+    // 命令像在终端上一样检查参数：退出码 2 对应 400
     let r = server.call("GET", "/chat/messages?session-id=x&limit=many", "");
     let (exit, stdout, _) = run_cli(
         home,
@@ -131,13 +134,12 @@ fn commands_answer_like_the_terminal() {
     assert_eq!((r.status, exit), (400, 2));
     assert_eq!(r.body, stdout);
     assert_eq!(r.headers["x-weflow-error-code"], "invalid_arguments");
-    // a positional argument given twice is refused by the server: on the command line the second value would go
-    // to the next argument
+    // 位置参数给了两次时服务拒绝：在命令行上，第二个值会被当成下一个参数
     let r = server.call("GET", "/config/get?key=a&key=b", "");
     assert_eq!(r.status, 400);
     assert_eq!(r.json()["error"]["code"], "invalid_arguments");
     assert!(r.body.contains("`key`"), "{}", r.body);
-    // the server refuses names the command does not have
+    // 服务拒绝命令没有的参数名
     let r = server.call("GET", "/config/path?bogus=1", "");
     assert_eq!(r.status, 400);
     assert!(r.json()["error"]["message"]
@@ -145,7 +147,7 @@ fn commands_answer_like_the_terminal() {
         .unwrap()
         .contains("bogus"));
 
-    // the method follows the command
+    // 请求方法由命令决定
     let r = server.call("POST", "/config/path", "");
     assert_eq!((r.status, r.headers["allow"].as_str()), (405, "GET"));
     let r = server.call("PUT", "/analytics/excluded", r#"{"set": "x"}"#);
@@ -153,7 +155,7 @@ fn commands_answer_like_the_terminal() {
     let r = server.call("PUT", "/analytics/excluded", "");
     assert_eq!((r.status, r.headers["allow"].as_str()), (405, "GET"));
 
-    // unknown paths and `serve` itself are not commands
+    // 未知的路径和 `serve` 本身都不是命令
     for path in ["/nope", "/serve", "/config", "/"] {
         assert_eq!(server.call("GET", path, "").status, 404, "{path}");
     }
@@ -161,8 +163,7 @@ fn commands_answer_like_the_terminal() {
     assert_eq!(r.status, 400);
 }
 
-/// A report year that is neither 0 nor 1970-2100 is refused on the terminal and by the server alike, not read as all
-/// the years.
+/// 既不是 0 也不在 1970–2100 之间的报告年份，终端和服务都拒绝，不当作全部年份读取。
 #[test]
 fn a_report_year_outside_1970_to_2100_is_refused() {
     let root = temp_root("report-year");
@@ -195,7 +196,7 @@ fn a_report_year_outside_1970_to_2100_is_refused() {
     }
 }
 
-/// The names of the profiles `config profiles` lists.
+/// `config profiles` 列出的档案名。
 fn profile_names(home: &Path) -> Vec<String> {
     let (exit, stdout, stderr) = run_cli(home, &["--json", "config", "profiles"]);
     assert_eq!(exit, 0, "{stderr}");
@@ -208,8 +209,8 @@ fn profile_names(home: &Path) -> Vec<String> {
         .collect()
 }
 
-/// `config set` refuses a profile that could not be addressed (#1043), and `config remove-profile` takes a profile
-/// out of the config: not the current one, and where there is no terminal to ask on only with `--yes`.
+/// `config set` 拒绝无法用 `<profile>.<key>` 指明的档案名（#1043）；`config remove-profile` 从配置中删除档案：
+/// 不删除当前的档案，没有可以询问的终端时只有带 `--yes` 才删除。
 #[test]
 fn a_profile_is_made_with_a_name_that_works_and_removed_with_yes() {
     let root = temp_root("remove-profile");
@@ -225,7 +226,7 @@ fn a_profile_is_made_with_a_name_that_works_and_removed_with_yes() {
     let all = ["default", "home", "spare", "work"];
     assert_eq!(profile_names(&root), all);
 
-    // a name that no `<profile>.<key>` reaches is refused, and makes no profile
+    // 任何 `<profile>.<key>` 都指不到的名字被拒绝，也不会建出档案
     for bad in ["", "a.b", "wxid", "serve"] {
         let (exit, stdout, _) = set("current_profile", bad);
         let doc: Value = serde_json::from_str(&stdout).unwrap();
@@ -242,7 +243,7 @@ fn a_profile_is_made_with_a_name_that_works_and_removed_with_yes() {
         "home"
     );
 
-    // there is no terminal to ask on here
+    // 这里没有可以询问的终端
     let remove = |args: &[&str]| {
         let mut argv = vec!["--json", "config", "remove-profile"];
         argv.extend_from_slice(args);
@@ -258,7 +259,7 @@ fn a_profile_is_made_with_a_name_that_works_and_removed_with_yes() {
             .contains("add --yes"),
         "{doc}"
     );
-    // not the current one, not one there is not, and nothing is asked about either
+    // 不删除当前的档案，也不删除不存在的档案，这两种情况都不询问
     let (exit, doc) = remove(&["--yes", "home"]);
     assert_eq!(exit, 2, "{doc}");
     assert!(
@@ -289,7 +290,7 @@ fn a_profile_is_made_with_a_name_that_works_and_removed_with_yes() {
         "wxid_spare"
     );
 
-    // through `serve`: a `DELETE`, with `yes` as the terminal has `--yes`
+    // 经 `serve` 时用 `DELETE`，`yes` 相当于终端上的 `--yes`
     let server = start(&root, &["--api-token", TOKEN]);
     let r = server.call("GET", "/config/remove-profile?name=spare", "");
     assert_eq!((r.status, r.headers["allow"].as_str()), (405, "DELETE"));
@@ -303,8 +304,8 @@ fn a_profile_is_made_with_a_name_that_works_and_removed_with_yes() {
     assert_eq!(r.status, 400, "{}", r.body);
 }
 
-/// A switch takes `1` and `yes` as well as `true`, and a value that is none says which key it was for; the progress
-/// settings are checked as the others are, and `no_progress` is read whichever way a file wrote it (#1042).
+/// 开关除了 `true` 还接受 `1` 和 `yes`，值不是开关时报错并说明是哪个键；进度的设置与其他设置一样检查，
+/// 文件里的 `no_progress` 不论怎样写都能读出（#1042）。
 #[test]
 fn switches_take_every_spelling_and_no_progress_is_read_as_one() {
     let root = temp_root("config-switches");
@@ -340,7 +341,7 @@ fn switches_take_every_spelling_and_no_progress_is_read_as_one() {
         );
     }
 
-    // a file written before `set` checked the value: whichever way `no_progress` is written, it is read as `true`
+    // 没有经过 `set` 检查就写下的文件（如较早的版本写的）：`no_progress` 不论写成哪种形式都读作 `true`
     let path = root.join("config.json");
     for written in [json!(true), json!(1), json!("yes"), json!("on")] {
         std::fs::write(
@@ -353,8 +354,7 @@ fn switches_take_every_spelling_and_no_progress_is_read_as_one() {
     }
 }
 
-/// A config file with a mistake in it is reported by the parser of its format, with the place of the mistake and
-/// without the text there (#1044).
+/// 写错的配置文件由它所用格式的解析器报错，给出出错的位置，不给出那里的文字（#1044）。
 #[test]
 fn a_config_file_with_a_mistake_is_reported_as_the_format_it_is_in() {
     let root = temp_root("config-mistake");
@@ -375,7 +375,7 @@ fn a_config_file_with_a_mistake_is_reported_as_the_format_it_is_in() {
     assert!(message.contains("line 3"), "{message}");
     assert!(!message.contains("TOML"), "{message}");
 
-    // one line holding a key: the key is not in the message
+    // 出错的那一行里有密钥：报错中不出现密钥
     std::fs::write(
         &path,
         r#"{ "profiles": { "default": { "decrypt_key": "sEcr3tK3y", "image_xor_key": "abc", } } }"#,
@@ -399,8 +399,8 @@ fn account_commands() {
     assert!(!r.json()["data"].as_array().unwrap().is_empty());
 }
 
-/// `image auto-download status` through `serve` is the server's own hook (here none: the tests turn it off), in the
-/// document the command prints.
+/// 经 `serve` 运行的 `image auto-download status` 报告服务自己的挂钩（这里没有：测试关掉了它），
+/// 回答与命令打印的文档相同。
 #[test]
 fn the_auto_download_status_is_the_servers() {
     let root = temp_root("auto-download");
@@ -416,7 +416,7 @@ fn the_auto_download_status_is_the_servers() {
     assert_eq!(doc["data"]["isHooked"], false, "{doc}");
     assert_eq!(doc["data"]["pid"], Value::Null, "{doc}");
     assert!(doc["data"]["supported"].is_boolean(), "{doc}");
-    // the command line it stands for, as for any command
+    // 与其他命令一样，`std=in` 给出它对应的命令行
     let r = server.call("GET", "/image/auto-download/status?std=in", "");
     assert_eq!(
         r.json()["argv"],
@@ -433,7 +433,7 @@ fn clearing_an_account_can_be_looked_at_first() {
     std::fs::write(kept.join("a.jpg"), b"jpeg").unwrap();
     let server = start(&home, &["--api-token", TOKEN]);
 
-    // what would go, and nothing goes
+    // 列出会删除什么，但什么也不删除
     let r = server.call("DELETE", "/cache/clear-account?dry-run=true", "");
     assert_eq!(r.status, 200, "{}", r.body);
     let plan = &r.json()["data"];
@@ -454,7 +454,7 @@ fn clearing_an_account_can_be_looked_at_first() {
     let (_, wxid, _) = run_cli(&home, &["config", "get", "wxid"]);
     assert_eq!(wxid.trim(), "wxid_me_ab12");
 
-    // and only with `yes`, without `dry-run`
+    // 要删除时只带 `yes`，与 `dry-run` 一起给出时拒绝
     let r = server.call("DELETE", "/cache/clear-account?dry-run=true&yes=true", "");
     assert_eq!(r.status, 400, "{}", r.body);
 }
@@ -466,13 +466,13 @@ fn commands_answer_with_the_keys_the_server_hands_over() {
     let (exit, terminal, stderr) = run_cli(&home, &["--json", "chat", "sessions"]);
     assert_eq!(exit, 0, "{stderr}");
 
-    // once the server has opened the databases of a chat page, the commands it runs get their keys
+    // 服务为聊天页打开过数据库之后，它运行的命令就能拿到这些库的页密钥
     let server = start(&home, &["--api-token", TOKEN]);
     assert_eq!(server.call("GET", "/api/chat/sessions", "").status, 200);
     let r = server.call("GET", "/chat/sessions", "");
     assert_eq!((r.status, &r.body), (200, &terminal));
 
-    // keys that do not open the files, a cut-off record or none at all: the keys are derived again
+    // 给出的页密钥打不开文件、记录被截断或者根本没有给出时，命令重新派生页密钥
     for given in [vec![0u8; 80 * 3], vec![1u8; 7], Vec::new()] {
         let mut child = weflow(&home)
             .args(["--json", "chat", "sessions"])
@@ -488,8 +488,8 @@ fn commands_answer_with_the_keys_the_server_hands_over() {
     }
 }
 
-/// `key db` run as the server runs it ends by itself once its stdin ends, with `user_interrupt`, as on Ctrl+C: a
-/// hook it had set would be out of WeChat first (#287). It is ended here while it waits for WeChat, before any hook.
+/// 像服务那样运行的 `key db` 在标准输入结束时自己结束，报 `user_interrupt`，与按 Ctrl+C 相同：
+/// 已经挂钩时会先从微信中撤掉挂钩（#287）。这里在它等待微信时结束它，那时还没有挂钩。
 #[cfg(all(windows, target_arch = "x86_64"))]
 #[test]
 fn key_db_ends_by_itself_when_its_stdin_ends() {
@@ -504,7 +504,7 @@ fn key_db_ends_by_itself_when_its_stdin_ends() {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    // waiting for WeChat to quit or to start, whichever this machine needs
+    // 等待微信退出或启动，取决于这台机器上微信是否正在运行
     let mut lines = BufReader::new(child.stderr.take().unwrap()).lines();
     let phase = loop {
         let line = lines
@@ -535,9 +535,8 @@ fn key_db_ends_by_itself_when_its_stdin_ends() {
     assert_eq!(status.code(), Some(130));
 }
 
-/// A text message loses its first line only when that line names its sender, as WeChat writes the messages a group
-/// receives (#656): a private message or a sent one that starts like `PS:` keeps it, in the terminal, in the
-/// server's reads and in an export.
+/// 文字消息只有在第一行是发送者时才去掉这一行，微信就是这样写群里收到的消息的（#656）：
+/// 以 `PS:` 之类开头的私聊消息或自己发出的消息保留第一行，在终端、服务的读取和导出中都一样。
 #[test]
 fn only_a_first_line_naming_the_sender_is_taken_off_a_text() {
     use weflow_native::fixture::{MsgSpec, DAY, T0};
@@ -598,7 +597,7 @@ fn only_a_first_line_naming_the_sender_is_taken_off_a_text() {
         }
     }
 
-    // the plain-text export of each conversation writes the same text
+    // 每个会话的纯文本导出写出同样的文字
     for session in ["wxid_carol", "room1@chatroom"] {
         let out = root.join(format!("{}.txt", session.replace('@', "_")));
         let (exit, stdout, stderr) = run_cli(
@@ -623,7 +622,7 @@ fn only_a_first_line_naming_the_sender_is_taken_off_a_text() {
     }
 }
 
-/// `sns export` takes its format in any case, and refuses another before it makes the folder (#1038).
+/// `sns export` 的格式名不区分大小写，不认识的格式在建文件夹之前就被拒绝（#1038）。
 #[test]
 fn the_moments_export_reads_its_format_in_any_case() {
     let root = temp_root("sns-export-format");
@@ -659,7 +658,7 @@ fn the_moments_export_reads_its_format_in_any_case() {
     assert_eq!(file.extension().and_then(|e| e.to_str()), Some("json"));
 }
 
-/// The current time in Unix seconds.
+/// 当前的 Unix 时间（秒）。
 fn unix_now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -667,7 +666,7 @@ fn unix_now() -> i64 {
         .as_secs() as i64
 }
 
-/// Writes the test account's insight records file in `home`: one record of `wxid_bob` a `(id, seconds, millis)`.
+/// 在 `home` 中写测试账号的见解记录文件：每个 `(id, seconds, millis)` 是 `wxid_bob` 的一条记录。
 fn write_insight_records(home: &Path, records: &[(&str, i64, i64)]) {
     let records: Vec<_> = records
         .iter()
@@ -691,8 +690,8 @@ fn write_insight_records(home: &Path, records: &[(&str, i64, i64)]) {
     .unwrap();
 }
 
-/// `--start` and `--end` of `insight records` and `insight clear` are Unix seconds, the records' times milliseconds
-/// (#1157): a day ahead lists and removes nothing, and `--end` takes the whole of its second.
+/// `insight records` 和 `insight clear` 的 `--start`、`--end` 是 Unix 秒，而记录的时间是毫秒（#1157）：
+/// 从一天之后开始时什么也不列出、不删除，`--end` 包括它那一秒的全部。
 #[test]
 fn the_insight_records_are_picked_by_seconds() {
     let root = temp_root("insight-seconds");
@@ -722,8 +721,8 @@ fn the_insight_records_are_picked_by_seconds() {
     assert_eq!(total(""), 1);
 }
 
-/// `insight clear` asks before it deletes (#1243): a server has no terminal to ask on, so without `yes` it refuses
-/// with a usage error, `dry-run` counts and deletes nothing, and nothing to delete needs no `yes`.
+/// `insight clear` 删除之前要确认（#1243）：服务没有可以询问的终端，所以不带 `yes` 时报用法错误；
+/// `dry-run` 只计数、不删除；没有可删的记录时不需要 `yes`。
 #[test]
 fn insight_clear_wants_yes() {
     let root = temp_root("insight-clear-yes");
@@ -750,16 +749,15 @@ fn insight_clear_wants_yes() {
     assert_eq!(done.json()["data"]["removed"], 2);
 }
 
-/// `insight today-stats` is answered by the server itself (#1264): the counts are kept by the insight engine in the
-/// server's process, which a command in a child process would not see. A message newer than the server's start is
-/// activity, the engine writes about it, and the route counts that.
+/// `insight today-stats` 由服务自己回答（#1264）：计数保存在服务进程中的见解引擎里，子进程里的命令看不到。
+/// 比服务的启动时间新的消息算作活动，引擎为它写出见解，这个路由就把它计入。
 #[test]
 fn today_stats_reads_the_server_engine() {
     use weflow_native::fixture::{ContactSpec, Fixture, MsgSpec, SessionSpec};
     let fake = weflow_fake_model::FakeModel::start().unwrap();
     let root = temp_root("insight-today-stats");
     let fixture = Fixture::new(&root.path().join("data"), "wxid_me_ab12");
-    // after the engine's start, which comes after this
+    // 晚于引擎启动的时刻（引擎在这之后才启动）
     let later = unix_now() + 600;
     fixture.contact_db(
         &[
@@ -807,7 +805,7 @@ fn today_stats_reads_the_server_engine() {
     }
     let server = start(&home, &["--api-token", TOKEN, "--insight"]);
 
-    // the engine looks every 5 s
+    // 引擎每 5 秒检查一次新消息
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     let written = loop {
         let r = server.call("GET", "/insight/records", "");

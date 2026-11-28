@@ -1,12 +1,11 @@
-//! Input that cannot be used is refused as a usage error (#1047): `invalid_arguments`, HTTP 400 and exit code 2, from
-//! the command line, from a route that runs the command in a child process and from the `/api/` route that runs it
-//! in the server.
+//! 用不了的输入作为用法错误拒绝（#1047）：`invalid_arguments`、HTTP 400 和退出码 2，
+//! 在命令行上、在子进程里运行命令的路由上和在服务进程内运行它的 `/api/` 路由上都一样。
 
 use serde_json::Value;
 
 use super::common::{account_home, run_cli, start, temp_root, Reply, Server, TOKEN};
 
-/// The reply is a 400 `invalid_arguments` whose message holds `said`.
+/// 检查回答是 400 的 `invalid_arguments`，报错中含有 `said`。
 fn refused(reply: &Reply, said: &str, what: &str) {
     assert_eq!(reply.status, 400, "{what}: {}", reply.body);
     let doc = reply.json();
@@ -19,12 +18,12 @@ fn refused(reply: &Reply, said: &str, what: &str) {
     assert!(message.contains(said), "{what}: {message}");
 }
 
-/// The command line ends with exit code 2 and says `said` on stderr.
+/// 检查命令行以退出码 2 结束，并在 stderr 上写出 `said`。
 fn refused_on_the_command_line(home: &std::path::Path, argv: &[&str], said: &str) {
     let (exit, stdout, stderr) = run_cli(home, argv);
     assert_eq!(exit, 2, "{argv:?}: {stdout}{stderr}");
     assert!(stderr.contains(said), "{argv:?}: {stderr}");
-    // and as a `--json` document
+    // 带 `--json` 时的文档也一样
     let mut json = vec!["--json"];
     json.extend_from_slice(argv);
     let (exit, stdout, _) = run_cli(home, &json);
@@ -33,8 +32,7 @@ fn refused_on_the_command_line(home: &std::path::Path, argv: &[&str], said: &str
     assert_eq!(doc["error"]["code"], "invalid_arguments", "{json:?}");
 }
 
-/// A request of `route` with `query`, from the server as it is run in a child process and, with `api`, in the
-/// server's own.
+/// 用 `query` 请求 `route`：经在子进程里运行命令的路由，`api` 为真时再经服务进程内的 `/api/` 路由。
 fn get_both(server: &Server, route: &str, query: &str, api: bool) -> Vec<(String, Reply)> {
     let mut targets = vec![format!("/{route}?{query}")];
     if api {
@@ -49,13 +47,13 @@ fn get_both(server: &Server, route: &str, query: &str, api: bool) -> Vec<(String
         .collect()
 }
 
-/// Input a command refuses, as a request and as a command line, and what the refusal says.
+/// 命令拒绝的输入，分别写成请求和命令行，以及拒绝时的报错。
 struct NotUsable {
     route: &'static str,
     query: &'static str,
     argv: &'static [&'static str],
     said: &'static str,
-    /// The command has an `/api/` route.
+    /// 命令有 `/api/` 路由。
     api: bool,
 }
 
@@ -117,8 +115,7 @@ fn input_that_cannot_be_used_is_a_usage_error() {
         refused_on_the_command_line(&home, case.argv, case.said);
     }
 
-    // a message of another kind: the file of an image or a voice message, through the `/api/` media route, a child
-    // process that writes the file, and the command line
+    // 别的种类的消息：经 `/api/` 媒体路由、经写出文件的子进程和在命令行上，请求它的图片或语音的文件
     let out = root.join("out.bin");
     let out = out.to_str().unwrap();
     for (name, said) in [
@@ -137,7 +134,7 @@ fn input_that_cannot_be_used_is_a_usage_error() {
     }
     assert!(!root.join("out.bin").exists());
 
-    // what is not there is still not found, and an image that names no file still fails as a failure of the work
+    // 不存在的消息仍是找不到（404）
     let r = server.call("GET", "/chat/message?session-id=wxid_bob&server-id=77", "");
     assert_eq!(r.status, 404, "{}", r.body);
     let r = server.call(
@@ -148,15 +145,15 @@ fn input_that_cannot_be_used_is_a_usage_error() {
     assert_eq!(r.status, 404, "{}", r.body);
 }
 
-/// A command with counts or times that cannot be negative.
+/// 有不能为负的计数或时间的命令。
 struct Counts {
     route: &'static str,
-    /// The query a request needs besides the option, none for a command that needs nothing.
+    /// 请求除了这个选项还需要的查询串；命令什么也不需要时为空。
     needs: &'static str,
-    /// The command line up to the options.
+    /// 选项之前的命令行。
     argv: &'static [&'static str],
     options: &'static [&'static str],
-    /// The command has an `/api/` route.
+    /// 命令有 `/api/` 路由。
     api: bool,
 }
 
@@ -228,7 +225,7 @@ const COUNTS: &[Counts] = &[
         route: "group/member-messages",
         needs: "chatroom-id=room1%40chatroom&username=wxid_bob",
         argv: &["group", "member-messages", "room1@chatroom", "wxid_bob"],
-        // its `limit` has a range of its own: see `a_member_messages_limit_outside_1_to_100_is_a_usage_error`
+        // 它的 `limit` 有自己的范围，见 `a_member_messages_limit_outside_1_to_100_is_a_usage_error`
         options: &["cursor"],
         api: true,
     },
@@ -263,10 +260,10 @@ fn a_negative_count_or_time_is_a_usage_error() {
             };
             for (target, reply) in get_both(&server, case.route, &query, case.api) {
                 refused(&reply, "-1 is not in 0..=", &target);
-                // the option is named, as the command line names it
+                // 报错中写出选项的名字，与命令行上的写法相同
                 assert!(reply.body.contains(&format!("--{option}")), "{target}");
             }
-            // written after the option, which clap would take for an option of its own
+            // `-1` 单独写在选项后面（clap 可能把它当成一个选项），报错同样是超出范围
             let flag = format!("--{option}");
             let mut line = case.argv.to_vec();
             line.extend([flag.as_str(), "-1"]);
@@ -274,7 +271,7 @@ fn a_negative_count_or_time_is_a_usage_error() {
         }
     }
 
-    // a value past the width of the number is refused the same way
+    // 超出数字类型宽度的值同样被拒绝
     for (target, reply) in get_both(
         &server,
         "chat/messages",
@@ -284,7 +281,7 @@ fn a_negative_count_or_time_is_a_usage_error() {
         refused(&reply, "is not in 0..=", &target);
     }
 
-    // the count a group's hint is set to
+    // `chat group-hint` 要设成的数（群聊中缓存的「我的消息数」）
     let r = server.call(
         "PUT",
         "/chat/group-hint",
@@ -297,7 +294,7 @@ fn a_negative_count_or_time_is_a_usage_error() {
         "-1 is not in 0..=",
     );
 
-    // a setting is refused by the config with its own message, from the command line as from the API
+    // 设置由配置用它自己的报错拒绝，命令行和 API 都一样
     refused_on_the_command_line(
         &home,
         &["config", "set", "progress_delay_seconds", "-1"],
@@ -309,7 +306,7 @@ fn a_negative_count_or_time_is_a_usage_error() {
         r#"{"key": "progress_delay_seconds", "value": "-1"}"#,
     );
     refused(&r, "progress_delay_seconds", "PUT /config/set");
-    // and so are the settings of the insights and the push (#1149)
+    // 见解和消息推送的设置也一样（#1149）
     for (key, value) in [
         ("ai_insight_silence_days", "-5"),
         ("ai_insight_filter_mode", "BLACKLISTX"),
@@ -323,9 +320,8 @@ fn a_negative_count_or_time_is_a_usage_error() {
     }
 }
 
-/// A page of `group member-messages` holds 1 to 100 messages: a `limit` outside that range, 0 and a negative number
-/// included, is a usage error from the command line, from a route that runs the command in a child process and from the
-/// `/api/` route (#1067); the ends of the range and no `limit` are answered.
+/// `group member-messages` 的一页有 1 到 100 条消息：范围以外的 `limit`（包括 0 和负数）在命令行、
+/// 经子进程运行命令的路由和 `/api/` 路由上都是用法错误（#1067）；范围的两端和不给 `limit` 时正常回答。
 #[test]
 fn a_member_messages_limit_outside_1_to_100_is_a_usage_error() {
     let root = temp_root("usage-page");
@@ -345,7 +341,7 @@ fn a_member_messages_limit_outside_1_to_100_is_a_usage_error() {
             refused(&reply, &said, &target);
             assert!(reply.body.contains("--limit"), "{target}: {}", reply.body);
         }
-        // written after the option and joined to it: a negative number is not an option of its own either way
+        // 写在选项后面，以及用 `=` 连在选项上：两种写法下负数都不是单独的选项
         let mut line = argv.to_vec();
         line.extend(["--limit", value]);
         refused_on_the_command_line(&home, &line, &said);
@@ -355,7 +351,7 @@ fn a_member_messages_limit_outside_1_to_100_is_a_usage_error() {
         refused_on_the_command_line(&home, &line, &said);
     }
 
-    // the ends of the range, what is between them and no `limit`: the one message Bob has sent
+    // 范围的两端、中间的值和不给 `limit`：都得到 Bob 发的那一条消息
     for query in [
         format!("{needs}&limit=1"),
         format!("{needs}&limit=50"),
@@ -382,14 +378,14 @@ fn a_member_messages_limit_outside_1_to_100_is_a_usage_error() {
     }
 }
 
-/// `image decrypt` and `image resolve-cache` need an md5, a `.dat` name or both: without either, or with both empty,
-/// they are usage errors from the command line and from their routes (#1076), not images that are not found.
+/// `image decrypt` 和 `image resolve-cache` 需要 md5、`.dat` 的文件名或者两者：两个都没有或都为空时，
+/// 命令行和它们的路由都报用法错误（#1076），而不是找不到图片。
 #[test]
 fn an_image_without_md5_or_dat_name_is_a_usage_error() {
     let root = temp_root("usage-image");
     let home = account_home(&root);
     let server = start(&home, &["--api-token", TOKEN]);
-    // what clap says of the missing pair, on the command line and in a route's child process
+    // 两个都没给时 clap 的报错，在命令行上和在路由的子进程里相同
     let missing = "--md5 <MD5>|--dat-name <DAT_NAME>";
 
     for query in [
@@ -408,7 +404,7 @@ fn an_image_without_md5_or_dat_name_is_a_usage_error() {
         refused_on_the_command_line(&home, &["image", command, "--session", "wxid_bob"], missing);
     }
 
-    // given but empty, they name no image either: the command refuses them itself
+    // 给了但为空时同样不指明任何图片：由命令自己拒绝
     let target = "/image/resolve-cache?md5=&dat-name=";
     refused(
         &server.call("GET", target, ""),
@@ -429,7 +425,7 @@ fn an_image_without_md5_or_dat_name_is_a_usage_error() {
         );
     }
 
-    // an image that is named but not there is still not found
+    // 指明了却不存在的图片仍是找不到（404）
     let target = format!("/image/resolve-cache?md5={}", "f".repeat(32));
     let reply = server.call("GET", &target, "");
     assert_eq!(reply.status, 404, "{target}: {}", reply.body);
@@ -441,8 +437,8 @@ fn an_image_without_md5_or_dat_name_is_a_usage_error() {
     assert_eq!(reply.status, 404, "POST /image/decrypt: {}", reply.body);
 }
 
-/// `backup create` refuses an `--out` that names another kind of file than a zip before it reads the account, and
-/// writes a backup into a folder it is given under a name of its own, which it answers with (#1134).
+/// `backup create` 在读取账号之前就拒绝指向 zip 以外文件的 `--out`；给的是文件夹时，
+/// 以它自己起的名字把备份写进这个文件夹，并在回答中给出这个名字（#1134）。
 #[test]
 fn a_backup_goes_into_a_folder_and_not_under_another_extension() {
     let root = temp_root("usage-backup");
@@ -464,7 +460,7 @@ fn a_backup_goes_into_a_folder_and_not_under_another_extension() {
     );
     assert!(!txt.exists());
 
-    // a folder that is there, from the command line and from the API
+    // 已存在的文件夹，从命令行和经 API 各试一次
     let folder = root.join("backups.d");
     std::fs::create_dir(&folder).unwrap();
     let written_into = |out: &Value, how: &str| {
@@ -497,15 +493,14 @@ fn a_backup_goes_into_a_folder_and_not_under_another_extension() {
     );
     assert_eq!(reply.status, 200, "{}", reply.body);
     written_into(&reply.json()["data"]["out"], "POST /backup/create");
-    // nothing but the backups is left in the folder
+    // 文件夹里只有备份
     for entry in std::fs::read_dir(&folder).unwrap() {
         let name = entry.unwrap().file_name().to_string_lossy().into_owned();
         assert!(name.ends_with(".zip"), "{name}");
     }
 }
 
-/// The group exports write `.csv` or `.xlsx` only: another extension or none is a usage error from the command line
-/// and from the API, and no file is written (#1136).
+/// 群的导出只写 `.csv` 或 `.xlsx`：其他扩展名或没有扩展名时，命令行和 API 都报用法错误，不写出文件（#1136）。
 #[test]
 fn a_group_export_to_another_kind_of_file_is_a_usage_error() {
     let root = temp_root("usage-group-export");
@@ -550,7 +545,7 @@ fn a_group_export_to_another_kind_of_file_is_a_usage_error() {
         );
         assert!(!out.exists(), "{name}");
     }
-    // the extensions in capitals are the formats
+    // 大写的扩展名也是这两种格式
     for name in ["m.CSV", "m.XLSX"] {
         let out = root.join(name);
         let (exit, stdout, stderr) = run_cli(
@@ -568,8 +563,8 @@ fn a_group_export_to_another_kind_of_file_is_a_usage_error() {
     }
 }
 
-/// A negative report year written after `--year` is a number to clap, not an option of its own, so the range of the
-/// year refuses it (#1066) as it refuses the `--year=-5` spelling.
+/// 写在 `--year` 后面的负的报告年份，clap 把它当作数字而不是单独的选项，所以由年份的范围拒绝（#1066），
+/// 与 `--year=-5` 的写法相同。
 #[test]
 fn a_negative_report_year_after_the_option_is_refused_by_its_range() {
     let root = temp_root("usage-year");
@@ -584,7 +579,7 @@ fn a_negative_report_year_after_the_option_is_refused_by_its_range() {
     }
 }
 
-/// How many items the answer of a route holds.
+/// 路由的回答里有多少项。
 fn count(server: &Server, target: &str) -> usize {
     let reply = server.call("GET", target, "");
     assert_eq!(reply.status, 200, "{target}: {}", reply.body);
@@ -601,7 +596,7 @@ fn a_limit_of_zero_is_all_of_them() {
     let root = temp_root("usage-zero");
     let home = account_home(&root);
     let server = start(&home, &["--api-token", TOKEN]);
-    // (the route, what else it needs, how many there are)
+    // （路由，它另外需要的参数，总共有多少项）
     for (route, needs, all) in [
         ("chat/sessions", "", 3),
         ("chat/messages", "session-id=wxid_bob&", 5),
@@ -615,7 +610,7 @@ fn a_limit_of_zero_is_all_of_them() {
             assert_eq!(of(0), all, "{prefix}/{route}");
         }
     }
-    // the same for the ranking of private chats, with the one chat the account has
+    // 私聊的排行也一样，账号只有一个私聊
     for prefix in ["", "/api"] {
         assert_eq!(
             count(&server, &format!("{prefix}/analytics/rankings?limit=0")),

@@ -1,10 +1,7 @@
-//! `weflow web` and the WebUI of `weflow serve` (issue #148), with a registry of the test's own
-//! (`WEFLOW_WEB_REGISTRY`): the default version of this weflow downloaded beside the server, a restart without the
-//! network, the API alone, and versions installed, picked and pruned.
-#![expect(
-    clippy::unwrap_used,
-    reason = "test helpers fail the test by panicking"
-)]
+//! `weflow web` 和 `weflow serve` 的网页（#148），用测试自己起的仓库（`WEFLOW_WEB_REGISTRY`）：
+//! 服务启动后在后台下载这个 weflow 的默认版本，没有网络时重启也立刻显示已保存的版本，
+//! 什么版本也没有时只运行命令 API，版本的安装、选定和清理，以及别的 weflow 留下的、用不了的版本被跳过。
+#![expect(clippy::unwrap_used, reason = "测试辅助函数用 panic 让测试失败")]
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -22,7 +19,7 @@ use sha2::{Digest, Sha256};
 
 const TOKEN: &str = "t0k-for-tests";
 const REPO: &str = "334456777/weflow-web";
-/// The default version of this weflow: web/package.json's.
+/// 这个 weflow 的默认版本，即 web/package.json 中的版本。
 fn built_in() -> String {
     let text = std::fs::read_to_string(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -35,7 +32,8 @@ fn built_in() -> String {
         .to_string()
 }
 
-/// A package of a version: the page and its metadata (for any weflow at all, as a CI build may lack its tag).
+/// 一个版本的包：页面和它的元数据。元数据要求的最低 weflow 版本是 0.0.1，任何 weflow 都适用，
+/// 因为 CI 的构建可能没有 tag。
 fn package(version: &str) -> Vec<u8> {
     let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
     let opts = zip::write::SimpleFileOptions::default();
@@ -53,7 +51,7 @@ fn package(version: &str) -> Vec<u8> {
     zip.finish().unwrap().into_inner()
 }
 
-/// A registry answering tags, manifests and blobs of `versions`, without a token; its address.
+/// 起一个回答 `versions` 的 tag 列表、manifest 和 blob 的仓库，不要求令牌；返回它的地址。
 fn registry(versions: &[&str]) -> String {
     let packages: HashMap<String, Vec<u8>> = versions
         .iter()
@@ -99,7 +97,7 @@ fn answer(mut stream: TcpStream, packages: &HashMap<String, Vec<u8>>) {
                 .into_bytes(),
         )
     } else if let Some(version) = rest.strip_prefix("manifests/") {
-        // a version named `…nometa` says nothing of the API and weflow it needs
+        // 名字含 `nometa` 的版本，manifest 的注解里不写它需要的 API 和 weflow 版本
         let annotations = if version.contains("nometa") {
             json!({})
         } else {
@@ -148,7 +146,7 @@ fn weflow(home: &Path, registry: &str) -> Command {
     cmd
 }
 
-/// `weflow --json <args>`: the document it prints.
+/// 运行 `weflow --json <args>`，检查它成功了，返回回答中的 `data`。
 fn cli(home: &Path, registry: &str, args: &[&str]) -> Value {
     let out = weflow(home, registry)
         .arg("--json")
@@ -161,7 +159,7 @@ fn cli(home: &Path, registry: &str, args: &[&str]) -> Value {
     doc["data"].clone()
 }
 
-/// `weflow --json <args>` that fails: its error.
+/// 运行应当失败的 `weflow --json <args>`，返回回答中的 `error`。
 fn cli_error(home: &Path, registry: &str, args: &[&str]) -> Value {
     let out = weflow(home, registry)
         .arg("--json")
@@ -175,7 +173,7 @@ fn cli_error(home: &Path, registry: &str, args: &[&str]) -> Value {
     doc["error"].clone()
 }
 
-/// A version kept by another weflow, written straight into the store.
+/// 直接写进 `<home>/cache/web/` 的一个版本，相当于另一个 weflow 留下的。
 fn keep(home: &Path, version: &str, api_version: &str, min_backend_version: &str) {
     let dir = home.join("cache").join("web").join(version);
     std::fs::create_dir_all(&dir).unwrap();
@@ -188,7 +186,7 @@ fn keep(home: &Path, version: &str, api_version: &str, min_backend_version: &str
     std::fs::write(dir.join("weflow-web.json"), meta.to_string()).unwrap();
 }
 
-/// A running `weflow serve` and the events it prints on stderr.
+/// 运行中的 `weflow serve`，以及它在 stderr 上打印的事件。
 struct Server {
     child: Child,
     events: mpsc::Receiver<Value>,
@@ -247,12 +245,12 @@ impl Server {
         Self::wait_in(&self.events, kind)
     }
 
-    /// `GET target`: (status, body).
+    /// `GET target`：（状态码，正文）。
     fn get(&self, target: &str) -> (u16, String) {
         self.send("GET", target, "")
     }
 
-    /// `method target` with the token, and `body` as JSON: (status, body).
+    /// 带着令牌发送 `method target`，`body` 作为 JSON 正文：（状态码，正文）。
     fn send(&self, method: &str, target: &str, body: &str) -> (u16, String) {
         let raw = self.exchange(method, target, body);
         let status = raw.split(' ').nth(1).unwrap().parse().unwrap();
@@ -264,7 +262,7 @@ impl Server {
         )
     }
 
-    /// `method target` with the token, and `body` as JSON: the whole answer, its head as it came.
+    /// 带着令牌发送 `method target`，`body` 作为 JSON 正文：整个回答，头部保持收到时的原样。
     fn exchange(&self, method: &str, target: &str, body: &str) -> String {
         let addr = self.started["url"]
             .as_str()
@@ -284,7 +282,7 @@ impl Server {
     }
 }
 
-/// A registry that takes connections and never answers: a download that runs for as long as the test needs.
+/// 接受连接却从不回答的仓库：从它下载会一直进行下去，测试需要多久就持续多久。
 fn stalled_registry() -> String {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap().to_string();
@@ -305,7 +303,7 @@ fn serve_downloads_the_webui_it_comes_with_and_starts_with_it_offline() {
     let server = Server::start(&home, &reg, &[]);
     assert_eq!(server.started["ui"], false);
     assert_eq!(server.started["uiDownloading"], version.as_str());
-    // the API answers while the page downloads
+    // 页面还在下载时命令 API 已经能回答
     assert_eq!(server.get("/health").0, 200);
     let ready = server.wait("webui_ready");
     assert_eq!(ready["version"], version.as_str());
@@ -318,7 +316,7 @@ fn serve_downloads_the_webui_it_comes_with_and_starts_with_it_offline() {
     assert!(body.contains(&format!("WeFlow {version}")));
     drop(server);
 
-    // without the registry, the version kept is shown at once
+    // 连不上仓库时，立刻显示已保存的版本
     let server = Server::start(&home, "http://127.0.0.1:9", &[]);
     assert_eq!(server.started["ui"], true);
     assert_eq!(server.started["uiVersion"], version.as_str());
@@ -326,7 +324,7 @@ fn serve_downloads_the_webui_it_comes_with_and_starts_with_it_offline() {
     assert_eq!(server.get("/ui/").0, 200);
     drop(server);
 
-    // and none with --api-only
+    // 带 `--api-only` 时不显示网页
     let server = Server::start(&home, &reg, &["--api-only"]);
     assert_eq!(server.started["ui"], false);
     assert!(server.started["uiDownloading"].is_null());
@@ -342,7 +340,7 @@ fn without_the_registry_the_api_runs_alone() {
     assert_eq!(failed["kept"], false);
     assert!(failed["error"].as_str().unwrap().contains("registry"));
     assert_eq!(server.get("/health").0, 200);
-    // the page says why there is none, and what to do
+    // 页面说明为什么没有网页，以及怎么办
     let raw = server.exchange("GET", "/ui/", "");
     assert!(raw.starts_with("HTTP/1.1 503"), "{raw}");
     assert!(
@@ -411,7 +409,7 @@ fn versions_are_installed_picked_and_pruned() {
     assert_eq!(info["inUse"], "0.0.9");
     assert_eq!(info["installed"], json!(["0.0.9", "0.0.8"]));
 
-    // serve shows the version picked; --web-version another for one run
+    // serve 显示选定的版本；`--web-version` 只在这一次运行中换成另一个版本
     let server = Server::start(&home, &reg, &[]);
     assert_eq!(server.started["uiVersion"], "0.0.9");
     assert!(server.get("/ui/").1.contains("WeFlow 0.0.9"));
@@ -420,7 +418,7 @@ fn versions_are_installed_picked_and_pruned() {
     assert_eq!(server.started["uiVersion"], "0.0.8");
     drop(server);
 
-    // prune keeps the version picked and the default one of this weflow
+    // `web prune` 保留选定的版本和这个 weflow 的默认版本
     cli(&home, &reg, &["web", "install", &version]);
     let pruned = cli(&home, &reg, &["web", "prune"]);
     assert_eq!(pruned["removed"], json!(["0.0.8"]));
@@ -430,7 +428,7 @@ fn versions_are_installed_picked_and_pruned() {
     want.sort();
     assert_eq!(kept, want);
 
-    // the versions are a part of the cache
+    // 网页的各个版本是缓存的一部分
     let parts = cli(&home, &reg, &["cache", "list"]);
     let web = parts
         .as_array()
@@ -462,7 +460,7 @@ fn versions_kept_by_another_weflow_are_checked_again() {
     let home = temp_root("kept");
     let reg = registry(&["0.0.9"]);
     cli(&home, &reg, &["web", "use", "0.0.9"]);
-    // kept by a newer weflow: another API, and a weflow newer than this one
+    // 较新的 weflow 留下的版本：一个要求另一个 API 版本，一个要求比这个 weflow 新的 weflow
     keep(&home, "0.0.6", "0", "0.0.1");
     keep(&home, "0.0.7", API_VERSION, "99.0.0");
     for version in ["0.0.6", "0.0.7"] {
@@ -476,17 +474,17 @@ fn versions_kept_by_another_weflow_are_checked_again() {
             .unwrap();
         assert!(!failed.status.success(), "serve --web-version {version}");
     }
-    // the pick stays as it was
+    // 选定的版本保持不变
     assert_eq!(cli(&home, &reg, &["web", "info"])["picked"], "0.0.9");
 
-    // picked before this weflow: serve shows the newest version that suits it instead, and downloads nothing
+    // 换成这个 weflow 之前选定的版本用不了：serve 改为显示已有的适用版本中最新的一个，什么也不下载
     std::fs::write(
         home.join("cache").join("web").join("current"),
         "0.0.7
 ",
     )
     .unwrap();
-    // web info and web list say what serve shows, and why the version picked is passed over
+    // `web info` 和 `web list` 说明 serve 显示的是哪个版本，以及为什么跳过选定的版本
     let info = cli(&home, &reg, &["web", "info"]);
     assert_eq!(info["picked"], "0.0.7", "{info}");
     assert_eq!(info["inUse"], "0.0.9", "{info}");
@@ -513,8 +511,8 @@ fn versions_kept_by_another_weflow_are_checked_again() {
     assert!(server.get("/ui/").1.contains("WeFlow 0.0.9"));
 }
 
-/// A published version whose metadata leaves out the API and weflow it needs does not suit: the list says so, and
-/// `web update` passes it over.
+/// 已发布的版本的元数据里没有写它需要的 API 和 weflow 版本时，这个版本不适用：列表中说明原因，
+/// `web update` 跳过它。
 #[test]
 fn a_version_without_its_metadata_does_not_suit() {
     let home = temp_root("nometa");
@@ -549,7 +547,7 @@ fn a_picked_version_of_another_api_gives_way_to_the_default_one() {
     let home = temp_root("upgraded");
     let version = built_in();
     let reg = registry(&[&version]);
-    // upgraded from a weflow of another API, with a version picked there and nothing else kept
+    // 从另一个 API 版本的 weflow 升级而来：那时选定了一个版本，此外没有保存别的版本
     keep(&home, "0.0.6", "0", "0.0.1");
     std::fs::write(home.join("cache").join("web").join("current"), "0.0.6\n").unwrap();
     let info = cli(&home, &reg, &["web", "info"]);
@@ -569,7 +567,7 @@ fn a_picked_version_of_another_api_gives_way_to_the_default_one() {
     assert!(server.get("/ui/").1.contains(&format!("WeFlow {version}")));
     drop(server);
 
-    // kept now: shown at once, offline too
+    // 现在已经保存了：立刻显示，离线时也一样
     let info = cli(&home, "http://127.0.0.1:9", &["web", "info"]);
     assert_eq!(info["inUse"], version.as_str(), "{info}");
     assert_eq!(info["downloaded"], true, "{info}");
@@ -600,7 +598,7 @@ fn prune_leaves_the_version_a_server_shows() {
     assert_eq!(pruned["removed"], json!(["0.0.8"]));
     assert_eq!(pruned["shown"], json!([]));
 
-    // the version shown while the one wanted downloads (here: cannot) is left too
+    // 要显示的版本还在下载（这里下载不了）时暂时显示的版本，同样被保留
     let home = temp_root("meanwhile");
     cli(&home, &reg, &["web", "install", "0.0.8"]);
     let server = Server::start(&home, "http://127.0.0.1:9", &[]);
@@ -612,8 +610,7 @@ fn prune_leaves_the_version_a_server_shows() {
     assert_eq!(server.get("/ui/").0, 200);
 }
 
-/// Clearing the WebUI versions through the server, as the settings page does, leaves the one it shows, picked or not
-/// (#1139).
+/// 像设置页那样经服务清除网页的版本时，保留服务正在显示的版本，不论它是不是选定的版本（#1139）。
 #[test]
 fn cache_clear_leaves_the_version_a_server_shows() {
     let home = temp_root("clear");
@@ -678,7 +675,7 @@ fn a_version_picked_through_the_api_is_shown_at_once() {
     assert!(server.get("/ui/").1.contains(&format!("WeFlow {version}")));
     drop(server);
 
-    // a page chosen for the run stays
+    // 为这次运行指定的版本（`--web-version`）不随选定的版本而换
     let server = Server::start(&home, &reg, &["--web-version", &version]);
     let (status, body) = server.send("PUT", "/web/use", r#"{"version":"0.0.8"}"#);
     assert_eq!(status, 200, "{body}");
