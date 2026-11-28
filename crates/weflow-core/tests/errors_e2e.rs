@@ -1,5 +1,5 @@
-//! A command that cannot write where it was told says where and why (#816): the path, and what the system answered.
-#![expect(clippy::unwrap_used, reason = "the helpers fail the test by panicking")]
+//! 命令写不了指定的位置时说明在哪里、为什么（#816）：给出路径和系统的回答。
+#![expect(clippy::unwrap_used, reason = "辅助函数用 panic 让测试失败")]
 
 mod common;
 
@@ -9,7 +9,7 @@ use weflow_core::error::AppError;
 use weflow_core::export_msg::names::DisplayPref;
 use weflow_core::services::MessageExportRequest;
 
-/// A folder that cannot be made, since a file is where its parent would be, and what the system says to making it.
+/// 建不了的文件夹（它的上一级所在的位置是一个文件），以及建它时系统的回答。
 fn blocked(root: &Path) -> (PathBuf, String) {
     let file = root.join("a-file");
     std::fs::write(&file, b"in the way").unwrap();
@@ -64,7 +64,7 @@ fn a_backup_that_cannot_be_written_or_read_says_where_and_why() {
     let (folder, _) = blocked(&root);
     let options = weflow_core::backup::BackupOptions::default();
     let out = folder.join("b.zip");
-    // a backup makes no folder: the file is created where it is asked for, or not at all
+    // 备份不建文件夹：文件要么建在指定的位置，要么不建
     let why = std::fs::File::create(&out).unwrap_err().to_string();
     let err = hub.backup_create(&out, &options).unwrap_err();
     assert_says(&err, &out, &why, "backup create");

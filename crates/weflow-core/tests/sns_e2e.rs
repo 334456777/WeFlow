@@ -1,9 +1,5 @@
-//! Moments on a synthetic account: the counts, the media fetched from a local server and decrypted, stickers and the
-//! exports.
-#![expect(
-    clippy::unwrap_used,
-    reason = "test helpers fail the test by panicking"
-)]
+//! 合成账号上的朋友圈：计数，从本地服务器取得并解密的媒体，表情，以及导出。
+#![expect(clippy::unwrap_used, reason = "测试辅助函数用 panic 让测试失败")]
 
 mod common;
 
@@ -16,10 +12,10 @@ use serde_json::{json, Value};
 use weflow_core::isaac64;
 use weflow_core::services::{Freshness, SnsExportOptions, SnsProxyResult, SnsTimelineQuery};
 
-/// (path, extra headers, body)
+/// （路径，额外的回答头，正文）
 type Route = (&'static str, Vec<(&'static str, &'static str)>, Vec<u8>);
 
-/// Tiny HTTP server: path → (extra headers, body). Runs until the process exits.
+/// 极简的 HTTP 服务器：按路径前缀回答对应的回答头和正文，一直运行到进程退出；返回它的基础地址。
 fn serve(routes: Vec<Route>) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
@@ -88,7 +84,7 @@ fn stats_usernames_and_caches() {
     assert_eq!(stats.total_posts, 5);
     assert_eq!(stats.total_friends, 3);
     assert_eq!(stats.my_posts, Some(2));
-    // fast path serves the cached value
+    // `Freshness::Cached` 回答缓存的值
     assert_eq!(hub.sns_export_stats(Freshness::Cached).unwrap(), stats);
     let counts = hub.sns_user_post_counts(Freshness::Fresh).unwrap();
     assert_eq!(
@@ -136,14 +132,14 @@ fn image_and_video_media_are_decrypted_and_cached() {
         assert_eq!(img.content_type, "image/jpeg");
         assert!(img.cache_path.as_ref().unwrap().exists());
 
-        // unencrypted images pass through untouched
+        // 没加密的图片原样传出
         let raw = hub
             .sns_fetch_media(&format!("{base}/plain"), None)
             .await
             .unwrap();
         assert_eq!(raw.data.as_deref(), Some(plain.as_slice()));
 
-        // wrong key on an encrypted image is rejected
+        // 加密的图片用错了密钥时报错
         let bad = hub
             .sns_fetch_media(&format!("{base}/img?bad=1"), Some("7"))
             .await;
@@ -193,7 +189,7 @@ fn media_the_timeline_cannot_fetch_point_at_the_route_of_sns_media() {
     let rt = tokio::runtime::Runtime::new().unwrap();
     let posts = rt.block_on(hub.sns_enrich_timeline_media(posts));
     let media = &posts[0].media[0];
-    // `weflow serve` answers `sns media` at /api/sns/media (#663)
+    // `weflow serve` 在 `/api/sns/media` 回答 `sns media`（#663）
     let proxy = format!(
         "/api/sns/media?url={}&key=42",
         missing
@@ -209,7 +205,7 @@ fn media_the_timeline_cannot_fetch_point_at_the_route_of_sns_media() {
     assert_eq!(media.resolved_url.as_deref(), Some(proxy.as_str()));
     assert_eq!(media.url, proxy);
     assert_eq!(media.raw_url.as_deref(), Some(missing.as_str()));
-    // an empty address has nothing to fetch or proxy
+    // 空地址没有可取或可代理的内容
     assert_eq!(media.proxy_thumb_url, None);
 }
 
@@ -239,7 +235,7 @@ fn emoji_download_decrypts_with_aes_key() {
     let path = out.local_path;
     assert_eq!(path.extension().and_then(|e| e.to_str()), Some("gif"));
     assert_eq!(std::fs::read(&path).unwrap(), gif);
-    // second call hits the cache without any network
+    // 缓存按地址区分：换一个（不可达的）地址时读不到上面缓存的文件，报错
     let again = rt
         .block_on(hub.sns_download_emoji("http://unreachable.invalid/x", None, None))
         .is_err();
@@ -319,7 +315,7 @@ fn exports_json_html_and_arkmejson() {
         .unwrap()
         .contains('/'));
 
-    // the page's data (#705): the posts newest first, with their place and the comments, a reply naming whom it answers
+    // 页面的数据（#705）：动态从新到旧排列，带地点和评论，回复写明回复的是谁
     let html = &outputs[1].1;
     let open = r#"<script id="wf-data" type="application/json">"#;
     let start = html.find(open).unwrap() + open.len();
@@ -373,7 +369,7 @@ fn exports_json_html_and_arkmejson() {
 #[test]
 fn comments_and_likes_show_decoded_entities_in_the_timeline_and_every_export() {
     use weflow_native::fixture::{ContactSpec, SessionSpec, SnsPostSpec, T0};
-    // how WeChat writes `A&B`, `1 < 2 &amp; 3` and `<b>bold</b>` into the XML of a post
+    // 微信把 `A&B`、`1 < 2 &amp; 3` 和 `<b>bold</b>` 写进动态的 XML 时的样子
     const COMMENTS: &str = "<comment_user_list>\
         <user_comment><comment_id>1</comment_id><username>wxid_carol</username><nickname>A&amp;B</nickname><content>1 &lt; 2 &amp;amp; 3</content><ref_comment_id>0</ref_comment_id></user_comment>\
         <user_comment><comment_id>2</comment_id><username>wxid_bob</username><nickname>Bob</nickname><content>&lt;b&gt;bold&lt;/b&gt; &quot;ok&quot;</content><ref_comment_id>1</ref_comment_id><refNickname>A&amp;B</refNickname></user_comment>\
@@ -430,7 +426,7 @@ fn comments_and_likes_show_decoded_entities_in_the_timeline_and_every_export() {
     assert_eq!(json["posts"][0]["comments"][0]["content"], "1 < 2 &amp; 3");
     assert_eq!(json["posts"][0]["comments"][1]["refNickname"], "A&B");
 
-    // the page reads its data as text and escapes it, so a decoded `<b>` stays text
+    // 页面把数据当作文字读入并转义，所以解码出的 `<b>` 仍是文字
     let html = &exported[1];
     let open = r#"<script id="wf-data" type="application/json">"#;
     let start = html.find(open).unwrap() + open.len();
@@ -452,7 +448,7 @@ fn comments_and_likes_show_decoded_entities_in_the_timeline_and_every_export() {
     assert_eq!(post["commentsDetail"][1]["refNickname"], "A&B");
 }
 
-/// Exports to JSON an account whose Moments are `(tid, create_time)`, returning the exported post ids.
+/// 把朋友圈为 `times` 中各条 `(tid, create_time)` 的账号导出成 JSON，返回导出的动态 ID。
 fn export_posts_with_times(tag: &str, times: &[(i64, i64)]) -> Vec<String> {
     use weflow_native::fixture::SnsPostSpec;
     let (root, hub, _f) = common::custom_hub(tag, |f| {
@@ -495,7 +491,7 @@ fn export_posts_with_times(tag: &str, times: &[(i64, i64)]) -> Vec<String> {
 #[test]
 fn export_pages_reach_posts_sharing_the_second_of_a_page_end() {
     use weflow_native::fixture::T0;
-    // one more post than a page, all in the same second
+    // 比一页多一条动态，全在同一秒
     let times: Vec<(i64, i64)> = (0..51).map(|i| (3001 + i, T0)).collect();
     let mut ids = export_posts_with_times("sns-export-same-second", &times);
     assert_eq!(ids.len(), 51);
@@ -507,7 +503,7 @@ fn export_pages_reach_posts_sharing_the_second_of_a_page_end() {
 #[test]
 fn export_ends_when_a_full_page_ends_with_posts_without_time() {
     use weflow_native::fixture::T0;
-    // the first page is full and ends with posts whose time is 0
+    // 第一页是满的，最后几条动态的时间为 0
     let times: Vec<(i64, i64)> = std::iter::once((5000, T0))
         .chain((0..50).map(|i| (5001 + i, 0)))
         .collect();
@@ -518,7 +514,7 @@ fn export_ends_when_a_full_page_ends_with_posts_without_time() {
     assert_eq!(ids.len(), 51, "every post once");
 }
 
-/// The names in `dir`, sorted; none when it is not there.
+/// `dir` 中的文件名，已排序；目录不存在时为空。
 fn names_in(dir: &Path) -> Vec<String> {
     let mut names: Vec<String> = std::fs::read_dir(dir)
         .map(|entries| {
@@ -531,7 +527,7 @@ fn names_in(dir: &Path) -> Vec<String> {
     names
 }
 
-/// A hub over an account whose Moments are `posts` and whose contacts are `contacts`.
+/// 连到朋友圈为 `posts`、联系人为 `contacts` 的账号的 hub。
 fn moments_hub(
     tag: &str,
     posts: &[weflow_native::fixture::SnsPostSpec<'_>],
@@ -548,7 +544,7 @@ fn moments_hub(
     })
 }
 
-/// A text post of `wxid_bob` carrying `extra` XML.
+/// `wxid_bob` 的一条文字动态，带 `extra` 的 XML。
 fn bob_post(tid: i64, extra: &str) -> weflow_native::fixture::SnsPostSpec<'_> {
     weflow_native::fixture::SnsPostSpec {
         tid,
@@ -573,7 +569,7 @@ fn export_options(dir: &Path, format: &str) -> SnsExportOptions {
 #[test]
 fn export_reports_a_moments_database_that_cannot_be_read() {
     let (root, hub, f) = moments_hub("sns-export-unreadable", &[bob_post(9001, "")], &[]);
-    // every page after the first is zeros: the database is malformed from the first read on (#1037)
+    // 第一页之后的页全是零：数据库从第一次读取起就是损坏的（#1037）
     let db = f.db_storage().join("sns").join("sns.db");
     let mut bytes = std::fs::read(&db).unwrap();
     assert!(bytes.len() > 4096, "the database has pages after the first");
@@ -650,13 +646,13 @@ fn export_format_is_read_in_any_case_and_html_in_any_case_gets_its_avatars() {
         );
         files.push((out, res.file_path));
     }
-    // the file of each format is its own: the arkme export names its format
+    // 每种格式写的是各自的文件：arkme 的导出写明了它的格式
     let ark: Value = serde_json::from_str(&std::fs::read_to_string(&files[2].1).unwrap()).unwrap();
     assert_eq!(ark["format"], "arkmejson");
     let plain: Value =
         serde_json::from_str(&std::fs::read_to_string(&files[0].1).unwrap()).unwrap();
     assert_eq!(plain.get("format"), None);
-    // a page in whatever case is written with the avatars its folder holds
+    // 格式名不论大小写，写出的页面都带上存在它的文件夹里的头像
     for i in [1, 3] {
         let media = names_in(&files[i].0.join("media"));
         assert!(
@@ -689,7 +685,7 @@ fn export_saves_each_medium_under_the_extension_of_what_it_holds() {
         ("/photo", vec![], jpeg),
         ("/snsvideodownload/clip", vec![], video),
     ]);
-    // the addresses of a post's media are made https; the scheme in capitals is left as it is
+    // 动态里媒体的地址会改成 https，大写的协议名保持原样：这里用大写，请求才能到本地的 http 服务器
     let base = base.replacen("http", "HTTP", 1);
     let media: String = ["pic", "anim", "photo", "snsvideodownload/clip"]
         .iter()
@@ -725,7 +721,7 @@ fn export_saves_each_medium_under_the_extension_of_what_it_holds() {
         ["9201_0.png", "9201_1.gif", "9201_2.jpg", "9201_3.mp4"]
     );
 
-    // the next export into the same folder finds them, and saves none a second time
+    // 下次导出到同一文件夹时找到这些文件，不再保存第二遍
     let again = rt.block_on(hub.sns_export_timeline(&opts)).unwrap();
     assert_eq!(again.media_count, 4);
     assert_eq!(names_in(&out.join("media")), names);

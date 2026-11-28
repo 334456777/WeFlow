@@ -1,9 +1,6 @@
-//! The model API client against the fake model API (weflow-fake-model): what goes out in each format, what comes back,
-//! and how each failure the documents describe is retried and reported.
-#![expect(
-    clippy::unwrap_used,
-    reason = "test helpers fail the test by panicking"
-)]
+//! 用假模型服务（weflow-fake-model）测试模型接口的客户端：两种格式各发出什么、收回什么，
+//! 以及接口文档描述的每种失败怎样重试和报告。
+#![expect(clippy::unwrap_used, reason = "测试辅助函数用 panic 让测试失败")]
 use std::time::Duration;
 
 use serde_json::Value;
@@ -13,7 +10,7 @@ use weflow_fake_model::{FakeModel, KEY};
 const TIMEOUT: Duration = Duration::from_secs(10);
 
 fn api(fake: &FakeModel, format: ModelApiFormat, model: &str) -> ModelApi {
-    // the errors are compared in English, whatever the machine's language
+    // 报错按英文比较，不论机器是什么语言
     weflow_core::locale::set(weflow_core::locale::Lang::En);
     ModelApi {
         format,
@@ -86,7 +83,7 @@ async fn anthropic_messages_go_out_as_documented() {
     assert_eq!(body["messages"].as_array().unwrap().len(), 1);
     assert!(body.get("temperature").is_none(), "{body}");
 
-    // a base that ends with /v1 gains /messages only
+    // 以 `/v1` 结尾的基础地址只加上 `/messages`
     let mut v1 = api(&fake, ModelApiFormat::Anthropic, "fake-claude");
     v1.base_url = format!("{}/v1/", fake.anthropic_base_url());
     v1.complete(&PROMPT, TIMEOUT).await.unwrap();
@@ -138,7 +135,7 @@ async fn failures_say_what_the_service_said() {
     );
     assert!(text.contains("the model name"), "{text}");
 
-    // an OpenAI request sent to where Anthropic's is served
+    // 把 OpenAI 格式的请求发到 Anthropic 格式的地址
     let mut misplaced = api(&fake, ModelApiFormat::OpenAi, "fake-chat");
     misplaced.base_url = fake.anthropic_base_url();
     assert_eq!(
@@ -162,7 +159,7 @@ async fn failures_say_what_the_service_said() {
     }
 }
 
-/// The requests of `fake` since `before`.
+/// `fake` 在收到 `before` 个请求之后又收到的请求数。
 fn sent_since(fake: &FakeModel, before: usize) -> usize {
     fake.requests().len() - before
 }
@@ -191,7 +188,7 @@ async fn transient_failures_are_retried_twice() {
             "{format} {model}"
         );
         assert_eq!(sent_since(&fake, before), 3, "{format} {model}");
-        // on a line of its own, after the request id when there is one
+        // 单独一行，有请求 ID 时在它之后
         let notes = err
             .to_string()
             .lines()

@@ -1,5 +1,5 @@
-//! `export messages --sender`: one sender's messages, revoke notices by their revoker, across the message databases
-//! and with or without media; the account folder name, and a sender without messages, refused (#46).
+//! `export messages --sender`：只导出一个发送者的消息，撤回提示算作撤回者的，跨消息库、带不带媒体都一样；
+//! 给出账号目录名或没有消息的发送者时拒绝（#46）。
 mod common;
 
 use serde_json::Value;
@@ -104,8 +104,8 @@ async fn sender_prefilter_preserves_revoker_identity_across_shards_and_paths() {
         }
     }
 
-    // `--sender` takes the bare wxid (#46): the owner's account folder name is refused with the bare form to use,
-    // and a sender with no messages is told what `--sender` takes; both export paths alike
+    // `--sender` 接受裸 wxid（#46）：给出账号所有者的账号目录名时拒绝，并说明该用的裸 wxid；
+    // 没有消息的发送者得到 `--sender` 接受什么的说明；两种导出路径都一样
     for collect in [false, true] {
         let out = root.join(format!("refused-{collect}.json"));
         for sender in ["wxid_me_ab12", "wxid_nobody"] {

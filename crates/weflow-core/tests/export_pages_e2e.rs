@@ -1,8 +1,5 @@
-//! Exports read by several workers, page by page: every message once, in the order a single reader gives.
-#![expect(
-    clippy::unwrap_used,
-    reason = "test helpers fail the test by panicking"
-)]
+//! 由几个工作线程逐页读取的导出：每条消息恰好出现一次，顺序与单个读取者给出的相同。
+#![expect(clippy::unwrap_used, reason = "测试辅助函数用 panic 让测试失败")]
 mod common;
 
 use serde_json::Value;
@@ -13,8 +10,8 @@ use weflow_native::fixture::{ContactSpec, MsgSpec, SessionSpec, T0};
 
 const PEER: &str = "wxid_bob";
 
-/// (create time, local id, shard, sender) of every synthetic message: two shards whose local ids collide and whose
-/// times overlap, two messages per second, more than two cursor pages (2000 messages each).
+/// 每条合成消息的（发送时间，本地 ID，分片，发送者）：两个分片的本地 ID 相同、时间重叠，每秒两条，
+/// 超过两个游标页（每页 2000 条）。
 fn messages() -> Vec<(i64, i64, u32, &'static str)> {
     let mut all = Vec::new();
     for local in 1..=3000 {
@@ -59,8 +56,8 @@ fn contents(path: &std::path::Path) -> Vec<String> {
         .collect()
 }
 
-/// What a single reader exports: the cursor order (time, then local id, then shard), within `[start, end]` (both
-/// ends are seconds that are taken).
+/// 单个读取者导出的内容：游标的顺序（先按时间，再按本地 ID，再按分片），范围为 `[start, end]`
+/// （两端的那一秒都包括在内）。
 fn expected(start: Option<i64>, end: Option<i64>, sender: Option<&str>) -> Vec<String> {
     let mut all = messages();
     all.sort();
@@ -105,7 +102,7 @@ async fn multi_page_exports_keep_every_message_in_reader_order() {
         .unwrap();
     assert_eq!(contents(&out), all);
 
-    // the media path reads the same stream, then sorts by time and local id: the same order here
+    // 带媒体的导出先读完全部消息，顺序同样是导出游标的顺序
     let media = ApiMediaOptions {
         enabled: true,
         ..Default::default()
@@ -116,13 +113,13 @@ async fn multi_page_exports_keep_every_message_in_reader_order() {
         .unwrap();
     assert_eq!(contents(&out), all);
 
-    // a range that starts and ends inside pages, and one sender
+    // 起止都在页中间的时间范围，以及只导出一个发送者
     let (start, end) = (Some(T0 + 700), Some(T0 + 2100));
     let out = root.join("range.json");
     hub.export_messages(&request("chatlab", start, end, None), &out)
         .unwrap();
     let ranged = expected(start, end, None);
-    // the messages sent in the end second are taken (local ids 1400 and 1401 of shard 1)
+    // 结束的那一秒发送的消息包括在内（分片 1 的本地 ID 1400 和 1401）
     assert_eq!(
         ranged[ranged.len() - 2..],
         [text(1400, 1), text(1401, 1)],

@@ -1,10 +1,7 @@
-//! Writes a synthetic workbook of `rows` rows (20001 by default) on a constant-memory sheet, after saying whether the
-//! temp directory, where such a sheet keeps its rows, exists and takes a file. No WeChat data is opened.
-//! Usage: `xlsx_probe <output.xlsx> [rows]`
-#![expect(
-    clippy::expect_used,
-    reason = "probe code reports failure by panicking"
-)]
+//! 在恒定内存（constant memory）的工作表上写出 `rows` 行（默认 20001 行）的合成工作簿。
+//! 写之前先打印这种工作表存放行的临时目录是否存在、是否就是 `TMP`、能否写入文件。不打开任何微信数据。
+//! 用法：`xlsx_probe <output.xlsx> [rows]`
+#![expect(clippy::expect_used, reason = "探针用 panic 报告失败")]
 use rust_xlsxwriter::Workbook;
 
 fn main() -> anyhow::Result<()> {

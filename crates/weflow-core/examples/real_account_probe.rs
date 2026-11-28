@@ -1,7 +1,15 @@
-//! Read-only inventory and cursor comparison on an existing configured account.
-//! Usage: `real_account_probe <isolated config.json> <private inventory.json>`
-//! The inventory contains conversation identifiers and dates and must remain private. Stdout contains only
-//! aggregate counts. No key, identifier, message content or local account path is printed.
+//! 在已配置的账号上只读地清点消息，并比较几种游标读出的消息。
+//!
+//! 用法：
+//!
+//! - `real_account_probe <isolated config.json> <private output.json>`：逐个会话统计消息数、最早和最晚的时间、
+//!   `sort_seq / 1000` 与 `create_time` 不符的行、时间异常的行和各类型的条数，写进私有的输出文件；
+//! - 再加 `--compare-bounded`：对 `sort_seq` 与时间不符的那些时刻，比较按索引建键的导出游标和精确游标读出的行；
+//! - `… <private output.json> --measure-cursors <private cases.json> [runs]`：对清单中的每个会话，
+//!   测量精确、导出、按发送者三种游标建键和读第一批的耗时（默认各 5 次），样本写进私有的输出文件。
+//!
+//! 输出文件和清单含会话标识和日期，必须留在本机；标准输出只有汇总的计数。
+//! 不打印密钥、标识、消息内容或本机的账号路径。
 
 use anyhow::{Context, Result};
 use serde_json::{json, Value};
@@ -191,8 +199,8 @@ fn main() -> Result<()> {
         }
         if count > 0 {
             if args.len() == 3 {
-                // Compare fresh index-derived cursors before reading any complete export, which could remember
-                // that this table needs exact keys and hide the bounded-range bug on subsequent commands.
+                // 在读任何完整的导出之前比较新建的、由索引得出的游标：完整的导出会记住这张表需要精确的键，
+                // 之后的命令就不再暴露有界范围的这个问题
                 for anomaly in &anomalies {
                     let time = i32::try_from(number(anomaly, "create_time"))?;
                     let fast = account.open_export_cursor(&session, 2000, time, time)?;

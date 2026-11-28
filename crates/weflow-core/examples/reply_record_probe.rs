@@ -1,21 +1,19 @@
-//! How replies quote and what forwarded chat records hold (#1242), the shapes the synthetic benchmark account copies.
-//! Usage: `reply_record_probe <config.json>`
+//! 统计回复怎样引用消息、转发的聊天记录里有什么（#1242），基准账号按这些形态合成回复和聊天记录。
+//! 用法：`reply_record_probe <config.json>`
 //!
-//! Prints one JSON object of counts, shares and quantiles:
-//! - replies (app messages of `<type>57`): how `<refermsg><content>` is written (plain text, XML escaped once, raw XML,
-//!   CDATA), the `<type>` of the message quoted, the sizes, and for a quoted app message its own `<type>` and whether
-//!   it quotes another message in turn;
-//! - chat records (`<type>19`): how `<recorditem>` holds the record, the items per record against `<datalist count>`,
-//!   and for each `datatype` of item its size, the elements and attributes it carries and the form of its `dataid`.
+//! 打印一个 JSON 对象，内容是计数、占比和分位数：
+//! - 回复（`<type>57` 的 app 消息）：`<refermsg><content>` 怎样写（原文、转义一次的 XML、未转义的 XML 或 CDATA），
+//!   被引用消息的 `<type>` 和大小；被引用的是 app 消息时，它自己的 `<type>`，以及它是否又引用了别的消息；
+//! - 聊天记录（`<type>19`）：`<recorditem>` 怎样存放记录，每份记录的条目数与 `<datalist count>` 是否一致，
+//!   以及每种 `datatype` 的条目的大小、带的元素和属性、`dataid` 的形式和其他一些字段值的形态。
 //!
-//! No conversation, user name, message content, key or local path is printed: types are WeChat's numeric codes, an
-//! element or attribute name is counted only outside CDATA and printed only when at least [`NAME_SHARE`] of the
-//! items of its kind carry it, and everything else is counted. The config is only read.
+//! 不打印会话、用户名、消息内容、密钥或本机路径：类型只是微信的数字代码，元素名和属性名只在 CDATA 之外计数，
+//! 而且只有至少 [`NAME_SHARE`] 的同类条目带有时才打印，其余的都只计数。只读取配置。
 #![expect(
     clippy::cast_possible_truncation,
     clippy::cast_precision_loss,
     clippy::cast_sign_loss,
-    reason = "counts of messages and quantile positions are small, non-negative values an f64 holds exactly"
+    reason = "消息的计数和分位数的位置都是不大的非负值，f64 能精确表示"
 )]
 
 use std::collections::{BTreeMap, HashSet};
@@ -26,8 +24,7 @@ use serde_json::{json, Map, Value};
 use weflow_core::config::{expand_home, resolve_account_dir, ConfigStore};
 use weflow_native::db::Account;
 
-/// A name is printed when at least this share of the items of its kind carry it: a rarer one could be a word someone
-/// wrote rather than a part of WeChat's format.
+/// 同类条目中至少有这个比例带有某个名字时才打印它：更少见的可能是某人写下的词，而不是微信格式的一部分。
 const NAME_SHARE: f64 = 0.01;
 
 fn quantiles(mut v: Vec<i64>) -> Value {
@@ -49,7 +46,7 @@ fn shares<K: ToString>(counts: &BTreeMap<K, u64>) -> Value {
     Value::Object(out)
 }
 
-/// The names carried by at least [`NAME_SHARE`] of `of` items, with the share of them that carry each.
+/// `of` 个条目中至少 [`NAME_SHARE`] 带有的名字，以及带有每个名字的条目的比例。
 fn common_names(counts: &BTreeMap<String, u64>, of: u64) -> Value {
     let of = of.max(1) as f64;
     let out: Map<String, Value> = counts
@@ -64,7 +61,7 @@ fn len(s: &str) -> i64 {
     i64::try_from(s.len()).unwrap_or(i64::MAX)
 }
 
-/// A column as text: a zstd blob unpacked, other bytes as they are.
+/// 列的文字：zstd 压缩的 blob 先解压，其他字节原样。
 fn column_text(value: rusqlite::types::ValueRef<'_>) -> String {
     match value {
         rusqlite::types::ValueRef::Text(t) => String::from_utf8_lossy(t).into_owned(),
@@ -76,7 +73,7 @@ fn column_text(value: rusqlite::types::ValueRef<'_>) -> String {
     }
 }
 
-/// The text between the first `<{name}>` and the `</{name}>` after it.
+/// 第一个 `<{name}>` 与其后的 `</{name}>` 之间的文字。
 fn element<'x>(xml: &'x str, name: &str) -> Option<&'x str> {
     let open = format!("<{name}>");
     let start = xml.find(&open)? + open.len();
@@ -84,12 +81,12 @@ fn element<'x>(xml: &'x str, name: &str) -> Option<&'x str> {
     Some(&xml[start..end])
 }
 
-/// The first `<type>` of an app message: the kind of card it is.
+/// app 消息的第一个 `<type>`，即它是哪种卡片。
 fn appmsg_type(xml: &str) -> Option<i64> {
     element(xml, "type")?.trim().parse().ok()
 }
 
-/// XML escaped once, read back.
+/// 把转义一次的 XML 还原。
 fn unescape(s: &str) -> String {
     s.replace("&lt;", "<")
         .replace("&gt;", ">")
@@ -98,7 +95,7 @@ fn unescape(s: &str) -> String {
         .replace("&amp;", "&")
 }
 
-/// `xml` without its CDATA sections, whose words are not names of WeChat's format.
+/// 去掉 CDATA 段的 `xml`：CDATA 中的词不是微信格式里的名字。
 fn without_cdata(xml: &str) -> String {
     let mut out = String::with_capacity(xml.len());
     let mut rest = xml;
@@ -112,7 +109,7 @@ fn without_cdata(xml: &str) -> String {
     out
 }
 
-/// The names of the elements opened in `xml`, each once.
+/// `xml` 中出现开始标签的元素名，每个只算一次。
 fn element_names(xml: &str) -> HashSet<String> {
     xml.match_indices('<')
         .filter_map(|(i, _)| {
@@ -125,7 +122,7 @@ fn element_names(xml: &str) -> HashSet<String> {
         .collect()
 }
 
-/// The names of the attributes of a start tag (`<dataitem a="1" b="2">`).
+/// 一个开始标签（`<dataitem a="1" b="2">`）中的属性名。
 fn attribute_names(tag: &str) -> Vec<String> {
     tag.match_indices("=\"")
         .filter_map(|(i, _)| {
@@ -142,7 +139,7 @@ fn attribute_names(tag: &str) -> Vec<String> {
         .collect()
 }
 
-/// The elements of an item whose form, not value, is counted ([`shape`]).
+/// 条目中只统计值的形态、不统计值本身的元素（见 [`shape`]）。
 const SHAPED: &[&str] = &[
     "sourcetime",
     "srcMsgCreateTime",
@@ -167,10 +164,9 @@ const SHAPED: &[&str] = &[
     "thumbfiletype",
 ];
 
-/// The form of a value without the value. A run of up to four letters or digits keeps a `9` for each digit and an
-/// `a` for each letter, so that a date shows its format; a longer run is only its class and length (`9{19}`, `a{6}`,
-/// `x{40}` for letters and digits mixed), which says nothing of a hash or an address; other ASCII stays, any other
-/// character is `*`, and the shape is cut at 80. A file format (`datafmt`) is kept as it is when it looks like one.
+/// 值的形态，不含值本身。不超过四个的连续字母或数字逐个记作 `9`（数字）或 `a`（字母），这样日期能看出格式；
+/// 更长的连续段只记类别和长度（`9{19}`、`a{6}`，字母数字混合为 `x{40}`），不透露哈希或地址；
+/// 其他 ASCII 字符保留，其余字符记作 `*`，形态最长 80 个字符。看起来像文件格式的 `datafmt` 原样保留，只转成小写。
 fn shape(name: &str, value: &str) -> String {
     let value = value.trim();
     if name == "datafmt"
@@ -210,8 +206,8 @@ fn attribute<'x>(tag: &'x str, name: &str) -> Option<&'x str> {
     Some(&tag[start..start + tag[start..].find('"')?])
 }
 
-/// The outermost `<dataitem …>…</dataitem>` of a record, as (start tag, the whole element): an item that is a record
-/// itself (`datatype="17"`) holds its own items as raw XML.
+/// 一份记录最外层的各个 `<dataitem …>…</dataitem>`，每个为（开始标签，整个元素）：
+/// 本身是聊天记录的条目（`datatype="17"`）以未转义的 XML 存放它自己的条目。
 fn outer_items(xml: &str) -> Vec<(&str, &str)> {
     let mut items = Vec::new();
     let (mut depth, mut start) = (0usize, 0usize);
@@ -239,7 +235,7 @@ fn outer_items(xml: &str) -> Vec<(&str, &str)> {
     items
 }
 
-/// What an item says of itself: its content without the record it may hold.
+/// 条目自己的内容：去掉它可能带着的那份聊天记录。
 fn own_part(item: &str) -> String {
     match (item.find("<recordxml>"), item.rfind("</recordxml>")) {
         (Some(a), Some(b)) if b > a => format!("{}{}", &item[..a], &item[b..]),
@@ -257,18 +253,18 @@ struct Replies {
     reply_bytes: Vec<i64>,
     reply_bytes_by_form: BTreeMap<String, Vec<i64>>,
     quoted_app_types: BTreeMap<i64, u64>,
-    /// Of the quoted messages written as XML: those that quote a message in turn, end with `</msg>`, are escaped
-    /// once more inside, begin with a sender's name.
+    /// 这个字段和后面三个：以转义的 XML 写出的被引用消息中，又引用了别的消息的、以 `</msg>` 结尾的、
+    /// 里面还有一层转义的、以发送者的名字开头的各有多少。
     quoting_in_turn: u64,
     ending_in_msg: u64,
     escaped_inside: u64,
     after_a_sender: u64,
     refermsg_names: BTreeMap<String, u64>,
-    /// The forms of the values of `<refermsg>`'s fields other than the content.
+    /// `<refermsg>` 中 [`REFERMSG_SHAPED`] 各字段的值的形态。
     refermsg_shapes: BTreeMap<&'static str, BTreeMap<String, u64>>,
 }
 
-/// The fields of `<refermsg>` whose form, not value, is counted ([`shape`]).
+/// `<refermsg>` 中只统计值的形态、不统计值本身的字段（见 [`shape`]）。
 const REFERMSG_SHAPED: &[&str] = &["svrid", "createtime", "msgsource", "strid"];
 
 impl Replies {
@@ -373,11 +369,11 @@ struct Kind {
     bytes: Vec<i64>,
     elements: BTreeMap<String, u64>,
     attributes: BTreeMap<String, u64>,
-    /// The forms of the values of [`SHAPED`] elements and of the `htmlid` attribute.
+    /// [`SHAPED`] 中各元素和 `htmlid` 属性的值的形态。
     shapes: BTreeMap<&'static str, BTreeMap<String, u64>>,
 }
 
-/// Each name's common forms, as [`common_names`] has them.
+/// 每个名字的常见形态，取法同 [`common_names`]。
 fn common_shapes(shapes: &BTreeMap<&'static str, BTreeMap<String, u64>>, of: u64) -> Value {
     let out: Map<String, Value> = shapes
         .iter()

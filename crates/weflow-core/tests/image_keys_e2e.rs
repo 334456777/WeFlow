@@ -1,9 +1,5 @@
-//! Getting the image keys: the codes of the `kvcomm` folders, the sample thumbnails, and which pair of keys is
-//! verified.
-#![expect(
-    clippy::unwrap_used,
-    reason = "test helpers fail the test by panicking"
-)]
+//! 获取图片密钥：`kvcomm` 文件夹中的 code、样本缩略图，以及哪一对密钥算作已验证。
+#![expect(clippy::unwrap_used, reason = "测试辅助函数用 panic 让测试失败")]
 
 mod common;
 
@@ -52,15 +48,14 @@ fn sample(dir: &Path, name: &str, code: u32, wxid: &str, xor_len: usize) {
     fs::write(dir.join(name), encrypt(&jpeg(), code, wxid, xor_len)).unwrap();
 }
 
-/// The image AES key as the raw bytes `key image-mem` finds in memory: the derived key's ASCII characters.
+/// `key image-mem` 在内存中找到的图片 AES 密钥的原始字节，即派生出的密钥的 ASCII 字符。
 fn memory_key(code: u32, wxid: &str) -> [u8; 16] {
     let (_, aes) = derive_image_keys(code.into(), wxid);
     *aes.as_bytes().first_chunk().unwrap()
 }
 
-/// `key image-mem` without `--ciphertext`: the memory is searched with the first blocks of the newest thumbnails, and a
-/// key is taken only once a thumbnail decodes with it and its XOR tail, or two thumbnails' first blocks decrypt with
-/// it (#853).
+/// 不带 `--ciphertext` 的 `key image-mem`：用最新几张缩略图的首块搜索内存，只有一张缩略图能用这个密钥和尾段给出的
+/// XOR 密钥整张解码，或者两张缩略图的首块都能用它解密时，才采用这个密钥（#853）。
 #[test]
 fn memory_scan_takes_a_key_only_once_the_samples_confirm_it() {
     let root = common::temp_dir("image-memory-samples");
@@ -82,14 +77,14 @@ fn memory_scan_takes_a_key_only_once_the_samples_confirm_it() {
         None
     );
 
-    // no XOR tail: one thumbnail cannot confirm the key, two distinct ones can
+    // 没有异或的尾段：一张缩略图确认不了密钥，两张首块不同的可以
     let bare = common::temp_dir("image-memory-no-tail");
     sample(&bare, "1_t.dat", 123, "wxid_me", 0);
     assert_eq!(
         check_memory_key(&memory_samples(&bare).unwrap(), &key),
         None
     );
-    // another first block: the JFIF density differs
+    // 另一个首块：JFIF 的像素密度不同
     let mut other = jpeg();
     other[15] ^= 2;
     fs::write(bare.join("2_t.dat"), encrypt(&other, 123, "wxid_me", 0)).unwrap();
@@ -196,7 +191,7 @@ fn service_acquires_and_decodes_without_native_helpers_or_saved_image_keys() {
         fs::create_dir_all(dir).unwrap();
         fs::write(dir.join("key_123_999.statistic"), []).unwrap();
     }
-    // A leftover other account code must not be selected even if its own samples exist nearby.
+    // 另一个账号留下的 code 不能被选中，即使附近有它自己的样本
     fs::write(dirs[0].join("key_456_other"), []).unwrap();
     sample(
         &root.join("data/wxid_other_suffix"),

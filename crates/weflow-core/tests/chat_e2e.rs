@@ -1,9 +1,6 @@
-//! The chat reads on a synthetic account: pages of messages and their cursors, resources, voices, group hints and
-//! the anti-revoke conversations.
-#![expect(
-    clippy::unwrap_used,
-    reason = "test helpers fail the test by panicking"
-)]
+//! 合成账号上聊天的读取：消息的分页与游标、资源和媒体流、语音、群聊中缓存的「我的消息数」（`chat group-hint`），
+//! 以及用不了的输入报用法错误。
+#![expect(clippy::unwrap_used, reason = "测试辅助函数用 panic 让测试失败")]
 
 mod common;
 
@@ -43,7 +40,7 @@ fn images_world(f: &Fixture) {
         }],
         &[],
     );
-    // the same image row sits in both shards (a re-synced shard), plus a newer one only in shard 1
+    // 同一行图片消息在两个分片中都有（重新同步过的分片），分片 1 另有一条更新的
     f.message_shard(0, &[("wxid_bob", vec![image(1, 0, MD5_A)])]);
     f.message_shard(
         1,
@@ -85,7 +82,7 @@ fn resources_and_images_are_deduplicated() {
         .unwrap();
     assert_eq!(paged["items"].as_array().unwrap().len(), 1);
     assert_eq!(paged["hasMore"], true);
-    // the page after ends in the row both shards keep: it is listed once, and nothing comes after it
+    // 下一页止于两个分片都有的那一行：它只列出一次，之后再没有别的
     let rest = hub
         .chat_resources(&ResourceQuery {
             limit: 1,
@@ -132,7 +129,7 @@ fn resources_world(f: &Fixture) {
                     image(1, 100, MD5_A),
                     image(2, 200, MD5_B),
                     app(3, 150, 6),
-                    // links are not files, and there are more of them than a page: they are read past
+                    // 链接不是文件，而且比一页还多：读取时越过它们继续往后读
                     app(4, 160, 5),
                     app(5, 170, 5),
                     app(6, 180, 5),
@@ -142,7 +139,7 @@ fn resources_world(f: &Fixture) {
             (
                 "wxid_amy",
                 vec![
-                    // the same place as Bob's picture: the conversations are listed by id
+                    // 与 Bob 的图片位置相同（本地 ID 和时间都相同）：两者按会话 ID 排列
                     image(2, 200, MD5_A),
                     MsgSpec::text(3, "wxid_amy", T0 + 250, "<msg><voicemsg/></msg>").of_type(34),
                     app(4, 120, 6),
@@ -323,7 +320,7 @@ fn voice_messages_decode_from_silk_to_a_cached_wav() {
     let (created, server) = (1_700_000_100_i64, 9_007_199_254_740_993_i64);
     let (_root, hub, _f) = common::custom_hub("voice", |f| {
         f.session_db(&[session("wxid_bob")]);
-        // the voice message itself, whose create time `chat voice-cache` looks up by its local id
+        // 语音消息本身：`chat voice-cache` 按它的本地 ID 查出它的发送时间
         f.message_shard(
             0,
             &[(
@@ -337,7 +334,7 @@ fn voice_messages_decode_from_silk_to_a_cached_wav() {
                 .of_type(34)],
             )],
         );
-        // a real SILK stream made by the vendored encoder: one second of a 440 Hz tone
+        // 用内置的编码器生成的真正的 SILK 流：一秒 440 Hz 的音
         let silk = weflow_silk::testenc::encode_tone(24000);
         f.media_db(
             0,
@@ -351,7 +348,7 @@ fn voice_messages_decode_from_silk_to_a_cached_wav() {
             }],
         );
     });
-    // strong key (createTime + serverId): no localId lookup needed
+    // 给出 createTime 和 serverId 这样确定的键时，不必按 localId 查找消息
     let wav = hub
         .voice_data(
             "wxid_bob",
@@ -381,7 +378,7 @@ fn voice_messages_decode_from_silk_to_a_cached_wav() {
         "decoded samples carry the tone"
     );
 
-    // cached under <cache>/Voices/<session>_<createTime>_<localId>.wav and served from there next time
+    // 缓存在 `<cache>/Voices/<session>_<createTime>_<localId>.wav`，下次从这里读取
     let key_file = hub.voice_cache_dir().join("wxid_bob_1700000100_5.wav");
     assert!(key_file.exists(), "{}", key_file.display());
     std::fs::write(&key_file, b"cached-wav").unwrap();
@@ -391,7 +388,7 @@ fn voice_messages_decode_from_silk_to_a_cached_wav() {
         b"cached-wav"
     );
 
-    // `chat voice-cache` finds the WAV by the message's create time, looked up by its local id when not given (#1203)
+    // `chat voice-cache` 按消息的发送时间找到 WAV，没有给出时间时按本地 ID 查出（#1203）
     {
         use base64::Engine as _;
         let cached = Some(base64::engine::general_purpose::STANDARD.encode(b"cached-wav"));
@@ -400,12 +397,12 @@ fn voice_messages_decode_from_silk_to_a_cached_wav() {
             assert!(hit.has_cache, "{create_time:?}");
             assert_eq!(hit.data, cached, "{create_time:?}");
         }
-        // another time is another message, whose voice was not decoded
+        // 时间不同就是另一条消息，它的语音没有解码过
         assert!(
             !hub.voice_resolve_cache("wxid_bob", "5", Some(created + 1))
                 .has_cache
         );
-        // a WAV cached under the key without a time is still found
+        // 以不带时间的键缓存的 WAV 也能找到
         let untimed = hub.voice_cache_dir().join("wxid_bob_77.wav");
         std::fs::write(&untimed, b"old-wav").unwrap();
         assert!(hub.voice_resolve_cache("wxid_bob", "77", None).has_cache);
@@ -413,7 +410,7 @@ fn voice_messages_decode_from_silk_to_a_cached_wav() {
         assert!(!hub.voice_resolve_cache("wxid_bob", "77", None).has_cache);
     }
     assert!(hub.voice_data("wxid_bob", "abc", None, None, None).is_err());
-    // a voice that is not in the media database is an error that explains what to do
+    // 媒体数据库中没有的语音报错，并说明怎么办
     let missing = hub
         .voice_data(
             "wxid_bob",
@@ -468,7 +465,7 @@ fn parsed_pages_keep_the_cursors_and_parse_each_kind() {
     let parsed = parsed_page(&hub, "wxid_bob", 10);
     let rows = parsed.as_array().unwrap();
     assert_eq!(rows.len(), 3);
-    // the same rows, newest first, each with the cursor of its raw row
+    // 行相同，最新的在前，每行带着对应的数据库行的游标
     for (p, r) in rows.iter().zip(raw.as_array().unwrap()) {
         assert_eq!(p["_cursor"], r["_cursor"]);
         assert_eq!(p["localId"], r["localId"]);
@@ -480,7 +477,7 @@ fn parsed_pages_keep_the_cursors_and_parse_each_kind() {
     assert_eq!(rows[1]["imageMd5"], MD5_A);
     assert_eq!(rows[2]["parsedContent"], "hello");
     assert_eq!(rows[2]["senderUsername"], "wxid_bob");
-    // the next page from a parsed row's cursor
+    // 从解析过的行的游标读下一页
     let older = rows_json(
         hub.message_page_rows("wxid_bob", 10, 0, rows[1]["_cursor"].as_str(), None)
             .unwrap(),
@@ -488,7 +485,7 @@ fn parsed_pages_keep_the_cursors_and_parse_each_kind() {
     assert_eq!(older.as_array().unwrap().len(), 1);
 }
 
-/// Typed rows as the reads answer them without `parsed` (#492).
+/// 不带 `parsed` 时读取回答的类型化的行（#492）。
 fn rows_json(rows: Vec<weflow_native::msg_row::MsgRow>) -> serde_json::Value {
     serde_json::json!(rows
         .into_iter()
@@ -496,7 +493,7 @@ fn rows_json(rows: Vec<weflow_native::msg_row::MsgRow>) -> serde_json::Value {
         .collect::<Vec<_>>())
 }
 
-/// The newest page of a conversation as `chat messages --parsed` answers it.
+/// 会话最新的一页，与 `chat messages --parsed` 的回答相同。
 fn parsed_page(
     hub: &weflow_core::services::ServiceHub,
     session: &str,
@@ -508,7 +505,7 @@ fn parsed_page(
     serde_json::json!(hub.parsed_rows(rows, session))
 }
 
-/// (`local_id`, database) of each row of a page.
+/// 一页中每行的（`local_id`，数据库）。
 fn places(page: &serde_json::Value) -> Vec<(i64, String)> {
     page.as_array()
         .unwrap()
@@ -540,10 +537,10 @@ fn pages_from_a_cursor_follow_the_offset_order() {
             &[(
                 "wxid_bob",
                 vec![
-                    // the very key of the first database's message 5
+                    // 排序键与第一个数据库的消息 5 完全相同
                     msg(5, T0 + 50),
                     msg(13, T0 + 130),
-                    // without a sort_seq: keyed by create_time * 1000
+                    // 没有 `sort_seq`：排序键为 `create_time * 1000`
                     msg(14, T0 + 140).with_sort_seq(0),
                     msg(15, T0 + 135).with_sort_seq(0),
                     msg(16, T0 + 160),
@@ -561,7 +558,7 @@ fn pages_from_a_cursor_follow_the_offset_order() {
     let all = page(0, 0, None, None);
     let order = places(&all);
     assert_eq!(order.len(), 18);
-    // equal keys: the first database's message comes first
+    // 排序键相同时，第一个数据库的消息在前
     let fives: Vec<usize> = (0..order.len()).filter(|i| order[*i].0 == 5).collect();
     assert_eq!(fives.len(), 2);
     assert_eq!(
@@ -569,7 +566,7 @@ fn pages_from_a_cursor_follow_the_offset_order() {
         ("message_0", "message_1")
     );
 
-    // walking back from the first page, 4 at a time, lists every message once, in order
+    // 从第一页往旧翻，每次 4 条，按顺序列出每条消息各一次
     let mut walked = places(&page(4, 0, None, None));
     let mut last = page(4, 0, None, None);
     loop {
@@ -587,7 +584,7 @@ fn pages_from_a_cursor_follow_the_offset_order() {
     }
     assert_eq!(walked, order);
 
-    // and forward from the oldest one, 4 at a time, each page newest first
+    // 也从最旧的一条往新翻，每次 4 条，每页最新的在前
     let mut forward: Vec<(i64, String)> = Vec::new();
     let mut from = cursor_of(&all, order.len() - 1);
     loop {
@@ -601,7 +598,7 @@ fn pages_from_a_cursor_follow_the_offset_order() {
     }
     assert_eq!(forward[..], order[..order.len() - 1]);
 
-    // a page from a cursor is the page at the same offset
+    // 从游标读的一页与同一偏移量的一页相同
     for at in [1, 4, 8, 11, 15] {
         assert_eq!(
             places(&page(5, 0, Some(&cursor_of(&all, at - 1)), None)),
@@ -609,7 +606,7 @@ fn pages_from_a_cursor_follow_the_offset_order() {
             "after row {at}"
         );
     }
-    // every row has a cursor, also those of the newest page (`chat messages` without a cursor or offset)
+    // 每行都有游标，最新一页（不带游标和偏移量的 `chat messages`）的行也有
     assert!(page(2, 0, None, None)[1]["_cursor"].is_string());
     let err = hub
         .message_page_rows("wxid_bob", 2, 0, Some("1.2.3"), None)
@@ -619,7 +616,7 @@ fn pages_from_a_cursor_follow_the_offset_order() {
 
 #[test]
 fn a_message_looked_up_parsed_is_the_one_of_its_page() {
-    // a media list knows a message by its local id and time; opening it there needs the page's `_cursor` (#200)
+    // 媒体列表只知道消息的本地 ID 和时间；从那里打开消息需要它所在页的 `_cursor`（#200）
     let (_root, hub, _f) = common::custom_hub("lookup-parsed", |f| {
         f.session_db(&[session("wxid_bob")]);
         let msg = |id: i64, at: i64, text: &str| MsgSpec::text(id, "wxid_bob", at, text);
@@ -651,8 +648,8 @@ fn a_message_looked_up_parsed_is_the_one_of_its_page() {
 
 #[test]
 fn a_page_since_a_time_follows_the_chat_order_where_it_is_off_the_send_time() {
-    // WeChat orders a chat by sort_seq, the send time in milliseconds plus a little; a message may be ordered a
-    // second or two off its own send time (issue #242)
+    // 微信按 `sort_seq` 排列聊天，它是毫秒级的发送时间再加一点；
+    // 一条消息的位置可能与它自己的发送时间相差一两秒（#242）
     let t = T0 + 100;
     let (_root, hub, _f) = common::custom_hub("since-drift", |f| {
         f.session_db(&[session("wxid_bob")]);
@@ -663,9 +660,9 @@ fn a_page_since_a_time_follows_the_chat_order_where_it_is_off_the_send_time() {
                 "wxid_bob",
                 vec![
                     msg(1, t - 10),
-                    // sent before t, ordered after it
+                    // 在 t 之前发送，排在 t 之后
                     msg(2, t - 1).with_sort_seq(t * 1000 + 1),
-                    // sent at t, ordered before it
+                    // 在 t 发送，排在 t 之前
                     msg(3, t).with_sort_seq(t * 1000 - 1),
                     msg(4, t + 10),
                 ],
@@ -685,10 +682,10 @@ fn a_page_since_a_time_follows_the_chat_order_where_it_is_off_the_send_time() {
             .unwrap(),
     ));
     assert_eq!(newest_first, vec![5, 4, 2, 3, 1, 6], "the chat order");
-    // the page starts where t falls in that order: 2 opens it, 3 sits right above it
+    // 这一页从 t 在这个顺序中的位置开始：最早的一条是 2，3 在聊天顺序中紧挨在 2 之前
     let since = rows_json(hub.message_page_since("wxid_bob", 10, t).unwrap());
     assert_eq!(ids(&since), vec![5, 4, 2]);
-    // pages on both ways join it without a gap or a repeat, in small pages too
+    // 往两个方向翻的页与它首尾相接，不缺不重，每页很小时也一样
     let mut seen = ids(&since);
     let mut cursor = since[2]["_cursor"].as_str().unwrap().to_string();
     loop {
@@ -710,7 +707,7 @@ fn a_page_since_a_time_follows_the_chat_order_where_it_is_off_the_send_time() {
             .unwrap(),
     );
     assert_eq!(ids(&newer), vec![5, 4]);
-    // a moment exactly at an order position: that message opens the page
+    // 时刻正好落在某条消息的位置上时，这条消息是这一页最早的一条
     assert_eq!(
         ids(&rows_json(
             hub.message_page_since("wxid_bob", 1, t + 10).unwrap()
@@ -738,7 +735,7 @@ fn a_page_since_a_time_starts_at_its_first_message_and_hits_page_from_theirs() {
             &[(
                 "wxid_bob",
                 vec![
-                    // the same second as message 4 of the first database, and one without a sort_seq
+                    // 一条与第一个数据库的消息 4 同一秒，另一条没有 `sort_seq`
                     msg(9, T0 + 40, "m9 trip"),
                     msg(10, T0 + 55, "m10 trip").with_sort_seq(0),
                 ],
@@ -752,17 +749,17 @@ fn a_page_since_a_time_starts_at_its_first_message_and_hits_page_from_theirs() {
             .map(|r| r["localId"].as_i64().unwrap())
             .collect()
     };
-    // the earliest messages sent at T0 + 40 or later, newest first: both of that second, then the next ones
+    // 在 T0 + 40 及之后发送的最早几条，最新的在前：那一秒的两条和其后的两条
     let since = rows_json(hub.message_page_since("wxid_bob", 4, T0 + 40).unwrap());
     assert_eq!(ids(&since), vec![10, 5, 9, 4]);
-    // between two messages: the next one is the first
+    // 落在两条消息之间时，后一条是这一页最早的一条
     assert_eq!(
         ids(&rows_json(
             hub.message_page_since("wxid_bob", 2, T0 + 51).unwrap()
         )),
         vec![6, 10]
     );
-    // after the last message: nothing; before the first: the oldest
+    // 在最后一条之后时为空，在第一条之前时是最旧的一条
     assert!(ids(&rows_json(
         hub.message_page_since("wxid_bob", 5, T0 + 81).unwrap()
     ))
@@ -773,7 +770,7 @@ fn a_page_since_a_time_starts_at_its_first_message_and_hits_page_from_theirs() {
         )),
         vec![1]
     );
-    // the page pages on both ways from its own cursors
+    // 从这一页自己的游标往两个方向翻页
     let older = rows_json(
         hub.message_page_rows("wxid_bob", 10, 0, since[3]["_cursor"].as_str(), None)
             .unwrap(),
@@ -785,7 +782,7 @@ fn a_page_since_a_time_starts_at_its_first_message_and_hits_page_from_theirs() {
     );
     assert_eq!(ids(&newer), vec![8, 7, 6]);
 
-    // a hit carries its message's cursor and conversation, parsed or not
+    // 搜索结果带着消息的游标和所在会话，解析与否都一样
     let found = hub.search("trip", Some("wxid_bob"), 10, 0, 0, 0).unwrap();
     let hits = json!(found
         .iter()
@@ -806,7 +803,7 @@ fn a_page_since_a_time_starts_at_its_first_message_and_hits_page_from_theirs() {
         assert_eq!(p["_session_id"], "wxid_bob");
     }
     assert_eq!(parsed[1]["parsedContent"], "m9 trip");
-    // the messages around a hit: older from its cursor, newer from it too
+    // 一条搜索结果前后的消息：从它的游标往旧翻，也往新翻
     let around = rows_json(
         hub.message_page_rows("wxid_bob", 2, 0, None, hits[1]["_cursor"].as_str())
             .unwrap(),
@@ -814,7 +811,7 @@ fn a_page_since_a_time_starts_at_its_first_message_and_hits_page_from_theirs() {
     assert_eq!(ids(&around), vec![10, 5]);
 }
 
-// ── input that cannot be used is a usage error (#1047) ──
+// ── 用不了的输入报用法错误（#1047）──
 
 fn refused(err: &weflow_core::error::AppError, said: &str) {
     assert_eq!(
@@ -842,7 +839,7 @@ fn a_server_id_that_is_not_a_number_is_a_usage_error() {
         let err = hub.chat_message_by_server_id("wxid_bob", bad).unwrap_err();
         refused(&err, "invalid server id");
     }
-    // a number that names no message is not found
+    // 是数字但没有对应的消息时报 `not_found`
     not_found(&hub.chat_message_by_server_id("wxid_bob", "77").unwrap_err());
 }
 
@@ -857,7 +854,7 @@ fn the_media_of_a_message_of_another_kind_is_a_usage_error() {
                 "wxid_bob",
                 vec![
                     MsgSpec::text(1, "wxid_bob", T0, "hello"),
-                    // an image that names no file
+                    // 没有指明文件的图片
                     MsgSpec::text(2, "wxid_bob", T0 + 1, "<msg><img/></msg>").of_type(3),
                 ],
             )],
@@ -883,13 +880,13 @@ fn the_media_of_a_message_of_another_kind_is_a_usage_error() {
         .unwrap_err();
     refused(&err, "the message is not a voice message");
 
-    // an image that names no file keeps the failure of the work
+    // 没有指明文件的图片仍报处理中的错误（`runtime_error`），不是用法错误
     let err = hub
         .image_info_for_message("wxid_bob", "2", None)
         .unwrap_err();
     assert_eq!(err.code, "runtime_error", "{}", err.message);
     assert!(err.message.contains("md5"), "{}", err.message);
-    // a message that is not there is not found, of whatever kind it is asked for
+    // 不存在的消息报 `not_found`，不论按哪种媒体请求
     not_found(
         &hub.image_info_for_message("wxid_bob", "99", None)
             .unwrap_err(),
@@ -940,7 +937,7 @@ fn an_unknown_media_type_is_a_usage_error() {
     }
 }
 
-/// A negative offset reads the first page, as the database layer takes it, and the next page follows that one.
+/// 负的偏移量读第一页，与数据库层的处理一致，下一页接在这一页之后。
 #[test]
 fn a_negative_media_stream_offset_is_the_first_page() {
     let (_root, hub) = common::mock_hub("c-media-offset");

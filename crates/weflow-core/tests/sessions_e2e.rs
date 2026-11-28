@@ -1,4 +1,4 @@
-//! The conversation list and the contacts of a synthetic account: which are listed, their names and their kinds.
+//! 合成账号的会话列表和联系人：列出哪些，叫什么名字，是什么种类。
 mod common;
 
 use weflow_core::contract::ContactKind;
@@ -18,7 +18,7 @@ fn sessions_are_filtered_and_named() {
 #[test]
 fn names_and_avatars_come_from_the_database_whatever_the_cache_holds() {
     let (_root, hub) = common::mock_hub("sessions-desktop-contacts");
-    // the contact cache the desktop app wrote, with names and avatars that are out of date (#1017)
+    // 桌面版写下的联系人缓存，其中的名字和头像已经过时（#1017）
     let cache = hub.image_cache_root().parent().unwrap().to_path_buf();
     let stale = serde_json::json!({
         "wxid_bob": { "displayName": "Stale Bob", "avatarUrl": "https://stale.invalid/bob.jpg" },
