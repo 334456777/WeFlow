@@ -1,5 +1,4 @@
-//! WeFlow's configuration: the config file with its profiles and the saved options of `serve`, and the folders
-//! WeFlow keeps its files in.
+//! WeFlow 的配置：配置文件及其中的档案、`serve` 保存的选项，以及 WeFlow 存放文件的文件夹。
 
 use std::collections::BTreeMap;
 use std::env;
@@ -17,20 +16,23 @@ pub mod keys;
 mod legacy_keys;
 pub use legacy_keys::refuse_renamed;
 
-/// Where a run of `weflow` keeps its files, and which version it is.
+/// 一次 `weflow` 运行存放文件的位置，以及它的版本。
 #[derive(Debug, Clone)]
 pub struct AppContext {
-    /// WeFlow's home folder: the config file's folder, and the parent of the cache.
+    /// WeFlow 的主文件夹：配置文件所在的文件夹，缓存文件夹 `cache` 也在其中。
     pub home_dir: PathBuf,
-    /// The config file.
+    /// 配置文件。
     pub config_path: PathBuf,
-    /// The version of this `weflow`.
+    /// 这个 `weflow` 的版本。
     pub version: String,
 }
 
 impl AppContext {
-    /// Where this `weflow` keeps its files: beside the config file chosen with `config set config_path`, else in
-    /// the home folder.
+    /// 这个 `weflow` 存放文件的位置：用 `config set config_path` 选过配置文件时在那个文件旁边，否则在
+    /// `WEFLOW_HOME`（没有设置时为平台配置目录下的 `weflow`）；文件夹不存在时创建。
+    ///
+    /// # Errors
+    /// 选定的配置文件路径没有上级文件夹、找不到平台配置目录，或者无法创建主文件夹时，返回配置错误。
     pub fn new(version: impl Into<String>) -> AppResult<Self> {
         let version = version.into();
         let chosen = saved_config_path();
@@ -41,7 +43,7 @@ impl AppContext {
         } else {
             default_home_dir()?
         };
-        // under `sudo`, what root makes here goes back to the caller when the command ends (#855)
+        // 在 `sudo` 下，root 在这里创建的文件在命令结束时交还调用者（#855）
         crate::sudo_caller::adopt(&home_dir);
         crate::private_files::create_dir_all(&home_dir).map_err(|err| {
             AppError::config(format!("failed to create {}: {err}", home_dir.display()))
@@ -54,29 +56,29 @@ impl AppContext {
         })
     }
 
-    /// The cache folder, `cache` in the home folder.
+    /// 缓存文件夹，即主文件夹中的 `cache`。
     pub fn cache_dir(&self) -> PathBuf {
         self.home_dir.join("cache")
     }
 }
 
-/// WeFlow's config file (`config list`): the profiles and the settings shared by all of them.
+/// WeFlow 的配置文件（`config list`）：各个档案，以及所有档案共用的设置。
 #[derive(Clone, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(default)]
 pub struct ConfigStore {
-    /// The profile the commands read; `default` in a new file.
+    /// 命令读取的档案；新的配置文件中为 `default`。
     pub current_profile: String,
-    /// Output language chosen with `weflow lang en|zh` (`None` = follow the system).
+    /// 用 `weflow lang en|zh` 选择的输出语言；为 `None` 时跟随系统。
     pub lang: Option<String>,
-    /// Options of `weflow serve` saved here (`serve_*` keys), used where its command line gives none.
+    /// 保存在这里的 `weflow serve` 选项（`serve_*` 键），命令行没有给出时使用。
     pub serve: ServeSettings,
-    /// The profiles, by name.
+    /// 各个档案，以名称为键。
     pub profiles: BTreeMap<String, ProfileConfig>,
-    /// The file's other top-level keys, kept as they are.
+    /// 文件顶层的 `extra` 对象中的键，原样保留；顶层其他不认识的键在读取时丢掉。
     pub extra: BTreeMap<String, Value>,
 }
 
-/// The profiles as [`ProfileConfig`] shows them, and of the other keys only their names.
+/// 档案按 [`ProfileConfig`] 的写法显示，其他的键只显示名称。
 impl std::fmt::Debug for ConfigStore {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let Self {
@@ -96,7 +98,7 @@ impl std::fmt::Debug for ConfigStore {
     }
 }
 
-/// Whether a key or token is set, never its value, for `Debug`.
+/// 供 `Debug` 使用：只显示密钥或令牌是否设置，从不显示它的值。
 struct SetOrNot<'a, T>(&'a Option<T>);
 
 impl<T> std::fmt::Debug for SetOrNot<'_, T> {
@@ -105,7 +107,7 @@ impl<T> std::fmt::Debug for SetOrNot<'_, T> {
     }
 }
 
-/// The names of keys kept as they are, for `Debug`: their values may be secrets too.
+/// 供 `Debug` 使用：原样保留的键只显示名称，因为它们的值也可能是机密。
 struct KeyNames<'a>(&'a BTreeMap<String, Value>);
 
 impl std::fmt::Debug for KeyNames<'_> {
@@ -114,33 +116,33 @@ impl std::fmt::Debug for KeyNames<'_> {
     }
 }
 
-/// Options of `weflow serve` saved in the config file (#406), each used when the command line does not give it; the
-/// switches turn on what their flag turns on, and `None` leaves the default.
+/// 保存在配置文件中的 `weflow serve` 选项（#406），命令行没有给出某个选项时使用保存的值；
+/// 开关与对应的命令行选项作用相同，`None` 表示使用默认值。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(default)]
 pub struct ServeSettings {
-    /// Listen address (`--host`).
+    /// 监听地址（`--host`）。
     pub host: Option<String>,
-    /// Listen port (`--port`).
+    /// 监听端口（`--port`）。
     pub port: Option<u16>,
-    /// Tasks run at once (`--max-tasks`).
+    /// 同时运行的任务数（`--max-tasks`）。
     pub max_tasks: Option<u16>,
-    /// Other commands run at once (`--max-reads`).
+    /// 同时运行的其他命令数（`--max-reads`）。
     pub max_reads: Option<u16>,
-    /// Images and voices decoded at once (`--max-media`).
+    /// 命令 API 的 `/api/` 媒体路由（图片、语音、视频和朋友圈的媒体）同时处理的请求数（`--max-media`）。
     pub max_media: Option<u16>,
-    /// `--log-requests`.
+    /// 为命令 API 的每个请求在 stderr 输出一行（`--log-requests`）。
     pub log_requests: Option<bool>,
-    /// `--insight`.
+    /// 运行 AI 见解（`--insight`）。
     pub insight: Option<bool>,
-    /// Whether to run the image auto-download hook; `None` is on.
+    /// 是否开启原图自动下载；`None` 表示开启。
     pub image_auto_download: Option<bool>,
-    /// Whether to open the WebUI in the browser at the start; `false` is `--no-browser`.
+    /// 启动时是否在浏览器中打开 WebUI；`false` 等于 `--no-browser`。
     pub open_browser: Option<bool>,
 }
 
 impl ServeSettings {
-    /// The keys, as `config set` names them after `serve_`.
+    /// 各个键在 `config set` 中 `serve_` 之后的名称。
     pub const KEYS: [&'static str; 9] = [
         "host",
         "port",
@@ -153,7 +155,7 @@ impl ServeSettings {
         "open_browser",
     ];
 
-    /// The value of `key` (`host` of `serve_host`), or `None` when it is not one of these.
+    /// `key`（如 `serve_host` 中的 `host`）的值；不是这些键之一时为 `None`。
     fn get(&self, key: &str) -> Option<Value> {
         let value = match key {
             "host" => json!(self.host),
@@ -170,13 +172,16 @@ impl ServeSettings {
         Some(value)
     }
 
-    /// Sets `key`, one of [`Self::KEYS`], to `value`, checked.
+    /// 把 `key`（[`Self::KEYS`] 之一）设为 `value`；值不符合该键的取值时返回用法错误。
+    ///
+    /// # Panics
+    /// `key` 不是 [`Self::KEYS`] 之一时。
     fn set(&mut self, key: &str, value: Value) -> AppResult<()> {
         let name = format!("serve_{key}");
         match key {
             "host" => {
                 let host = as_string(value)?.trim().to_string();
-                // what `serve --host` takes, which resolves a host name when it starts
+                // 与 `serve --host` 接受的值相同，主机名在 `serve` 启动时解析
                 if keys::listen_host(&host).is_err() {
                     return Err(AppError::usage(format!(
                         "invalid value '{host}' for {name}; use an IP address such as 127.0.0.1, 0.0.0.0 or [::1], or a host name"
@@ -197,7 +202,7 @@ impl ServeSettings {
         Ok(())
     }
 
-    /// Unsets `key` (`host` of `serve_host`); `false` when it is not one of these.
+    /// 删除 `key`（如 `serve_host` 中的 `host`）的值；不是这些键之一时返回 `false`。
     fn unset(&mut self, key: &str) -> bool {
         match key {
             "host" => self.host = None,
@@ -215,46 +220,46 @@ impl ServeSettings {
     }
 }
 
-/// One profile of the config file: an account and its settings.
+/// 配置文件中的一个档案：一个账号及其设置。
 #[derive(Clone, Default, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(default)]
 pub struct ProfileConfig {
-    /// WeChat's data directory (`db_path`).
+    /// 微信的数据目录或账号目录（`db_path`）。
     pub db_path: Option<String>,
-    /// The database key, in hex (`decrypt_key`).
+    /// 十六进制的数据库密钥（`decrypt_key`）。
     pub decrypt_key: Option<String>,
-    /// The account's wxid (`wxid`).
+    /// 账号的 wxid（`wxid`）。
     pub wxid: Option<String>,
-    /// The image XOR key, 0 to 255 (`image_xor_key`).
+    /// 图片 XOR 密钥，0～255（`image_xor_key`）。
     pub image_xor_key: Option<i64>,
-    /// The image AES key (`image_aes_key`).
+    /// 图片 AES 密钥（`image_aes_key`）。
     pub image_aes_key: Option<String>,
-    /// The folder of the cached images, voices, stickers and Moments (`cache_path`); `cache` beside the config file
-    /// when unset.
+    /// 缓存文件夹（`cache_path`），存放缓存的图片、语音、表情、朋友圈等；没有设置时为配置文件旁的 `cache`。
     pub cache_path: Option<String>,
-    /// The access token of `weflow serve`'s HTTP API (`http_api_token`).
+    /// `weflow serve` 的命令 API 的访问令牌（`http_api_token`）。
     pub http_api_token: Option<String>,
-    /// The API format of the model API, `openai` or `anthropic`. Kept as text, so that a file edited by hand still
-    /// loads; read as `openai` when it is neither.
+    /// 模型 API 的接口格式，`openai` 或 `anthropic`。保存为文字，手改过的配置文件因此仍能读取；
+    /// 两者都不是时按 `openai` 读取。
     pub ai_model_api_format: Option<String>,
-    /// The model API's base URL; the service of the format when unset.
+    /// 模型 API 的基础地址；没有设置时使用该接口格式的官方服务的地址。
     pub ai_model_api_base_url: Option<String>,
-    /// The model API's key.
+    /// 模型 API 的 Key。
     pub ai_model_api_key: Option<String>,
-    /// The model asked for.
+    /// 请求的模型名称。
     pub ai_model_api_model: Option<String>,
-    /// The most tokens of one answer.
+    /// 单次回复的 token 上限。
     pub ai_model_api_max_tokens: Option<u32>,
-    /// Whether the AI insights run.
+    /// 是否开启 AI 见解。
     pub ai_insight_enabled: Option<bool>,
-    /// The profile's other keys (those the WebUI keeps, such as `auto_download_whitelist`), kept as they are.
+    /// 档案的其他键，在文件中写在档案的 `extra` 下：`config set` 按类型检查的键（如 `auto_download_whitelist`），
+    /// 以及原样保留的其余的键（如网页保存的设置）。
     pub extra: BTreeMap<String, Value>,
 }
 
-/// The settings, each key and token only as set or not, and of the other keys only their names.
+/// 显示各项设置，其中密钥和令牌只显示是否设置，其他的键只显示名称。
 impl std::fmt::Debug for ProfileConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        // every field named: a new one does not compile until it is shown or hidden here
+        // 列出每个字段：新加的字段在这里决定显示还是隐藏之前无法编译
         let Self {
             db_path,
             decrypt_key,
@@ -305,12 +310,11 @@ impl Default for ConfigStore {
 }
 
 impl ConfigStore {
-    /// The config file at `path`, as JSON or TOML; the default config when there is none.
+    /// 读取 `path` 处的配置文件（JSON 或 TOML），旧版本的键名和值换成现在的写法；文件不存在时为默认配置。
     ///
     /// # Errors
-    /// When the file cannot be read or parsed. The message is that of the parser of the format the file is in (JSON
-    /// when it starts with `{`, else TOML), with the line and column of the mistake and without the text found
-    /// there: the config holds keys.
+    /// 文件无法读取或解析时。报错是文件所用格式的解析器给出的（以 `{` 开头时为 JSON，否则为 TOML），
+    /// 带出错处的行号和列号，不带那里的文字，因为配置文件中有密钥。
     pub fn load(path: &Path) -> Result<Self> {
         if !path.exists() {
             return Ok(Self::default());
@@ -324,10 +328,10 @@ impl ConfigStore {
         Ok(parsed)
     }
 
-    /// The config in `text`: JSON when it starts with `{`, else TOML, so that a mistake is reported by the parser
-    /// of the format the file is in (#1044). A file with nothing in it is the default config.
+    /// 解析 `text` 中的配置：以 `{` 开头时按 JSON，否则按 TOML，错误因此由文件所用格式的解析器报告（#1044）。
+    /// 空文件是默认配置。
     fn parse(text: &str) -> Result<Self> {
-        // some editors put a byte order mark first, which neither format has
+        // 有的编辑器在文件开头写入字节顺序标记（BOM），两种格式的解析器都不接受它
         let text = text.strip_prefix('\u{feff}').unwrap_or(text);
         if text.trim_start().starts_with('{') {
             return serde_json::from_str(text)
@@ -335,7 +339,7 @@ impl ConfigStore {
         }
         toml::from_str(text).map_err(|err| {
             let message = without_found_value(err.message());
-            // `Display` of the error shows the line of the file it is at: the config holds keys
+            // 不用错误的 `Display`：它会显示出错的那一行文字，而配置文件中有密钥
             let at = err.span().and_then(|span| {
                 let before = text.get(..span.start)?;
                 let line = before.matches('\n').count() + 1;
@@ -350,9 +354,9 @@ impl ConfigStore {
         })
     }
 
-    /// Gives the values of a profile that `set_key` checks in its `extra` ([`extra_keys::KEYS`]) the form it keeps
-    /// them in (#1042, #1149), for a file written before it did: `no_progress` as `1` or `yes` is `true`. A value the
-    /// key does not take stays as it is.
+    /// 把档案 `extra` 中由 `set_key` 检查的键（[`extra_keys::KEYS`]）的值换成 `set_key` 保存的形式（#1042、#1149），
+    /// 用于 `set_key` 开始检查之前写下的文件：`no_progress` 为 `1` 或 `yes` 时换成 `true`。
+    /// 不符合该键取值的值保持原样。
     fn settle_checked_values(&mut self) {
         let names: Vec<String> = self.profiles.keys().cloned().collect();
         for name in names {
@@ -370,9 +374,8 @@ impl ConfigStore {
         }
     }
 
-    /// Gives the keys of every profile that carry a name of WeFlow's desktop app (`dbPath`, `aiInsightAllowContext`)
-    /// the key's own name (#1021): a key already set under its own name keeps its value, and a value the key does not
-    /// take stays under the old name.
+    /// 把每个档案中用桌面版名称（`dbPath`、`aiInsightAllowContext`）写的键换成键自己的名称（#1021）：
+    /// 已经用自己的名称设置过的键保留原值，不符合该键取值的值留在旧名称下。
     fn rename_legacy_keys(&mut self) {
         let names: Vec<String> = self.profiles.keys().cloned().collect();
         for name in names {
@@ -396,9 +399,12 @@ impl ConfigStore {
         }
     }
 
-    /// Write the config through a temporary file and a rename, so a reader never sees a half-written file.
-    /// Use [`ConfigStore::update`] to change the saved config: `save` alone overwrites what other processes wrote.
-    /// The file it leaves is its owner's only on Unix, whatever the mode of the one it replaces (#812).
+    /// 保存配置：先写入临时文件再改名替换，读取者因此不会看到写了一半的文件。
+    /// 修改已保存的配置用 [`ConfigStore::update`]：单独调用 `save` 会覆盖其他进程写入的内容。
+    /// 在 Unix 上，不论被替换的文件是什么权限，写出的文件都只有所有者能访问（#812）。
+    ///
+    /// # Errors
+    /// 无法创建所在的文件夹或者无法写入文件时。
     pub fn save(&self, path: &Path) -> Result<()> {
         if let Some(parent) = path.parent() {
             crate::private_files::create_dir_all(parent)
@@ -409,14 +415,19 @@ impl ConfigStore {
         crate::fs_atomic::write_private(path, &bytes).with_context(failed)
     }
 
-    /// Read the saved config, change it with `change` and save it, holding a lock on `<config>.lock` meanwhile, so
-    /// that concurrent `weflow` processes cannot overwrite each other's changes. A missing file starts from the
-    /// default config.
+    /// 读取保存的配置，用 `change` 修改后保存，其间持有 `<config>.lock` 的锁，
+    /// 同时运行的 `weflow` 进程因此不会互相覆盖修改。文件不存在时从默认配置开始。
+    ///
+    /// # Errors
+    /// 无法加锁、读取或保存配置文件时返回配置错误；`change` 返回错误时原样返回，不保存。
     pub fn update<R>(path: &Path, change: impl FnOnce(&mut Self) -> AppResult<R>) -> AppResult<R> {
         Self::update_or(path, Self::default, change)
     }
 
-    /// [`ConfigStore::update`], starting from `missing()` when the config file does not exist yet.
+    /// 同 [`ConfigStore::update`]，但配置文件还不存在时从 `missing()` 开始。
+    ///
+    /// # Errors
+    /// 同 [`ConfigStore::update`]。
     pub fn update_or<R>(
         path: &Path,
         missing: impl FnOnce() -> Self,
@@ -434,20 +445,20 @@ impl ConfigStore {
         Ok(result)
     }
 
-    /// The profile `name`, else the current one; `None` when there is no such profile.
+    /// 名为 `name` 的档案，没有给出 `name` 时为当前档案；没有这个档案时为 `None`。
     pub fn profile(&self, name: Option<&str>) -> Option<&ProfileConfig> {
         let name = name.unwrap_or(&self.current_profile);
         self.profiles.get(name)
     }
 
-    /// The profile `name`, else the current one, made empty when there is no such profile.
+    /// 名为 `name` 的档案，没有给出 `name` 时为当前档案；没有这个档案时新建一个空的档案。
     pub fn profile_mut(&mut self, name: Option<&str>) -> &mut ProfileConfig {
         let name = name.unwrap_or(&self.current_profile).to_string();
         self.profiles.entry(name).or_default()
     }
 
-    /// The value of `key` (`config get`): a setting of the file itself, else of the profile `profile`, else of the
-    /// one `key` names (`work.wxid`), else of the current one; `null` when it is not set.
+    /// `key` 的值（`config get`）：先找配置文件本身的设置，再依次找档案 `profile`、
+    /// `key` 中写明的档案（如 `work.wxid`）和当前档案；没有设置时为 `null`。
     pub fn get_key(&self, profile: Option<&str>, key: &str) -> Value {
         if key == "current_profile" {
             return Value::String(self.current_profile.clone());
@@ -472,18 +483,18 @@ impl ConfigStore {
         target.get_key(&key)
     }
 
-    /// The key `setting` of the profile `profile`, else of the current one, as the key reads it ([`keys::Setting`]):
-    /// its default when it is not set or holds what the key does not take.
+    /// 按 [`keys::Setting`] 的读法读取档案 `profile`（没有给出时为当前档案）中的键 `setting`：
+    /// 没有设置或者值不符合该键的取值时为默认值。
     pub fn setting<S: keys::Setting>(&self, profile: Option<&str>, setting: &S) -> S::Value {
         setting.read(&self.get_key(profile, setting.name()))
     }
 
-    /// Sets `key` from the text a command line gives (`config set`, #813): as it is for the keys that hold text
-    /// (paths, keys, tokens, names), so that `123456789012345678901234567890` or `1e5` stays what was typed; read as
-    /// JSON for the others (numbers, `true`/`false`, and the arrays and objects of the keys the WebUI keeps).
+    /// 用命令行给出的文字设置 `key`（`config set`，#813）：保存文字的键（路径、密钥、令牌、名称）按原样保存，
+    /// `123456789012345678901234567890`、`1e5` 因此与输入的相同；其他键按 JSON 解析（数字、`true`/`false`，
+    /// 以及网页保存的键的数组和对象），解析失败时作为字符串。
     ///
     /// # Errors
-    /// As [`Self::set_key`].
+    /// 同 [`Self::set_key`]。
     pub fn set_key_from_text(
         &mut self,
         profile: Option<&str>,
@@ -499,18 +510,18 @@ impl ConfigStore {
         self.set_key(profile, key, value)
     }
 
-    /// Whether `name` is a profile: one of the file's, or the active one before it holds anything.
+    /// `name` 是否为一个档案：文件中已有的档案，或者还没有任何设置的当前档案。
     fn has_profile(&self, name: &str) -> bool {
         self.profiles.contains_key(name) || self.current_profile == name
     }
 
-    /// Sets `key` to `value` (`config set`), in the file itself or in a profile as [`Self::get_key`] finds it; a key
-    /// WeFlow does not read goes to the profile's `extra`.
+    /// 把 `key` 设为 `value`（`config set`），按 [`Self::get_key`] 的找法写入配置文件本身或某个档案；
+    /// WeFlow 不读取的键写入档案的 `extra`。
     ///
     /// # Errors
-    /// A usage error for a name of WeFlow's desktop app ([`refuse_renamed`]), a value the key does not take, a
-    /// profile named in `key` that does not exist, or a name for a new profile that cannot be addressed (empty, with a
-    /// `.`, `/` or `\`, or the name of a setting).
+    /// 以下情况返回用法错误：`key` 是桌面版的名称（[`refuse_renamed`]），值不符合该键的取值，
+    /// `key` 中写明的档案不存在，或者新档案的名称无法用来指定档案（为空，含 `.`、`/`、`\` 或控制字符，
+    /// 或者是设置的名称、保留的名称）。
     pub fn set_key(&mut self, profile: Option<&str>, key: &str, value: Value) -> AppResult<()> {
         refuse_renamed(key)?;
         if key == "lang" {
@@ -531,8 +542,8 @@ impl ConfigStore {
         }
         if key == "current_profile" {
             let typed = as_string(value)?;
-            // a profile the file has can be switched to whatever its name is (a hand-written file may hold names
-            // `config set` refuses); only the name of a new one is checked (#1043)
+            // 文件中已有的档案不论名称如何都可以切换过去（手写的文件可能有 `config set` 拒绝的名称）；
+            // 只检查新档案的名称（#1043）
             let name = if self.profiles.contains_key(&typed) {
                 typed
             } else {
@@ -549,7 +560,7 @@ impl ConfigStore {
             .as_deref()
             .filter(|name| named_in_key && !self.has_profile(name))
         {
-            // `serve.port` or `defualt.wxid`: a profile is made only by `current_profile` (#813)
+            // `serve.port` 或 `defualt.wxid`：只有 `current_profile` 会新建档案（#813）
             let mut hints = Vec::new();
             if checked_profile_name(name).is_ok() {
                 hints.push(format!("`config set current_profile {name}` makes one"));
@@ -607,12 +618,10 @@ impl ConfigStore {
         Ok(())
     }
 
-    /// Removes the profile `name` from the file (`config remove-profile`), with the account and keys it holds.
-    /// WeFlow's cache is left as it is.
+    /// 从配置文件中删除档案 `name`（`config remove-profile`）及其中的账号和密钥，WeFlow 的缓存保持不变。
     ///
     /// # Errors
-    /// A usage error when there is no such profile, or when it is the current one: the commands would be left with
-    /// none to read.
+    /// 没有这个档案，或者它是当前档案时返回用法错误：删除当前档案后命令就没有档案可读了。
     pub fn remove_profile(&mut self, name: &str) -> AppResult<()> {
         let shown = name.escape_debug();
         if name == self.current_profile {
@@ -628,10 +637,10 @@ impl ConfigStore {
         Ok(())
     }
 
-    /// Unsets `key` (`config unset`), found as [`Self::get_key`] finds it.
+    /// 删除 `key` 的值（`config unset`），按 [`Self::get_key`] 的找法找到这个键。
     ///
     /// # Errors
-    /// A usage error for a name of WeFlow's desktop app ([`refuse_renamed`]).
+    /// `key` 是桌面版的名称时返回用法错误（[`refuse_renamed`]）。
     pub fn unset_key(&mut self, profile: Option<&str>, key: &str) -> AppResult<()> {
         refuse_renamed(key)?;
         if key == "lang" {
@@ -658,7 +667,7 @@ impl ConfigStore {
             .as_deref()
             .is_some_and(|name| named_in_key && !self.has_profile(name))
         {
-            // nothing to remove, and no profile to make for it
+            // 没有要删除的值，也不为它新建档案
             return Ok(());
         }
         let target = self.profile_mut(profile.as_deref());
@@ -683,6 +692,8 @@ impl ConfigStore {
         Ok(())
     }
 
+    /// 把 `key` 分成档案名和键：给出了 `explicit_profile` 时用它；否则 `key` 中第一个 `.` 之前是已有的档案，
+    /// 或者不是档案字段的键名时（`work.wxid`），取它作档案名；都不是时档案名为 `None`，即当前档案。
     fn split_profile_key(
         &self,
         explicit_profile: Option<&str>,
@@ -701,7 +712,7 @@ impl ConfigStore {
 }
 
 impl ProfileConfig {
-    /// The value of `key`; `null` when it is not set.
+    /// 档案中 `key` 的值；没有设置时为 `null`。
     pub fn get_key(&self, key: &str) -> Value {
         match key {
             "db_path" => self
@@ -771,12 +782,11 @@ impl ProfileConfig {
     }
 }
 
-/// The account folder of `wxid` under the WeChat data directory `db_path` (or `db_path` itself when it is one).
+/// 微信数据目录 `db_path` 下 `wxid` 的账号目录；`db_path` 本身就是账号目录时为它自己。
 ///
-/// `wxid` is tried as configured first, then without the folder suffix ([`clean_account_dir_name`]): `lily_1998` is
-/// an id of its own as well as `lily` plus a suffix. For each, the folder named exactly that wins, then the folders
-/// named the id plus the `_<4 chars>` suffix WeChat adds, in name order, so the pick does not depend on the directory
-/// listing. With no account folder found, the result is `db_path/<id without suffix>`.
+/// 先按配置的 `wxid` 找，再按去掉目录后缀的 id 找（[`clean_account_dir_name`]）：`lily_1998` 既可能是一个 id，
+/// 也可能是 `lily` 加上后缀。每个 id 先找与它同名的目录，再按名称顺序找 id 加上微信添加的 `_<4 个字符>` 后缀的目录，
+/// 所以结果不取决于列出目录的顺序。找不到账号目录时为 `db_path/<去掉后缀的 id>`。
 pub fn resolve_account_dir(db_path: &str, wxid: &str) -> PathBuf {
     let root = expand_home(db_path);
     if is_account_dir(&root) {
@@ -801,7 +811,7 @@ pub fn resolve_account_dir(db_path: &str, wxid: &str) -> PathBuf {
     root.join(cleaned)
 }
 
-/// The account folders directly under `root` with their names, sorted by name.
+/// `root` 下一层的账号目录及其名称，按名称排序。
 fn account_folders(root: &Path) -> Vec<(String, PathBuf)> {
     let mut folders: Vec<(String, PathBuf)> = fs::read_dir(root)
         .into_iter()
@@ -819,15 +829,15 @@ fn account_folders(root: &Path) -> Vec<(String, PathBuf)> {
     folders
 }
 
-/// Whether the account folder `name` is account `id`'s: the id itself, or the id plus the `_<4 chars>` suffix.
+/// 名为 `name` 的账号目录是否属于账号 `id`：名称就是 id，或者是 id 加上 `_<4 个字符>` 的后缀。
 ///
-/// This is [`weflow_native::db::same_identity`] read one way. A folder named like a shorter id that `id` extends
-/// with a suffix-shaped tail (`john` for `john_ab-c`) is another account's folder.
+/// 即只按一个方向判断的 [`weflow_native::db::same_identity`]。`id` 是一个更短的 id 加上形似后缀的结尾时，
+/// 以那个更短的 id 命名的目录属于另一个账号，如 `john` 不是 `john_ab-c` 的目录。
 fn names_account(name: &str, id: &str) -> bool {
     name.trim().len() >= id.trim().len() && weflow_native::db::same_identity(name, id)
 }
 
-/// `path` with a leading `~` replaced by the home folder of the user this runs for (the caller's under `sudo`).
+/// 把 `path` 开头的 `~` 换成运行它的用户的主目录（在 `sudo` 下为调用者的主目录）。
 pub fn expand_home(path: &str) -> PathBuf {
     if path == "~" {
         return crate::sudo_caller::home_dir().unwrap_or_else(|| PathBuf::from(path));
@@ -840,12 +850,13 @@ pub fn expand_home(path: &str) -> PathBuf {
     PathBuf::from(path)
 }
 
-/// Where the config file lives: the path chosen with `config set config_path`, else `config.json` in the home folder.
+/// 配置文件的位置：用 `config set config_path` 选过的路径，否则为主文件夹中的 `config.json`；
+/// 找不到主文件夹时为 `None`。
 pub fn default_config_path() -> Option<PathBuf> {
     saved_config_path().or_else(|| default_home_dir().ok().map(|dir| dir.join("config.json")))
 }
 
-/// Exclusive lock on `<config>.lock`, released when the returned file is dropped.
+/// 对 `<config>.lock` 加排他锁，返回的文件被丢弃时释放。
 fn lock_config(path: &Path) -> Result<fs::File> {
     if let Some(parent) = path.parent() {
         crate::private_files::create_dir_all(parent)
@@ -855,26 +866,32 @@ fn lock_config(path: &Path) -> Result<fs::File> {
         .with_context(|| format!("failed to lock {}.lock", path.display()))
 }
 
-/// Pointer file in the home folder that remembers the config path chosen with `config set config_path`.
+/// 默认主文件夹中记录 `config set config_path` 所选路径的文件。
 fn config_pointer_file() -> Option<PathBuf> {
     default_home_dir().ok().map(|dir| dir.join("config_path"))
 }
 
-/// The config path chosen with `config set config_path` (`None` = the default location).
+/// 用 `config set config_path` 选过的配置文件路径；为 `None` 时使用默认位置。
 fn saved_config_path() -> Option<PathBuf> {
     let text = fs::read_to_string(config_pointer_file()?).ok()?;
     let text = text.trim();
     (!text.is_empty()).then(|| PathBuf::from(text))
 }
 
-/// Go back to the default config file location.
+/// 恢复使用默认位置的配置文件。
+///
+/// # Errors
+/// 找不到平台配置目录，或者无法删除记录路径的文件时，返回配置错误。
 pub fn clear_saved_config_path() -> AppResult<()> {
     let pointer = config_pointer_file()
         .ok_or_else(|| AppError::config("failed to locate platform config directory"))?;
     set_saved_config_path(&pointer.with_file_name("config.json"))
 }
 
-/// Remember `path` as the config file for later runs; the default location clears the setting.
+/// 记住 `path`，之后的运行使用这个配置文件；`path` 是默认位置时清除这项设置。
+///
+/// # Errors
+/// 找不到平台配置目录，或者无法写入、删除记录路径的文件时，返回配置错误。
 pub fn set_saved_config_path(path: &Path) -> AppResult<()> {
     let pointer = config_pointer_file()
         .ok_or_else(|| AppError::config("failed to locate platform config directory"))?;
@@ -896,7 +913,7 @@ pub fn set_saved_config_path(path: &Path) -> AppResult<()> {
         .map_err(|err| AppError::config(format!("failed to write {}: {err}", pointer.display())))
 }
 
-/// `WEFLOW_HOME`, else `weflow` in the config folder of the user this runs for (the caller's under `sudo`, #855).
+/// `WEFLOW_HOME`；没有设置或只有空白时为运行它的用户的配置目录下的 `weflow`（在 `sudo` 下为调用者的，#855）。
 fn default_home_dir() -> AppResult<PathBuf> {
     if let Ok(home) = env::var("WEFLOW_HOME") {
         if !home.trim().is_empty() {
@@ -908,17 +925,16 @@ fn default_home_dir() -> AppResult<PathBuf> {
         .ok_or_else(|| AppError::config("failed to locate platform config directory"))
 }
 
-/// The account id of an account folder's name.
+/// 账号目录名中的账号 id。
 ///
-/// `wxid_abc_1a2b` is `wxid_abc` and `name_1a2b` is `name`; a name without the four-character suffix WeChat adds is
-/// the id already.
+/// `wxid_abc_1a2b` 为 `wxid_abc`，`name_1a2b` 为 `name`；不带微信添加的 4 个字符后缀的名称本身就是 id。
 pub fn clean_account_dir_name(dir_name: &str) -> String {
     let trimmed = dir_name.trim();
     if trimmed
         .get(..5)
         .is_some_and(|head| head.eq_ignore_ascii_case("wxid_"))
     {
-        // `wxid_` and everything up to the next underscore
+        // `wxid_` 加上到下一个下划线为止的部分
         let rest = &trimmed[5..];
         return match rest.find('_') {
             Some(0) => trimmed.to_string(),
@@ -938,12 +954,12 @@ pub fn clean_account_dir_name(dir_name: &str) -> String {
     }
 }
 
-/// A WeChat 4.x account folder: one with `db_storage`, which the database layer reads.
+/// `path` 是否为微信 4.x 的账号目录，即其中有数据库层读取的 `db_storage`。
 pub fn is_account_dir(path: &Path) -> bool {
     path.join("db_storage").is_dir()
 }
 
-/// The fields of a profile ([`ProfileConfig`]), as `config set` names them.
+/// 档案（[`ProfileConfig`]）的各个字段在 `config set` 中的键名。
 const PROFILE_KEYS: &[&str] = &[
     "db_path",
     "decrypt_key",
@@ -964,7 +980,7 @@ fn is_profile_key(key: &str) -> bool {
     PROFILE_KEYS.contains(&key)
 }
 
-/// The keys that hold text: taken as they are typed, never read as a number (#813).
+/// `key` 是否为保存文字的键：按输入原样保存，从不读成数字（#813）。
 fn holds_text(key: &str) -> bool {
     matches!(
         key,
@@ -984,13 +1000,13 @@ fn holds_text(key: &str) -> bool {
     ) || extra_keys::holds_text(key)
 }
 
-/// The keys of the file's own settings and of `serve`'s, besides the profiles' keys.
+/// 配置文件本身的设置中 `serve_*` 以外的键；`serve_*` 见 [`ServeSettings::KEYS`]。
 const FILE_KEYS: &[&str] = &["lang", "current_profile"];
 
-/// Every key `config set --help` lists but `config_path`, which is kept beside the config file: the fields of a
-/// profile, its other keys WeFlow reads, the file's own settings and those of `serve`.
+/// `config set --help` 列出的全部键，记录在默认位置旁的 `config_path` 除外：档案的字段、
+/// WeFlow 读取的档案中的其他键、配置文件本身的设置和 `serve` 的设置。
 pub fn known_keys() -> impl Iterator<Item = String> {
-    // in this order `near_known_key` prefers one of two keys a slip is as near to
+    // 拼错的键与两个键同样接近时，`near_known_key` 取这个顺序中靠前的一个
     PROFILE_KEYS
         .iter()
         .chain(FILE_KEYS)
@@ -999,7 +1015,7 @@ pub fn known_keys() -> impl Iterator<Item = String> {
         .chain(ServeSettings::KEYS.iter().map(|k| format!("serve_{k}")))
 }
 
-/// Whether `key` (without a profile) is one `config set --help` lists.
+/// `key`（不带档案）是否为 `config set --help` 列出的键。
 fn is_known_key(key: &str) -> bool {
     is_profile_key(key)
         || FILE_KEYS.contains(&key)
@@ -1009,10 +1025,10 @@ fn is_known_key(key: &str) -> bool {
             .is_some_and(|k| ServeSettings::KEYS.contains(&k))
 }
 
-/// The known key that `key` looks like a misspelling of (`decrypt_ky`, `dbpath`), when `config set` does not know it
-/// (#813).
+/// `config set` 不认识的 `key` 像是哪个已知键的拼写错误（如 `decrypt_ky`、`dbpath`，#813）；
+/// `key` 是已知键或不像任何已知键时为 `None`。
 ///
-/// Such a key is still saved, with the profile's other settings: the WebUI keeps settings of its own there.
+/// 这样的键仍然保存在档案的其他设置中，因为网页在那里保存自己的设置。
 pub fn near_known_key(key: &str) -> Option<String> {
     let bare = key.split_once('.').map_or(key, |(_, k)| k);
     if is_known_key(bare) {
@@ -1028,7 +1044,7 @@ pub fn near_known_key(key: &str) -> Option<String> {
     known_keys()
         .map(|k| {
             let known = plain(&k);
-            // one slip in five letters at most, so that a short key of one's own (`name`) is not taken for `lang`
+            // 最多容许已知键长度五分之一处的错误（至少一处），自定义的短键（`name`）因此不会被当成 `lang`
             let near = (known.len() / 5).max(1);
             (edit_distance(&typed, &known), near, k)
         })
@@ -1037,8 +1053,8 @@ pub fn near_known_key(key: &str) -> Option<String> {
         .map(|(_, _, k)| k)
 }
 
-/// The slips that turn `a` into `b`: a letter put in, left out or changed, or two letters next to each other swapped
-/// (`serve_prot`), each counting one (the optimal string alignment distance).
+/// 把 `a` 变成 `b` 需要的错误数：多一个、少一个或换了一个字母，或者相邻两个字母互换（`serve_prot`），各算一处，
+/// 即最优字符串对齐距离（optimal string alignment distance）。
 fn edit_distance(a: &[char], b: &[char]) -> usize {
     let mut two_back: Vec<usize> = vec![0; b.len() + 1];
     let mut previous: Vec<usize> = (0..=b.len()).collect();
@@ -1059,8 +1075,8 @@ fn edit_distance(a: &[char], b: &[char]) -> usize {
     previous[b.len()]
 }
 
-/// `message` of a parser, without the value it found where it wanted another type: `invalid type: integer `42`,
-/// expected a string` becomes `invalid type, expected a string`, as the value may be a key (#1044).
+/// 去掉解析器的报错 `message` 中在需要另一种类型的位置找到的值，因为这个值可能是密钥（#1044）：
+/// ``invalid type: integer `42`, expected a string`` 变成 `invalid type, expected a string`。
 fn without_found_value(message: &str) -> String {
     for kind in ["invalid type", "invalid value"] {
         let wanted = message
@@ -1095,8 +1111,8 @@ fn as_i64(value: Value) -> AppResult<i64> {
     }
 }
 
-/// A whole number from `min` to `max` for the key `key`, as the type of the field it sets; anything outside is refused
-/// rather than wrapped by a later `as` cast.
+/// 键 `key` 的 `min` 到 `max` 之间的整数，转换成它要设置的字段的类型；范围外的值返回用法错误，
+/// 不会被之后的 `as` 转换回绕。
 fn as_int_in<T: TryFrom<i64>>(value: Value, key: &str, min: i64, max: i64) -> AppResult<T> {
     let n = as_i64(value)?;
     T::try_from(n)
@@ -1109,12 +1125,12 @@ fn as_int_in<T: TryFrom<i64>>(value: Value, key: &str, min: i64, max: i64) -> Ap
         })
 }
 
-/// A whole number in the bounds of `bounds`, as the type of the field it sets ([`as_int_in`]).
+/// `bounds` 范围内的整数，转换成它要设置的字段的类型（[`as_int_in`]）。
 fn as_bounded<T: TryFrom<i64>>(value: Value, bounds: &keys::Bounds) -> AppResult<T> {
     as_int_in(value, bounds.name, bounds.min, bounds.max)
 }
 
-/// A switch for the key `key`: `true` or `false`, or `1`/`0`, `yes`/`no`, `on`/`off`, in any case.
+/// 键 `key` 的开关值：`true`、`false`，或者 `1`/`0`、`yes`/`no`、`on`/`off`，不分大小写；其他值返回用法错误。
 fn as_bool(value: Value, key: &str) -> AppResult<bool> {
     let text = match &value {
         Value::Bool(b) => return Ok(*b),
@@ -1137,7 +1153,7 @@ fn as_bool(value: Value, key: &str) -> AppResult<bool> {
     }
 }
 
-/// A number of seconds, 0 or more, for the key `key`; given as a number or as text that holds one.
+/// 键 `key` 的秒数，0 或更大的整数；可以是数字，也可以是含数字的文字。
 fn as_seconds(value: Value, key: &str) -> AppResult<u64> {
     let text = match &value {
         Value::String(s) => s.clone(),
@@ -1150,14 +1166,13 @@ fn as_seconds(value: Value, key: &str) -> AppResult<u64> {
     })
 }
 
-/// Names a profile cannot take besides those of the keys `config set` lists: the file's own top-level keys, and
-/// `config_path`, which is kept beside the config.
+/// `config set` 列出的键名以外，档案不能使用的名称：配置文件本身的顶层键，以及记录在默认位置旁的 `config_path`。
 const RESERVED_PROFILE_NAMES: &[&str] = &["profiles", "serve", "extra", "config_path"];
 
-/// The name `typed` makes for a new profile (#1043), without the spaces around it.
+/// 用 `typed` 新建档案时的名称，去掉了首尾的空白（#1043）；名称不能用来指定档案时返回用法错误。
 ///
-/// `<profile>.<key>` is read at the first `.`, so a name with one cannot be addressed, and nor can one that is also a
-/// key: `wxid.db_path` is read as a key of the profile `wxid`, while `wxid` itself is the current profile's.
+/// `<档案>.<键>` 在第一个 `.` 处分开，所以含 `.` 的名称无法用来指定档案；与键同名的名称也会混淆：
+/// `wxid.db_path` 读作档案 `wxid` 的键，而 `wxid` 本身是当前档案的键。
 fn checked_profile_name(typed: &str) -> AppResult<String> {
     let name = typed.trim();
     if name.is_empty() {
@@ -1243,7 +1258,7 @@ mod tests {
         for (name, id) in [
             ("wxid_abc123_1a2b", "wxid_abc123"),
             ("WXID_abc", "WXID_abc"),
-            // four characters after `wxid_` are the id, not a suffix
+            // `wxid_` 后的 4 个字符是 id 的一部分，不是后缀
             ("wxid_ab12", "wxid_ab12"),
             ("wxid__ab12", "wxid__ab12"),
             ("wxid_", "wxid_"),
@@ -1258,7 +1273,7 @@ mod tests {
         }
     }
 
-    /// An id of four characters after `wxid_` names its own folder, not every account's.
+    /// `wxid_` 后只有 4 个字符的 id 对应它自己的目录，而不是每个账号的目录。
     #[test]
     fn a_short_wxid_resolves_to_its_own_folder() {
         let dir = temp_dir("weflow-account-short");
@@ -1269,7 +1284,7 @@ mod tests {
         assert_eq!(resolve_account_dir(dir.to_str().unwrap(), "wxid_ab12"), own);
     }
 
-    /// A custom id that starts another account's id resolves to its own folder, not the longer id's.
+    /// 自定义的 id 是另一个账号的 id 的开头时，找到的是它自己的目录，而不是那个更长的 id 的目录。
     #[test]
     fn a_custom_id_does_not_resolve_to_a_longer_id_it_starts() {
         let dir = temp_dir("weflow-account-prefix");
@@ -1282,7 +1297,7 @@ mod tests {
         assert_eq!(resolve_account_dir(root, "john_smith"), other);
     }
 
-    /// With only a longer id's folder present, a shorter id it starts has no folder.
+    /// 只有更长的 id 的目录时，作为它开头的更短的 id 没有目录。
     #[test]
     fn a_custom_id_without_its_folder_does_not_take_a_longer_ids() {
         let dir = temp_dir("weflow-account-prefix-only");
@@ -1293,7 +1308,7 @@ mod tests {
         );
     }
 
-    /// A folder named like a shorter id is not the folder of an id that extends it with a suffix-shaped tail.
+    /// 以更短的 id 命名的目录，不是在这个 id 后面加上形似后缀的结尾的 id 的目录。
     #[test]
     fn an_id_does_not_resolve_to_a_shorter_id_it_extends() {
         let dir = temp_dir("weflow-account-shorter");
@@ -1303,7 +1318,7 @@ mod tests {
         assert_eq!(resolve_account_dir(dir.to_str().unwrap(), "john_ab-c"), own);
     }
 
-    /// An id whose tail looks like the folder suffix still finds its folder before the shorter id's.
+    /// 结尾形似目录后缀的 id 仍然先找到自己的目录，而不是更短的 id 的目录。
     #[test]
     fn an_id_with_a_suffix_shaped_tail_resolves_to_its_own_folder() {
         let dir = temp_dir("weflow-account-tail");
@@ -1311,21 +1326,21 @@ mod tests {
         fs::create_dir_all(own.join("db_storage")).unwrap();
         fs::create_dir_all(dir.join("lily_wxyz/db_storage")).unwrap();
         assert_eq!(resolve_account_dir(dir.to_str().unwrap(), "lily_1998"), own);
-        // the folder's own name, suffix included, is an id too
+        // 目录本身的名称（包括后缀）也是一个 id
         assert_eq!(
             resolve_account_dir(dir.to_str().unwrap(), "lily_wxyz"),
             dir.join("lily_wxyz")
         );
     }
 
-    /// Several folders of one account resolve to the first by name, whatever order the directory lists them in.
+    /// 同一个账号有多个目录时，不论列出目录的顺序如何，都取名称排在最前的一个。
     #[test]
     fn several_folders_of_one_account_resolve_to_the_first_by_name() {
         let dir = temp_dir("weflow-account-several");
         for name in ["john_zz99", "john_ab12", "john_mm55"] {
             fs::create_dir_all(dir.join(name).join("db_storage")).unwrap();
         }
-        // not account folders: no `db_storage`
+        // 不是账号目录：没有 `db_storage`
         fs::create_dir_all(dir.join("john_aaaa")).unwrap();
         fs::write(dir.join("john_0000"), b"").unwrap();
         assert_eq!(
@@ -1334,7 +1349,7 @@ mod tests {
         );
     }
 
-    /// A config file from a version that had `weflow ffmpeg set baseurl` still loads: the key is left out.
+    /// 有 `weflow ffmpeg set baseurl` 的旧版本写的配置文件仍能读取，其中的这个键被丢掉。
     #[test]
     fn a_config_with_the_old_ffmpeg_mirror_still_loads() {
         let dir = temp_dir("weflow-config-ffmpeg");
@@ -1357,7 +1372,7 @@ mod tests {
         assert!(!serde_json::to_string(&store).unwrap().contains("ffmpeg"));
     }
 
-    /// A config file of WeFlow 7.0.0 or earlier, with names of the desktop app, is read with the keys' own (#1021).
+    /// WeFlow 7.0.0 及更早版本写的、用了桌面版名称的配置文件，读取时换成键自己的名称（#1021）。
     #[test]
     fn the_desktop_names_of_an_old_config_file_are_read_as_the_keys() {
         let dir = temp_dir("weflow-config-desktop-names");
@@ -1391,7 +1406,7 @@ mod tests {
             store.get_key(None, "ai_model_api_base_url"),
             json!("https://api.example.com")
         );
-        // a key set under its own name keeps its value; a value the key does not take keeps its old name
+        // 已经用自己的名称设置过的键保留原值；不符合该键取值的值留在旧名称下
         assert_eq!(store.get_key(None, "ai_model_api_model"), json!("kept"));
         assert_eq!(store.get_key(None, "ai_model_api_max_tokens"), Value::Null);
         assert_eq!(
@@ -1407,14 +1422,14 @@ mod tests {
             store.get_key(None, "work.ai_footprint_enabled"),
             json!(true)
         );
-        // saved with the keys' own names
+        // 保存时用键自己的名称
         store.save(&path).unwrap();
         let saved = fs::read_to_string(&path).unwrap();
         assert!(!saved.contains("aiInsightAllowContext"), "{saved}");
         assert!(saved.contains("ai_insight_allow_context"), "{saved}");
     }
 
-    /// A name of the desktop app is no key: setting or unsetting it says the key's own name (#1021).
+    /// 桌面版的名称不是键：设置或删除它时报错，并给出键自己的名称（#1021）。
     #[test]
     fn the_desktop_names_are_refused() {
         let mut store = ConfigStore::default();
@@ -1501,8 +1516,8 @@ mod tests {
         assert_eq!(fs::read(&path).unwrap(), before);
     }
 
-    /// The config file holds the keys: its folder, the file and its lock are made for their owner only, and a file
-    /// others could read is closed to them by the next save (#812).
+    /// 配置文件中有密钥：它的文件夹、文件本身和锁文件创建时只允许所有者访问，
+    /// 其他人能读取的文件在下一次保存时收紧（#812）。
     #[cfg(unix)]
     #[test]
     fn the_config_is_its_owners_only() {
@@ -1565,7 +1580,7 @@ mod tests {
         assert_eq!(store.get_key(None, "serve_port"), json!(8080));
         assert_eq!(store.get_key(None, "serve_host"), json!("0.0.0.0"));
         assert_eq!(store.serve.open_browser, Some(false));
-        // not a profile's: another profile sees them too
+        // 不属于某个档案：其他档案也读到它们
         assert_eq!(store.get_key(Some("work"), "serve_port"), json!(8080));
         assert!(store.profile(None).unwrap().extra.is_empty());
 
@@ -1585,7 +1600,7 @@ mod tests {
             );
         }
         assert_eq!(store.get_key(None, "serve_insight"), Value::Null);
-        // what `serve --host` and `--port` take (#1265): a host name, an IPv6 address without brackets, a free port
+        // 与 `serve --host`、`--port` 接受的值相同（#1265）：主机名、不带方括号的 IPv6 地址、由系统选择的空闲端口
         for (key, good) in [
             ("serve_host", json!("localhost")),
             ("serve_host", json!("::1")),
@@ -1604,7 +1619,7 @@ mod tests {
         assert_eq!(store.serve.host.as_deref(), Some("0.0.0.0"));
     }
 
-    /// `config set` keeps a key that holds text as it was typed, and reads the others as JSON (#813).
+    /// `config set` 把保存文字的键按输入原样保存，其他键按 JSON 解析（#813）。
     #[test]
     fn text_is_kept_as_it_was_typed() {
         let mut store = ConfigStore::default();
@@ -1652,12 +1667,12 @@ mod tests {
         );
     }
 
-    /// `<profile>.<key>` sets a key of a profile there is; it makes none, for `serve.port` reads like a setting
-    /// and `defualt.wxid` like a slip (#813).
+    /// `<档案>.<键>` 只设置已有档案的键，不新建档案，因为 `serve.port` 像是一项设置，
+    /// `defualt.wxid` 像是拼写错误（#813）。
     #[test]
     fn a_profile_is_not_made_by_a_key() {
         let mut store = ConfigStore::default();
-        // `serve` cannot name a profile (#1043), so only the setting is offered
+        // `serve` 不能作档案名（#1043），所以只提示那项设置
         let err = store
             .set_key_from_text(None, "serve.port", "8080")
             .unwrap_err();
@@ -1667,7 +1682,7 @@ mod tests {
             err.message
         );
         assert!(err.message.contains("serve_port"), "{}", err.message);
-        // a name that can be one is offered, for a slip or for a profile still to make
+        // 可以作档案名的名称会提示新建档案，不论是拼写错误还是还没建立的档案
         let err = store
             .set_key_from_text(None, "work.wxid", "wxid_a")
             .unwrap_err();
@@ -1687,7 +1702,7 @@ mod tests {
             "only the profile every config file starts with"
         );
 
-        // the active profile is one before it holds anything; a profile made by `current_profile` takes keys
+        // 当前档案在还没有任何设置时就算一个档案；用 `current_profile` 建立的档案可以设置键
         store
             .set_key_from_text(None, "default.wxid", "wxid_a")
             .unwrap();
@@ -1701,8 +1716,8 @@ mod tests {
         assert_eq!(store.get_key(None, "work.wxid"), Value::Null);
     }
 
-    /// A switch is taken as `true`/`false`, `1`/`0`, `yes`/`no` or `on`/`off` in any case, and a value that is none of
-    /// them names the key and the words it takes (#1042).
+    /// 开关接受 `true`/`false`、`1`/`0`、`yes`/`no`、`on`/`off`，不分大小写；
+    /// 都不是时报错，给出键名和可以用的值（#1042）。
     #[test]
     fn a_switch_takes_every_spelling_of_yes_and_no() {
         let mut store = ConfigStore::default();
@@ -1754,8 +1769,8 @@ mod tests {
         }
     }
 
-    /// `no_progress` and `progress_delay_seconds` are checked by `set_key` like the other keys, wherever the value
-    /// comes from, and kept as a switch and a number whatever was typed (#1042).
+    /// `no_progress` 和 `progress_delay_seconds` 与其他键一样由 `set_key` 检查，不论值从哪里来；
+    /// 不论输入的是哪种写法，都保存为开关和数字（#1042）。
     #[test]
     fn the_progress_settings_are_checked_and_kept_as_one_type() {
         let mut store = ConfigStore::default();
@@ -1771,7 +1786,7 @@ mod tests {
             .set_key_from_text(None, "no_progress", "maybe")
             .unwrap_err();
         assert!(err.message.contains("no_progress"), "{}", err.message);
-        // the value that was there stays
+        // 原来的值保留
         assert_eq!(store.get_key(None, "no_progress"), json!(true));
 
         for typed in ["5", " 5 ", "\"5\""] {
@@ -1803,8 +1818,8 @@ mod tests {
         assert_eq!(store.get_key(None, "progress_delay_seconds"), json!(0));
     }
 
-    /// A file written before `set_key` checked the progress settings holds `1` or `yes` for `no_progress`: it is read
-    /// as `true`, and a value no setting takes is left for the file's owner to see (#1042).
+    /// `set_key` 开始检查进度设置之前写的文件中，`no_progress` 可能是 `1` 或 `yes`：读成 `true`；
+    /// 不符合取值的值原样保留，留给文件的所有者查看（#1042）。
     #[test]
     fn the_progress_settings_of_an_old_file_are_read_as_set_keeps_them() {
         let dir = temp_dir("weflow-config-progress");
@@ -1840,7 +1855,7 @@ mod tests {
         assert!(store.profiles["f"].extra.is_empty());
     }
 
-    /// A new profile is made only under a name `<profile>.<key>` can address and no key is spelt as (#1043).
+    /// 只有能用 `<档案>.<键>` 指定、又不与键同名的名称才能新建档案（#1043）。
     #[test]
     fn a_profile_is_not_made_under_a_name_that_cannot_be_addressed() {
         let mut store = ConfigStore::default();
@@ -1853,7 +1868,7 @@ mod tests {
             "a\\b",
             "a\nb",
             "a\u{7}",
-            // names of the keys `config set` lists, of the file's own and of what is kept beside it
+            // `config set` 列出的键名、配置文件本身的顶层键，以及记录在默认位置旁的 `config_path`
             "wxid",
             "lang",
             "db_path",
@@ -1869,7 +1884,7 @@ mod tests {
                 .set_key(None, "current_profile", json!(name))
                 .unwrap_err();
             assert_eq!(err.code, "invalid_arguments", "{name:?}");
-            // said once, without the name's control characters as they are
+            // 报错只有一行，名称中的控制字符经过转义
             assert!(!err.message.contains(['\n', '\u{7}']), "{}", err.message);
             assert_eq!(store.current_profile, "default", "{name:?}");
             assert_eq!(store.profiles.len(), 1, "{name:?}: {:?}", store.profiles);
@@ -1880,7 +1895,7 @@ mod tests {
         assert!(err.message.contains("'a.b'"), "{}", err.message);
         assert!(err.message.contains("dot"), "{}", err.message);
 
-        // names that can be addressed, with the spaces around them left off; a number is one too
+        // 能用来指定档案的名称，首尾的空白被去掉；数字也可以
         for (typed, made) in [
             ("work", "work"),
             ("  home  ", "home"),
@@ -1888,7 +1903,7 @@ mod tests {
             ("my account", "my account"),
             ("1", "1"),
             ("my-profile_2", "my-profile_2"),
-            // only a whole key is a key
+            // 只有与键完全相同的名称才算键名
             ("wxid2", "wxid2"),
             ("profile", "profile"),
         ] {
@@ -1905,15 +1920,15 @@ mod tests {
                 json!("wxid_a")
             );
         }
-        // switching to a profile there is takes no new name
+        // 切换到已有的档案，不新建档案
         store
             .set_key(None, "current_profile", json!("default"))
             .unwrap();
         assert_eq!(store.current_profile, "default");
     }
 
-    /// A file written by hand or by an earlier version may hold a profile `config set` would not make: it can be
-    /// switched to and read, and `remove-profile` takes it away (#1043).
+    /// 手写的或旧版本写的文件中可能有 `config set` 不会建立的档案：可以切换到它、读取它，
+    /// 也可以用 `remove-profile` 删除（#1043）。
     #[test]
     fn a_profile_with_a_name_set_would_refuse_can_still_be_used_and_removed() {
         let dir = temp_dir("weflow-config-odd-profile");
@@ -1943,7 +1958,7 @@ mod tests {
         assert_eq!(store.profiles.keys().collect::<Vec<_>>(), ["default"]);
     }
 
-    /// `remove_profile` takes a profile out of the file; the current one, and one there is not, are refused (#1043).
+    /// `remove_profile` 从文件中删除档案；当前档案和不存在的档案被拒绝（#1043）。
     #[test]
     fn a_profile_is_removed_unless_it_is_the_current_one() {
         let mut store = ConfigStore::default();
@@ -1986,15 +2001,14 @@ mod tests {
         assert_eq!(store.current_profile, "home");
         assert_eq!(store.get_key(None, "wxid"), json!("wxid_home"));
         assert_eq!(store.get_key(None, "work.wxid"), Value::Null);
-        // `default` is a profile like the others: it goes when another is the current one
+        // `default` 与其他档案一样：当前档案是别的档案时可以删除
         store.remove_profile("default").unwrap();
         assert_eq!(store.profiles.keys().collect::<Vec<_>>(), ["home"]);
-        // the name is taken as it is: `wxid` is no key of a profile here
+        // 名称按原样使用：这里的 `wxid` 不是档案的键
         assert!(store.remove_profile("home.wxid").is_err());
     }
 
-    /// A config in JSON that does not parse is reported by the JSON parser, with the line and column of the mistake
-    /// (#1044).
+    /// 无法解析的 JSON 配置由 JSON 解析器报错，带出错处的行号和列号（#1044）。
     #[test]
     fn a_json_config_that_does_not_parse_is_reported_as_json() {
         let dir = temp_dir("weflow-config-bad-json");
@@ -2010,21 +2024,20 @@ mod tests {
         assert!(!err.contains("TOML"), "{err}");
     }
 
-    /// An error does not show the text it was found at: the config holds keys, and the file may be on one line
-    /// (#1044).
+    /// 报错不显示出错处的文字：配置文件中有密钥，而且整个文件可能只有一行（#1044）。
     #[test]
     fn a_config_that_does_not_parse_does_not_show_its_keys() {
         let dir = temp_dir("weflow-config-secret");
         let path = dir.join("config.json");
         let secret = "5ecretKeyThatMustNotBeShown";
         let broken = [
-            // a mistake of syntax
+            // 语法错误
             format!("{{ \"profiles\": {{ \"default\": {{ \"decrypt_key\": \"{secret}\", }} }} }}"),
-            // a key of the wrong type, which the parser names by its value
+            // 类型不对的键，解析器会在报错中写出它的值
             format!("{{ \"profiles\": {{ \"default\": {{ \"decrypt_key\": 123456789, \"wxid\": \"{secret}\" }} }} }}"),
             format!("{{ \"profiles\": {{ \"default\": {{ \"image_xor_key\": \"{secret}\" }} }} }}"),
             format!("{{ \"profiles\": {{ \"default\": {{ \"decrypt_key\": \"{secret}\"  \"wxid\": 1 }} }} }}"),
-            // the same in TOML
+            // TOML 中的同样错误
             format!("[profiles.default]\ndecrypt_key = \"{secret}\" oops\n"),
             format!("[profiles.default]\ndecrypt_key = 123456789\nimage_xor_key = \"{secret}\"\n"),
             format!("profiles = {{ default = {{ decrypt_key = \"{secret}\", wxid = }} }}\n"),
@@ -2039,8 +2052,7 @@ mod tests {
         }
     }
 
-    /// The parsers name the value they found where they wanted another type; the message keeps what was wanted and
-    /// where, not what was found (#1044).
+    /// 解析器在需要另一种类型的位置报出找到的值；报错保留需要的类型和位置，去掉找到的值（#1044）。
     #[test]
     fn what_a_parser_found_is_left_out_of_its_message() {
         let json = serde_json::from_str::<ProfileConfig>("{\n \"decrypt_key\": 123456789\n}")
@@ -2069,7 +2081,7 @@ mod tests {
         }
     }
 
-    /// A config that is not JSON is TOML, and says so, with the line and column of the mistake (#1044).
+    /// 不是 JSON 的配置按 TOML 解析，报错写明是 TOML，并带出错处的行号和列号（#1044）。
     #[test]
     fn a_toml_config_that_does_not_parse_is_reported_as_toml() {
         let dir = temp_dir("weflow-config-bad-toml");
@@ -2084,8 +2096,7 @@ mod tests {
         assert!(err.contains("line 3"), "{err}");
     }
 
-    /// Both formats load, and so do a file with nothing in it (the default config) and a JSON file that starts with a
-    /// byte order mark (#1044).
+    /// 两种格式都能读取，空文件（默认配置）和以字节顺序标记开头的文件也能读取（#1044）。
     #[test]
     fn json_toml_and_an_empty_file_load() {
         let dir = temp_dir("weflow-config-formats");
@@ -2122,7 +2133,7 @@ mod tests {
             ("wixd", "wxid"),
             ("progress_delay_second", "progress_delay_seconds"),
             ("decryptKey", "decrypt_key"),
-            // the settings `config set --help` lists since #1149
+            // `config set --help` 在单独一节列出的其他配置键（#1149）
             ("aiFootprintEnabled", "ai_footprint_enabled"),
             ("ai_insight_silense_days", "ai_insight_silence_days"),
         ] {

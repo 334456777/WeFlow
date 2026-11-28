@@ -1,11 +1,9 @@
-//! The command line a run takes. `weflow.exe` double-clicked in Explorer gets no arguments, and its help would show
-//! in a window that closes as soon as it is printed: such a run is `weflow serve` instead, which opens the WebUI in
-//! the browser and stops when that window is closed (see `stop`).
+//! 一次运行使用的命令行。在资源管理器里双击 `weflow.exe` 时没有参数，帮助会显示在一个打印完就关闭的窗口里：
+//! 这样的运行按 `weflow serve` 处理，它在浏览器中打开 WebUI，关闭那个窗口时停止（见 `stop`）。
 
 use std::ffi::OsString;
 
-/// The arguments to parse, from the program's name on: the process's own, or `weflow serve` for a program started
-/// with none in a console of its own.
+/// 要解析的参数，从程序名开始：进程自己的参数；没有参数、又在自己独占的控制台中启动时为 `weflow serve`。
 pub(crate) fn args() -> Vec<OsString> {
     let mut args: Vec<OsString> = std::env::args_os().collect();
     if args.len() == 1 && console_of_its_own() {
@@ -14,20 +12,19 @@ pub(crate) fn args() -> Vec<OsString> {
     args
 }
 
-/// Whether Windows made this process's console for it alone, as it does for a console program started from Explorer
-/// (a double-click, the Start menu, Run); a shell that starts it shares its own console with it. The console closes
-/// when the program ends.
+/// Windows 是否专为这个进程建了控制台，程序结束时这个控制台随之关闭。从资源管理器（双击、开始菜单、「运行」）
+/// 启动的控制台程序就是这样；从 shell 启动时，程序与 shell 共用 shell 的控制台。
 #[cfg(windows)]
 fn console_of_its_own() -> bool {
     use windows_sys::Win32::System::Console::GetConsoleProcessList;
     let mut id = 0u32;
-    // SAFETY: `id` is the one entry the call is told of; it writes at most that one and returns how many processes
-    // the console has, 0 when this process has no console.
+    // SAFETY: 告诉调用的缓冲区只有 `id` 这一项；它最多写入这一项，返回连接这个控制台的进程数，
+    // 这个进程没有控制台时返回 0。
     let attached = unsafe { GetConsoleProcessList(&raw mut id, 1) };
     attached == 1
 }
 
-/// Elsewhere a program is not given a terminal of its own when it is opened from a file manager.
+/// 其他系统上从文件管理器打开程序时，不会给它单独的终端。
 #[cfg(not(windows))]
 fn console_of_its_own() -> bool {
     false

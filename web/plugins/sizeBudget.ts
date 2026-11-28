@@ -1,20 +1,20 @@
-// The most JavaScript the page loads before it shows (#159): the entry chunk and what it imports at once. The build
-// fails above it, so a change that makes the page heavier says so and raises the budget on purpose. The page is
-// rendered by Preact (plugins/reactAlias.ts, #783); react-dom alone would take about 66 kB of the gzip budget.
+// 网页显示之前最多加载多少 JavaScript（#159）：入口 chunk 和它静态导入的 chunk。超过上限时构建失败，
+// 让网页变重的改动因此要说明这一点，有意地提高上限。网页由 Preact 渲染（plugins/reactAlias.ts，#783）；
+// 只 react-dom 一项就会占去 gzip 上限中的约 66 kB。
 import type { Plugin } from 'vite';
 
 const utf8 = new TextEncoder();
 
 export interface Budget {
-  /** Bytes, minified. */
+  /** minify 之后的字节数。 */
   js: number;
-  /** Bytes, gzip-compressed as served. */
+  /** 像发送时那样用 gzip 压缩之后的字节数。 */
   gzip: number;
 }
 
 export const BUDGET: Budget = { js: 700_000, gzip: 200_000 };
 
-// as Vite counts them
+// 与 Vite 的算法相同：1 kB 是 1000 字节
 const kb = (bytes: number) => (bytes / 1000).toFixed(1) + ' kB';
 
 export function sizeBudget(budget: Budget = BUDGET): Plugin {
@@ -23,7 +23,7 @@ export function sizeBudget(budget: Budget = BUDGET): Plugin {
     apply: 'build',
     generateBundle(_, bundle) {
       const chunks = new Map(Object.values(bundle).flatMap(f => (f.type === 'chunk' ? [[f.fileName, f] as const] : [])));
-      // the entries and the chunks they import statically, once each
+      // 入口和它们静态导入的 chunk，每个只算一次
       const initial = new Set<string>();
       const visit = (name: string) => {
         if (initial.has(name)) return;
@@ -37,7 +37,7 @@ export function sizeBudget(budget: Budget = BUDGET): Plugin {
         const code = chunks.get(name)?.code ?? '';
         const bytes = utf8.encode(code);
         js += bytes.length;
-        // Bun's zlib, which the budget has counted with since the build runs on Bun (#357); Node's makes ~0.3% more
+        // 用 Bun 的 zlib：构建在 Bun 上运行（#357），上限按它的结果定；Node 的 zlib 压出来约多 0.3%
         gzip += Bun.gzipSync(bytes, { level: 9 }).length;
       }
       const sizes = 'the page loads ' + kb(js) + ' of JavaScript (' + kb(gzip) + ' gzip) before it shows';

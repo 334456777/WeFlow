@@ -1,19 +1,17 @@
-//! The machine code `img_helper.dll` writes into `Weixin.dll` to make WeChat download original-size images.
+//! 写进 `Weixin.dll`、让微信下载原图的机器码，与桌面版的 `img_helper.dll` 写入的相同。
 //!
-//! The hook replaces the first 13 bytes of the target function with `mov r10, <shellcode>; jmp r10`. The shellcode
-//! saves the registers, checks whether the download's clientid (the second argument's `+0x50` field, which WeChat
-//! builds as `<conversation id>_<timestamp>_<number>`) starts with one of the whitelisted conversation ids followed
-//! by `_`, and when it does, changes the download type at `+0xd0` from 3 to 2. It then runs the 13 bytes it replaced
-//! and jumps back to the instruction after them.
+//! 钩子把目标函数开头的 13 个字节换成 `mov r10, <shellcode>; jmp r10`。shellcode 先保存寄存器，
+//! 再检查下载的 clientid（第二个参数的 `+0x50` 字段，微信把它组成 `<会话 ID>_<时间戳>_<序号>`）
+//! 是否以白名单中某个会话 ID 加 `_` 开头，是的话把 `+0xd0` 处的下载类型从 3 改成 2。
+//! 然后执行被替换的 13 个字节，再跳回它们之后的指令。
 //!
-//! The relative jumps are fixed: the shellcode is always laid out the same way, with the whitelist at `+0x300` and
-//! the original bytes at `+0xb4`. Only the original bytes and the address they return to are filled in at run time.
+//! 相对跳转都是固定的：shellcode 的布局总是相同，白名单在 `+0x300`，原始字节在 `+0xb4`。
+//! 运行时只填入原始字节和它们返回的地址。
 
-/// The shellcode up to the saved registers, with every relative jump already resolved.
+/// shellcode 从开头到恢复寄存器为止的部分（之后用 NOP 填充到原始字节处），所有相对跳转都已算好。
 ///
-/// The whitelist is a NUL-separated, double-NUL-terminated list of conversation ids. An empty whitelist matches
-/// nothing; an entry matches when the clientid starts with it and the next character is `_`, the separator WeChat
-/// puts between the conversation id and the rest of the clientid.
+/// 白名单是以 NUL 分隔、两个 NUL 结尾的会话 ID 列表。空白名单不匹配任何会话；clientid 以某一项开头，
+/// 且紧接着的字符是 `_` 时匹配这一项，`_` 是微信在会话 ID 和 clientid 的其余部分之间加的分隔符。
 const TEMPLATE: [u8; 0xb4] = [
     0x50, 0x53, 0x51, 0x52, 0x56, 0x57, 0x41, 0x50, 0x41, 0x51, 0x41, 0x52, 0x41, 0x53, 0x48, 0x81,
     0xfa, 0x00, 0x00, 0x01, 0x00, 0x72, 0x5e, 0x48, 0x8b, 0x72, 0x50, 0x48, 0x85, 0xf6, 0x74, 0x55,
@@ -29,10 +27,10 @@ const TEMPLATE: [u8; 0xb4] = [
     0x90, 0x90, 0x90, 0x90,
 ];
 
-/// Where the whitelist is written in the shellcode's page.
+/// 白名单在 shellcode 所在页面中的偏移。
 pub const WHITELIST_OFFSET: usize = 0x300;
 
-/// The bytes that replace the target function's first 13 bytes: `mov r10, <shellcode>; jmp r10`.
+/// 替换目标函数开头 13 个字节的字节：`mov r10, <shellcode>; jmp r10`。
 pub fn jump_to(shellcode: u64) -> [u8; 13] {
     let mut bytes = [0u8; 13];
     bytes[0] = 0x49;
@@ -44,7 +42,7 @@ pub fn jump_to(shellcode: u64) -> [u8; 13] {
     bytes
 }
 
-/// Where a jump made by [`jump_to`] at the start of `bytes` goes, or `None` when `bytes` does not start with one.
+/// `bytes` 开头由 [`jump_to`] 写出的跳转的目标地址；`bytes` 不以这样的跳转开头时为 `None`。
 pub fn jump_target(bytes: &[u8]) -> Option<u64> {
     match bytes.get(..13)? {
         [0x49, 0xba, address @ .., 0x41, 0xff, 0xe2] => {
@@ -54,17 +52,16 @@ pub fn jump_target(bytes: &[u8]) -> Option<u64> {
     }
 }
 
-/// The length of the code [`build`] makes.
+/// [`build`] 写出的代码的长度。
 pub const LEN: usize = 0xcf;
 
-/// Where the replaced bytes are kept in the code [`build`] makes.
+/// [`build`] 写出的代码中保存被替换的字节的偏移。
 const ORIGINAL_OFFSET: usize = 0xb4;
 
-/// The jump back after the replaced bytes: `jmp qword ptr [rip+0]`, with the address right after it.
+/// 被替换的字节之后跳回的指令：`jmp qword ptr [rip+0]`，紧接着是目标地址。
 const JUMP_BACK: [u8; 6] = [0xff, 0x25, 0x00, 0x00, 0x00, 0x00];
 
-/// The shellcode for a target whose first 13 bytes are `original`: the template, those bytes, and a jump back to
-/// `target + 13`.
+/// 开头 13 个字节为 `original` 的目标函数的 shellcode：模板、这些字节，以及跳回 `target + 13` 的跳转。
 pub fn build(original: &[u8; 13], target: u64) -> Vec<u8> {
     let mut code = Vec::with_capacity(LEN);
     code.extend_from_slice(&TEMPLATE);
@@ -74,13 +71,13 @@ pub fn build(original: &[u8; 13], target: u64) -> Vec<u8> {
     code
 }
 
-/// The most hooks put one on another that [`original_bytes`] reads through.
+/// [`original_bytes`] 最多穿过的叠在一起的钩子数。
 const MOST_STACKED: usize = 16;
 
-/// The function's own first 13 bytes, under the hook whose shellcode is at `shellcode` and any it was put on
-/// (#809): each shellcode keeps the bytes it replaced, which are the jump of the hook before it, down to the
-/// function's start (`push rbp`). `read(address)` gives [`LEN`] bytes of the process at `address`. `None` when a
-/// layer is not what [`build`] makes for `target`, cannot be read, or the layers do not end within reason.
+/// 从 shellcode 位于 `shellcode` 的钩子起，穿过它下面叠着的钩子，读出函数自己开头的 13 个字节（#809）：
+/// 每个 shellcode 都保存了它替换的字节，即前一个钩子的跳转，一直到函数的开头（`push rbp`）。
+/// `read(address)` 读出进程在 `address` 处的 [`LEN`] 个字节。某一层不是 [`build`] 为 `target` 写出的代码、
+/// 读不了、超过 [`MOST_STACKED`] 层还没到底，或者到底时不以 `push rbp`（`0x55`）开头时为 `None`。
 pub fn original_bytes(
     mut read: impl FnMut(u64) -> Option<Vec<u8>>,
     target: u64,
@@ -96,9 +93,8 @@ pub fn original_bytes(
     None
 }
 
-/// The 13 bytes a hook of `target` replaced, read back from its shellcode `code`: `None` unless `code` is what
-/// [`build`] makes for `target` (the same template and a jump back to `target + 13`), so that the code of another
-/// program is never taken for it (#809).
+/// 从钩子的 shellcode `code` 中读回它在 `target` 替换的 13 个字节：只有 `code` 正是 [`build`] 为 `target`
+/// 写出的代码（模板相同，并跳回 `target + 13`）时才返回，其他程序的代码因此不会被误认（#809）。
 pub fn replaced_bytes(code: &[u8], target: u64) -> Option<[u8; 13]> {
     let code = code.get(..LEN)?;
     if code[..ORIGINAL_OFFSET] != TEMPLATE
@@ -119,13 +115,13 @@ mod tests {
         let code = build(&[0xcc; 13], 0x1_0000_0000);
         assert_eq!(code.len(), 0xcf);
         assert_eq!(&code[..2], &[0x50, 0x53]);
-        // the whitelist is at +0x300, reached by the lea at +0x20
+        // 白名单在 +0x300，由 +0x20 处的 lea 取得地址
         assert_eq!(
             &code[0x20..0x27],
             &[0x48, 0x8d, 0x1d, 0xd9, 0x02, 0x00, 0x00]
         );
         assert_eq!(0x20 + 7 + 0x2d9, WHITELIST_OFFSET);
-        // the original bytes, then the jump back to target + 13
+        // 原始字节，然后是跳回 target + 13 的跳转
         assert_eq!(&code[0xb4..0xc1], &[0xcc; 13]);
         assert_eq!(&code[0xc1..0xc7], &[0xff, 0x25, 0x00, 0x00, 0x00, 0x00]);
         assert_eq!(&code[0xc7..0xcf], &0x1_0000_000d_u64.to_le_bytes());
@@ -148,7 +144,7 @@ mod tests {
         let mut longer = jump_to(0x55).to_vec();
         longer.extend_from_slice(&[0x90; 4]);
         assert_eq!(jump_target(&longer), Some(0x55));
-        // the function's own start, a cut-off jump and another jump are not one
+        // 函数自己的开头、截断的跳转和别的跳转都不算
         let prologue = [
             0x55, 0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x81, 0xec, 0x00, 0x03, 0x00, 0x00,
         ];
@@ -167,11 +163,11 @@ mod tests {
         let code = build(&original, 0x7ff8_1000);
         assert_eq!(code.len(), LEN);
         assert_eq!(replaced_bytes(&code, 0x7ff8_1000), Some(original));
-        // with the whitelist page behind it as well
+        // 后面带着白名单所在的页面时也一样
         let mut page = code.clone();
         page.resize(0x400, 0);
         assert_eq!(replaced_bytes(&page, 0x7ff8_1000), Some(original));
-        // a hook of another function, other code, and too little of it are not taken
+        // 别的函数的钩子、别的代码，以及不够长的代码都不算
         assert_eq!(replaced_bytes(&code, 0x7ff8_2000), None);
         let mut other = code.clone();
         other[0] = 0xcc;
@@ -179,15 +175,14 @@ mod tests {
         assert_eq!(replaced_bytes(&code[..LEN - 1], 0x7ff8_1000), None);
     }
 
-    /// Hooks put one on another, as a real WeChat held three of them (#809): the function's own bytes are under the
-    /// last of them.
+    /// 叠在一起的钩子（真实的微信中出现过三层，#809）：函数自己的字节在最早装的那一层里。
     #[test]
     fn the_original_bytes_are_read_through_hooks_put_one_on_another() {
         let target = 0x7ff8_1000;
         let original = [
             0x55, 0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x81, 0xec, 0x00, 0x03, 0x00, 0x00,
         ];
-        // the first hook keeps the function's bytes, each later one the jump of the one before it
+        // 第一个钩子保存函数的字节，之后的每个钩子保存前一个钩子的跳转
         let mut pages = std::collections::HashMap::new();
         pages.insert(0x1_0000_u64, build(&original, target));
         pages.insert(0x2_0000, build(&jump_to(0x1_0000), target));
@@ -205,7 +200,7 @@ mod tests {
             Some(original)
         );
 
-        // a layer that is gone, of another function, or another program's, and a loop: nothing is taken
+        // 某一层不在了、属于别的函数或别的程序，以及形成循环时，都不返回
         let mut gone = pages.clone();
         gone.remove(&0x1_0000);
         assert_eq!(original_bytes(read(&gone), target, 0x3_0000), None);
@@ -218,7 +213,7 @@ mod tests {
         let mut looped = pages.clone();
         looped.insert(0x1_0000, build(&jump_to(0x3_0000), target));
         assert_eq!(original_bytes(read(&looped), target, 0x3_0000), None);
-        // what the first hook kept must be a function's start
+        // 第一个钩子保存的必须是函数的开头
         let mut not_a_start = pages;
         not_a_start.insert(0x1_0000, build(&[0x90; 13], target));
         assert_eq!(original_bytes(read(&not_a_start), target, 0x3_0000), None);
@@ -232,9 +227,9 @@ mod run_tests {
         VirtualAlloc, VirtualFree, MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_EXECUTE_READWRITE,
     };
 
-    /// Runs the shellcode against a fake download object and returns the download type it left at `+0xd0`.
+    /// 对一个假的下载对象运行 shellcode，返回它留在 `+0xd0` 处的下载类型。
     fn run(whitelist: &[u8], conversation: Option<&[u8]>, download_type: u32) -> u32 {
-        // SAFETY: a fresh page of executable memory, freed at the end.
+        // SAFETY: 新分配的一页可执行内存，最后释放。
         let page = unsafe {
             VirtualAlloc(
                 std::ptr::null(),
@@ -245,13 +240,13 @@ mod run_tests {
         }
         .cast::<u8>();
         assert!(!page.is_null());
-        // a `ret` for the shellcode to jump back to
-        // SAFETY: `page` is a 0x1000-byte allocation, so `page + 0x800` is inside it.
+        // 供 shellcode 跳回的 `ret`
+        // SAFETY: `page` 是 0x1000 字节的分配，`page + 0x800` 在其中。
         let ret = unsafe { page.add(0x800) };
-        // SAFETY: `ret` is inside the allocation.
+        // SAFETY: `ret` 在分配的内存之内。
         unsafe { *ret = 0xc3 };
         let code = build(&[0x90; 13], ret as u64 - 13);
-        // SAFETY: the page is 0x1000 bytes and the code and whitelist fit in it.
+        // SAFETY: 页面有 0x1000 个字节，代码和白名单都放得下。
         unsafe {
             std::ptr::copy_nonoverlapping(code.as_ptr(), page, code.len());
             std::ptr::copy_nonoverlapping(
@@ -261,7 +256,7 @@ mod run_tests {
             );
         }
         let mut object = [0u8; 0x200];
-        // the conversation id is a NUL-terminated C string
+        // 会话 ID 是以 NUL 结尾的 C 字符串
         let id = conversation.map(|id| {
             let mut id = id.to_vec();
             id.push(0);
@@ -271,18 +266,18 @@ mod run_tests {
             object[0x50..0x58].copy_from_slice(&(id.as_ptr() as u64).to_le_bytes());
         }
         object[0xd0..0xd4].copy_from_slice(&download_type.to_le_bytes());
-        // SAFETY: the page holds the shellcode; the second argument is the object it reads.
+        // SAFETY: 页面中是 shellcode；第二个参数是它读取的对象。
         let shellcode: extern "C" fn(*mut u8, *mut u8) = unsafe { std::mem::transmute(page) };
         shellcode(std::ptr::null_mut(), object.as_mut_ptr());
         let result = u32::from_le_bytes([object[0xd0], object[0xd1], object[0xd2], object[0xd3]]);
-        // SAFETY: the page was allocated above and is not used again.
+        // SAFETY: 页面是上面分配的，之后不再使用。
         unsafe { VirtualFree(page.cast(), 0, MEM_RELEASE) };
         result
     }
 
     #[test]
     fn a_whitelisted_conversation_gets_the_original() {
-        // WeChat builds the clientid as `<conversation id>_<timestamp>_<number>`
+        // 微信把 clientid 组成 `<会话 ID>_<时间戳>_<序号>`
         assert_eq!(run(b"convA\0\0", Some(b"convA_1792635905_32675_3"), 3), 2);
         assert_eq!(run(b"convA\0convB\0\0", Some(b"convB_1_2_3"), 3), 2);
     }
@@ -291,10 +286,10 @@ mod run_tests {
     fn other_conversations_keep_their_download_type() {
         assert_eq!(run(b"convA\0\0", Some(b"convB_1_2_3"), 3), 3);
         assert_eq!(run(b"convA\0convB\0\0", Some(b"convC_1_2_3"), 3), 3);
-        // the entry has to be followed by `_`, not merely be a prefix
+        // 名单中的项后面必须紧跟 `_`，只是前缀不算
         assert_eq!(run(b"convA\0\0", Some(b"convAB_1_2_3"), 3), 3);
         assert_eq!(run(b"convAB\0\0", Some(b"convA_1_2_3"), 3), 3);
-        // a clientid that is only the conversation id does not match either
+        // 只有会话 ID 的 clientid 也不匹配
         assert_eq!(run(b"convA\0\0", Some(b"convA"), 3), 3);
     }
 

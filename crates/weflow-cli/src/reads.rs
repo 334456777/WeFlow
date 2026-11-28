@@ -1,5 +1,5 @@
-//! What the command line and the command API of `weflow serve` share: the commands that are reads of
-//! `weflow_core::reads` or write a message's media file, the hub they run on, and the `--json` document of an outcome.
+//! 命令行与 `weflow serve` 的命令 API 共用的部分：属于 `weflow_core::reads` 的读取或写出消息媒体文件的命令、
+//! 运行它们的 `ServiceHub`，以及运行结果的 `--json` 文档。
 
 use std::path::{Path, PathBuf};
 
@@ -22,8 +22,8 @@ use weflow_core::output::{failure, success};
 use weflow_core::reads::{image_variant, MediaBody, MediaFile, MediaRead, MessagePage, Read};
 use weflow_core::services::ServiceHub;
 
-/// The hub `run` builds, and the config file it was built from: the command API's in-process routes keep one
-/// open and build it again when that file changes.
+/// 按 `run` 的做法建立的 `ServiceHub`，以及建立它所用的配置文件：命令 API 的进程内路由保持一个打开，
+/// 这个配置文件变化时重新建立。创建 `AppContext` 或读取配置文件失败时返回错误。
 pub(crate) fn open_hub() -> AppResult<(ServiceHub, PathBuf)> {
     let ctx = AppContext::new(VERSION)?;
     let config =
@@ -32,11 +32,11 @@ pub(crate) fn open_hub() -> AppResult<(ServiceHub, PathBuf)> {
     Ok((ServiceHub::new(ctx, config), path))
 }
 
-/// The commands that are a [`Read`] of `weflow_core::reads` (#397): the CLI runs them as such, and the command API's
-/// in-process routes (`/api/…`, issue #140) answer the same on a hub that stays open. Any other command is handed back.
+/// 属于 `weflow_core::reads` 的 [`Read`] 的命令（#397）：命令行按读取运行它们，
+/// 命令 API 的进程内路由（`/api/…`，#140）在保持打开的 `ServiceHub` 上给出相同的回答。其他命令原样交回。
 #[expect(
     clippy::result_large_err,
-    reason = "the Err is the command handed back to run as something else, not an error passed up with `?`"
+    reason = "`Err` 是交回去另行运行的命令，不是用 `?` 向上传递的错误"
 )]
 pub(crate) fn read_of(command: Commands) -> Result<Read, Commands> {
     Ok(match command {
@@ -191,7 +191,7 @@ pub(crate) fn read_of(command: Commands) -> Result<Read, Commands> {
                 Read::AnalyticsRankings { limit, start, end }
             }
             AnalyticsSubcommand::Time => Read::AnalyticsTime,
-            // `--set` saves the list
+            // 带 `--set` 时保存列表，不是读取
             AnalyticsSubcommand::Excluded { set: None } => Read::AnalyticsExcluded,
             AnalyticsSubcommand::ExcludeCandidates => Read::AnalyticsExcludeCandidates,
             command => return Err(Commands::Analytics(AnalyticsCommand { command })),
@@ -236,7 +236,7 @@ pub(crate) fn read_of(command: Commands) -> Result<Read, Commands> {
             command => return Err(Commands::Db(DbCommand { command })),
         },
         Commands::Sns(c) => match c.command {
-            // the timeline without its media, which are downloaded
+            // 不带媒体的时间线；带媒体时要下载媒体，不是读取
             SnsSubcommand::Timeline {
                 limit,
                 offset,
@@ -264,11 +264,11 @@ pub(crate) fn read_of(command: Commands) -> Result<Read, Commands> {
     })
 }
 
-/// The commands that write a message's file, as a [`MediaRead`], with the file to write (`--out`; image-data and
-/// video-data require it): the `/api/` media routes answer the file itself. Any other command is handed back.
+/// 写出消息的文件的命令，转成 [`MediaRead`] 和要写的文件（`--out`，`image-data` 和 `video-data` 必须给出）：
+/// `/api/` 的媒体路由直接回答文件本身。其他命令原样交回。
 #[expect(
     clippy::result_large_err,
-    reason = "the Err is the command handed back to run as something else, not an error passed up with `?`"
+    reason = "`Err` 是交回去另行运行的命令，不是用 `?` 向上传递的错误"
 )]
 pub(crate) fn media_of(
     command: ChatSubcommand,
@@ -325,7 +325,7 @@ pub(crate) fn media_of(
     })
 }
 
-/// Writes a media file to `out`, making its folder first; the number of bytes written.
+/// 把媒体文件写进 `out`，先创建所在的文件夹；返回写出的字节数。
 pub(crate) fn write_media(file: MediaFile, out: &Path) -> AppResult<u64> {
     if let Some(parent) = out.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent).map_err(|e| {
@@ -339,12 +339,8 @@ pub(crate) fn write_media(file: MediaFile, out: &Path) -> AppResult<u64> {
     written.map_err(|e| AppError::runtime(format!("failed to write {}: {e}", out.display())))
 }
 
-/// The `--json` document of a command's outcome, and its exit code. The command API's in-process routes answer
-/// with it too, so they match the child process byte for byte.
-#[expect(
-    clippy::expect_used,
-    reason = "a document of JSON values and strings always serializes"
-)]
+/// 命令运行结果的 `--json` 文档和退出码。命令 API 的进程内路由也用它回答，所以与子进程的回答逐字节相同。
+#[expect(clippy::expect_used, reason = "由 JSON 值和字符串组成的文档总能序列化")]
 pub(crate) fn json_document(outcome: AppResult<Value>) -> (Value, u8) {
     let (mut doc, exit) = match outcome {
         Ok(value) => (

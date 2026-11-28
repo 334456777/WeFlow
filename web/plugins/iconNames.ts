@@ -1,8 +1,8 @@
-// Phosphor names each icon component for React DevTools (`GearIcon`), about 1 kB of the first screen's gzip (#783).
-// Nothing on the page reads the names, so the production build drops them.
+// Phosphor 给每个图标组件起了供 React DevTools 显示的名字（`GearIcon`），在首屏 gzip 后约占 1 kB（#783）。
+// 网页上没有代码读这些名字，所以生产构建去掉它们。
 import type { Plugin } from 'vite';
 
-/** `code` (one of Phosphor's component modules) without its `displayName` assignments. */
+/** 去掉给 `displayName` 赋值的语句后的 `code`（Phosphor 的一个组件模块）。 */
 export function dropDisplayNames(code: string): string {
   return code.replace(/^\w+\.displayName = "\w+";\r?\n/gm, '');
 }

@@ -5,7 +5,7 @@ describe('resetZone (#1087)', () => {
     const zone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
     const started = zone();
     const offset = new Date(2026, 0, 1).getTimezoneOffset();
-    // a zone other than the one the tests run in, whichever that is
+    // 换一个与测试所在时区不同的时区，不论测试在哪个时区运行
     process.env.TZ = offset === 480 ? 'Asia/Tokyo' : 'America/Los_Angeles';
     expect(new Date(2026, 0, 1).getTimezoneOffset()).not.toBe(offset);
     resetZone();

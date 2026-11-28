@@ -1,9 +1,9 @@
-//! The names WeFlow's desktop app gave the config keys, which WeFlow 7.0.0 and earlier took as well (#1021). A config
-//! file that holds them is read with the keys' own names, and a command naming one is told the key's name instead.
+//! 桌面版给配置键取的名称，WeFlow 7.0.0 及更早的版本也接受它们（#1021）。
+//! 配置文件中的这些名称在读取时换成键自己的名称；命令中用到它们时报错，并给出键自己的名称。
 
 use crate::error::{AppError, AppResult};
 
-/// Each name of the desktop app, and the key it stands for.
+/// 桌面版的每个名称，以及它对应的键。
 pub(super) const RENAMED: &[(&str, &str)] = &[
     ("dbPath", "db_path"),
     ("decryptKey", "decrypt_key"),
@@ -69,7 +69,7 @@ pub(super) const RENAMED: &[(&str, &str)] = &[
     ("configPath", "config_path"),
 ];
 
-/// The key a name of the desktop app stands for; `None` for any other name.
+/// 桌面版的名称对应的键；其他名称为 `None`。
 fn renamed(name: &str) -> Option<&'static str> {
     RENAMED
         .iter()
@@ -77,10 +77,10 @@ fn renamed(name: &str) -> Option<&'static str> {
         .map(|(_, new)| *new)
 }
 
-/// Refuses a name of the desktop app, alone or after a profile (`work.dbPath`).
+/// 拒绝桌面版的名称，不论是单独写的还是写在档案之后（`work.dbPath`）。
 ///
 /// # Errors
-/// A usage error that names the key's own name.
+/// `key` 是桌面版的名称时返回用法错误，给出键自己的名称。
 pub fn refuse_renamed(key: &str) -> AppResult<()> {
     let bare = key.rsplit_once('.').map_or(key, |(_, k)| k);
     match renamed(bare) {

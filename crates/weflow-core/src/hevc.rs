@@ -1,49 +1,46 @@
-//! WXGF pictures decoded in Rust and written as a JPEG the way ffmpeg's `mjpeg` writes one.
+//! 在 Rust 中解码 WXGF 图片，按 ffmpeg 的 `mjpeg` 的写法写成 JPEG。
 //!
-//! The first picture of a WXGF HEVC stream is decoded with `heic-rs`, an HEVC still-picture decoder: WXGF images are
-//! single intra pictures, almost all of them Main Still Picture. The JPEG keeps the YCbCr planes at the chroma
-//! resolution they have (4:2:0, 4:2:2, 4:4:4 or grey), deeper samples (Main 10, Rext) are rounded to 8 bits, and the
-//! limited range is scaled to the full range JPEG uses.
+//! WXGF 的 HEVC 码流的第一幅图像由 HEVC 静止图像解码器 `heic-rs` 解码：WXGF 图片是单幅帧内图像，
+//! 几乎都是 Main Still Picture。JPEG 保持 YCbCr 平面原有的色度分辨率（4:2:0、4:2:2、4:4:4 或灰度），
+//! 更深的采样（Main 10、Rext）舍入到 8 位，有限范围缩放到 JPEG 使用的完整范围。
 //!
-//! On a real account 1763 WXGF images decoded to the same samples as ffmpeg, and all 5,668 of a whole account
-//! decoded. heic-rs is patched (see the workspace `Cargo.toml`) to decode 4:2:2 and 4:4:4 intra pictures; the
-//! range-extension coding tools it does not implement are left to a second decoder, `rust_h265`. An inter-predicted
-//! first picture, or damaged data, is an [`Unsupported`], and the image is not converted.
+//! 在一个真实账号上，一个群的 1763 张 WXGF 解码出的采样与 ffmpeg 相同，整个账号的 5,668 张全部解码成功。
+//! heic-rs 打了补丁（见工作区的 `Cargo.toml`），能解码 4:2:2 和 4:4:4 的帧内图像；
+//! 它没有实现的范围扩展（Rext）编码工具交给第二个解码器 `rust_h265`。第一幅图像是帧间预测的，
+//! 或者数据损坏时，返回 [`Unsupported`]，不转换这张图片。
 
 use crate::jpeg;
 
-/// JPEG quality: as close to the source as ffmpeg's `-q:v 2` (measured on real WXGF images; the files are about
-/// a quarter larger).
+/// JPEG 质量：与源图像的接近程度和 ffmpeg 的 `-q:v 2` 相当（在真实的 WXGF 图片上测得，文件约大四分之一）。
 const JPEG_QUALITY: u8 = 92;
 
-/// Most luma samples a coded picture may have here: `MaxLumaPs` of level 6.2, the highest HEVC level, so no conforming
-/// stream has a larger picture (the largest of the 5,668 WXGF pictures on a real account had 12.4 million). The
-/// decoder allocates the whole coded picture before it reads a slice, and an SPS can declare up to 65535 × 65535
-/// samples, so without this a damaged stream could ask for tens of gigabytes.
+/// 这里允许一幅编码图像有的最多亮度采样数：HEVC 最高级别 6.2 的 `MaxLumaPs`，
+/// 符合标准的码流不会有更大的图像（一个真实账号的 5,668 张 WXGF 中最大的一张有 1240 万个）。
+/// 解码器在读取条带之前就分配整幅编码图像，而 SPS 可以声明多达 65535 × 65535 个采样，
+/// 没有这个上限时，损坏的码流可能要求分配几十 GB 内存。
 const MAX_LUMA_SAMPLES: u64 = 35_651_584;
 
-/// Why the first picture of an HEVC stream is not turned into a JPEG here.
+/// HEVC 码流的第一幅图像不能在这里转成 JPEG 的原因。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Unsupported {
-    /// The stream has no slice of a first picture.
+    /// 码流中没有第一幅图像的条带。
     NoPicture,
-    /// A parameter set the picture needs is missing.
+    /// 缺少图像需要的参数集。
     ParameterSets,
-    /// A coded picture larger than `MAX_LUMA_SAMPLES`.
+    /// 编码图像大于 `MAX_LUMA_SAMPLES`。
     TooLarge,
-    /// Samples of a bit depth a JPEG cannot be made from (outside 8 to 16 bits).
+    /// 采样的位深无法做成 JPEG（不在 8 到 16 位之间）。
     BitDepth(u8),
-    /// The picture uses a coding tool the decoder does not implement, which it names (for example inter prediction
-    /// in a first picture).
+    /// 图像用了解码器没有实现的编码工具，值为解码器给出的工具名称（例如第一幅图像中的帧间预测）。
     Tool(&'static str),
-    /// The stream breaks the HEVC syntax or ends early: damaged data.
+    /// 码流不符合 HEVC 语法或者提前结束，即数据损坏。
     Damaged,
-    /// The decoded picture could not be written as a JPEG.
+    /// 解码出的图像无法写成 JPEG。
     Jpeg,
 }
 
 impl Unsupported {
-    /// Whether the stream is damaged, rather than a picture in a format not handled here yet.
+    /// 是否为码流损坏，而不是这里还不支持的格式的图像。
     pub fn is_damaged(self) -> bool {
         matches!(
             self,
@@ -52,7 +49,7 @@ impl Unsupported {
     }
 }
 
-/// The detail of the reason, in the terms of the format (an error message says whether it is damage).
+/// 用格式的术语写出原因的细节；是不是损坏由报错的其余部分说明。
 impl std::fmt::Display for Unsupported {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -72,23 +69,22 @@ impl From<heic_rs::Error> for Unsupported {
         match e {
             heic_rs::Error::MissingParameterSet(_) => Self::ParameterSets,
             heic_rs::Error::Unsupported(tool) => Self::Tool(tool),
-            // the codec reports a broken or short bitstream as `Truncated` or `Malformed`; the other kinds belong to
-            // the HEIF container
+            // 解码器把损坏或过短的码流报告为 `Truncated` 或 `Malformed`；其他种类属于 HEIF 容器
             _ => Self::Damaged,
         }
     }
 }
 
-/// The first picture of an Annex-B HEVC stream as a JPEG, or `None` when it cannot be decoded here.
+/// 把 Annex B 格式的 HEVC 码流的第一幅图像转成 JPEG；这里无法解码时为 `None`。
 pub fn to_jpeg(hevc: &[u8]) -> Option<Vec<u8>> {
     decode_to_jpeg(hevc).ok()
 }
 
-/// The first picture of an Annex-B HEVC stream as a JPEG, or why it cannot be decoded here.
+/// 把 Annex B 格式的 HEVC 码流的第一幅图像转成 JPEG；这里无法解码时返回原因。
 ///
 /// # Errors
 ///
-/// [`Unsupported`] says why: no picture, a picture this decoder or the JPEG writer does not handle, or damaged data.
+/// [`Unsupported`] 给出原因：没有图像，图像是解码器或 JPEG 写出器不支持的，或者数据损坏。
 pub fn decode_to_jpeg(hevc: &[u8]) -> Result<Vec<u8>, Unsupported> {
     let (sets, slices) = first_picture(hevc);
     if slices.is_empty() {
@@ -106,10 +102,9 @@ pub fn decode_to_jpeg(hevc: &[u8]) -> Result<Vec<u8>, Unsupported> {
         Ok(frame) => return encode(&Picture::of_heic(&frame, signal.chroma_bit_depth)?, signal),
         Err(e) => Unsupported::from(e),
     };
-    // A picture heic-rs does not decode (a range-extension coding tool it does not implement, such as RDPCM or
-    // extended precision) gets a second try with rust_h265, which implements them all. Only an IRAP picture: a video
-    // decoder would predict any other from mid-grey references it makes up, and give a wrong picture rather than an
-    // error.
+    // heic-rs 无法解码的图像（用了它没有实现的范围扩展编码工具，如 RDPCM 或扩展精度）再用 rust_h265 试一次，
+    // 它实现了所有这些工具。只对 IRAP 图像这样做：其他图像会被视频解码器从它虚构的中灰参考帧预测出来，
+    // 得到错误的图像而不是报错。
     if !(16..=23).contains(&nal_type(slices[0])) {
         return Err(still);
     }
@@ -118,18 +113,18 @@ pub fn decode_to_jpeg(hevc: &[u8]) -> Result<Vec<u8>, Unsupported> {
             &Picture::of_rust_h265(&frame, signal.chroma_bit_depth)?,
             signal,
         ),
-        // what the second decoder says it does not support; otherwise the first one's reason
+        // 第二个解码器说明了不支持的工具时用它的原因，否则用第一个解码器的原因
         Err(Unsupported::Tool(tool)) => Err(Unsupported::Tool(tool)),
         Err(_) => Err(still),
     }
 }
 
-/// The first picture with `rust_h265`, from its parameter sets and slices.
+/// 用 `rust_h265` 从参数集和条带解码第一幅图像。
 fn decode_with_rust_h265(
     sets: &[&[u8]],
     slices: &[&[u8]],
 ) -> Result<rust_h265::Frame, Unsupported> {
-    // one thread, so that an error in the slice data comes back from the call that fed the slice
+    // 单线程解码，条带数据中的错误因此由送入该条带的那次调用返回
     let mut decoder = rust_h265::Decoder::new();
     for unit in sets.iter().chain(slices) {
         let nal = rust_h265::parse_nal(unit).ok_or(Unsupported::Damaged)?;
@@ -143,20 +138,18 @@ impl From<rust_h265::DecodeError> for Unsupported {
         match e {
             rust_h265::DecodeError::Unsupported(tool) => Self::Tool(tool),
             rust_h265::DecodeError::ResourceLimit(_) => Self::TooLarge,
-            // a broken or short bitstream, and whatever later releases add
+            // 损坏或过短的码流，以及之后的版本新增的种类
             _ => Self::Damaged,
         }
     }
 }
 
-/// Luma samples of the largest coded picture an SPS of the first picture of `hevc` declares, or `None` when it has
-/// no SPS that can be read.
+/// `hevc` 第一幅图像的 SPS 声明的最大编码图像的亮度采样数；没有可读的 SPS 时为 `None`。
 pub fn coded_luma_samples(hevc: &[u8]) -> Option<u64> {
     largest_coded_picture(&first_picture(hevc).0)
 }
 
-/// Luma samples of the largest coded picture the SPSs among `sets` declare (the decoder picks one by its id; an SPS
-/// that cannot be read is left to the decoder).
+/// `sets` 中各个 SPS 声明的最大编码图像的亮度采样数（解码器按 ID 选用其中一个；读不了的 SPS 留给解码器处理）。
 fn largest_coded_picture(sets: &[&[u8]]) -> Option<u64> {
     sets.iter()
         .filter(|u| nal_type(u) == 33)
@@ -167,11 +160,12 @@ fn largest_coded_picture(sets: &[&[u8]]) -> Option<u64> {
         .max()
 }
 
+/// NAL 单元头中的 `nal_unit_type`。
 fn nal_type(unit: &[u8]) -> u8 {
     (unit[0] >> 1) & 0x3f
 }
 
-/// NAL units of an Annex-B stream, without start codes (and without the zero bytes trailing a unit).
+/// Annex B 码流中的 NAL 单元，不含起始码，也不含单元末尾的零字节。
 fn split_annexb(buf: &[u8]) -> Vec<&[u8]> {
     let mut starts = Vec::new();
     let mut i = 0;
@@ -189,7 +183,7 @@ fn split_annexb(buf: &[u8]) -> Vec<&[u8]> {
         while end > start && buf[end - 1] == 0 {
             end -= 1;
         }
-        // a NAL unit header is two bytes, and the forbidden bit is zero
+        // 两个字节的 NAL 单元头之后至少还有一个字节，且禁止位为 0
         if end >= start + 3 && buf[start] & 0x80 == 0 {
             units.push(&buf[start..end]);
         }
@@ -197,7 +191,7 @@ fn split_annexb(buf: &[u8]) -> Vec<&[u8]> {
     units
 }
 
-/// (parameter sets, slices) of the first picture of base layer 0.
+/// 基本层（层 0）第一幅图像的（参数集，条带）。
 fn first_picture(hevc: &[u8]) -> (Vec<&[u8]>, Vec<&[u8]>) {
     let (mut sets, mut slices) = (Vec::new(), Vec::new());
     for unit in split_annexb(hevc) {
@@ -207,7 +201,7 @@ fn first_picture(hevc: &[u8]) -> (Vec<&[u8]>, Vec<&[u8]>) {
         }
         match nal_type(unit) {
             0..=31 => {
-                // first_slice_segment_in_pic_flag: the next picture starts
+                // first_slice_segment_in_pic_flag：下一幅图像开始了
                 if !slices.is_empty() && unit[2] & 0x80 != 0 {
                     break;
                 }
@@ -220,19 +214,20 @@ fn first_picture(hevc: &[u8]) -> (Vec<&[u8]>, Vec<&[u8]>) {
     (sets, slices)
 }
 
-/// What the SPS says about the samples that a decoded frame does not.
+/// SPS 给出而解码出的帧没有的采样信息。
 #[derive(Clone, Copy)]
 struct Signal {
     full_range: bool,
-    /// `BitDepthC`, when it was read (a frame tells only the luma bit depth).
+    /// 读到时为 `BitDepthC`（帧只给出亮度的位深）。
     chroma_bit_depth: Option<u8>,
 }
 
-/// How the chroma planes of a picture are laid out against its luma plane.
+/// 图像的色度平面相对亮度平面的排列方式。
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Layout {
     Mono,
-    /// Chroma rows and columns are `1 << y` and `1 << x` luma ones: 4:2:0 is (1, 1), 4:2:2 (1, 0), 4:4:4 (0, 0).
+    /// 一行、一列色度采样分别对应 `1 << y` 行、`1 << x` 列亮度采样，以 (x, y) 表示：
+    /// 4:2:0 为 (1, 1)，4:2:2 为 (1, 0)，4:4:4 为 (0, 0)。
     Subsampled {
         x: u32,
         y: u32,
@@ -240,7 +235,7 @@ enum Layout {
 }
 
 impl Layout {
-    /// The chroma plane size of a `width` × `height` picture.
+    /// `width` × `height` 的图像的色度平面大小。
     fn chroma_size(self, width: usize, height: usize) -> (usize, usize) {
         match self {
             Self::Mono => (0, 0),
@@ -249,7 +244,7 @@ impl Layout {
     }
 }
 
-/// The samples of one plane, at the width each decoder gives them.
+/// 一个平面的采样，按各个解码器给出的位宽保存。
 #[derive(Clone, Copy)]
 enum Samples<'a> {
     U8(&'a [u8]),
@@ -264,9 +259,8 @@ impl Samples<'_> {
         }
     }
 
-    /// The 8 × 8 samples from column `x`, row `y` of a plane of `width` × `height` samples whose rows are `stride`
-    /// apart, brought to 8 bits by `to8`, less 128, into `out` (see [`jpeg::Plane::block`]: columns and rows past
-    /// the plane repeat its last one).
+    /// 把一个 `width` × `height`、行距为 `stride` 的平面中从第 `x` 列、第 `y` 行起的 8 × 8 个采样，经 `to8` 换成
+    /// 8 位再减去 128，写入 `out`（见 [`jpeg::Plane::block`]：超出平面的列和行重复最后一列、一行）。
     fn block(
         self,
         shape: (usize, usize, usize),
@@ -274,7 +268,7 @@ impl Samples<'_> {
         to8: &To8,
         out: &mut [i16; 64],
     ) {
-        /// [`Samples::block`] with `level`, the 8-bit value of a sample less 128.
+        /// 用 `level`（采样的 8 位值减去 128）实现的 [`Samples::block`]。
         fn fill<T: Copy>(
             s: &[T],
             (stride, width, height): (usize, usize, usize),
@@ -285,8 +279,7 @@ impl Samples<'_> {
             if x + 8 <= width && y + 8 <= height {
                 for (r, row) in out.as_chunks_mut::<8>().0.iter_mut().enumerate() {
                     let at = (y + r) * stride + x;
-                    // The encoder goes along the picture an MCU after another: each row's samples further on are
-                    // asked for while this block is coded.
+                    // 编码器沿着图像一个 MCU 接一个 MCU 地前进：编码这一块的同时，预先请求每一行后面的采样。
                     prefetch(
                         s.as_ptr()
                             .wrapping_add(at + PREFETCH_AHEAD / size_of::<T>()),
@@ -304,7 +297,7 @@ impl Samples<'_> {
                 }
             }
         }
-        // Without a table the compiler works out eight samples of a row at once.
+        // 不查表时，编译器一次算出一行的 8 个采样。
         match (self, to8) {
             (Self::U8(s), To8::Same) => fill(s, shape, at, out, |v| i16::from(v) - 128),
             (Self::U16(s), To8::Same) => fill(s, shape, at, out, To8::same),
@@ -314,25 +307,23 @@ impl Samples<'_> {
     }
 }
 
-/// How far along a row, in bytes, [`Samples::block`] asks for the samples the next blocks will read: one cache line.
-/// A decoded picture is larger than the cache, and the processor's own prefetching does not keep up with the sixteen
-/// or more rows a 4:2:0 MCU reads at once.
+/// [`Samples::block`] 沿一行预先请求后面的块要读的采样时提前的字节数：一个缓存行。
+/// 解码出的图像比缓存大，而处理器自己的预取跟不上一个 4:2:0 的 MCU 同时读取的 16 行或更多行。
 const PREFETCH_AHEAD: usize = 64;
 
-/// Asks the processor to bring the cache line holding `p` into its caches.
+/// 请求处理器把 `p` 所在的缓存行读入缓存。
 #[cfg(target_arch = "x86_64")]
 fn prefetch<T>(p: *const T) {
     use std::arch::x86_64::{_mm_prefetch, _MM_HINT_T0};
-    // SAFETY: a prefetch is a hint that reads nothing into the program: it never faults, whatever the address, so `p`
-    // may point past the plane
+    // SAFETY: 预取只是提示，不向程序读入任何数据：不论地址是什么都不会出错，所以 `p` 可以指向平面之外
     unsafe { _mm_prefetch::<_MM_HINT_T0>(p.cast()) }
 }
 
-/// Elsewhere the processor's own prefetching is left to it.
+/// 其他架构上交给处理器自己的预取。
 #[cfg(not(target_arch = "x86_64"))]
 fn prefetch<T>(_: *const T) {}
 
-/// A decoded picture, whichever decoder gave it, its planes checked to be as large as its geometry needs.
+/// 解码出的图像，不论来自哪个解码器；各个平面已检查过，大小满足图像尺寸的需要。
 struct Picture<'a> {
     width: u16,
     height: u16,
@@ -342,12 +333,13 @@ struct Picture<'a> {
     cr: Samples<'a>,
     y_stride: usize,
     c_stride: usize,
-    /// Bits more than 8 in a luma sample, and in a chroma sample.
+    /// 亮度采样比 8 位多出的位数；`chroma_shift` 是色度采样的。
     luma_shift: u32,
     chroma_shift: u32,
 }
 
 impl<'a> Picture<'a> {
+    /// heic-rs 解码出的帧。
     fn of_heic(
         f: &'a heic_rs::hevc::Frame,
         chroma_bit_depth: Option<u8>,
@@ -368,6 +360,7 @@ impl<'a> Picture<'a> {
         )
     }
 
+    /// rust_h265 解码出的帧；色度格式不认识时为 [`Unsupported::Damaged`]。
     fn of_rust_h265(
         f: &'a rust_h265::Frame,
         chroma_bit_depth: Option<u8>,
@@ -383,7 +376,7 @@ impl<'a> Picture<'a> {
             rust_h265::PixelData::U8(s) => Samples::U8(s),
             rust_h265::PixelData::U16(s) => Samples::U16(s),
         };
-        // the planes are cropped, a row for each line
+        // 平面已经裁剪，行距就是宽度
         let (cw, _) = layout.chroma_size(f.width as usize, f.height as usize);
         Self::new(
             (f.width, f.height),
@@ -394,6 +387,8 @@ impl<'a> Picture<'a> {
         )
     }
 
+    /// 检查位深和各个平面的大小后组成图像：位深不在 8 到 16 之间时为 [`Unsupported::BitDepth`]，
+    /// 宽或高超过 65535 时为 [`Unsupported::Jpeg`]，尺寸为 0 或平面比图像需要的小时为 [`Unsupported::Damaged`]。
     fn new(
         (width, height): (u32, u32),
         layout: Layout,
@@ -438,11 +433,11 @@ impl<'a> Picture<'a> {
     }
 }
 
-/// One plane of a picture as the JPEG encoder reads it, block by block straight from the decoder's samples (a copy
-/// of the whole picture would cost three bytes a pixel on every media thread), brought to the 8 bits a JPEG has.
+/// JPEG 编码器读取的图像的一个平面：直接从解码器的采样中逐块读取并换成 JPEG 的 8 位，
+/// 不复制整幅图像，复制会让每个媒体线程每个像素多用三个字节。
 struct PlaneOf<'a> {
     samples: Samples<'a>,
-    /// `(stride, width, height)`.
+    /// 行距、宽和高：`(stride, width, height)`。
     shape: (usize, usize, usize),
     to8: &'a To8,
 }
@@ -457,18 +452,17 @@ impl jpeg::Plane for PlaneOf<'_> {
     }
 }
 
-/// How the samples of a plane become the levels a JPEG codes: [`to_8_bits`], less 128.
+/// 平面的采样如何换成 JPEG 编码的值：[`to_8_bits`] 再减去 128（电平偏移）。
 enum To8 {
-    /// 8-bit samples in the full range: each is its own 8-bit value.
+    /// 完整范围的 8 位采样：8 位值就是它本身。
     Same,
-    /// The level of every value of the bit depth, looked up rather than worked out for each of the picture's
-    /// millions of samples (in the limited range each one is a division). A sample above the bit depth, which only a
-    /// damaged stream gives, works out to 255 like the largest one.
+    /// 该位深下每个值的编码值。查表而不是为图像的几百万个采样逐个计算（有限范围下每次计算都要做一次除法）。
+    /// 超出位深的采样只出现在损坏的码流中，与最大的值一样按 255 处理。
     Table(Vec<i16>),
 }
 
 impl To8 {
-    /// The levels of samples `shift` bits deeper than 8.
+    /// 比 8 位深 `shift` 位的采样的编码值。
     fn new(shift: u32, full_range: bool, range: (i32, i32, i32)) -> Self {
         if shift == 0 && full_range {
             return Self::Same;
@@ -479,25 +473,25 @@ impl To8 {
         Self::Table(table)
     }
 
-    /// The level of an 8-bit full-range sample `v` (that of 255 for one above it, which only a damaged stream gives).
+    /// 完整范围的 8 位采样 `v` 的编码值；大于 255 的采样（只出现在损坏的码流中）按 255 处理。
     fn same(v: u16) -> i16 {
         i16::from(u8::try_from(v).unwrap_or(u8::MAX)) - 128
     }
 
-    /// The level of sample `v` in `table`.
+    /// 在 `table` 中查采样 `v` 的编码值；超出表的采样按 255 处理，即 127。
     fn look_up(table: &[i16], v: u16) -> i16 {
         table.get(usize::from(v)).copied().unwrap_or(127)
     }
 }
 
-/// The limited range of luma at 8 bits for [`to_8_bits`]: 16 to 16 + 219.
+/// 供 [`to_8_bits`] 使用的 8 位亮度有限范围：16 到 16 + 219。
 const LUMA_RANGE: (i32, i32, i32) = (16, 219, 0);
-/// The limited range of chroma at 8 bits for [`to_8_bits`]: 128 ± 112, around 128.
+/// 供 [`to_8_bits`] 使用的 8 位色度有限范围：以 128 为中心的 128 ± 112。
 const CHROMA_RANGE: (i32, i32, i32) = (128, 224, 128);
 
-/// A sample `shift` bits deeper than 8 as an 8-bit full-range one. Full range is rounded to 8 bits. Limited range,
-/// `(offset, range, centre)` at 8 bits (luma 16 to 16 + 219 from 0, chroma 128 ± 112 around 128), is also scaled to
-/// the full range, the way ffmpeg's `mjpeg` does it at 8 bits.
+/// 把比 8 位深 `shift` 位的采样换成完整范围的 8 位采样。完整范围的采样舍入到 8 位；
+/// 有限范围的采样按 8 位下的 `(offset, range, centre)`（亮度为 16 到 16 + 219，中心为 0；
+/// 色度为 128 ± 112，中心为 128）同时缩放到完整范围，做法与 ffmpeg 的 `mjpeg` 在 8 位下的相同。
 fn to_8_bits(v: u16, shift: u32, full_range: bool, (offset, range, centre): (i32, i32, i32)) -> u8 {
     let v = i32::from(v);
     if full_range {
@@ -508,7 +502,7 @@ fn to_8_bits(v: u16, shift: u32, full_range: bool, (offset, range, centre): (i32
     u8::try_from((scaled + centre).clamp(0, 255)).unwrap_or(u8::MAX)
 }
 
-/// `picture` as a JPEG, its chroma kept at the resolution the picture has it.
+/// 把 `picture` 写成 JPEG，色度保持图像原有的分辨率。
 fn encode(picture: &Picture<'_>, signal: Signal) -> Result<Vec<u8>, Unsupported> {
     let full = signal.full_range;
     let (luma_to8, chroma_to8) = (
@@ -545,13 +539,14 @@ fn encode(picture: &Picture<'_>, signal: Signal) -> Result<Vec<u8>, Unsupported>
     jpeg.ok_or(Unsupported::Jpeg)
 }
 
-/// Reads an RBSP (emulation prevention bytes removed) bit by bit.
+/// 逐位读取 RBSP（已去掉防竞争字节，即 emulation prevention byte）。
 struct Bits {
     data: Vec<u8>,
     pos: usize,
 }
 
 impl Bits {
+    /// 去掉 NAL 单元 `unit` 中的防竞争字节，从头读起。
     fn new(unit: &[u8]) -> Self {
         let mut data = Vec::with_capacity(unit.len());
         let mut zeros = 0;
@@ -566,6 +561,7 @@ impl Bits {
         Self { data, pos: 0 }
     }
 
+    /// 读 `n` 位无符号数（`u(n)`）；数据不够时为 `None`。
     fn u(&mut self, n: u32) -> Option<u32> {
         let mut v = 0u32;
         for _ in 0..n {
@@ -576,15 +572,18 @@ impl Bits {
         Some(v)
     }
 
+    /// 跳过 `n` 位；超出数据时为 `None`。
     fn skip(&mut self, n: usize) -> Option<()> {
         self.pos += n;
         (self.pos <= self.data.len() * 8).then_some(())
     }
 
+    /// 读一位标志。
     fn flag(&mut self) -> Option<bool> {
         self.u(1).map(|v| v == 1)
     }
 
+    /// 读无符号指数哥伦布码（`ue(v)`）；前导零超过 31 个或数据不够时为 `None`。
     fn ue(&mut self) -> Option<u32> {
         let mut zeros = 0;
         while !self.flag()? {
@@ -596,14 +595,15 @@ impl Bits {
         Some((1u32 << zeros) - 1 + self.u(zeros)?)
     }
 
+    /// 读有符号指数哥伦布码（`se(v)`）。
     fn se(&mut self) -> Option<i64> {
         let k = i64::from(self.ue()?);
         Some(if k % 2 == 1 { (k + 1) / 2 } else { -(k / 2) })
     }
 }
 
-/// `video_full_range_flag` of a sequence parameter set (H.265 7.3.2.2), `None` when it carries no VUI signal type or
-/// cannot be parsed. The decoder reads the SPS itself; this only walks to the VUI for the sample range.
+/// 序列参数集（SPS，H.265 7.3.2.2）中的 `video_full_range_flag`；没有 VUI 的视频信号类型或者无法解析时为 `None`。
+/// 解码器自己读取 SPS，这里只是为了采样范围一路读到 VUI。
 fn sps_full_range(sps: &[u8]) -> Option<bool> {
     let mut b = Bits::new(sps);
     let SpsStart {
@@ -612,28 +612,28 @@ fn sps_full_range(sps: &[u8]) -> Option<bool> {
     } = SpsStart::read(&mut b)?;
     if b.flag()? {
         for _ in 0..4 {
-            b.ue()?; // conformance window
+            b.ue()?; // 一致性窗口
         }
     }
     b.ue()?;
-    b.ue()?; // bit depths
-             // log2_max_pic_order_cnt_lsb_minus4 is at most 12; a damaged SPS may hold anything
+    b.ue()?; // 位深
+             // log2_max_pic_order_cnt_lsb_minus4 最大为 12；损坏的 SPS 中可能是任何值
     let log2_max_poc_lsb = b.ue()?.checked_add(4)?;
     let first = if b.flag()? { 0 } else { max_sub_layers_minus1 };
     for _ in first..=max_sub_layers_minus1 {
         for _ in 0..3 {
-            b.ue()?; // max_dec_pic_buffering, max_num_reorder, max_latency_increase
+            b.ue()?; // 每个子层的 max_dec_pic_buffering、max_num_reorder、max_latency_increase
         }
     }
     for _ in 0..6 {
-        b.ue()?; // coding / transform block sizes and depths
+        b.ue()?; // 编码块、变换块的大小和深度
     }
     if b.flag()? && b.flag()? {
         scaling_list_data(&mut b)?;
     }
-    b.skip(2)?; // amp, sample_adaptive_offset
+    b.skip(2)?; // AMP 与 SAO 的标志
     if b.flag()? {
-        b.skip(8)?; // pcm sample bit depths
+        b.skip(8)?; // PCM 采样的位深
         b.ue()?;
         b.ue()?;
         b.skip(1)?;
@@ -649,46 +649,46 @@ fn sps_full_range(sps: &[u8]) -> Option<bool> {
     }
     if b.flag()? {
         for _ in 0..b.ue()? {
-            b.skip(log2_max_poc_lsb as usize + 1)?; // lt_ref_pic_poc_lsb_sps, used_by_curr_pic_lt_sps_flag
+            b.skip(log2_max_poc_lsb as usize + 1)?; // lt_ref_pic_poc_lsb_sps 和 used_by_curr_pic_lt_sps_flag
         }
     }
-    b.skip(2)?; // temporal mvp, strong intra smoothing
+    b.skip(2)?; // 时域 MVP 与强帧内平滑的标志
     if !b.flag()? {
-        return None; // no VUI
+        return None; // 没有 VUI
     }
     if b.flag()? && b.u(8)? == 255 {
-        b.skip(32)?; // aspect ratio: sar width and height
+        b.skip(32)?; // 宽高比：SAR 的宽和高
     }
     if b.flag()? {
-        b.skip(1)?; // overscan_appropriate_flag
+        b.skip(1)?; // 过扫描：overscan_appropriate_flag
     }
     if !b.flag()? {
-        return None; // no video signal type
+        return None; // 没有视频信号类型
     }
-    b.skip(3)?; // video_format
+    b.skip(3)?; // 视频格式：video_format
     b.flag()
 }
 
-/// An SPS (H.265 7.3.2.2) up to the coded picture size.
+/// SPS（H.265 7.3.2.2）中到编码图像尺寸为止的部分。
 struct SpsStart {
     max_sub_layers_minus1: u32,
-    /// `pic_width_in_luma_samples`.
+    /// 宽：`pic_width_in_luma_samples`。
     width: u32,
-    /// `pic_height_in_luma_samples`.
+    /// 高：`pic_height_in_luma_samples`。
     height: u32,
 }
 
 impl SpsStart {
-    /// Reads an SPS from its NAL unit header to the picture size, leaving `b` right after it.
+    /// 从 NAL 单元头读到图像尺寸为止，`b` 停在尺寸之后。
     fn read(b: &mut Bits) -> Option<Self> {
-        b.skip(16)?; // NAL unit header
-        b.skip(4)?; // sps_video_parameter_set_id
+        b.skip(16)?; // NAL 单元头
+        b.skip(4)?; // 视频参数集 ID：sps_video_parameter_set_id
         let max_sub_layers_minus1 = b.u(3)?;
         b.skip(1)?;
         profile_tier_level(b, max_sub_layers_minus1)?;
-        b.ue()?; // sps_seq_parameter_set_id
+        b.ue()?; // 序列参数集 ID：sps_seq_parameter_set_id
         if b.ue()? == 3 {
-            b.skip(1)?; // separate_colour_plane_flag
+            b.skip(1)?; // 4:4:4 时的 separate_colour_plane_flag
         }
         let width = b.ue()?;
         let height = b.ue()?;
@@ -700,21 +700,22 @@ impl SpsStart {
     }
 }
 
-/// `BitDepthC` of a sequence parameter set (H.265 7.3.2.2), which may differ from the luma one.
+/// 序列参数集（H.265 7.3.2.2）中的 `BitDepthC`，可能与亮度的位深不同。
 fn sps_chroma_bit_depth(sps: &[u8]) -> Option<u8> {
     let mut b = Bits::new(sps);
     SpsStart::read(&mut b)?;
     if b.flag()? {
         for _ in 0..4 {
-            b.ue()?; // conformance window
+            b.ue()?; // 一致性窗口
         }
     }
-    b.ue()?; // bit_depth_luma_minus8
+    b.ue()?; // 亮度位深：bit_depth_luma_minus8
     u8::try_from(b.ue()?).ok()?.checked_add(8)
 }
 
+/// 跳过 `profile_tier_level`（H.265 7.3.3）。
 fn profile_tier_level(b: &mut Bits, max_sub_layers_minus1: u32) -> Option<()> {
-    b.skip(88 + 8)?; // general profile (88 bits) and general_level_idc
+    b.skip(88 + 8)?; // 总的档次信息（88 位）和 general_level_idc
     let mut present = Vec::new();
     for _ in 0..max_sub_layers_minus1 {
         present.push((b.flag()?, b.flag()?));
@@ -733,16 +734,17 @@ fn profile_tier_level(b: &mut Bits, max_sub_layers_minus1: u32) -> Option<()> {
     Some(())
 }
 
+/// 跳过 `scaling_list_data`（H.265 7.3.4）。
 fn scaling_list_data(b: &mut Bits) -> Option<()> {
     for size_id in 0..4u32 {
         let step = if size_id == 3 { 3 } else { 1 };
         for _ in (0..6).step_by(step) {
             if !b.flag()? {
-                b.ue()?; // scaling_list_pred_matrix_id_delta
+                b.ue()?; // 预测矩阵：scaling_list_pred_matrix_id_delta
                 continue;
             }
             if size_id > 1 {
-                b.se()?; // dc coefficient
+                b.se()?; // 直流系数
             }
             for _ in 0..64.min(1 << (4 + (size_id << 1))) {
                 b.se()?;
@@ -752,12 +754,12 @@ fn scaling_list_data(b: &mut Bits) -> Option<()> {
     Some(())
 }
 
-/// Parses `st_ref_pic_set(idx)` of an SPS and returns its `NumDeltaPocs`.
+/// 解析 SPS 中的 `st_ref_pic_set(idx)`，返回它的 `NumDeltaPocs`。
 fn st_ref_pic_set(b: &mut Bits, idx: usize, delta_pocs: &[u32]) -> Option<u32> {
     if idx != 0 && b.flag()? {
-        // inter_ref_pic_set_prediction_flag: predicted from the previous set (an SPS has no delta_idx)
-        b.skip(1)?; // delta_rps_sign
-        b.ue()?; // abs_delta_rps_minus1
+        // inter_ref_pic_set_prediction_flag：从前一个集合预测（SPS 中没有 delta_idx）
+        b.skip(1)?; // 符号：delta_rps_sign
+        b.ue()?; // 绝对值：abs_delta_rps_minus1
         let mut n = 0;
         for _ in 0..=*delta_pocs.get(idx - 1)? {
             let used = b.flag()?;
@@ -781,7 +783,7 @@ fn st_ref_pic_set(b: &mut Bits, idx: usize, delta_pocs: &[u32]) -> Option<u32> {
 #[cfg(test)]
 #[expect(
     clippy::cast_possible_truncation,
-    reason = "test values are known to fit, or are meant to wrap"
+    reason = "测试中的值确定放得下，或者本来就要回绕"
 )]
 mod tests {
     use super::*;
@@ -804,7 +806,7 @@ mod tests {
 
     #[test]
     fn the_decoded_picture_is_ffmpegs() {
-        // testdata/wxgf/*.yuv: ffmpeg's decode of the same streams (planar 4:2:0, 70x46)
+        // testdata/wxgf/*.yuv：ffmpeg 对同样的码流解码的结果（平面排列的 4:2:0，70x46）
         for (hevc, yuv) in [
             (FULL, &include_bytes!("../testdata/wxgf/full_range.yuv")[..]),
             (
@@ -836,12 +838,12 @@ mod tests {
         }
     }
 
-    /// The level of sample `v` the way [`to_8_bits`] works it out.
+    /// 按 [`to_8_bits`] 算出的采样 `v` 的编码值。
     fn level_of(v: u16, (shift, full, range): (u32, bool, (i32, i32, i32))) -> i16 {
         i16::from(to_8_bits(v, shift, full, range)) - 128
     }
 
-    /// Every bit depth, both ranges, luma and chroma.
+    /// 每种位深、两种范围、亮度和色度的组合。
     fn signals() -> impl Iterator<Item = (u32, bool, (i32, i32, i32))> {
         (0..=8).flat_map(|shift| {
             [false, true]
@@ -852,7 +854,7 @@ mod tests {
 
     #[test]
     fn every_sample_value_becomes_the_level_it_works_out_to() {
-        // all 65,536 values, eight a row: those above the bit depth too, which a damaged stream may give
+        // 全部 65,536 个值，每行 8 个：包括损坏的码流可能给出的超出位深的值
         let wide: Vec<u16> = (0..=u16::MAX).collect();
         let narrow: Vec<u8> = (0..=u8::MAX).collect();
         for signal in signals() {
@@ -876,8 +878,8 @@ mod tests {
     proptest::proptest! {
         #![proptest_config(crate::property_cases(256))]
 
-        /// A block anywhere on a plane of any size and stride, inside it or over its edges, is the levels of the
-        /// samples it covers, the plane's last column and row repeated past it.
+        /// 任意大小和行距的平面上任意位置的块，不论在平面内还是跨过边缘，都是它覆盖的采样的编码值，
+        /// 超出平面的部分重复平面的最后一列和最后一行。
         #[test]
         fn any_block_is_the_levels_of_the_samples_it_covers(
             (width, height) in (1usize..30, 1usize..30),
@@ -891,7 +893,7 @@ mod tests {
             let mut rng = StdRng::seed_from_u64(seed);
             let stride = width + pad;
             let len = stride * (height - 1) + width;
-            // mostly within the bit depth, now and then a sample above it
+            // 大多在位深之内，偶尔有一个超出位深的采样
             let top = (256u32 << signal.0).min(1 << 16);
             let wide: Vec<u16> = (0..len)
                 .map(|_| {
@@ -936,7 +938,7 @@ mod tests {
             let rgb = d.decode().unwrap();
             let info = d.info().unwrap();
             assert_eq!((info.width, info.height), (70, 46));
-            // the luma the JPEG shows is the source's, scaled to the full range when it was limited
+            // JPEG 显示的亮度就是源图像的亮度；源图像为有限范围时缩放到完整范围
             let mut err = 0f64;
             for i in 0..70 * 46 {
                 let (r, g, b) = (
@@ -961,14 +963,14 @@ mod tests {
         }
     }
 
-    /// A stream of another layout or bit depth (testdata/wxgf/README.md).
+    /// 另一种排列或位深的码流（见 testdata/wxgf/README.md）。
     struct Sample {
         name: &'static str,
         hevc: &'static [u8],
-        /// ffmpeg's decode of it.
+        /// ffmpeg 解码它的结果。
         yuv: &'static [u8],
         bits: u32,
-        /// The chroma subsampling as (x, y) shifts; `None` for grey.
+        /// 以 (x, y) 移位表示的色度子采样；灰度为 `None`。
         chroma: Option<(usize, usize)>,
         full: bool,
     }
@@ -996,12 +998,12 @@ mod tests {
         layout!("gray10_full", 10, None, true),
     ];
 
-    /// The chroma plane size of a 70x46 picture subsampled by `(x, y)`.
+    /// 按 `(x, y)` 子采样的 70x46 图像的色度平面大小。
     fn chroma_size((x, y): (usize, usize)) -> (usize, usize) {
         (70usize.div_ceil(1 << x), 46usize.div_ceil(1 << y))
     }
 
-    /// ffmpeg's planes of `l`: luma, then Cb and Cr (empty for grey).
+    /// ffmpeg 解码 `l` 得到的平面：亮度，然后是 Cb 和 Cr（灰度时为空）。
     fn ffmpeg_planes(l: &Sample) -> [Vec<u16>; 3] {
         let samples: Vec<u16> = if l.bits > 8 {
             l.yuv
@@ -1026,7 +1028,7 @@ mod tests {
         ]
     }
 
-    /// The planes of `p`, a row after another, and its luma bit depth.
+    /// `p` 的各个平面（逐行连接）及其亮度位深。
     fn planes_of(p: &Picture<'_>) -> ([Vec<u16>; 3], u32) {
         fn rows(plane: Samples<'_>, stride: usize, (w, h): (usize, usize)) -> Vec<u16> {
             (0..h)
@@ -1050,7 +1052,7 @@ mod tests {
         )
     }
 
-    /// The planes heic-rs gives for the first picture of `hevc`, and its luma bit depth.
+    /// heic-rs 解码 `hevc` 第一幅图像得到的平面及其亮度位深。
     fn decoded_planes(hevc: &[u8]) -> ([Vec<u16>; 3], u32) {
         let (sets, slices) = first_picture(hevc);
         let f = heic_rs::hevc::decode_still(&sets, &slices).unwrap();
@@ -1066,7 +1068,7 @@ mod tests {
         }
     }
 
-    /// `rust_h265`, the second decoder, gives ffmpeg's samples too, for the layouts it decodes (4:2:0 and 4:4:4).
+    /// 第二个解码器 `rust_h265` 对它能解码的排列（4:2:0 和 4:4:4）也给出与 ffmpeg 相同的采样。
     #[test]
     fn the_second_decoder_decodes_to_ffmpegs_samples() {
         for l in SAMPLES
@@ -1082,8 +1084,8 @@ mod tests {
         }
     }
 
-    /// The JPEG of each shows the source: its luma and, read back from the RGB by the JFIF equations, its chroma at
-    /// the resolution the source has it, both brought to 8 bits and the full range.
+    /// 每个样本的 JPEG 显示的都是源图像：亮度，以及按 JFIF 的公式从 RGB 读回的、保持源图像分辨率的色度，
+    /// 两者都换成 8 位和完整范围后比较。
     #[test]
     fn every_layout_and_bit_depth_becomes_a_jpeg_of_the_source() {
         for l in SAMPLES {
@@ -1137,7 +1139,7 @@ mod tests {
         }
     }
 
-    /// `sample` with its SPS declaring a `width` × `height` coded picture (the rest of the SPS and stream unchanged).
+    /// 把 `sample` 的 SPS 声明的编码图像尺寸改成 `width` × `height`，SPS 和码流的其余部分不变。
     fn with_picture_size(sample: &[u8], width: u32, height: u32) -> Vec<u8> {
         let ue_len = |v: u32| 2 * (u32::BITS - (v + 1).leading_zeros() - 1) as usize + 1;
         let mut stream = Vec::new();
@@ -1161,7 +1163,7 @@ mod tests {
                 while !bits.len().is_multiple_of(8) {
                     bits.push(false);
                 }
-                // back to a NAL unit: emulation prevention bytes where the payload would look like a start code
+                // 写回 NAL 单元：负载看起来像起始码的地方插入防竞争字节
                 let mut out = Vec::new();
                 let mut zeros = 0;
                 for byte in bits
@@ -1188,7 +1190,7 @@ mod tests {
     #[test]
     fn a_coded_picture_too_large_for_any_hevc_level_is_refused_before_decoding() {
         let sps = SpsStart::read(&mut Bits::new(sps(FULL))).unwrap();
-        // the rewriting itself changes nothing when the size stays
+        // 尺寸不变时，改写本身不改变任何内容
         let same = with_picture_size(FULL, sps.width, sps.height);
         assert_eq!(split_annexb(&same), split_annexb(FULL));
         assert!(decode_to_jpeg(&same).is_ok());
@@ -1197,14 +1199,13 @@ mod tests {
             assert_eq!(coded_luma_samples(&big), Some(u64::from(w) * u64::from(h)));
             assert_eq!(decode_to_jpeg(&big), Err(Unsupported::TooLarge), "{w}x{h}");
         }
-        // within the limit the decoder gets the stream, and finds the slices do not match the size
+        // 在上限之内时码流交给解码器，解码器发现条带与尺寸不符
         let fits = with_picture_size(FULL, 4096, 4096);
         assert_ne!(decode_to_jpeg(&fits), Err(Unsupported::TooLarge));
     }
 
-    /// A WXGF picture is a file on the user's disk, so it may be truncated or damaged: every prefix of a sample, and
-    /// samples with random bytes changed, removed, repeated or inserted, give an error or a picture, never a panic
-    /// (tests build with overflow checks, so an overflow panics here too).
+    /// WXGF 图片是用户磁盘上的文件，可能被截断或损坏：样本的每个前缀，以及随机修改、删除、重复或插入字节的样本，
+    /// 都返回错误或图像，从不 panic（测试构建开启了溢出检查，所以溢出在这里也会 panic）。
     #[test]
     fn damaged_streams_give_an_error_and_never_panic() {
         use rand::{rngs::StdRng, RngExt, SeedableRng};
@@ -1244,7 +1245,7 @@ mod tests {
             if let Err(e) = result {
                 reasons.insert(std::mem::discriminant(&e));
             }
-            // and inside a WXGF container, through the candidate streams the image service tries
+            // 再放进 WXGF 容器，经过图片服务尝试的各个候选码流
             let mut wxgf = b"wxgf".to_vec();
             wxgf.extend_from_slice(&[0; 16]);
             wxgf.extend_from_slice(&data);
@@ -1252,7 +1253,7 @@ mod tests {
                 let _ = decode_to_jpeg(&stream);
             }
         }
-        // the damage reaches the decoder: some streams still decode, and the others fail for several reasons
+        // 损坏的数据确实送到了解码器：有的码流仍能解码，其余的因几种不同的原因失败
         assert!(decoded.iter().all(|&n| n > 0), "{decoded:?}");
         assert!(reasons.len() >= 3, "{reasons:?}");
     }
@@ -1269,7 +1270,7 @@ mod tests {
         assert!(to_jpeg(&sets_only).is_none());
     }
 
-    /// A change to a stream: at a fraction of its length, replace, remove, repeat or insert a byte.
+    /// 对码流的一处改动：在长度的某个比例处替换、删除、重复或插入一个字节。
     #[derive(Clone, Debug)]
     enum Damage {
         Replace(f64, u8),
@@ -1292,7 +1293,7 @@ mod tests {
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,
         clippy::cast_precision_loss,
-        reason = "a fraction in 0..1 of a short stream's length"
+        reason = "短码流的长度乘以 0..1 之间的比例"
     )]
     fn damaged(sample: &[u8], keep: f64, changes: &[Damage]) -> Vec<u8> {
         let mut data = sample[..(sample.len() as f64 * keep) as usize].to_vec();
@@ -1322,8 +1323,8 @@ mod tests {
     proptest::proptest! {
         #![proptest_config(crate::property_cases(256))]
 
-        /// Any stream of any layout and bit depth, cut short or with any bytes changed, removed, repeated or inserted,
-        /// gives an error or a picture, never a panic: on its own and inside a WXGF container (#502).
+        /// 任意排列和位深的码流，截短或任意修改、删除、重复、插入字节后，单独解码和放进 WXGF 容器解码时，
+        /// 都返回错误或图像，从不 panic（#502）。
         #[test]
         fn any_damaged_stream_gives_an_error_or_a_picture(
             sample in 0..SAMPLES.len(),

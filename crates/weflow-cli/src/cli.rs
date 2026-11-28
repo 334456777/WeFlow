@@ -1,5 +1,4 @@
-//! The top of the command line: the global options and the list of subcommands (`Commands`), whose definitions are
-//! in `commands/`.
+//! 命令行的顶层：全局选项和子命令的列表（`Commands`），各子命令的定义在 `commands/` 下。
 
 use clap::{Parser, Subcommand, ValueEnum};
 
@@ -22,8 +21,7 @@ use crate::commands::video::VideoCommand;
 use crate::commands::serve::ServeCommand;
 use crate::commands::web::WebCommand;
 
-/// Where the global options stand in every command's help: after the command's own options, whose places clap counts
-/// from 0 in the order they are defined.
+/// 全局选项在每个命令的帮助中的位置：排在命令自己的选项之后，clap 按定义的顺序从 0 开始给命令自己的选项排位。
 const GLOBAL_OPTIONS_ORDER: usize = 1000;
 
 #[derive(Parser, Debug)]

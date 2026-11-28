@@ -1,16 +1,14 @@
-//! The WebUI's versions (issue #148), downloaded, checked and kept by `weflow` itself.
+//! WebUI 的各个版本（#148），由 `weflow` 自己下载、校验和保存。
 //!
-//! The versions are built pages published as OCI artifacts on GHCR (`ghcr.io/334456777/weflow-web:<version>`);
-//! fetching them needs no Docker, ORAS or Node.js.
+//! 每个版本是构建好的网页，作为 OCI artifact 发布在 GHCR（`ghcr.io/334456777/weflow-web:<version>`）；
+//! 下载不需要 Docker、ORAS 或 Node.js。
 //!
-//! - Each version is kept with WeFlow's other caches, in `<home>/cache/web/<version>/` (the page and its
-//!   `weflow-web.json`); the one picked with `weflow web use` is named in `<home>/cache/web/current`.
-//! - A download is checked against its SHA-256 digest and size, unpacked into a folder of its own under limits (no
-//!   path out of it, no links, a size and a number of files at most), checked (`index.html`, the metadata, the
-//!   version asked for, compatibility), and only then moved into place in one rename. A failed or interrupted
-//!   download leaves the versions already there as they were.
-//! - The registry is reached as the OCI Distribution API describes: an anonymous token from the realm a `401` names,
-//!   then the manifest and the blob.
+//! - 每个版本与 WeFlow 的其他缓存放在一起，在 `<home>/cache/web/<version>/`（网页和它的 `weflow-web.json`）；
+//!   `weflow web use` 选定的版本记在 `<home>/cache/web/current`。
+//! - 下载的包按 SHA-256 摘要和大小校验，在限制下解到单独的文件夹（路径不能离开它，不能有链接，大小和文件数有上限），
+//!   再检查 `index.html`、元数据、要求的版本和是否适用，之后才用一次重命名放到正式位置。
+//!   下载失败或中断时，已有的版本保持不变。
+//! - 按 OCI Distribution API 的描述访问仓库：先从 `401` 给出的 realm 匿名取得 token，再取 manifest 和 blob。
 
 use std::cmp::Ordering;
 use std::io::{Read, Write};
@@ -25,48 +23,51 @@ use crate::error::{AppError, AppResult};
 
 mod clear;
 
-/// Where the versions are published.
+/// 发布各个版本的仓库。
 pub const REGISTRY: &str = "https://ghcr.io";
 const REPOSITORY: &str = "334456777/weflow-web";
-/// The artifact type of a WebUI version.
+/// WebUI 版本的 artifact 类型。
 pub const ARTIFACT_TYPE: &str = "application/vnd.weflow.web.v1";
-/// The media type of a version's one layer: the page, zipped.
+/// 版本唯一的一层的媒体类型：打成 zip 的网页。
 pub const LAYER_TYPE: &str = "application/vnd.weflow.web.layer.v1+zip";
-/// The annotation of the manifest that says the API version the page needs, read before the download.
+/// manifest 中写网页需要的 API 版本的注解，下载前读取。
 pub const ANNOTATION_API: &str = "io.weflow.web.api-version";
-/// The annotation of the manifest that says the oldest `weflow` the page runs on.
+/// manifest 中写网页能运行的最低 `weflow` 版本的注解。
 pub const ANNOTATION_MIN_BACKEND: &str = "io.weflow.web.min-backend-version";
 
-/// The most a package may weigh, and the most it may unpack to, in how many files.
+/// 包的大小上限。
 const MAX_PACKAGE: u64 = 64 << 20;
+/// 解包后的总大小上限。
 const MAX_UNPACKED: u64 = 256 << 20;
+/// 包中的文件数上限。
 const MAX_FILES: usize = 10_000;
 
-/// What a built page says about itself (`weflow-web.json`, written by the WebUI's build).
+/// 构建出的网页对自己的说明（`weflow-web.json`，由 WebUI 的构建写入）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WebMeta {
-    /// The package's name, `weflow-web`.
+    /// 包名，为 `weflow-web`。
     pub name: String,
-    /// The page's version.
+    /// 网页的版本。
     pub version: String,
-    /// The API version it was built for (`weflow.apiVersion`).
+    /// 构建时针对的 API 版本（`weflow.apiVersion`）。
     pub api_version: String,
-    /// The oldest `weflow` it runs on (`weflow.minBackendVersion`).
+    /// 能运行它的最低 `weflow` 版本（`weflow.minBackendVersion`）。
     pub min_backend_version: String,
 }
 
-/// What a page has to suit: the command API's version, and this `weflow`'s.
+/// 网页要适用的后端：命令 API 的版本和这个 `weflow` 的版本。
 #[derive(Debug, Clone, Copy)]
 pub struct Backend<'a> {
-    /// The command API's version.
+    /// 命令 API 的版本。
     pub api_version: &'a str,
-    /// This `weflow`'s version.
+    /// 这个 `weflow` 的版本。
     pub version: &'a str,
 }
 
 impl Backend<'_> {
-    /// Why a page with this API version and lowest `weflow` cannot run here, or `None` when it can.
+    /// 需要 API `api_version`、最低要求 `weflow` `min_backend_version` 的网页不能在这里运行的原因；
+    /// 能运行时为 `None`。
     pub fn refusal(&self, api_version: &str, min_backend_version: &str) -> Option<String> {
         if api_version != self.api_version {
             return Some(format!(
@@ -83,13 +84,13 @@ impl Backend<'_> {
     }
 }
 
-/// Compares versions as SemVer does (`5.0.0-rc.2` < `5.0.0-rc.10` < `5.0.0`), leading `v` or not. A development
-/// build's `git describe` (`5.0.0-rc.5-3-gabc1234`) comes after its tag and before the next one.
+/// 按 SemVer 比较版本（`5.0.0-rc.2` < `5.0.0-rc.10` < `5.0.0`），开头有没有 `v` 都可以。
+/// 开发构建的 `git describe` 版本（`5.0.0-rc.5-3-gabc1234`）排在它所在的 tag 之后、下一个版本之前。
 fn compare_versions(a: &str, b: &str) -> Ordering {
     fn parts(v: &str) -> (Vec<u64>, Vec<String>, u64) {
         let v = v.trim().trim_start_matches('v');
         let v = v.split('+').next().unwrap_or("");
-        // `<tag>-<n>-g<hash>`: n commits after the tag
+        // `<tag>-<n>-g<hash>`：tag 之后的第 n 个提交
         let (v, after) = match v.rsplitn(3, '-').collect::<Vec<_>>()[..] {
             [hash, n, tag] if hash.starts_with('g') && n.chars().all(|c| c.is_ascii_digit()) => {
                 (tag, n.parse().unwrap_or(0))
@@ -113,7 +114,7 @@ fn compare_versions(a: &str, b: &str) -> Ordering {
         .unwrap_or(Ordering::Equal);
     let pre = match (ap.is_empty(), bp.is_empty()) {
         (true, true) => Ordering::Equal,
-        // a pre-release comes before its release
+        // 预发布版排在对应的正式版之前
         (true, false) => Ordering::Greater,
         (false, true) => Ordering::Less,
         (false, false) => ap
@@ -131,7 +132,7 @@ fn compare_versions(a: &str, b: &str) -> Ordering {
     core.then(pre).then(aa.cmp(&ba))
 }
 
-/// A version as a folder name: digits, letters, dots, dashes and pluses only.
+/// 能作文件夹名的版本：以数字开头，只含字母、数字、点、短横线和加号，最长 64 个字符。
 fn valid_version(version: &str) -> bool {
     !version.is_empty()
         && version.len() <= 64
@@ -141,6 +142,7 @@ fn valid_version(version: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+'))
 }
 
+/// 去掉首尾空白和开头的 `v` 后的版本；不是有效的版本时返回用法错误。
 fn checked_version(version: &str) -> AppResult<&str> {
     let version = version.trim().trim_start_matches('v');
     if valid_version(version) {
@@ -152,29 +154,29 @@ fn checked_version(version: &str) -> AppResult<&str> {
     }
 }
 
-/// The versions kept on this machine: `<home>/cache/web/`.
+/// 本机保存的各个版本：`<home>/cache/web/`。
 #[derive(Debug, Clone)]
 pub struct WebStore {
     root: PathBuf,
 }
 
 impl WebStore {
-    /// The store in the folder `root`.
+    /// 以 `root` 为文件夹的存放处。
     pub fn new(root: PathBuf) -> Self {
         Self { root }
     }
 
-    /// Its folder.
+    /// 存放各版本的文件夹。
     pub fn root(&self) -> &Path {
         &self.root
     }
 
-    /// The folder a version is kept in, whether it is there or not.
+    /// 保存某个版本的文件夹，不论它是否存在。
     pub fn dir(&self, version: &str) -> PathBuf {
         self.root.join(version)
     }
 
-    /// The metadata of a version kept here, when it is whole (its page and metadata, of that version).
+    /// 本机保存的某个版本的元数据；只在它完整时（有网页和元数据，且元数据的版本相符）才有。
     pub fn meta(&self, version: &str) -> Option<WebMeta> {
         if !valid_version(version) {
             return None;
@@ -184,7 +186,7 @@ impl WebStore {
         (meta.version == version && dir.join("index.html").is_file()).then_some(meta)
     }
 
-    /// Every version kept here, newest first.
+    /// 本机保存的所有版本，最新的在前。
     pub fn installed(&self) -> Vec<WebMeta> {
         let mut found: Vec<WebMeta> = std::fs::read_dir(&self.root)
             .into_iter()
@@ -196,14 +198,17 @@ impl WebStore {
         found
     }
 
-    /// The version picked with `weflow web use`.
+    /// `weflow web use` 选定的版本。
     pub fn chosen(&self) -> Option<String> {
         let text = std::fs::read_to_string(self.root.join("current")).ok()?;
         let version = text.trim();
         valid_version(version).then(|| version.to_string())
     }
 
-    /// Picks a version kept here (written beside and renamed, so a reader never sees half of it).
+    /// 选定本机保存的一个版本（先写在旁边再改名，读取的一方不会看到写了一半的文件）。
+    ///
+    /// # Errors
+    /// 无法创建文件夹或写入 `current` 时。
     pub fn choose(&self, version: &str) -> AppResult<()> {
         let fail = |e: std::io::Error| {
             AppError::runtime(format!("cannot write {}: {e}", self.root.display()))
@@ -214,8 +219,11 @@ impl WebStore {
         std::fs::rename(&tmp, self.root.join("current")).map_err(fail)
     }
 
-    /// Removes a version kept here; the pick goes with it. A version a running `weflow serve` shows (see
-    /// [`WebStore::hold`]) is left as it is: the error's code is `in_use`.
+    /// 删除本机保存的一个版本，它是选定的版本时一并取消选定；返回是否删除了，本机没有这个版本时为 `false`。
+    ///
+    /// # Errors
+    /// 版本号无效，版本正被运行中的 `weflow serve` 显示（见 [`WebStore::hold`]，错误码为 `in_use`，版本保持不变），
+    /// 或者无法加锁、删除时。
     pub fn remove(&self, version: &str) -> AppResult<bool> {
         let version = checked_version(version)?;
         let dir = self.dir(version);
@@ -244,14 +252,17 @@ impl WebStore {
             let _ = std::fs::remove_file(self.root.join("current"));
         }
         let _ = std::fs::remove_file(self.lock_path(version));
-        // no install of it is under way: one starts only for a version not kept
+        // 这个版本不会正在安装：只有本机没有的版本才会开始安装
         let _ = std::fs::remove_file(self.install_lock_path(version));
         Ok(true)
     }
 
-    /// One install of `version` at a time in this store, across processes (#332): an exclusive lock on
-    /// `.install-<version>`, waited for, until the guard returned is dropped. The file stays: removed while another
-    /// process waits on it, it would be "delete pending" on Windows, and a third could not open it.
+    /// 让这个存放处中同一版本一次只有一个安装，跨进程有效（#332）：等待并取得 `.install-<version>` 的独占锁，
+    /// 返回的守卫丢弃时释放。这个文件不删除：其他进程正在等它时删掉，
+    /// 它在 Windows 上会处于「删除挂起」（delete pending）状态，第三个进程就打不开它了。
+    ///
+    /// # Errors
+    /// 无法打开锁文件或加锁时。
     pub async fn installing(&self, version: &str) -> AppResult<std::fs::File> {
         let path = self.install_lock_path(version);
         let file = self.open_lock(&path)?;
@@ -269,9 +280,11 @@ impl WebStore {
         self.root.join(format!(".install-{version}"))
     }
 
-    /// Keeps a version from being removed while the file returned is open: a shared lock on `.lock-<version>`
-    /// beside it, which [`WebStore::remove`] asks for alone. It holds across processes, and ends with the process
-    /// that holds it, however that ends.
+    /// 在返回的文件打开期间防止版本被删除：在旁边的 `.lock-<version>` 上加共享锁，[`WebStore::remove`] 要独占这个锁。
+    /// 锁跨进程有效，持有它的进程无论以什么方式结束，锁都随之释放。
+    ///
+    /// # Errors
+    /// 版本号无效，或者无法打开锁文件、加锁时。
     pub fn hold(&self, version: &str) -> AppResult<std::fs::File> {
         let version = checked_version(version)?;
         let lock = self.lock_file(version)?;
@@ -288,6 +301,7 @@ impl WebStore {
         self.open_lock(&self.lock_path(version))
     }
 
+    /// 打开锁文件 `path`，需要时创建它和所在的文件夹，不清空内容。
     fn open_lock(&self, path: &Path) -> AppResult<std::fs::File> {
         std::fs::create_dir_all(&self.root)
             .and_then(|()| {
@@ -300,10 +314,10 @@ impl WebStore {
             .map_err(|e| AppError::runtime(format!("cannot open {}: {e}", path.display())))
     }
 
-    /// Removes the downloads of `version` left by processes that are gone (#904): an install cut short (Ctrl-C, or a
-    /// job cancelled in `weflow serve`) leaves its [`WebStore::scratch`] folder. The caller holds the install lock of
-    /// `version` ([`WebStore::installing`]), so no other install of it is writing; the process check also spares a
-    /// download by a weflow that does not take that lock. A folder that cannot be removed is left for the next install.
+    /// 删除已经不在的进程留下的 `version` 的下载（#904）：中断的安装（Ctrl-C，或在 `weflow serve` 中取消的作业）
+    /// 会留下它的 [`WebStore::scratch`] 文件夹。调用方持有 `version` 的安装锁（[`WebStore::installing`]），
+    /// 所以没有其他安装正在写入；检查进程是否存在，也避开了不取这个锁的 weflow 正在进行的下载。
+    /// 删不掉的文件夹留给下一次安装。
     fn clear_stale_downloads(&self, version: &str) {
         let Ok(entries) = std::fs::read_dir(&self.root) else {
             return;
@@ -325,8 +339,8 @@ impl WebStore {
         }
     }
 
-    /// A fresh folder for one download, beside the versions (so the last step is a rename on one disk), named
-    /// `.download-<version>-<pid>-<nonce>`.
+    /// 一次下载用的新文件夹，与各版本放在一起（最后一步因此是同一磁盘上的重命名），
+    /// 名为 `.download-<version>-<pid>-<nonce>`。
     fn scratch(&self, version: &str) -> AppResult<PathBuf> {
         let nonce: u64 = rand::random();
         let dir = self.root.join(format!(
@@ -339,8 +353,8 @@ impl WebStore {
     }
 }
 
-/// The process id in what follows the version in a download's name: `<pid>-<nonce>`, decimal and hex. A version is
-/// never taken for another: the name of a download of `<version>-<more>` has more than two parts after `<version>-`.
+/// 下载文件夹名中版本之后的部分 `<pid>-<nonce>`（十进制和十六进制）中的进程号。
+/// 不会把一个版本的下载当成另一个版本的：`<version>-<more>` 的下载在 `<version>-` 之后不止两段。
 fn download_pid(rest: &str) -> Option<u32> {
     let (pid, nonce) = rest.split_once('-')?;
     let digits = !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit());
@@ -352,6 +366,7 @@ fn download_pid(rest: &str) -> Option<u32> {
     }
 }
 
+/// 读取 `dir` 中的 `weflow-web.json`。
 fn read_meta(dir: &Path) -> AppResult<WebMeta> {
     let path = dir.join("weflow-web.json");
     let text = std::fs::read_to_string(&path)
@@ -360,22 +375,23 @@ fn read_meta(dir: &Path) -> AppResult<WebMeta> {
         .map_err(|e| AppError::runtime(format!("{} is not WebUI metadata: {e}", path.display())))
 }
 
-/// One version as the registry lists it.
+/// 仓库中的一个版本。
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Published {
-    /// The version, the manifest's tag.
+    /// 版本，即 manifest 的 tag。
     pub version: String,
-    /// The digest of its layer.
+    /// 网页那一层的摘要。
     pub digest: String,
-    /// The size of its layer, in bytes.
+    /// 网页那一层的大小（字节）。
     pub size: u64,
-    /// The API version it needs; none when the manifest leaves it out.
+    /// 需要的 API 版本；manifest 中没有写时为 `None`。
     pub api_version: Option<String>,
-    /// The oldest `weflow` it runs on; none when the manifest leaves it out.
+    /// 能运行它的最低 `weflow` 版本；manifest 中没有写时为 `None`。
     pub min_backend_version: Option<String>,
 }
 
+/// OCI manifest 中读取的部分。
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Manifest {
@@ -389,6 +405,7 @@ struct Manifest {
     annotations: std::collections::HashMap<String, String>,
 }
 
+/// manifest 中的一个描述符（config 或某一层）。
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Descriptor {
@@ -397,7 +414,7 @@ struct Descriptor {
     size: u64,
 }
 
-/// The registry the versions come from: GHCR, or another (`WEFLOW_WEB_REGISTRY`, for tests and mirrors).
+/// 提供各个版本的仓库：GHCR，或者 `WEFLOW_WEB_REGISTRY` 指定的其他仓库（用于测试和镜像）。
 pub struct Registry {
     base: String,
     repository: String,
@@ -405,7 +422,7 @@ pub struct Registry {
     token: tokio::sync::Mutex<Option<String>>,
 }
 
-/// Where it reads from, without the token.
+/// 只显示仓库的地址，不显示 token。
 impl std::fmt::Debug for Registry {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Registry")
@@ -416,10 +433,10 @@ impl std::fmt::Debug for Registry {
 }
 
 impl Registry {
-    /// The repository `repository` of the registry at `base`.
+    /// `base` 处仓库中的存储库 `repository`。
     ///
     /// # Errors
-    /// When the HTTP client cannot be built.
+    /// 无法创建 HTTP 客户端时。
     pub fn new(base: &str, repository: &str) -> AppResult<Self> {
         let client = crate::http_client::builder()
             .connect_timeout(Duration::from_secs(20))
@@ -435,12 +452,16 @@ impl Registry {
         })
     }
 
-    /// GHCR, unless `WEFLOW_WEB_REGISTRY` names another.
+    /// GHCR；`WEFLOW_WEB_REGISTRY` 指定了其他仓库时为那个仓库。
+    ///
+    /// # Errors
+    /// 无法创建 HTTP 客户端时。
     pub fn default_registry() -> AppResult<Self> {
         let named = std::env::var("WEFLOW_WEB_REGISTRY").ok();
         Self::new(registry_base(named.as_deref()), REPOSITORY)
     }
 
+    /// 访问仓库取 `what` 失败时的网络错误（`network_error`）。
     fn failed(&self, what: &str, e: impl std::fmt::Display) -> AppError {
         AppError::new(
             "network_error",
@@ -452,7 +473,7 @@ impl Registry {
         )
     }
 
-    /// A GET of the registry, with the token a `401` asks for (fetched once, anonymously).
+    /// 向仓库发 GET 请求，带上 `401` 要求的 token（匿名取得，只取一次）。
     async fn get(&self, path: &str, accept: &str) -> AppResult<reqwest::Response> {
         let url = format!("{}/v2/{}/{path}", self.base, self.repository);
         for attempt in 0..2 {
@@ -490,7 +511,7 @@ impl Registry {
         Err(self.failed(path, "unauthorized"))
     }
 
-    /// The token of a `Bearer realm="…",service="…",scope="…"` challenge.
+    /// 按 `Bearer realm="…",service="…",scope="…"` 质询取得 token。
     async fn fetch_token(&self, challenge: &str) -> AppResult<String> {
         let params: std::collections::HashMap<String, String> = challenge
             .trim_start_matches("Bearer ")
@@ -530,7 +551,10 @@ impl Registry {
             .ok_or_else(|| self.failed("token", "no token in the answer"))
     }
 
-    /// The tags that are versions, newest first.
+    /// 仓库中是版本号的 tag，最新的在前。
+    ///
+    /// # Errors
+    /// 访问仓库失败，或者回答不是 JSON 时。
     pub async fn versions(&self) -> AppResult<Vec<String>> {
         let resp = self.get("tags/list?n=1000", "application/json").await?;
         let body: Value = resp.json().await.map_err(|e| self.failed("tags", e))?;
@@ -546,7 +570,10 @@ impl Registry {
         Ok(tags)
     }
 
-    /// A version's manifest: its package and what it says it needs.
+    /// 版本的 manifest：它的包，以及它写明需要的 API 和 `weflow` 版本。
+    ///
+    /// # Errors
+    /// 访问仓库失败、仓库中没有这个版本（`not_found`），或者它不是 WebUI、没有网页那一层时。
     pub async fn published(&self, version: &str) -> AppResult<Published> {
         let resp = self
             .get(
@@ -579,7 +606,7 @@ impl Registry {
         })
     }
 
-    /// Downloads a package to `file`, checking its size and digest as it comes.
+    /// 把包下载到 `file`，边下载边核对大小和摘要。
     async fn download(
         &self,
         published: &Published,
@@ -627,8 +654,7 @@ impl Registry {
     }
 }
 
-/// Unpacks a package into `dir` under the limits: only paths inside it, no links, at most [`MAX_UNPACKED`] bytes
-/// in [`MAX_FILES`] files.
+/// 在限制下把包解到 `dir`：路径只能在其中，不能有链接，最多 [`MAX_FILES`] 个文件、共 [`MAX_UNPACKED`] 字节。
 fn unpack(package: &Path, dir: &Path) -> AppResult<()> {
     let bad = |what: String| AppError::runtime(format!("the WebUI package is refused: {what}"));
     let file = std::fs::File::open(package)
@@ -656,7 +682,7 @@ fn unpack(package: &Path, dir: &Path) -> AppResult<()> {
             std::fs::create_dir_all(parent).map_err(|e| bad(e.to_string()))?;
         }
         let mut out = std::fs::File::create(&target).map_err(|e| bad(e.to_string()))?;
-        // read at most what is left of the allowance, plus one byte to tell when it is over
+        // 最多读剩下的额度再多一个字节，用来判断是否超出
         let left = MAX_UNPACKED - total;
         let copied = std::io::copy(&mut (&mut entry).take(left + 1), &mut out)
             .map_err(|e| bad(e.to_string()))?;
@@ -668,8 +694,10 @@ fn unpack(package: &Path, dir: &Path) -> AppResult<()> {
     Ok(())
 }
 
-/// A version kept here, when it suits this backend: an `incompatible` error when it does not (kept by a newer
-/// weflow, say), and `None` when it is not kept.
+/// 本机保存的、适用于这个后端的版本；本机没有时为 `None`。
+///
+/// # Errors
+/// 版本号无效，或者本机的这个版本不适用（如由更新的 weflow 下载的，错误码为 `incompatible`）时。
 pub fn kept(store: &WebStore, version: &str, backend: Backend<'_>) -> AppResult<Option<WebMeta>> {
     let version = checked_version(version)?;
     match store.meta(version) {
@@ -681,8 +709,10 @@ pub fn kept(store: &WebStore, version: &str, backend: Backend<'_>) -> AppResult<
     }
 }
 
-/// Downloads, checks and keeps a version for this backend; one kept already is checked again, as it may have been
-/// kept by another weflow.
+/// 为这个后端下载、校验并保存一个版本；本机已有的版本重新检查是否适用，因为它可能是另一个 weflow 下载的。
+///
+/// # Errors
+/// 版本号无效或版本不适用、访问仓库失败、包损坏或超出限制，或者无法写入时。
 pub async fn install(
     store: &WebStore,
     registry: &Registry,
@@ -694,7 +724,7 @@ pub async fn install(
     if let Some(meta) = kept(store, version, backend)? {
         return Ok(meta);
     }
-    // another weflow installing the same version first: wait for it, and take what it kept (#332)
+    // 另一个 weflow 正在安装同一版本时，等它装完，直接用它保存的（#332）
     let _installing = store.installing(version).await?;
     store.clear_stale_downloads(version);
     if let Some(meta) = kept(store, version, backend)? {
@@ -727,7 +757,7 @@ pub async fn install(
         if let Some(why) = backend.refusal(&meta.api_version, &meta.min_backend_version) {
             return Err(incompatible(version, &why));
         }
-        // the last step: one rename; another run that got there first leaves its copy, which is the same
+        // 最后一步只有一次重命名；另一次运行先完成时保留它的那份，内容相同
         match std::fs::rename(&site, store.dir(version)) {
             Ok(()) => Ok(meta),
             Err(_) if store.meta(version).is_some() => Ok(meta),
@@ -742,8 +772,8 @@ pub async fn install(
     result
 }
 
-/// The registry `WEFLOW_WEB_REGISTRY` names (its value, if set), else GHCR. Blank is unset: `$env:X = ''` in
-/// PowerShell and `X: ${X}` in a compose file without a value leave the variable there, empty (#954).
+/// `WEFLOW_WEB_REGISTRY` 指定的仓库（设置了时为它的值），否则为 GHCR。只有空白算没有设置：
+/// PowerShell 的 `$env:X = ''` 和 compose 文件中没有值的 `X: ${X}` 都会留下一个空的变量（#954）。
 fn registry_base(named: Option<&str>) -> &str {
     named
         .map(str::trim)
@@ -751,6 +781,7 @@ fn registry_base(named: Option<&str>) -> &str {
         .unwrap_or(REGISTRY)
 }
 
+/// `version` 不适用于这个 weflow 的错误（`incompatible`），写明原因 `why`。
 fn incompatible(version: &str, why: &str) -> AppError {
     AppError::new(
         "incompatible",
@@ -808,7 +839,7 @@ mod tests {
     #[test]
     fn a_download_names_its_process() {
         assert_eq!(download_pid("1234-9f0a"), Some(1234));
-        // what follows `5.0.0-` in the download of 5.0.0-rc.1 or 5.0.0-rc.5-3-gabc1234
+        // 5.0.0-rc.1 或 5.0.0-rc.5-3-gabc1234 的下载名中 `5.0.0-` 之后的部分
         for other in [
             "rc.1-1234-9f0a",
             "rc.5-3-gabc1234-1234-9f0a",

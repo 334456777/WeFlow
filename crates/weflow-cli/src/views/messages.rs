@@ -1,5 +1,5 @@
-//! Messages as a chat log: a line a message under the day it was sent, who sent it by name, what it says as the
-//! chat window shows it (`[图片]`, `[语音 12″]`, a file's size, the message a reply quotes), and where to read on.
+//! 把消息显示成聊天记录：每条消息一行，排在发送当天的分隔线下面，写出发送者的名字、
+//! 聊天窗口显示的内容（`[图片]`、`[语音 12″]`、文件的大小、回复引用的消息），以及从哪里接着读。
 
 use serde_json::Value;
 use weflow_core::colour::Role;
@@ -8,19 +8,19 @@ use weflow_core::render::display_width;
 use super::layout::{note, one_line, verbose_hint, with_kind, wrap, Align, Style, Table, Text};
 use super::{number, text, when, Names, Shown};
 
-/// The columns a sender's name takes at most.
+/// 发送者的名字最多占的列数。
 const SENDER_COLUMNS: usize = 12;
-/// The lines a message of a page takes at most; the rest is left to `--verbose`.
+/// 一页中每条消息最多占的行数；其余的留给 `--verbose`。
 const MESSAGE_LINES: usize = 6;
-/// The fewest columns a message's text is wrapped to, however narrow the terminal.
+/// 消息文字折行的最小宽度，不论终端有多窄。
 const TEXT_COLUMNS: usize = 20;
-/// The columns of a day's rule at most.
+/// 每天的分隔线最多占的列数。
 const RULE_COLUMNS: usize = 44;
-/// The types of a system notice (WeChat's own lines, a withdrawn message, a pat), shown grey without a sender.
+/// 系统提示的消息类型（微信自己的提示、撤回的消息、拍一拍），显示为灰色，不写发送者。
 const NOTICE_TYPES: [i64; 3] = [10000, 10002, 266_287_972_401];
 
-/// Who sent `message`: `我` for the account itself, else their name in the chat, else their username; in a private
-/// chat without a sender, the other party.
+/// `message` 的发送者：账号本人为 `我`，否则是发送者在这个聊天里的名字，再否则是用户名；
+/// 私聊中没有发送者时为对方。
 fn sender(message: &Value, session_id: &str, names: &Names, style: &Style) -> Text {
     if number(message, "isSend") == 1 {
         return Text::styled(Role::Success, style.tr("Me", "我"));
@@ -36,12 +36,13 @@ fn sender(message: &Value, session_id: &str, names: &Names, style: &Style) -> Te
     }
 }
 
-/// What `message` says, as the chat window shows it, with a voice message's length and a file's size.
+/// 聊天窗口显示的 `message` 的内容，加上语音消息的时长和文件的大小。
 fn words_of(message: &Value) -> String {
     let content = message["parsedContent"].as_str().unwrap_or("").trim();
     let mut words = content.to_string();
     if let Some(seconds) = message["voiceDurationSeconds"].as_i64() {
-        // the chat window labels a voice message `[语音消息]`, with its text or without (#1263)
+        // 聊天窗口把语音消息标为 `[语音消息]`（#1263）：换成带时长的 `[语音 12″]`，后面的文字保留；
+        // 内容不以它开头时，把时长加在末尾
         words = match content.strip_prefix("[语音消息]") {
             Some(rest) => format!("[语音 {seconds}″]{rest}"),
             None => format!("{content} {seconds}″"),
@@ -57,7 +58,7 @@ fn words_of(message: &Value) -> String {
     words
 }
 
-/// What a reply quotes, on a grey line of its own: `└ 引用 小测.：几点开周会？`.
+/// 回复引用的内容，单独占一行，灰色：`└ 引用 小测.：几点开周会？`。
 fn quote(message: &Value, style: &Style) -> Option<Text> {
     let quoted = text(message, "quotedContent").trim();
     let who = one_line(text(message, "quotedSender"));
@@ -75,8 +76,7 @@ fn quote(message: &Value, style: &Style) -> Option<Text> {
     Some(Text::styled(Role::Muted, line))
 }
 
-/// How a chat log is laid out: whether it has a sender column and how wide it is, and how many lines a message may
-/// take.
+/// 聊天记录的排版：有没有发送者一列、这一列多宽，以及一条消息最多占几行。
 struct Log<'a> {
     session_id: &'a str,
     names: &'a Names,
@@ -87,6 +87,7 @@ struct Log<'a> {
 }
 
 impl<'a> Log<'a> {
+    /// `messages` 的排版：有发送者一列时，宽度取最长的名字，最多 [`SENDER_COLUMNS`] 列。
     fn new(
         messages: &[Value],
         session_id: &'a str,
@@ -114,7 +115,7 @@ impl<'a> Log<'a> {
         }
     }
 
-    /// The columns before a message's text.
+    /// 消息文字前面占的列数。
     fn lead(&self) -> usize {
         5 + 2
             + if self.senders {
@@ -124,7 +125,7 @@ impl<'a> Log<'a> {
             }
     }
 
-    /// The lines of `messages`, a rule above each day.
+    /// `messages` 的各行，每天的消息上方有一条分隔线。
     fn lines(&self, messages: &[Value]) -> Vec<String> {
         let mut out = Vec::new();
         let mut day = None;
@@ -142,7 +143,7 @@ impl<'a> Log<'a> {
         out
     }
 
-    /// A day's rule: `──── 2026-11-23 周一 ────`, grey.
+    /// 一天的分隔线，灰色：`──── 2026-11-23 周一 ────`。
     fn rule(&self, heading: &str) -> String {
         let total = self.style.width.min(RULE_COLUMNS);
         let fill = total.saturating_sub(display_width(heading) + 2);
@@ -156,7 +157,7 @@ impl<'a> Log<'a> {
         self.style.paint.paint(Role::Muted, &line)
     }
 
-    /// The lines of one message.
+    /// 一条消息的各行。
     fn message(&self, message: &Value) -> Vec<String> {
         let style = self.style;
         let paint = style.paint;
@@ -219,7 +220,7 @@ impl<'a> Log<'a> {
     }
 }
 
-/// The heading of a chat log: the conversation's name, whether it is a group, how many messages.
+/// 聊天记录的标题：会话的名字、是不是群聊、有几条消息。
 fn heading(session_id: &str, count: usize, names: &Names, style: &Style) -> String {
     let name = names.get(session_id).map_or(session_id, String::as_str);
     let mut rest = String::new();
@@ -241,7 +242,7 @@ fn heading(session_id: &str, count: usize, names: &Names, style: &Style) -> Stri
     )
 }
 
-/// `chat messages`: a page of a conversation as a chat log, in the order of the page.
+/// `chat messages`：把会话的一页消息显示成聊天记录，顺序与这一页相同。
 pub(super) fn page(
     data: &Value,
     session_id: &str,
@@ -282,7 +283,7 @@ pub(super) fn page(
     Some(Shown::of(lines, note(&parts, style)))
 }
 
-/// `chat message`: one message, all of its text.
+/// `chat message`：一条消息的全文。
 pub(super) fn one(data: &Value, session_id: &str, names: &Names, style: &Style) -> Option<Shown> {
     if data.is_null() {
         return Some(Shown::of(
@@ -299,8 +300,8 @@ pub(super) fn one(data: &Value, session_id: &str, names: &Names, style: &Style) 
     Some(Shown::of(lines, note(&[verbose_hint(style)], style)))
 }
 
-/// `text` cut to `room` columns around the first `keyword` in it, the keyword soft yellow: a match far into a long
-/// message is shown with `…` for what comes before it.
+/// 显示 `words`，让其中第一个 `keyword` 落在 `room` 列宽的前三分之一以内：匹配处在长消息靠后的位置时，
+/// 前面省去的部分写成 `…`。每一处关键字都显示为柔和的黄色，ASCII 字母不分大小写。
 fn around(words: &str, keyword: &str, room: usize) -> Text {
     let lower = words.to_ascii_lowercase();
     let key = keyword.to_ascii_lowercase();
@@ -337,7 +338,7 @@ fn around(words: &str, keyword: &str, room: usize) -> Text {
     out.then(&rest[from..])
 }
 
-/// `chat search`: a hit a line, with its conversation and sender, the keyword soft yellow.
+/// `chat search`：每条结果一行，带会话和发送者，关键字显示为柔和的黄色。
 pub(super) fn search(
     data: &Value,
     keyword: &str,
@@ -371,7 +372,7 @@ pub(super) fn search(
             one_line(&words_of(hit)),
         ));
     }
-    // the message column gets what the others leave of the width
+    // 内容一列取其他列剩下的宽度
     let others = rows
         .iter()
         .map(|(t, s, w, _)| (t.width(), s.width().min(16), w.width().min(SENDER_COLUMNS)))
@@ -405,7 +406,7 @@ pub(super) fn search(
     Some(Shown::of(lines, note(&parts, style)))
 }
 
-/// `group member-messages`: one member's messages in a group, as a chat log without the sender.
+/// `group member-messages`：一位成员在群里的消息，显示成不带发送者一列的聊天记录。
 pub(super) fn member(
     data: &Value,
     chatroom_id: &str,
@@ -528,7 +529,7 @@ mod tests {
         assert!(shown
             .body
             .contains("(10 lines in all; --verbose shows them)"));
-        // a page shorter than the limit is the last one
+        // 比上限短的一页就是最后一页，附注里没有翻页的命令
         assert_eq!(shown.note.as_deref(), Some("--verbose shows every field\n"));
     }
 

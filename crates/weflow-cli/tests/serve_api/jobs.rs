@@ -1,4 +1,4 @@
-//! Background jobs: running, cancelling, limits, and the files they wrote.
+//! 后台作业：运行、取消和并发限制；`return=file` 写出的文件随回答或作业返回，用完后删除。
 
 use std::io::{Read, Write};
 use std::net::TcpStream;
@@ -8,8 +8,7 @@ use serde_json::{json, Value};
 
 use super::common::{account_home, form_parts, run_cli, start, temp_root, TOKEN};
 
-/// The folders of the requests of the servers running on `home`: what is in each server's own folder under
-/// `serve-files/` (#815).
+/// 在 `home` 上运行的服务为各个请求建的文件夹，即 `serve-files/` 下每个服务自己的文件夹里的内容（#815）。
 fn request_folders(home: &std::path::Path) -> Vec<PathBuf> {
     let Ok(servers) = std::fs::read_dir(home.join("cache").join("serve-files")) else {
         return Vec::new();
@@ -22,7 +21,7 @@ fn request_folders(home: &std::path::Path) -> Vec<PathBuf> {
         .collect()
 }
 
-/// Waits a few seconds at most for `done`, which a server does once it has sent its answer.
+/// 最多等 10 秒，直到 `done` 成立：服务发出回答之后才做这些事（如删除请求的文件夹）。
 fn soon(what: &str, done: impl Fn() -> bool) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     while !done() {
@@ -31,9 +30,8 @@ fn soon(what: &str, done: impl Fn() -> bool) {
     }
 }
 
-/// A `key db` job runs until it is cancelled (its stdin held open while it waits), then ends by itself well before
-/// it would be killed: the hook it may have set is out of WeChat first (#287). It is cancelled while it waits for
-/// WeChat, before any hook.
+/// `key db` 作业一直运行到被取消（等待期间它的标准输入保持打开），取消后远在被强行结束之前就自己结束：
+/// 已经挂钩时会先从微信中撤掉挂钩（#287）。这里在它等待微信时取消，那时还没有挂钩。
 #[cfg(all(windows, target_arch = "x86_64"))]
 #[test]
 fn a_key_db_job_runs_until_cancelled_then_ends_by_itself() {
@@ -62,7 +60,7 @@ fn a_key_db_job_runs_until_cancelled_then_ends_by_itself() {
         std::thread::sleep(std::time::Duration::from_millis(100));
     };
     assert_eq!(job["status"], "cancelled", "{job}");
-    // killed only after 10 s; on its own it ends within about a second
+    // 10 秒后才会被强行结束；它自己大约一秒内就结束
     assert!(
         asked.elapsed() < std::time::Duration::from_secs(8),
         "{:?}",
@@ -70,7 +68,7 @@ fn a_key_db_job_runs_until_cancelled_then_ends_by_itself() {
     );
 }
 
-/// The events of a server-sent event stream: (name, data).
+/// 服务器推送事件（SSE）流中的各个事件：（名字，数据）。
 fn sse_events(body: &str) -> Vec<(String, Value)> {
     body.split("\n\n")
         .filter_map(|block| {
@@ -115,7 +113,7 @@ fn jobs_run_in_the_background() {
             .unwrap()[..]
     );
 
-    // the events: status, progress from `--progress`, and the result at the end
+    // 事件：状态，`--progress` 给出的进度，最后是结果
     let r = server.call("GET", &format!("/jobs/{id}/events"), "");
     assert_eq!(r.status, 200);
     assert!(r.headers["content-type"].starts_with("text/event-stream"));
@@ -129,7 +127,7 @@ fn jobs_run_in_the_background() {
     assert_eq!(result["result"]["success"], true);
     assert!(out.is_file());
 
-    // the job keeps its result; a late subscriber still gets every event
+    // 作业保留它的结果；晚来的订阅者仍能收到每个事件
     let r = server.call("GET", &format!("/jobs/{id}"), "");
     assert_eq!(r.status, 200);
     let doc = r.json()["data"].clone();
@@ -144,7 +142,7 @@ fn jobs_run_in_the_background() {
     assert_eq!(doc["result"], result["result"]);
     let again = sse_events(&server.call("GET", &format!("/jobs/{id}/events"), "").body);
     assert_eq!(again.len(), events.len());
-    // after `Last-Event-ID` only the newer ones
+    // 带 `Last-Event-ID` 时只收到更新的事件
     let r = server.request(
         "GET",
         &format!("/jobs/{id}/events"),
@@ -157,7 +155,7 @@ fn jobs_run_in_the_background() {
     assert_eq!(list["data"][0]["id"], id.as_str());
     assert!(list["data"][0].get("result").is_none());
 
-    // a failing command is a failed job with the command's error
+    // 命令失败时作业也失败，带着命令的报错
     let r = server.request(
         "GET",
         "/chat/messages?session-id=x&limit=many",
@@ -174,7 +172,7 @@ fn jobs_run_in_the_background() {
     assert_eq!(result["status"], "failed", "{result}");
     assert_eq!(result["result"]["success"], false);
 
-    // DELETE forgets a finished job
+    // DELETE 把已结束的作业从列表中删除
     assert_eq!(
         server.call("DELETE", &format!("/jobs/{id}"), "").status,
         200
@@ -183,7 +181,7 @@ fn jobs_run_in_the_background() {
     assert_eq!(server.call("GET", "/jobs/nope/events", "").status, 404);
     let r = server.call("POST", "/jobs", "");
     assert_eq!((r.status, r.headers["allow"].as_str()), (405, "GET"));
-    // the human-readable answers are not jobs
+    // 人类可读的回答（`std=out`）不能作为作业运行
     let r = server.request(
         "GET",
         "/config/path?std=out",
@@ -197,8 +195,8 @@ fn jobs_run_in_the_background() {
 fn files_come_back_with_the_result() {
     let root = temp_root("files");
     let home = account_home(&root);
-    // files of earlier runs are cleared when the server starts: a folder of an older WeFlow, and one of a server
-    // that was killed (its lock ended with it)
+    // 服务启动时清除之前运行留下的文件：较早版本的 WeFlow 留下的文件夹，
+    // 以及被强行结束的服务留下的文件夹（锁随它的进程结束而释放）
     let files = home.join("cache").join("serve-files");
     let stale = files.join("old");
     let killed = files.join("aaaaaaaaaaaaaaaa");
@@ -209,7 +207,7 @@ fn files_come_back_with_the_result() {
     assert!(!stale.exists() && !killed.exists());
     assert!(!files.join("aaaaaaaaaaaaaaaa.lock").exists());
 
-    // no --out: the server picks the folder, the command names the file
+    // 不给 `--out`：服务选文件夹，命令给文件命名
     let r = server.call("POST", "/export/sessions?return=file", "");
     assert_eq!(r.status, 200, "{}", r.body);
     assert!(r.headers["content-type"].starts_with("multipart/form-data; boundary="));
@@ -240,13 +238,13 @@ fn files_come_back_with_the_result() {
     );
     let sent: Value = serde_json::from_slice(&parts[1].1).unwrap();
     assert!(sent.is_object() || sent.is_array(), "{sent}");
-    // sent, the file and its folder go (#815)
+    // 发出之后，文件和它的文件夹都被删除（#815）
     soon("the request's folder removed once sent", || {
         !path.parent().unwrap().exists()
     });
     assert!(request_folders(&home).is_empty());
 
-    // with --out the file is written there and sent as well
+    // 给了 `--out` 时文件写到那里，同时也发回来
     let out = root.join("mine.zip");
     let r = server.call(
         "POST",
@@ -267,7 +265,7 @@ fn files_come_back_with_the_result() {
     );
     assert_eq!(parts[1].1, std::fs::read(&out).unwrap());
 
-    // the folder is part of `cache list` (`--api`)
+    // 这个文件夹属于 `cache list` 的 `api` 一项（`cache clear --api` 清除它）
     let (_, stdout, _) = run_cli(&home, &["--json", "cache", "list"]);
     let list: Value = serde_json::from_str(&stdout).unwrap();
     let api = list["data"]
@@ -279,7 +277,7 @@ fn files_come_back_with_the_result() {
         .clone();
     assert!(api["paths"].to_string().contains("serve-files"), "{api}");
 
-    // a failure is the usual JSON error, and leaves no folder behind
+    // 失败时是通常的 JSON 错误，不留下文件夹
     let r = server.call(
         "POST",
         "/export/messages?return=file",
@@ -296,7 +294,7 @@ fn files_come_back_with_the_result() {
     soon("the folder of a failed request removed", || {
         request_folders(&home).is_empty()
     });
-    // only commands that write one file
+    // 只有写出一个文件的命令可以这样用
     for (method, target) in [
         ("GET", "/chat/sessions?return=file"),
         ("POST", "/export/media?return=file"),
@@ -306,7 +304,7 @@ fn files_come_back_with_the_result() {
         let r = server.call(method, target, "");
         assert_eq!(r.status, 400, "{target}: {}", r.body);
     }
-    // several formats without zip write a folder: refused before anything runs, right away or as a job
+    // 多种格式不打包时写出的是文件夹：在运行任何东西之前就被拒绝，直接请求和作业都一样
     let several = r#"{"session-id": "wxid_bob", "format": ["html", "txt"]}"#;
     let r = server.call("POST", "/export/messages?return=file", several);
     assert_eq!(r.status, 400, "{}", r.body);
@@ -346,7 +344,7 @@ fn jobs_keep_the_file_they_wrote_for_the_browser() {
         events.last().unwrap().1.clone()
     };
 
-    // the server picks the folder, as for a direct request, and keeps the file once the job has succeeded
+    // 与直接请求一样由服务选文件夹；作业成功后保留这个文件
     let id = async_call("/export/sessions?return=file");
     let done = finished(&id);
     assert_eq!(done["status"], "succeeded", "{done}");
@@ -372,14 +370,14 @@ fn jobs_keep_the_file_they_wrote_for_the_browser() {
         405
     );
 
-    // forgetting the job removes the folder the server chose
+    // 删除作业时也删除服务选的文件夹
     assert_eq!(
         server.call("DELETE", &format!("/jobs/{id}"), "").status,
         200
     );
     assert!(!path.parent().unwrap().exists());
 
-    // several formats packed with --zip (#342): the job's file is the zip, the formats' files inside it
+    // 多种格式用 `--zip` 打包（#342）：作业的文件是这个 zip，各格式的文件在里面
     let id = async_call(
         "/export/messages?return=file&session-id=wxid_bob&format=html&format=txt&zip=true",
     );
@@ -411,7 +409,7 @@ fn jobs_keep_the_file_they_wrote_for_the_browser() {
         200
     );
 
-    // a job without return=file, or one that failed, has no file
+    // 不带 `return=file` 的作业和失败的作业没有文件
     let plain = async_call("/export/sessions");
     assert_eq!(finished(&plain)["file"], Value::Null);
     assert_eq!(
@@ -428,12 +426,12 @@ fn jobs_keep_the_file_they_wrote_for_the_browser() {
             .status,
         404
     );
-    // its folder is gone
+    // 失败的作业的文件夹已经删除
     let left = request_folders(&home);
     assert!(left.is_empty(), "{left:?}");
 }
 
-/// A second server on the same home leaves the first one's files alone, and `cache clear --api` too (#815).
+/// 同一个 home 上的第二个服务不动第一个服务的文件，`cache clear --api` 也不动（#815）。
 #[test]
 fn servers_on_one_home_keep_each_others_files() {
     let root = temp_root("two-servers");
@@ -473,7 +471,7 @@ fn servers_on_one_home_keep_each_others_files() {
     drop(second);
 }
 
-/// An AI endpoint that accepts connections and never answers; reports when each one opens and closes.
+/// 接受连接却从不回答的 AI 接口；每个连接打开和关闭时都报告。
 fn silent_ai_server() -> (String, std::sync::mpsc::Receiver<&'static str>) {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
@@ -518,11 +516,11 @@ fn jobs_are_cancelled_and_limited() {
         assert_eq!(r.status, 202, "{}", r.body);
         r.json()["data"]["id"].as_str().unwrap().to_string()
     };
-    // `insight test` waits for the AI server (30 s at most)
+    // `insight test` 等待 AI 服务回答（最多 30 秒）
     let first = queue("/insight/test");
     assert_eq!(ai.recv_timeout(Duration::from_secs(30)), Ok("open"));
 
-    // one task at a time: another one is refused right away, or queued
+    // 同时只运行一个任务：再来一个时，直接请求立即被拒绝，作为作业则排队
     let r = server.call("POST", "/insight/test", "");
     assert_eq!(r.status, 429, "{}", r.body);
     assert_eq!(r.headers["retry-after"], "5");
@@ -530,10 +528,10 @@ fn jobs_are_cancelled_and_limited() {
     let second = queue("/insight/test");
     let r = server.call("GET", &format!("/jobs/{second}"), "");
     assert_eq!(r.json()["data"]["status"], "queued");
-    // reads are not held up by tasks
+    // 读取不被任务挡住
     assert_eq!(server.call("GET", "/config/path", "").status, 200);
 
-    // cancelling kills the command: its connection to the AI server goes away
+    // 取消会结束命令：它到 AI 服务的连接随之断开
     let r = server.call("DELETE", &format!("/jobs/{first}"), "");
     assert_eq!(r.status, 200);
     let doc = r.json()["data"].clone();
@@ -541,13 +539,13 @@ fn jobs_are_cancelled_and_limited() {
     assert_eq!(doc["httpStatus"], 499);
     assert_eq!(doc["result"]["error"]["code"], "user_interrupt");
     assert_eq!(ai.recv_timeout(Duration::from_secs(5)), Ok("closed"));
-    // and the queued job starts
+    // 排队的作业随即开始
     assert_eq!(ai.recv_timeout(Duration::from_secs(30)), Ok("open"));
     let r = server.call("DELETE", &format!("/jobs/{second}"), "");
     assert_eq!(r.json()["data"]["status"], "cancelled");
     assert_eq!(ai.recv_timeout(Duration::from_secs(5)), Ok("closed"));
 
-    // a client that goes away takes its command with it
+    // 客户端断开时，它的命令也随之结束
     let mut stream = TcpStream::connect(&server.addr).unwrap();
     write!(
         stream,
@@ -560,7 +558,7 @@ fn jobs_are_cancelled_and_limited() {
     assert_eq!(ai.recv_timeout(Duration::from_secs(5)), Ok("closed"));
 }
 
-/// Cancelling a job twice: the first time cancels it, the second forgets it; neither changes how it ended.
+/// 对一个作业取消两次：第一次取消它，第二次把它从列表中删除；两次都不改变它结束的方式。
 #[test]
 fn a_job_is_cancelled_once_and_then_forgotten() {
     use std::time::Duration;
@@ -591,7 +589,7 @@ fn a_job_is_cancelled_once_and_then_forgotten() {
     let cancelled = r.json()["data"].clone();
     assert_eq!(cancelled["status"], "cancelled", "{cancelled}");
     assert_eq!(ai.recv_timeout(Duration::from_secs(5)), Ok("closed"));
-    // its events end with the result, once
+    // 它的事件以结果结束，结果只有一个
     let events = sse_events(&server.call("GET", &format!("/jobs/{id}/events"), "").body);
     let results: Vec<&Value> = events
         .iter()

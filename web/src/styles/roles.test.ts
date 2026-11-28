@@ -1,17 +1,16 @@
-// The tokens a skin gives (#828, styles/tokens.css): the pages read the roles only, never a skin's raw tokens, and
-// every variable read is given somewhere, so a misspelt role shows here instead of as a surface drawn without it. A skin
-// other than the default (#830, styles/skins/<id>.css) sets the tokens the default skin and the other sheets give, and
-// raw tokens of its own named `--<id>-…`: a token only it gave would be missing under every other skin.
+// 皮肤给出的令牌（#828，styles/tokens.css）：页面只读角色令牌，不读皮肤的原始令牌；读取的每个变量都在某处给出，
+// 拼错的角色名因此在这里报出，而不是画成一个缺了它的表面。默认以外的皮肤（#830，styles/skins/<id>.css）
+// 只设置默认皮肤和其他样式表已经给出的令牌，以及自己的原始令牌 `--<id>-…`：只有它给出的令牌，在其他皮肤下都没有定义。
 import { describe, expect, test } from 'bun:test';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 
 const src = join(import.meta.dir, '..');
-/** The default skin's sheet and the prefix of its raw tokens. */
+/** 默认皮肤的样式表，以及它的原始令牌的前缀。 */
 const DEFAULT = { sheet: 'styles/neumorphism.css', raw: '--neu-' };
-/** The skins other than the default, a sheet each, named by the skin (skin.ts). */
+/** 默认以外的皮肤的样式表所在的目录，每个皮肤一个样式表，以皮肤的 id 命名（skin.ts）。 */
 const SKINS = 'styles/skins/';
-/** Given for skins that show a selection in colour; neumorphism does not. */
+/** 给用颜色表达选中的皮肤留的令牌；新拟态不用它们。 */
 const RESERVED = ['--accent', '--on-accent'];
 
 function files(dir: string): string[] {
@@ -23,23 +22,26 @@ function files(dir: string): string[] {
 
 const read = (path: string) => readFileSync(join(src, path), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
 const all = files(src);
-/** Every style sheet and script, path → text, comments out. */
+/**
+ * 每个样式表和脚本的文字，以路径为键。只去掉了块注释（包括 JSDoc），`//` 注释仍在其中：
+ * 脚本的 `//` 注释里写的 `var(--x)` 和带引号或反引号的 `--x`，同样算作读取和设置。
+ */
 const texts = new Map(all.map(path => [path, read(path)]));
 const sheets = all.filter(path => path.endsWith('.css'));
 const scripts = all.filter(path => !path.endsWith('.css'));
 const names = (text: string, pattern: RegExp) => new Set([...text.matchAll(pattern)].map(match => match[1]));
-/** Variables a text reads with var(). */
+/** 一段文字用 var() 读取的变量。 */
 const reads = (text: string) => names(text, /var\((--[\w-]+)/g);
-/** Variables a style sheet sets. */
+/** 一个样式表设置的变量。 */
 const declared = (css: string) => names(css, /(--[\w-]+)\s*:/g);
-/** Variables a script names: element.style.setProperty('--x', …), getPropertyValue('--x') and the like. */
+/** 一个脚本写出名字的变量（写在引号或反引号里）：element.style.setProperty('--x', …)、getPropertyValue('--x') 之类。 */
 const named = (script: string) => names(script, /['"`](--[\w-]+)['"`]/g);
 
-/** The skins of `paths`, the default first: each one's sheet and the prefix of its raw tokens, `--<id>-`. */
+/** `paths` 中的皮肤，默认皮肤在最前：每个皮肤的样式表和它的原始令牌的前缀 `--<id>-`。 */
 const skinsIn = (paths: string[]) => [DEFAULT, ...paths.filter(path => path.startsWith(SKINS))
   .map(sheet => ({ sheet, raw: `--${sheet.slice(SKINS.length, -'.css'.length)}-` }))];
 
-/** Where a skin's raw tokens are read or set outside its own sheet, in `texts`: `<path>: <prefix>…`. */
+/** `texts` 中在皮肤自己的样式表之外读取或设置它的原始令牌的地方，每条写成 `<path>: <prefix>…`。 */
 function rawAstray(texts: Map<string, string>): string[] {
   return skinsIn([...texts.keys()]).flatMap(({ sheet, raw }) => {
     const prefix = raw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -48,8 +50,8 @@ function rawAstray(texts: Map<string, string>): string[] {
   });
 }
 
-/** What a skin other than the default sets in `texts` that is neither given by another sheet or a script (the default
- * skin's tokens and roles, the shared tokens, those of the roles and the pages) nor a raw token of its own. */
+/** 默认以外的皮肤在 `texts` 中设置的变量里，既不是其他样式表或脚本给出的（默认皮肤的令牌和角色、共用的令牌、
+ * 角色和页面的变量），也不是它自己的原始令牌的那些。 */
 function strayTokens(texts: Map<string, string>): string[] {
   const skins = skinsIn([...texts.keys()]).slice(1);
   const own = new Set(skins.map(skin => skin.sheet));
@@ -76,7 +78,7 @@ describe('the skin’s tokens', () => {
       ['styles/skins/paper.css', "@layer skin { :root[data-skin='paper'] { --paper-grain: url(a.png); --button-bg: var(--paper-grain);"
         + ' --turn: 2; --grain: 1; --fade-bg: var(--neu-surface); } }'],
     ]);
-    // the page reads the paper's raw token, the paper the default's; the paper gives a token no other skin has
+    // 页面读了 paper 的原始令牌，paper 读了默认皮肤的；paper 还给出了其他皮肤都没有的令牌
     expect(rawAstray(added)).toEqual(['styles/skins/paper.css: --neu-…', 'app.css: --paper-…']);
     expect(strayTokens(added)).toEqual(['styles/skins/paper.css: --grain']);
   });
@@ -90,7 +92,7 @@ describe('the skin’s tokens', () => {
 
   test('every role the default skin gives is read somewhere else', () => {
     const roles = [...declared(texts.get(DEFAULT.sheet)!)].filter(name => !name.startsWith(DEFAULT.raw) && !RESERVED.includes(name));
-    // read with var(), or by a script
+    // 用 var() 读取，或者由脚本读取
     const elsewhere = new Set(all.filter(path => path !== DEFAULT.sheet).flatMap(path => [...reads(texts.get(path)!)]));
     for (const path of scripts) for (const name of named(texts.get(path)!)) elsewhere.add(name);
     expect(roles.filter(name => !elsewhere.has(name))).toEqual([]);

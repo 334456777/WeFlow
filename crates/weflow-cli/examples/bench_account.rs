@@ -1,18 +1,19 @@
-//! The synthetic account of the benchmark workflow (#259, #488): as big and as varied as a real account, drawn from a
-//! seed (see `weflow_native::fixture::bench`).
+//! 生成基准测试工作流用的基准账号（#259、#488）：与真实账号同样大、同样多样的合成账号，
+//! 由种子决定（见 `weflow_native::fixture::bench`）。
 //!
-//! Usage: `bench_account <work dir> --weflow <weflow binary> [--seed N] [--group-messages N] [--conversations N]`
+//! 用法：`bench_account <work dir> --weflow <weflow binary> [--seed N] [--group-messages N] [--conversations N]`
 //!                      [--shards N] [--no-media] [--profile <profile.json>]
 //!
-//! `<work dir>/data` holds the account, `<work dir>/home` the WeFlow home pointing at it and `<work dir>/manifest.json`
-//! what is in it (conversations, messages by type, files written). They are built again only when an option changes;
-//! the home is printed on stdout. The defaults: seed 1, a group of 200000 messages, 300 other conversations, 2 message
-//! databases, and the files of pictures, videos and files (about 1.5 GB; `--no-media` leaves them out). `--profile`
-//! takes the shapes from a calibrated profile (`account_profile_probe --calibrate`, #605) instead of the default one;
-//! the manifest names it by its hash and the day it was measured, never by what it holds.
+//! `<work dir>/data` 放账号，`<work dir>/home` 是指向它的 WeFlow home，
+//! `<work dir>/manifest.json` 记录账号里有什么（会话、各类型的消息数、写出的文件）。
+//! 只在选项或 `LAYOUT` 变了、或者账号不在时才重新生成；标准输出打印 home 的路径。
+//! 默认：种子 1，一个 200000 条消息的群，300 个其他会话，2 个消息数据库，
+//! 以及图片、视频和文件的目录（约 2 GB，`--no-media` 不生成）。
+//! `--profile` 用校准出的 profile（`account_profile_probe --calibrate`，#605）代替默认的分布；
+//! manifest 只记下它的哈希和测量的日期，从不记下其中的内容。
 #![expect(
     clippy::cast_possible_truncation,
-    reason = "probe and benchmark data are small values that fit"
+    reason = "探针和基准的数据都是放得下的小值"
 )]
 
 use std::path::PathBuf;
@@ -27,7 +28,7 @@ use weflow_native::sqlcipher::testutil::KEY;
 const USAGE: &str =
     "usage: bench_account <work dir> --weflow <weflow binary> [--seed N] [--group-messages N] \
                      [--conversations N] [--shards N] [--no-media] [--profile <profile.json>]";
-/// Bump on any change to what `bench::build` makes, so an account built before is built again.
+/// `bench::build` 生成的内容有任何变化时加 1，之前生成的账号就会重新生成。
 const LAYOUT: u32 = 5;
 
 fn number(args: &mut impl Iterator<Item = String>, name: &str) -> Result<u64> {
@@ -41,7 +42,7 @@ fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
     let work = PathBuf::from(args.next().ok_or_else(|| anyhow!(USAGE))?);
     std::fs::create_dir_all(&work)?;
-    // the home keeps the account's path: from anywhere
+    // home 里记下账号的路径：用绝对路径，从哪里运行都能找到
     let work = std::path::absolute(&work)?;
     let mut spec = BenchSpec::default();
     let mut exe = None;
@@ -93,7 +94,7 @@ fn main() -> Result<()> {
             ("decrypt_key", weflow_native::db::hex(&KEY)),
             ("image_xor_key", bench::IMAGE_XOR_KEY.to_string()),
             ("image_aes_key", bench::IMAGE_AES_KEY.to_string()),
-            // the benchmark server must not hook a real WeChat on this machine
+            // 基准测试的服务不能挂钩本机上真正的微信（原图自动下载）
             ("serve_image_auto_download", "false".to_string()),
         ] {
             let out = Command::new(&exe)

@@ -1,9 +1,5 @@
-//! The analytics of the private chats on a synthetic account: the rankings, the time distribution and the people
-//! left out.
-#![expect(
-    clippy::unwrap_used,
-    reason = "test helpers fail the test by panicking"
-)]
+//! 合成账号上私聊的统计分析：排行、时间分布和排除名单。
+#![expect(clippy::unwrap_used, reason = "测试辅助函数用 panic 让测试失败")]
 
 mod common;
 
@@ -39,7 +35,7 @@ fn rankings_and_time_distribution() {
     );
 
     let t = json!(hub.analytics_time_distribution().unwrap());
-    // hours and weekdays are local time, so check totals and shape instead of a particular hour
+    // 小时和星期按本地时间算，所以只检查总数和形状，不检查落在哪个小时
     assert_eq!(t["hourlyDistribution"].as_object().unwrap().len(), 24);
     assert_eq!(sum(&t["hourlyDistribution"]), 5);
     let weekdays = t["weekdayDistribution"].as_object().unwrap();
@@ -51,7 +47,7 @@ fn rankings_and_time_distribution() {
     assert_eq!(t["monthlyDistribution"]["2023-11"], 5);
 }
 
-/// A limit of 0 is every ranked chat, as it is for the other lists (#1047).
+/// 上限为 0 时列出所有参与排行的私聊，与其他列表一样（#1047）。
 #[test]
 fn a_limit_of_zero_ranks_every_chat() {
     use weflow_native::fixture::{ContactSpec, MsgSpec, SessionSpec, T0};
@@ -120,7 +116,7 @@ fn exclusion_list_roundtrip_and_candidates() {
     let persisted = std::fs::read_to_string(root.join("home/config.json")).unwrap();
     assert!(persisted.contains("analytics_excluded_usernames"));
 
-    // excluded sessions vanish from the aggregate, but stay selectable as candidates
+    // 排除的会话不计入汇总，但仍在候选中，可以再选
     let err = hub.analytics_overall_statistics().unwrap_err();
     assert!(
         err.message.contains("no message sessions"),

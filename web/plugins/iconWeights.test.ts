@@ -6,7 +6,7 @@ const web = join(import.meta.dir, '..');
 const defs = join(web, 'node_modules/@phosphor-icons/react/dist/defs');
 const icon = (name: string) => Bun.file(join(defs, name)).text();
 
-/** The weights of an icon's definition, run with a stand-in for React. */
+/** 用一个代替 React 的对象运行图标的定义，取出其中的粗细。 */
 function weightsOf(code: string): string[] {
   const body = code
     .replace(/^import \* as (\w+) from "react";/m, 'const $1 = { createElement: (...args) => args, Fragment: "fragment" };')
@@ -45,7 +45,15 @@ describe('the icon weights (#159)', () => {
     expect(drawn(`import { Key } from '@phosphor-icons/react';\nexport const x = <span>API Key</span>;\nexport const y = <Key size={16} />;`).get('Key')).toEqual(['regular']);
     const passed = drawn(`import { Archive } from '@phosphor-icons/react';\nexport const view = host(Archive);`);
     expect(passed.get('Archive')).toEqual(['regular', 'fill', 'bold']);
-    // an arrow in the attributes is not the end of the tag, so the weight after it still counts
+    // `//` 注释里单个的引号不开始字符串，下一行的代码照样算数；字符串里的 `//` 也不开始注释（#1354）
+    expect(drawn(`import { Archive } from '@phosphor-icons/react';
+      // don't draw it here
+      export const view = host(Archive);
+      // it's passed on
+    `).get('Archive')).toEqual(['regular', 'fill', 'bold']);
+    expect(drawn(`import { Archive } from '@phosphor-icons/react';\nexport const view = host('https://x', Archive);`).get('Archive'))
+      .toEqual(['regular', 'fill', 'bold']);
+    // 属性里的箭头不是标签的结束，它后面的粗细仍然算数
     expect(drawn(`import { Play } from '@phosphor-icons/react';
       export const x = <Play onClick={() => start()} weight="fill" />;
     `).get('Play')).toEqual(['fill']);
@@ -55,7 +63,7 @@ describe('the icon weights (#159)', () => {
         weight="fill"
       />;
     `).get('Play')).toEqual(['fill']);
-    // a spread, or a tag that never ends, can draw any weight
+    // 展开属性或者没有结束的标签可能画出任何粗细
     expect(drawn(`import { Play } from '@phosphor-icons/react';\nexport const x = <Play {...props} />;`).get('Play')).toEqual(['regular', 'fill', 'bold']);
     expect(drawn(`import { Play } from '@phosphor-icons/react';\nexport const x = <Play weight="fill"`).get('Play')).toEqual(['regular', 'fill', 'bold']);
     expect(drawn(`import { Gear } from '@phosphor-icons/react';

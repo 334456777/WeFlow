@@ -1,5 +1,5 @@
-// What the build says about itself: compiled into the app (`__WEFLOW_WEB__`), and written to dist/weflow-web.json for
-// `weflow web` to check before it installs or picks this build (#148). The tests define the same (test/setup.ts).
+// 构建对自身的说明：编译进网页（`__WEFLOW_WEB__`），并写进 dist/weflow-web.json，供 `weflow web`
+// 在安装或选用这个构建之前检查（#148）。测试里定义同样的值（test/setup.ts）。
 import type { Plugin } from 'vite';
 import pkg from '../package.json' with { type: 'json' };
 

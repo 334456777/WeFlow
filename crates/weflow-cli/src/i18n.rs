@@ -1,5 +1,4 @@
-//! Chinese `--help` text and clap parse errors. English stays the default; Chinese is used when the language
-//! resolves to Chinese (see `weflow_core::locale`).
+//! 中文的 `--help` 和 clap 解析错误。默认用英文，语言判定为中文时用中文（见 `weflow_core::locale`）。
 
 use clap::builder::StyledStr;
 use clap::{Arg, ArgAction, Command, CommandFactory, Error, FromArgMatches};
@@ -7,8 +6,10 @@ use weflow_core::locale::{self, translate_with, Lang};
 
 use crate::help_style::pick;
 
+// 英文帮助与中文帮助的对照表 `HELP`
 include!("help_zh.rs");
 
+/// 配置文件中保存的语言代码（`zh`、`en`）对应的语言。
 fn parse_lang(value: &str) -> Option<Lang> {
     match value {
         "zh" => Some(Lang::Zh),
@@ -17,8 +18,8 @@ fn parse_lang(value: &str) -> Option<Lang> {
     }
 }
 
-/// Settle the output language before clap runs (help is printed during parsing). Precedence: `WEFLOW_LANG`,
-/// the language saved in the config file (`weflow lang`), then the system.
+/// 在 clap 运行之前确定输出语言（帮助在解析期间就打印出来）。优先顺序：`WEFLOW_LANG`、
+/// 配置文件中保存的语言（`weflow lang`）、系统的语言。
 fn prescan_lang() {
     if std::env::var("WEFLOW_LANG").is_ok_and(|v| !v.trim().is_empty()) {
         return;
@@ -31,19 +32,19 @@ fn prescan_lang() {
     }
 }
 
-/// The Chinese help of the English help text `text`; `None` when it has none.
+/// 英文帮助 `text` 的中文；没有对应的中文时为 `None`。
 pub(crate) fn tr_str(text: &str) -> Option<String> {
     translate_with(HELP, text)
 }
 
+/// clap 的带样式文字 `text` 的中文；没有文字或没有对应的中文时为 `None`。
 fn translate_styled(text: Option<&StyledStr>) -> Option<StyledStr> {
     text.and_then(|t| tr_str(&t.to_string()))
         .map(StyledStr::from)
 }
 
-/// The command tree with `-h` / `--help` and `-V` / `-v` / `--version` kept working but left out of the
-/// option lists. A command with required arguments shows its help when it is given none at all (like a
-/// command that needs a subcommand).
+/// 命令树：`-h` / `--help` 和 `-V` / `-v` / `--version` 照常可用，但不列在选项列表里。
+/// 有必填参数的命令在一个参数也没给时显示帮助（与需要子命令的命令一样）。
 pub fn build_command<T: CommandFactory>() -> Command {
     fn hide_flags(cmd: Command, root: bool) -> Command {
         let names: Vec<_> = cmd
@@ -80,7 +81,7 @@ pub fn build_command<T: CommandFactory>() -> Command {
     hide_flags(T::command(), true)
 }
 
-/// Replace the help text of a command tree with its Chinese translation.
+/// 把命令树的帮助文字换成中文。
 pub fn localize_command(mut cmd: Command) -> Command {
     if let Some(about) = translate_styled(cmd.get_about()) {
         cmd = cmd.about(about);
@@ -110,7 +111,7 @@ pub fn localize_command(mut cmd: Command) -> Command {
     cmd
 }
 
-/// Chinese wording for clap's built-in headings and messages.
+/// clap 内置的标题和消息的中文。
 const BUILTIN: &[(&str, &str)] = &[
     ("Usage:", "用法："),
     ("Commands:", "命令："),
@@ -215,7 +216,7 @@ const BUILTIN: &[(&str, &str)] = &[
     ("Usage: {}", "用法：{}"),
 ];
 
-/// Translate clap's already-rendered help or error text line by line, then the inline notes.
+/// 逐行翻译 clap 已经生成的帮助或报错文字，再翻译行内的附注。
 fn localize_rendered(text: &str) -> String {
     text.split('\n')
         .map(|line| {
@@ -226,6 +227,7 @@ fn localize_rendered(text: &str) -> String {
         .join("\n")
 }
 
+/// 把一行中 clap 内置的帮助、用法里的占位符和数字解析的报错换成中文。
 fn inline_notes(line: &str) -> String {
     let mut line = line.to_string();
     for (en, zh) in [
@@ -263,8 +265,7 @@ fn inline_notes(line: &str) -> String {
     line
 }
 
-/// Parse `args`, the command line from the program's name on; help and parse errors are printed in the active
-/// language.
+/// 解析从程序名开始的命令行 `args`；要显示帮助、版本号或解析出错时，用当前的语言打印后退出进程。
 pub fn parse<T: CommandFactory + FromArgMatches>(args: Vec<std::ffi::OsString>) -> T {
     prescan_lang();
     match parse_in_language::<T, _>(&args) {
@@ -273,16 +274,19 @@ pub fn parse<T: CommandFactory + FromArgMatches>(args: Vec<std::ffi::OsString>) 
     }
 }
 
-/// Parses `args` (from the program's name on) as [`parse`] does, in the active language, without printing or
-/// exiting: the command API reads a request's command line in its own process with it (#432).
+/// 与 [`parse`] 一样用当前的语言解析 `args`（从程序名开始），但不打印也不退出：
+/// 命令 API 用它在服务进程内读取请求的命令行（#432）。
+///
+/// # Errors
+///
+/// 命令行不合法，或者要显示帮助、版本号时，返回 clap 的 [`Error`]。
 pub fn try_parse_from<T: CommandFactory + FromArgMatches>(args: &[String]) -> Result<T, Error> {
     parse_in_language::<T, _>(args)
 }
 
-/// Parses `args` with the English command tree. A command line that parses shows none of the tree's help texts,
-/// and translating all of them takes a few milliseconds of every run, so the tree is translated only when clap
-/// answers with help or an error and the language is Chinese; `args` are then parsed again with it, which gives
-/// the same answer in Chinese. The version shows no help text and is not parsed again.
+/// 用英文的命令树解析 `args`。解析成功的命令行用不到命令树的任何帮助，而翻译全部帮助会让每次运行多花几毫秒，
+/// 所以只在 clap 回答帮助或报错、且语言是中文时才翻译命令树，再用它重新解析 `args`，得到同样的回答的中文版。
+/// 版本号不含帮助文字，不重新解析。
 fn parse_in_language<T, A>(args: &[A]) -> Result<T, Error>
 where
     T: CommandFactory + FromArgMatches,
@@ -301,13 +305,12 @@ where
     }
 }
 
-/// What clap says of `err`, in the active language, the options last in a usage line and its bracketed notes in
-/// words.
+/// clap 对 `err` 的说明：用当前的语言，用法行里的选项放在最后，方括号里的附注写成文字。
 fn rendered(err: &Error) -> String {
     rendered_in(err, locale::current())
 }
 
-/// What clap says of `err` as [`rendered`] has it, in `lang`.
+/// 与 [`rendered`] 相同的 clap 对 `err` 的说明，用 `lang` 写。
 fn rendered_in(err: &Error, lang: Lang) -> String {
     let text = options_last(&err.to_string());
     let text = if lang == Lang::Zh {
@@ -318,13 +321,12 @@ fn rendered_in(err: &Error, lang: Lang) -> String {
     crate::help_style::plain_notes(&text, lang)
 }
 
-/// The `--json` document of a parse error and its exit code, as `--json` prints them; `None` for help and the
-/// version, which are no errors.
+/// 解析错误的 `--json` 文档和退出码，与带 `--json` 时打印的相同；帮助和版本号不是错误，为 `None`。
 pub fn json_failure(err: &Error) -> Option<(serde_json::Value, i32)> {
     json_failure_in(err, locale::current())
 }
 
-/// The `--json` document of a parse error as [`json_failure`] has it, in `lang`.
+/// 与 [`json_failure`] 相同的解析错误的 `--json` 文档，用 `lang` 写。
 fn json_failure_in(err: &Error, lang: Lang) -> Option<(serde_json::Value, i32)> {
     use clap::error::ErrorKind;
     if matches!(
@@ -352,16 +354,13 @@ fn json_failure_in(err: &Error, lang: Lang) -> Option<(serde_json::Value, i32)> 
     {
         failure.details = Some(serde_json::json!({ "usage": usage }));
     }
-    #[expect(
-        clippy::expect_used,
-        reason = "a document of JSON values and strings always serializes"
-    )]
+    #[expect(clippy::expect_used, reason = "由 JSON 值和字符串组成的文档总能序列化")]
     let doc = serde_json::to_value(weflow_core::output::failure(failure.payload()))
         .expect("a failure document serializes");
     Some((doc, err.exit_code()))
 }
 
-/// In every usage line the options come last (`weflow config set <KEY> <VALUE> [OPTIONS]`).
+/// 把每个用法行里的选项放到最后（`weflow config set <KEY> <VALUE> [OPTIONS]`）。
 fn options_last(text: &str) -> String {
     text.split('\n')
         .map(|line| {
@@ -378,10 +377,11 @@ fn options_last(text: &str) -> String {
         .join("\n")
 }
 
+/// 打印 clap 的回答后退出：帮助和版本号写到 stdout，错误写到 stderr；带 `--json` 时错误的 `--json` 文档写到 stdout。
 fn exit_with(err: Error) -> ! {
     use clap::error::ErrorKind;
     use weflow_core::output::{eprint, print};
-    // help or a usage error that cannot be written has nowhere else to go; the exit code still says what happened
+    // 写不出的帮助或用法错误也没有别处可写；退出码仍然表明发生了什么
     if json_requested() {
         if let Some((doc, exit)) = json_failure(&err) {
             let _ = print(&format!("{doc}\n"));
@@ -400,21 +400,21 @@ fn exit_with(err: Error) -> ! {
     std::process::exit(err.exit_code());
 }
 
-/// `--json` anywhere before a `--` separator: parse errors then go to stdout as a JSON error, like every other error.
+/// 命令行中 `--` 分隔符之前的任何位置有没有 `--json`：有时解析错误与其他错误一样，以 JSON 写到 stdout。
 fn json_requested() -> bool {
     json_flag_in(std::env::args_os().skip(1))
 }
 
+/// `args` 中 `--` 之前有没有 `--json`。
 fn json_flag_in(args: impl IntoIterator<Item = std::ffi::OsString>) -> bool {
     args.into_iter()
         .take_while(|arg| arg != "--")
         .any(|arg| arg == "--json")
 }
 
-/// The message of a parse error from clap's rendered `text` in `lang`: the first line without its `error: ` prefix,
-/// then the lines indented under it up to the next empty line, which name the missing arguments or the possible
-/// values; clap's tips come after that empty line and are left out. After a first line that ends in a colon the lines
-/// are a list (`...were not provided: <PAYER>, <RECEIVER>`), after any other they are notes behind a semicolon.
+/// 从 clap 生成的 `text`（语言为 `lang`）中取出解析错误的消息：去掉 `error: ` 前缀的第一行，
+/// 加上它下面缩进的各行，直到下一个空行，这些行列出缺少的参数或可选的值；clap 的提示在那个空行之后，不取。
+/// 第一行以冒号结尾时，后面的行写成列表（`...were not provided: <PAYER>, <RECEIVER>`），否则作为附注写在分号后面。
 fn parse_error_message(text: &str, lang: Lang) -> String {
     let mut lines = text.lines().skip_while(|line| line.trim().is_empty());
     let first = lines.next().map(str::trim).unwrap_or_default();
@@ -489,7 +489,7 @@ mod tests {
             ),
             "发现意外的参数 '--bogus'"
         );
-        // the tips after an empty line are no part of the message
+        // 空行之后的提示不属于消息
         assert_eq!(
             parse_error_message(
                 "error: unexpected argument '--limt' found\n\n  tip: a similar argument exists: '--limit'\n\nUsage: weflow chat",
@@ -499,7 +499,7 @@ mod tests {
         );
     }
 
-    /// The indented lines under the first line say which arguments are missing and which values are possible (#1041).
+    /// 第一行下面缩进的各行说明缺少哪些参数、可选哪些值（#1041）。
     #[test]
     fn parse_error_message_keeps_the_lines_under_the_first_line() {
         assert_eq!(
@@ -532,7 +532,7 @@ mod tests {
         );
     }
 
-    /// The error clap gives for `args` (without the program's name).
+    /// clap 对 `args`（不含程序名）给出的错误。
     fn parse_failure(args: &[&str]) -> Error {
         let line: Vec<String> = std::iter::once("weflow")
             .chain(args.iter().copied())
@@ -544,7 +544,7 @@ mod tests {
         }
     }
 
-    /// The `error.message` of the `--json` document of the error of `args`, in `lang`.
+    /// `args` 的错误的 `--json` 文档中的 `error.message`，用 `lang` 写。
     fn json_message(args: &[&str], lang: Lang) -> String {
         let (doc, exit) = json_failure_in(&parse_failure(args), lang).expect("a parse error");
         assert_eq!(exit, 2, "{args:?}");
@@ -555,7 +555,7 @@ mod tests {
             .to_string()
     }
 
-    /// `--json` names the arguments a command is missing, not only that some are (#1041).
+    /// `--json` 写出命令缺少的是哪些参数，而不只是说缺少参数（#1041）。
     #[test]
     fn the_json_error_names_the_missing_arguments() {
         let args = ["chat", "transfer-names", "a"];
@@ -569,7 +569,7 @@ mod tests {
         );
     }
 
-    /// An image command given neither `--md5` nor `--dat-name` names both, as the pair it needs one of (#1076).
+    /// 图片命令既没有 `--md5` 也没有 `--dat-name` 时，报错写出这两个参数，表示至少要给其中一个（#1076）。
     #[test]
     fn the_json_error_names_the_image_options_it_needs_one_of() {
         for args in [
@@ -593,7 +593,7 @@ mod tests {
                 "{args:?}"
             );
         }
-        // either of them, or both, is enough
+        // 给其中一个或两个都给都可以
         for args in [
             &["weflow", "image", "decrypt", "--md5", "abc"][..],
             &["weflow", "image", "resolve-cache", "--dat-name", "abc_t"][..],
@@ -617,7 +617,7 @@ mod tests {
         }
     }
 
-    /// `--json` gives the values an argument takes when it is given another (#1041).
+    /// 参数的值不在可选值之中时，`--json` 列出它的可选值（#1041）。
     #[test]
     fn the_json_error_lists_the_possible_values() {
         let line = |value: &'static str| ["chat", "image-data", "wxid_a", "1", "--variant", value];
@@ -629,7 +629,7 @@ mod tests {
             json_message(&line("bogus"), Lang::Zh),
             "'--variant <VARIANT>' 的值 'bogus' 无效；可选值：best, thumb, normal, hd"
         );
-        // clap's tip for a value close to a possible one is no part of the message
+        // 值与某个可选值相近时，clap 给出的提示不属于消息
         assert_eq!(
             json_message(&line("thum"), Lang::En),
             "invalid value 'thum' for '--variant <VARIANT>'; possible values: best, thumb, normal, hd"
@@ -640,8 +640,7 @@ mod tests {
         );
     }
 
-    /// A negative count or time is refused with the range it must be in, whether it is written `--limit -1` or
-    /// `--limit=-1` (#1047).
+    /// 负的计数或时间被拒绝时写出它应在的范围，不论写成 `--limit -1` 还是 `--limit=-1`（#1047）。
     #[test]
     fn the_json_error_names_the_range_of_a_negative_number() {
         for args in [
@@ -665,15 +664,15 @@ mod tests {
                 usize::MAX
             )
         );
-        // a time in Unix seconds
+        // Unix 秒的时间
         assert_eq!(
             json_message(&["chat", "messages", "wxid_a", "--since", "-5"], Lang::En),
             "invalid value '-5' for '--since <SINCE>': -5 is not in 0..=9223372036854775807"
         );
     }
 
-    /// The page size of `group member-messages` is refused with its range of 1 to 100 below, above and at any size
-    /// (#1067), in either language.
+    /// `group member-messages` 的每页条数小于 1、大于 100 或位数任意多时，
+    /// 两种语言的报错都写出 1 到 100 的范围（#1067）。
     #[test]
     fn the_json_error_names_the_range_of_a_page_size() {
         for (value, shown) in [
@@ -701,19 +700,18 @@ mod tests {
         }
     }
 
-    /// `config set` takes a negative number as the value, which the config then refuses with its own message
-    /// (#1047).
+    /// `config set` 接受负数作为值，再由配置用自己的消息拒绝（#1047）。
     #[test]
     fn config_set_takes_a_negative_number_as_its_value() {
         let line = ["weflow", "config", "set", "progress_delay_seconds", "-1"].map(String::from);
         let parsed = try_parse_from::<crate::cli::Cli>(&line);
         assert!(parsed.is_ok(), "{:?}", parsed.err().map(|e| e.to_string()));
-        // anything else that starts with a hyphen is still an option
+        // 其他以连字符开头的仍然是选项
         let line = ["weflow", "config", "set", "wxid", "-x"].map(String::from);
         assert!(try_parse_from::<crate::cli::Cli>(&line).is_err());
     }
 
-    /// An error of one line stays that line.
+    /// 只有一行的错误，消息就是那一行。
     #[test]
     fn the_json_error_of_one_line_is_that_line() {
         assert_eq!(
@@ -726,7 +724,7 @@ mod tests {
         );
     }
 
-    /// Every English help text in the command tree must have a Chinese translation.
+    /// 命令树中的每段英文帮助都要有中文。
     #[test]
     fn all_help_text_is_translated() {
         fn walk(cmd: &Command, missing: &mut Vec<String>) {
@@ -766,7 +764,7 @@ mod tests {
         );
     }
 
-    /// Every English text of the translations is a help text of the command tree: an entry none uses is stale.
+    /// 对照表中的每段英文都是命令树中的帮助：没有用到的条目已经过时。
     #[test]
     fn every_translation_is_used() {
         fn walk(cmd: &Command, texts: &mut Vec<String>) {
@@ -806,7 +804,7 @@ mod tests {
         );
     }
 
-    /// Every subcommand and every non-global option or argument needs a help text.
+    /// 每个子命令和每个非全局的选项或参数都要有帮助。
     #[test]
     fn every_command_and_argument_has_help() {
         fn walk(cmd: &Command, path: &str, missing: &mut Vec<String>) {

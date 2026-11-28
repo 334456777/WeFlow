@@ -1,11 +1,8 @@
-//! The parts of `build.rs` that are more than cargo directives (issues #1054 and #1065): the files of git it has cargo
-//! watch, in a plain checkout and in a linked worktree where `.git` is a file, the `git status` that tells a dirty
-//! checkout, and the build time it works out itself. Build scripts take no part in `cargo test`, so the modules are
-//! included here.
-#![expect(
-    clippy::unwrap_used,
-    reason = "test helpers fail the test by panicking"
-)]
+//! `build.rs` 中不只是输出 cargo 指令的部分（#1054、#1065）：
+//! 在普通的工作副本和 `.git` 是文件的链接 worktree 中让 cargo 监视的 git 文件，
+//! 判断工作副本有没有未提交修改的 `git status`，以及脚本自己算出的构建时间。
+//! `cargo test` 不测试构建脚本，所以在这里引入这些模块。
+#![expect(clippy::unwrap_used, reason = "测试辅助函数用 panic 让测试失败")]
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -21,7 +18,7 @@ mod git_watch;
 #[path = "../build/utc.rs"]
 mod utc;
 
-/// Runs git in `dir` with a committer of its own and without signing, whatever the developer's configuration says.
+/// 在 `dir` 中运行 git，用测试自己的提交者、不签名，不受开发者本机配置的影响。
 fn git(dir: &Path, args: &[&str]) {
     let out = Command::new("git")
         .current_dir(dir)
@@ -43,8 +40,7 @@ fn git(dir: &Path, args: &[&str]) {
     );
 }
 
-/// `<root>/repo`: a repository on the branch `main` with one commit, and `crates/weflow-cli` below it for the build
-/// script's working directory.
+/// `<root>/repo`：在 `main` 分支上有一个提交的仓库，其下建好 `crates/weflow-cli` 作为构建脚本的工作目录。
 fn repo(root: &Path) -> PathBuf {
     let dir = root.join("repo");
     fs::create_dir_all(dir.join("crates/weflow-cli")).unwrap();
@@ -56,8 +52,8 @@ fn repo(root: &Path) -> PathBuf {
     dir
 }
 
-/// The paths of `paths` as they are on disk, sorted: git prints them with `/` and, on Windows, may spell the folders
-/// in another case. A path that does not exist fails the test, which is how the watched paths are checked to exist.
+/// `paths` 中各路径在磁盘上的写法，排好序：git 打印的路径用 `/` 分隔，在 Windows 上文件夹的大小写也可能不同。
+/// 路径不存在时测试失败，以此检查监视的路径都存在。
 fn on_disk(paths: impl IntoIterator<Item = PathBuf>) -> Vec<PathBuf> {
     let mut paths: Vec<PathBuf> = paths
         .into_iter()
@@ -69,7 +65,7 @@ fn on_disk(paths: impl IntoIterator<Item = PathBuf>) -> Vec<PathBuf> {
     paths
 }
 
-/// The bytes of each watched file, for telling whether a git command changed any of them; a folder reads as `None`.
+/// 每个监视的文件的内容，用来判断一条 git 命令有没有改动其中的文件；文件夹读作 `None`。
 fn snapshot(paths: &[PathBuf]) -> Vec<Option<Vec<u8>>> {
     paths.iter().map(|path| fs::read(path).ok()).collect()
 }
@@ -146,7 +142,7 @@ fn a_commit_in_a_worktree_changes_a_watched_file() {
     let crate_dir = worktree.join("crates/weflow-cli");
     fs::create_dir_all(&crate_dir).unwrap();
 
-    // `HEAD` keeps naming the branch, so it is the branch's file that tells of the commit
+    // `HEAD` 仍指向分支，所以反映出新提交的是分支的文件
     let watched = git_watch::watched_paths(&crate_dir);
     let before = snapshot(&watched);
     git(
@@ -207,7 +203,7 @@ fn packed_refs_are_watched_once_they_exist_and_a_branch_that_is_only_packed_is_n
 #[test]
 fn nothing_is_watched_where_git_has_no_repository() {
     let root = TestDir::new("build-git");
-    // a `.git` that is no repository, so that a repository above the temp folder does not answer
+    // 放一个不是仓库的 `.git`：git 在这里就出错，不会去找临时文件夹上层的仓库
     fs::write(root.join(".git"), "not a gitfile").unwrap();
     assert!(git_watch::watched_paths(&root).is_empty());
 }
@@ -225,7 +221,7 @@ fn git_dirs_are_two_lines_and_a_relative_one_is_taken_from_the_working_directory
         git_watch::dirs_from(dir, &format!("{line}\n{line}")),
         Some((absolute.clone(), absolute))
     );
-    // a git before 2.31 prints the flag it does not know back as a first line
+    // 2.31 以前的 git 把不认识的参数原样打印在第一行
     assert_eq!(
         git_watch::dirs_from(dir, "--path-format=absolute\n.git\n.git"),
         None
@@ -234,7 +230,7 @@ fn git_dirs_are_two_lines_and_a_relative_one_is_taken_from_the_working_directory
     assert_eq!(git_watch::dirs_from(dir, ""), None);
 }
 
-/// What the build script's dirty check prints in `dir`, trimmed as the script does.
+/// 构建脚本检查有没有未提交修改的命令在 `dir` 中打印的内容，与脚本一样去掉首尾的空白。
 fn dirty_check(dir: &Path) -> String {
     let out = Command::new("git")
         .current_dir(dir)
@@ -250,7 +246,7 @@ fn dirty_check(dir: &Path) -> String {
     String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
 
-/// Sets the modification time of the file `path`, leaving its content as it is.
+/// 设置文件 `path` 的修改时间，不改它的内容。
 fn set_modified(path: &Path, time: SystemTime) {
     fs::File::options()
         .write(true)
@@ -266,8 +262,8 @@ fn the_dirty_check_leaves_the_index_as_it_is_for_a_file_whose_time_changed() {
     let repo = repo(&root);
     let index = repo.join(".git/index");
 
-    // the stat data in the index no longer fits the file, as in a checkout written a moment after the index; the
-    // index gets a time of its own so that a write to it shows without waiting for the clock to move on
+    // 索引里的 stat 信息与文件不再相符，就像工作副本的文件比索引晚一点写入时那样；
+    // 索引另设一个时间，这样不必等时钟往前走，就能看出它有没有被写过
     let file_time = UNIX_EPOCH + Duration::from_secs(1_000_000_000);
     let index_time = UNIX_EPOCH + Duration::from_secs(1_500_000_000);
     set_modified(&repo.join("README"), file_time);
@@ -292,14 +288,14 @@ fn the_dirty_check_names_a_file_whose_content_changed() {
     assert!(answer.contains("README"), "{answer:?}");
 }
 
-/// The stamp of `secs` after the epoch.
+/// Unix 纪元之后 `secs` 秒对应的构建时间（`utc_stamp` 的结果）。
 fn stamp(secs: u64) -> String {
     utc::utc_stamp(UNIX_EPOCH + Duration::from_secs(secs)).unwrap()
 }
 
 #[test]
 fn the_build_time_is_the_utc_minute_as_date_prints_it() {
-    // each with what `date -u -d @<secs> '+%Y-%m-%d %H:%MZ'` prints
+    // 每项的期望值是 `date -u -d @<secs> '+%Y-%m-%d %H:%MZ'` 打印的内容
     for (secs, expected) in [
         (0, "1970-01-01 00:00Z"),
         (59, "1970-01-01 00:00Z"),
@@ -322,7 +318,7 @@ fn the_build_time_is_the_utc_minute_as_date_prints_it() {
     }
 }
 
-/// Days since 1970-01-01 of a Gregorian date (Howard Hinnant's `days_from_civil`), the inverse of what the stamp does.
+/// 公历日期距 1970-01-01 的天数（Howard Hinnant 的 `days_from_civil`），是构建时间换算日期的逆运算。
 fn days_from_civil(year: u64, month: u64, day: u64) -> u64 {
     let year = year - u64::from(month <= 2);
     let era = year / 400;

@@ -1,18 +1,18 @@
-// The synthetic accounts `bun run dev` with WEFLOW_DEV_ACCOUNT (#333) and `bun run smoke` (#789) serve: made by an
-// example of weflow-cli into target/, and a `weflow serve` of one on a free port of 127.0.0.1 with a token of its own.
-// Nothing of a real WeChat account is read.
+// 设了 WEFLOW_DEV_ACCOUNT 的 `bun run dev`（#333）和 `bun run smoke`（#789）所用的合成账号：由 weflow-cli 的 example
+// 生成到 target/ 下，再在 127.0.0.1 的空闲端口上启动读它的 `weflow serve`，带它自己的令牌。
+// 不读取真实微信账号的任何内容。
 import { copyFileSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 
 const web = join(import.meta.dir, '..');
 const root = join(web, '..');
 const exe = process.platform === 'win32' ? '.exe' : '';
-/** Where cargo builds: `CARGO_TARGET_DIR` when it is set, as for cargo. */
+/** cargo 的编译目录：与 cargo 一样，设了 `CARGO_TARGET_DIR` 时用它。 */
 export const target = process.env.CARGO_TARGET_DIR ? resolve(root, process.env.CARGO_TARGET_DIR) : join(root, 'target');
 
 export const accounts = {
   dev: { example: 'dev_account', dir: 'dev-account', profile: 'debug' },
-  // a debug build would take many minutes to draw and encrypt that many messages
+  // 用 debug 构建生成并加密这么多消息要花很多分钟
   bench: { example: 'bench_account', dir: 'bench-account', profile: 'release' },
 } as const;
 export type Account = (typeof accounts)[keyof typeof accounts];
@@ -26,20 +26,19 @@ function cargo(args: string[]): boolean {
   }
 }
 
-/** Where the binaries these scripts run are copied to, a folder for each process: a running program keeps its file
- * open, and on Windows a build cannot replace that file then, so a server started from target/debug would make every
- * other `cargo build` into this target fail at the link until it stops. */
+/** 这些脚本运行的程序复制到这里，每个进程一个文件夹：运行中的程序一直打开着自己的文件，Windows 上这时编译替换不了它，
+ * 所以从 target/debug 启动的服务端在停止之前，会让编译到这个 target 的其他 `cargo build` 都在链接时失败。 */
 const runs = join(target, 'web-run');
 let copies: string | undefined;
 
-/** A copy of the built binary `built` for this process to run. */
+/** 编译出的程序 `built` 的副本，供这个进程运行。 */
 function runnable(built: string): string {
   if (!copies) {
     sweep();
     copies = join(runs, String(process.pid));
     mkdirSync(copies, { recursive: true });
     const made = copies;
-    // a server still stopping keeps its copy: a later run's sweep removes it
+    // 服务端还没退出完时删不掉它的副本，由之后运行的 `sweep` 删除
     process.on('exit', () => {
       try { rmSync(made, { recursive: true, force: true }); } catch {}
     });
@@ -49,7 +48,7 @@ function runnable(built: string): string {
   return path;
 }
 
-/** Removes the copies of the processes that have ended. */
+/** 删除已经结束的进程留下的副本。 */
 function sweep() {
   let names: string[];
   try { names = readdirSync(runs); } catch { return; }
@@ -65,19 +64,19 @@ function alive(pid: number): boolean {
     process.kill(pid, 0);
     return true;
   } catch (error) {
-    // EPERM: there is such a process, of another user
+    // EPERM：有这个进程，只是属于别的用户
     return (error as NodeJS.ErrnoException).code === 'EPERM';
   }
 }
 
-/** `weflow` and the fake model API (crates/weflow-fake-model), in a debug build. */
+/** 用 debug 构建编译的 `weflow` 和假模型服务（crates/weflow-fake-model）。 */
 const binaries = ['-p', 'weflow-cli', '-p', 'weflow-fake-model', '--bin', 'weflow', '--bin', 'weflow-fake-model'];
 
-/** Builds `weflow`, the fake model API and the account's generator, which makes the account when it is not there yet:
- * the binary (a copy to run, see `runs`) and the WeFlow home that points at the account. Exits when a step fails. */
+/** 编译 `weflow`、假模型服务和账号的生成器，账号还不存在时由生成器生成：返回要运行的程序（一个副本，见 `runs`）
+ * 和指向这个账号的 `WEFLOW_HOME` 目录。任何一步失败时退出进程。 */
 export function buildAccount(chosen: Account): { weflow: string; home: string } {
-  // debug build: what `cargo build` has made already, and quick to make again after a change
-  // one cargo run for the debug account; the benchmark account's generator is built in release, so it is a run of its own
+  // 用 debug 构建：`cargo build` 已经编译过，改动后重新编译也快
+  // debug 账号只运行一次 cargo；基准账号的生成器用 release 编译，所以单独运行一次
   const builds = chosen.profile === 'release'
     ? [binaries, ['-p', 'weflow-cli', '--example', chosen.example, '--release']]
     : [[...binaries, '--example', chosen.example]];
@@ -94,8 +93,8 @@ export function buildAccount(chosen: Account): { weflow: string; home: string } 
   return { weflow, home: account.stdout.toString().trim() };
 }
 
-/** `weflow serve` of the WeFlow home `home` with `args` (and `env` added to its environment), on a free port with a
- * random token, once it has started. */
+/** 在空闲端口上用随机令牌启动读 `WEFLOW_HOME` 目录 `home` 的 `weflow serve`（参数为 `args`，环境变量另加 `env`），
+ * 等它启动后返回。 */
 export async function startServe(weflow: string, home: string, args: string[], env: Record<string, string> = {}) {
   const probe = Bun.listen({ hostname: '127.0.0.1', port: 0, socket: { data() {} } });
   const port = probe.port;
@@ -104,7 +103,7 @@ export async function startServe(weflow: string, home: string, args: string[], e
   const serve = Bun.spawn([weflow, '--json', 'serve', ...args, '--port', String(port)], {
     env: { ...process.env, ...env, WEFLOW_HOME: home, WEFLOW_HTTP_TOKEN: token }, stdio: ['ignore', 'ignore', 'pipe'],
   });
-  // stderr is read to the end so that the server never waits on a full pipe; its errors are passed on
+  // 一直读到 stderr 结束，服务端就不会因为管道写满而等待；它报的错误打印出来
   const started = Promise.withResolvers<void>();
   serve.exited.then(code => started.reject(new Error(`weflow serve stopped (${code}) before it started`)));
   (async () => {
@@ -128,10 +127,10 @@ export async function startServe(weflow: string, home: string, args: string[], e
   return { serve, url: `http://127.0.0.1:${port}`, token };
 }
 
-/** The fake model API on a free port of 127.0.0.1, once it has started: its process and its addresses. */
+/** 在 127.0.0.1 的空闲端口上启动假模型服务，等它启动后返回它的进程和地址。 */
 export async function startFakeModel() {
   const fake = Bun.spawn([runnable(join(target, 'debug/weflow-fake-model' + exe))], { stdio: ['ignore', 'pipe', 'inherit'] });
-  // it prints one line with its addresses, and nothing after
+  // 它只打印一行地址，之后不再输出
   const reader = fake.stdout.pipeThrough(new TextDecoderStream()).getReader();
   let line = '';
   while (!line.includes('\n')) {
@@ -144,8 +143,8 @@ export async function startFakeModel() {
   return { fake, ...started };
 }
 
-/** Points the AI settings of the WeFlow home `home` at the fake model API (OpenAI's format, `fake-chat`), unless they
- * name a service other than an earlier fake's: its port changes from run to run. */
+/** 把 `WEFLOW_HOME` 目录 `home` 的 AI 设置指向假模型服务（OpenAI 格式，`fake-chat`），改了时返回 true。
+ * 设置里写的是别的服务时不改；127.0.0.1 上的地址算作之前启动的假模型服务，它的端口每次运行都不同。 */
 export function useFakeModel(weflow: string, home: string, fake: { openaiBaseUrl: string; key: string }) {
   const config = (...args: string[]) => Bun.spawnSync([weflow, '--json', 'config', ...args], {
     env: { ...process.env, WEFLOW_HOME: home }, stdio: ['ignore', 'pipe', 'pipe'],
@@ -156,9 +155,9 @@ export function useFakeModel(weflow: string, home: string, fake: { openaiBaseUrl
   const base = read('ai_model_api_base_url');
   if (typeof base === 'string' && base.trim() && !base.startsWith('http://127.0.0.1:')) return false;
   const settings: [string, string][] = [['ai_model_api_base_url', fake.openaiBaseUrl], ['ai_model_api_key', fake.key]];
-  // the format and the model the developer chose are kept
+  // 保留开发者选的接口格式和模型
   if (!read('ai_model_api_model')) settings.push(['ai_model_api_model', 'fake-chat']);
-  // the same address serves Anthropic's format: after a base that ends in /v1, weflow asks /v1/messages
+  // 同一个地址也提供 Anthropic 格式：地址以 /v1 结尾时，weflow 请求的是 /v1/messages
   for (const [key, value] of settings) config('set', key, value);
   return true;
 }

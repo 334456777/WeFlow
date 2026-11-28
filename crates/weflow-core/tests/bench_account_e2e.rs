@@ -1,6 +1,13 @@
-//! The benchmark account (#488) at a small size: the same bytes from the same seed, every message read back (those
-//! still in a WAL too), and its pictures readable; its profile (#605) read back from a file as it was written.
-#![expect(clippy::unwrap_used, reason = "test code fails the test by panicking")]
+//! 在小规模的基准账号（#488）上检查它的生成器：
+//!
+//! - 同一个种子生成相同的字节，另一个种子生成不同的；
+//! - 每条消息都能读回，包括还在 WAL 中的；
+//! - 公众号有消息，「微信支付」有通知；
+//! - 回复引用的 XML 只转义一次，聊天记录的条目在 ChatLab 导出中一个不少；
+//! - 聊天窗口与 Arkme 导出给每条 app 消息的种类相同；
+//! - 图片都能解密，WXGF 图片能解码；
+//! - profile（#605）写进文件再读回与原来相同，生成器用不了的 profile 被拒绝。
+#![expect(clippy::unwrap_used, reason = "测试代码用 panic 让测试失败")]
 mod common;
 
 use std::collections::{BTreeMap, HashSet};
@@ -25,7 +32,7 @@ fn small(seed: u64) -> BenchSpec {
     }
 }
 
-/// Every file under `dir`, by its path below it.
+/// `dir` 下每个文件的内容，以相对于 `dir` 的路径为键。
 fn files(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     fn walk(base: &Path, dir: &Path, out: &mut BTreeMap<PathBuf, Vec<u8>>) {
         for entry in std::fs::read_dir(dir).unwrap() {
@@ -54,7 +61,7 @@ fn a_seed_gives_the_same_bytes_and_another_seed_other_ones() {
     let (fa, fb) = (files(&root.join("a")), files(&root.join("b")));
     assert!(fa.len() > 100, "{} files", fa.len());
     assert!(fa == fb, "the same seed wrote different files");
-    // every database has a salt of its own, so each one opened derives its page key (#1127)
+    // 每个数据库有各自的 salt，所以每打开一个库就派生一次页密钥（#1127）
     let dbs: Vec<&[u8]> = fa
         .iter()
         .filter(|(path, _)| path.extension().is_some_and(|e| e == "db"))
@@ -73,7 +80,7 @@ fn a_seed_gives_the_same_bytes_and_another_seed_other_ones() {
 fn a_profile_read_back_from_its_file_is_the_same_and_builds_the_same_account() {
     let root = common::temp_dir("bench-profile");
     let mut profile = Profile::default();
-    // a calibrated profile is made of fractions that do not print short
+    // 校准出的 profile 由打印出来很长的小数组成，用 1/3 这样的值检查读回后不变
     profile.text.with_emoji = 1.0 / 3.0;
     profile.groups.speaker_s = 4.0 / 7.0 + 3.0;
     let file = root.join("profile.json");
@@ -157,7 +164,7 @@ fn every_message_is_read_back_with_the_ones_in_the_wal() {
         );
     }
 
-    // the biggest group is in several databases, and the newest of its messages in a WAL
+    // 最大的群分布在几个数据库中，它最新的消息在 WAL 中
     let big = conversations[0];
     let in_shards = big["per_shard"]
         .as_array()
@@ -167,11 +174,11 @@ fn every_message_is_read_back_with_the_ones_in_the_wal() {
         .count();
     assert!(in_shards > 1);
     assert!(big["in_wal"].as_u64().unwrap() > 0);
-    // paged through: every message once
+    // 逐页读完：每条消息恰好出现一次
     let session = big["username"].as_str().unwrap();
     let (mut seen, mut before) = (HashSet::new(), None::<String>);
     loop {
-        // as `chat messages` answers it without `--parsed`
+        // 与不带 `--parsed` 的 `chat messages` 回答的一样
         let page = serde_json::json!(hub
             .message_page_rows(session, 500, 0, before.as_deref(), None)
             .unwrap()
@@ -230,14 +237,14 @@ fn the_official_accounts_have_messages_and_wechat_pay_its_notices() {
     assert!(pay.iter().any(|r| r.method.is_none()));
 }
 
-/// The text between the first `<{name}>` of `xml` and the `</{name}>` after it.
+/// `xml` 中第一个 `<{name}>` 与其后的 `</{name}>` 之间的文字。
 fn element<'x>(xml: &'x str, name: &str) -> Option<&'x str> {
     let start = xml.find(&format!("<{name}>"))? + name.len() + 2;
     Some(&xml[start..start + xml[start..].find(&format!("</{name}>"))?])
 }
 
-/// What one conversation's messages are, in time order: (create time, local type, `appMsgKind`). An official
-/// account's article is a `link` here: the chat window calls it `official-link` on purpose.
+/// 一个会话中各条消息的种类，按时间排序：（发送时间，`localType`，`appMsgKind`）。公众号文章的 `official-link`
+/// 记作 `link`。
 fn kinds(messages: &Value) -> Vec<(i64, i64, Option<String>)> {
     let mut out: Vec<_> = messages
         .as_array()
@@ -321,7 +328,7 @@ fn replies_quote_xml_escaped_once_and_records_keep_every_item() {
                     for kind in record.split("<dataitem datatype=\"").skip(1) {
                         *items.entry(kind[..1].to_string()).or_default() += 1;
                     }
-                    // a note (24) is not a record the exports list the items of
+                    // 笔记（24）不是导出会列出条目的聊天记录
                     if element(xml, "type") == Some("19") {
                         counts.push(count);
                     }
@@ -329,7 +336,7 @@ fn replies_quote_xml_escaped_once_and_records_keep_every_item() {
                 _ => {}
             }
         }
-        // the chat window and the Arkme export tell every app message the same kind, a reply's whatever it quotes
+        // 聊天窗口和 Arkme 导出给每条 app 消息的种类相同，回复不论引用的是什么也一样
         let parsed = kinds(&serde_json::json!(hub.parsed_rows(rows, session)));
         let out = root.join(format!("{session}.arkme.json"));
         hub.export_messages(&request(session, "arkme-json"), &out)
@@ -340,7 +347,7 @@ fn replies_quote_xml_escaped_once_and_records_keep_every_item() {
         for (p, a) in parsed.iter().zip(&arkme) {
             assert_eq!(p, a, "{session}");
         }
-        // the ChatLab export lists every item of a record
+        // ChatLab 导出列出聊天记录的每个条目
         let out = root.join(format!("{session}.chatlab.json"));
         hub.export_messages(&request(session, "chatlab"), &out)
             .unwrap();
@@ -353,11 +360,11 @@ fn replies_quote_xml_escaped_once_and_records_keep_every_item() {
                 .filter_map(|m| m.get("chatRecords").and_then(Value::as_array).map(Vec::len)),
         );
     }
-    // replies quote both ways, about as often as on a real account (3 of 5 by their text)
+    // 两种引用的写法都有，比例与真实账号相近（约五分之三写被引用的原文）
     assert!(plain > 0 && escaped > 0, "{plain} plain, {escaped} escaped");
     let share = f64::from(escaped) / f64::from(plain + escaped);
     assert!((0.25..0.55).contains(&share), "{share}");
-    // records hold pictures and videos besides texts
+    // 聊天记录里除了文字还有图片和视频
     assert!(!counts.is_empty());
     assert!(
         ["1", "2", "4"]
@@ -411,6 +418,6 @@ fn the_pictures_decrypt_and_the_wxgf_ones_decode() {
         assert!(formats.get(ext).is_some_and(|n| *n > 0), "{formats:?}");
     }
     assert_eq!(formats.len(), 3, "{formats:?}");
-    // whole pictures, as a real account's are (#1221)
+    // 与真实账号一样是完整大小的画面（#1221）
     assert!(largest_jpeg > 100_000, "{largest_jpeg} bytes");
 }

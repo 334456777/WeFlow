@@ -1,5 +1,5 @@
-//! List exports: contacts by kind, every format, the zip with its page and avatars, the sessions named, the
-//! footprint.
+//! 列表导出：按种类导出联系人，各种格式，带页面和头像的 zip，只导出指定的会话，足迹；
+//! 另有消息导出的 zip（媒体文件夹的名字、`--out` 的写法）和空的格式名。
 
 use std::path::{Path, PathBuf};
 
@@ -12,7 +12,7 @@ fn contacts_come_parsed_and_export_by_kind() {
     let root = temp_root("contacts");
     let home = account_home(&root);
     let server = start(&home, &["--api-token", TOKEN]);
-    // the list the contacts page reads, in process, as the CLI gives it
+    // 联系人页读的列表（进程内路由），与命令行给出的相同
     let r = server.call("GET", "/api/chat/contacts?parsed=true", "");
     let (_, stdout, _) = run_cli(&home, &["--json", "chat", "contacts", "--parsed"]);
     assert_eq!((r.status, &r.body), (200, &stdout));
@@ -52,7 +52,7 @@ fn contacts_come_parsed_and_export_by_kind() {
         .iter()
         .all(|c| c["type"] == "group" && c.get("extra_buffer").is_none()));
 
-    // a kind asks for the parsed list
+    // `--kind` 只用于解析过的列表，不带 `--parsed` 时报用法错误
     let (exit, _, _) = run_cli(
         &home,
         &[
@@ -67,7 +67,7 @@ fn contacts_come_parsed_and_export_by_kind() {
     assert_eq!(exit, 2);
 }
 
-/// The lists as tables (#659): a row for each conversation or contact, and the formats for messages refused.
+/// 列表导出成表格（#659）：每个会话或联系人一行；消息专用的格式被拒绝。
 #[test]
 fn list_exports_write_the_rows_in_every_format() {
     use std::io::Read;
@@ -88,7 +88,7 @@ fn list_exports_write_the_rows_in_every_format() {
             assert_eq!(r.status, 200, "{route} as {format}: {}", r.body);
             let path = PathBuf::from(r.json()["data"]["out"].as_str().unwrap());
             let text = if format == "excel" {
-                // the strings of a workbook are in one of its XML parts
+                // 工作簿里的字符串在它的某个 XML 部件中
                 let mut zip = zip::ZipArchive::new(std::fs::File::open(&path).unwrap()).unwrap();
                 let mut all = String::new();
                 for i in 0..zip.len() {
@@ -98,7 +98,7 @@ fn list_exports_write_the_rows_in_every_format() {
             } else {
                 std::fs::read_to_string(&path).unwrap()
             };
-            // a CSV starts with the byte order mark, which Excel needs to read it as UTF-8 (#1075)
+            // CSV 以字节顺序标记（BOM）开头，Excel 靠它才按 UTF-8 读取（#1075）
             assert_eq!(
                 text.starts_with('\u{feff}'),
                 format == "csv",
@@ -121,8 +121,7 @@ fn list_exports_write_the_rows_in_every_format() {
     assert!(!out.join("refused").exists());
 }
 
-/// `--zip` (#708): the page of a list and its avatars in one zip, which is the file the export names, so the WebUI
-/// downloads both.
+/// `--zip`（#708）：列表的页面和头像打进一个 zip，导出的结果指向这个文件，网页因此能把两者一起下载。
 #[test]
 fn a_list_export_packs_its_page_and_avatars_into_a_zip() {
     use std::io::Read;
@@ -157,14 +156,14 @@ fn a_list_export_packs_its_page_and_avatars_into_a_zip() {
         .read_to_end(&mut bytes)
         .unwrap();
     assert_eq!(bytes, picture);
-    // only the zip is left beside it
+    // 输出文件夹里只剩下这个 zip
     let left: Vec<_> = std::fs::read_dir(&out)
         .unwrap()
         .map(|e| e.unwrap().file_name())
         .collect();
     assert_eq!(left, ["contacts.zip"]);
 
-    // a zip is not written under another file's name
+    // 不把 zip 写成别的类型的文件名（如 `contacts.html`）
     let body = json!({ "format": "html", "zip": true, "out": out.join("contacts.html") });
     let r = server.call("POST", "/export/contacts", &body.to_string());
     assert_eq!(r.status, 400, "{}", r.body);
@@ -187,7 +186,7 @@ fn a_session_list_export_keeps_only_the_sessions_named() {
         .map(|row| row["username"].as_str().unwrap())
         .collect();
     assert_eq!(names, ["wxid_bob"]);
-    // a part of an ID, or a key of the rows, names no session (#664)
+    // 会话 ID 的一部分、行里的键名都不算指明了会话（#664）
     for session in ["wxid_bo", "username"] {
         let none = root.join(format!("{session}.json"));
         let body = json!({ "session": [session], "out": none });
@@ -198,8 +197,7 @@ fn a_session_list_export_keeps_only_the_sessions_named() {
     }
 }
 
-/// `export footprint` (#315): JSON as it is, CSV and Excel as the timeline; the formats for messages refused before
-/// anything is read.
+/// `export footprint`（#315）：JSON 原样写出，CSV 和 Excel 写成时间线；消息专用的格式在读取任何数据之前就被拒绝。
 #[test]
 fn the_footprint_is_exported_as_json_or_as_a_timeline() {
     let root = temp_root("footprint");
@@ -225,11 +223,11 @@ fn the_footprint_is_exported_as_json_or_as_a_timeline() {
         )
     };
 
-    // CSV: a row for each of the four segments with Bob, by the name shown for him (his remark)
+    // CSV：与 Bob 的私聊分成的四段各一行，用显示给他的名字（他的备注）
     let (code, v, stderr) = export("csv");
     assert_eq!(code, 0, "{stderr}");
     let csv = std::fs::read_to_string(v["data"]["out"].as_str().unwrap()).unwrap();
-    // the byte order mark Excel needs to read it as UTF-8 (#1075), then the table
+    // 先是 Excel 按 UTF-8 读取所需的字节顺序标记（#1075），然后是表格
     let csv = csv
         .strip_prefix('\u{feff}')
         .unwrap_or_else(|| panic!("no byte order mark: {csv}"));
@@ -247,13 +245,13 @@ fn the_footprint_is_exported_as_json_or_as_a_timeline() {
     );
     assert!(lines[1].contains(",1,1,yes,"), "{csv}");
 
-    // Excel: the same table in a workbook
+    // Excel：同样的表格写进工作簿
     let (code, v, stderr) = export("excel");
     assert_eq!(code, 0, "{stderr}");
     let xlsx = std::fs::read(v["data"]["out"].as_str().unwrap()).unwrap();
     assert!(xlsx.starts_with(b"PK"), "an xlsx is a zip");
 
-    // JSON as it is
+    // JSON 原样写出
     let (code, v, _) = export("json");
     assert_eq!(code, 0);
     let json: Value =
@@ -261,7 +259,7 @@ fn the_footprint_is_exported_as_json_or_as_a_timeline() {
             .unwrap();
     assert_eq!(json["private_segments"].as_array().map(Vec::len), Some(4));
 
-    // a format for messages: refused, nothing written
+    // 消息专用的格式：被拒绝，什么也不写
     let (code, v, _) = export("html");
     assert_eq!(code, 2);
     assert_eq!(v["error"]["code"], "invalid_arguments");
@@ -275,19 +273,19 @@ fn the_footprint_is_exported_as_json_or_as_a_timeline() {
     assert!(!root.join("out").join("html").exists());
 }
 
-/// `export messages --zip --media` (#1039): the result names the media folder as it is inside the zip, not the folder
-/// the zip was made from, which is taken away; every format's file and the result's `media` say the same folder.
+/// `export messages --zip --media`（#1039）：结果给出的媒体文件夹是 zip 里的路径，
+/// 不是打包用的文件夹（打包后它被删除）；每种格式的文件和结果的 `media` 指向同一个文件夹。
 #[test]
 fn a_messages_zip_names_its_media_folder_inside_the_zip() {
     use std::io::Read;
     use weflow_native::fixture::{DAY, T0};
     let root = temp_root("messages-zip-media");
-    // a stand-in JPEG: SOI, bytes, EOI (without its end it would be taken for one cut short)
+    // 代替真正 JPEG 的数据：SOI、若干字节、EOI（没有结尾标记时会被当成截短的图片）
     let mut jpeg = vec![0xFF, 0xD8, 0xFF, 0xE0];
     jpeg.extend((0..3000u32).map(|i| (i as u8).wrapping_mul(7) | 1));
     jpeg.extend([0xFF, 0xD9]);
     let home = account_home_with(&root, |f| {
-        // the image of `wxid_bob`'s message 3, an old-style .dat: the whole file XOR-ed
+        // `wxid_bob` 的消息 3 的图片，旧格式的 `.dat`：整个文件做了异或
         let img = f
             .account_dir
             .join("msg/attach")
@@ -338,7 +336,7 @@ fn a_messages_zip_names_its_media_folder_inside_the_zip() {
         "{data}"
     );
 
-    // the folder is in the zip, with the image in it; the one the zip was made from is gone
+    // 文件夹在 zip 里，其中有这张图片；打包用的文件夹已经删除
     let mut zip = zip::ZipArchive::new(std::fs::File::open(&out).unwrap()).unwrap();
     let names: Vec<String> = zip.file_names().map(str::to_string).collect();
     let inside = format!("{dir}/");
@@ -354,7 +352,7 @@ fn a_messages_zip_names_its_media_folder_inside_the_zip() {
         .collect();
     assert_eq!(left, ["bob.zip"]);
 
-    // the messages point at the same folder as the result does
+    // 消息里指向的文件夹与结果给出的相同
     let mut messages = String::new();
     zip.by_name("wxid_bob.json")
         .unwrap()
@@ -363,8 +361,8 @@ fn a_messages_zip_names_its_media_folder_inside_the_zip() {
     assert!(messages.contains(&inside), "{messages}");
 }
 
-/// `export messages --zip` (#1040) writes a zip, so `--out` is a folder or a `.zip` file, as for the lists: not a
-/// file with another extension, whose name would claim a text, a page or a table for a zip.
+/// `export messages --zip`（#1040）写出的是 zip，所以 `--out` 与列表导出一样是文件夹或 `.zip` 文件：
+/// 不能是扩展名不同的文件，否则文件名会把一个 zip 说成文本、网页或表格。
 #[test]
 fn a_messages_zip_is_not_written_under_another_files_name() {
     let root = temp_root("messages-zip-name");
@@ -404,11 +402,11 @@ fn a_messages_zip_is_not_written_under_another_files_name() {
                 .contains("--zip writes a zip"),
             "{name}: {v}"
         );
-        // nothing was written, not even the folder the zip is made in
+        // 什么也没写，连打包用的文件夹也没有建
         assert!(!out.exists(), "{name}");
     }
 
-    // a .zip file, in any case, and a folder (the zip goes in it, named after the conversation)
+    // 扩展名大小写不限的 `.zip` 文件，以及文件夹（zip 放在里面，以会话命名）
     for (target, zipped) in [
         (
             out.join("a").join("chat.zip"),
@@ -428,7 +426,7 @@ fn a_messages_zip_is_not_written_under_another_files_name() {
         assert_eq!(zip.file_names().collect::<Vec<_>>(), ["wxid_bob.txt"]);
     }
 
-    // the same through `serve`
+    // 经 `serve` 时也一样
     let server = start(&home, &["--api-token", TOKEN]);
     let body = json!({ "session-id": "wxid_bob", "zip": true, "out": root.join("serve").join("chat.txt") });
     let r = server.call("POST", "/export/messages", &body.to_string());
@@ -437,7 +435,7 @@ fn a_messages_zip_is_not_written_under_another_files_name() {
     assert!(!root.join("serve").exists());
 }
 
-/// `--format ""` stands for the default format, txt, both on the command line and through `serve`.
+/// `--format ""` 表示默认的格式 txt，命令行上和经 `serve` 时都一样。
 #[test]
 fn an_empty_message_format_exports_txt() {
     let root = temp_root("empty-format");

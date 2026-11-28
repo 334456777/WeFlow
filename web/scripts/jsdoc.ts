@@ -1,15 +1,14 @@
-// Every export of src/ has a JSDoc comment (`/** … */`) right above it, saying what it is and when it returns or shows
-// what (#915). `bun run jsdoc` lists the exports without one by file and line and fails if there is any (CI runs it).
-// Tests, fixtures and the generated api/contract.gen.ts are left out, and so is a re-export (`export { … } from`,
-// `export type { … }`): its item has the comment where it is declared. The check reads lines, as the TypeScript package
-// has no syntax tree for scripts: an export is a line that starts with `export`, so a declaration nested in another
-// (inside a `declare module`, say) is not one.
+// src/ 的每个导出项上面都紧挨着一段 JSDoc 注释（`/** … */`），写它是什么、何时返回或显示什么（#915）。
+// `bun run jsdoc` 按文件和行列出没有注释的导出项，有一个就失败（CI 运行它）。测试、夹具和生成的 api/contract.gen.ts
+// 不检查，重新导出（`export { … } from`、`export * from`、`export type { … }`）也不检查：被导出的项在声明处有注释。
+// 检查按行进行，因为 TypeScript 包没有给脚本用的语法树：导出项是以 `export` 开头的行，
+// 所以嵌套在别的声明里的声明（如 `declare module` 里的）不算。
 import { readdirSync, readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const SRC = fileURLToPath(new URL('../src', import.meta.url));
-// a declaration exported at the top level, not a list of names
+// 在顶层导出的声明，不是名字的列表
 const EXPORT = /^export\s+(?!\{|\*|type\s*\{)/;
 
 function files(dir: string): string[] {
@@ -20,7 +19,7 @@ function files(dir: string): string[] {
   });
 }
 
-/** Whether the lines right above `at` end a comment that starts with `/**`. */
+/** `at` 上面紧挨着的几行是不是一段以 `/**` 开头的注释的结尾。 */
 function documented(lines: string[], at: number): boolean {
   if (at === 0 || !lines[at - 1].trimEnd().endsWith('*/')) return false;
   for (let i = at - 1; i >= 0; i--) {

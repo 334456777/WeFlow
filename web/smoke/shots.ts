@@ -1,19 +1,18 @@
-// `bun run shots` (#827): screenshots of the built page (web/dist, `bun run build`) to tell whether a change of the
-// styles changes what is drawn. The scenes of smoke/scenes.ts are shot in headless Chrome over a `weflow serve
-// --ui-dir web/dist` of the synthetic account (scripts/account.ts), in the light and the dark theme, each in a tab of
-// a browser context of its own; before a shot the page settles: its fonts and pictures loaded, the transitions over,
-// the loops (a spinner, a loading sweep) stopped at their start.
+// `bun run shots`（#827）：给构建出的网页（web/dist，由 `bun run build` 生成）截图，判断改样式是否改变了画出的样子。
+// 在无头 Chrome 里截 smoke/scenes.ts 的各个场景，服务端是读合成账号的 `weflow serve --ui-dir web/dist`
+// （scripts/account.ts），浅色和深色主题各截一次，每个场景在自己的浏览器上下文的标签页里打开。截图前先等页面稳定：
+// 字体和图片加载完，过渡结束，循环的动画（转圈、加载占位的扫光）停在开头。
 //
 //   bun run shots <name> [--skin <id>] [<word>...]
-//                                       shots into target/web-shots/<name>/ (only the scenes with one of the words), in
-//                                       the skin <id> of src/skin.ts (none: the default)
-//   bun run shots --compare <a> <b>     <a> and <b> compared pixel by pixel; where they differ, in target/web-shots/<a>-vs-<b>/
+//                                       截图到 target/web-shots/<name>/（有 <word> 时只截名字含其中某个词的场景），
+//                                       皮肤用 src/skin.ts 里的 <id>（不写时用默认皮肤）
+//   bun run shots --compare <a> <b>     逐像素比较 <a> 和 <b>；标出差异的图写到 target/web-shots/<a>-vs-<b>/
 //
-// Shots differ from one machine to another (fonts, Chrome's version), so the two sets compared are taken on the same
-// one, on the same day (dates are written relative to today), and served by the same weflow (pinned below).
+// 截图随机器而不同（字体、Chrome 的版本），所以比较的两套截图要在同一台机器上、同一天截（日期按与今天的相对关系显示），
+// 并由同一个 weflow 提供服务（见下面的 `pinned`）。
 //
-// A set is in one skin, which its file `skin` names: a partial run in another skin into it fails, and --compare says
-// when the two sets are in different skins.
+// 一套截图只属于一个皮肤，记在它的 `skin` 文件里：往里面补截另一个皮肤的场景会失败；
+// 两套截图的皮肤不同时，--compare 会说明。
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { accounts, buildAccount, startServe, target } from '../scripts/account.ts';
@@ -23,15 +22,14 @@ import { REST, scenes, type Scene, type Shoot } from './scenes.ts';
 
 const DESKTOP = { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false };
 const PHONE = { width: 390, height: 844, deviceScaleFactor: 1, mobile: true };
-/** Tabs shot at once, each in a window of its own. */
+/** 同时截图的标签页数，每个在自己的窗口里。 */
 const AT_ONCE = 3;
-/** Drawn the same way every time: in software on one thread, in sRGB. Else the edge of a rounded shadow differs by a
- * shade at a pixel or two from one run to the next. */
+/** 每次都用同样的方式绘制：单线程的软件绘制，sRGB 色彩。否则圆角阴影的边缘每次会在一两个像素上差一点颜色。 */
 const STEADY = ['--disable-gpu', '--num-raster-threads=1', '--disable-partial-raster', '--force-color-profile=srgb'];
-/** Where the page keeps the skin chosen: skin.ts's SKIN_KEY, written again here since skin.ts cannot be loaded outside
- * a page (the i18n module it imports sets the document's title as it loads). */
+/** 网页保存所选皮肤的键，即 skin.ts 的 SKIN_KEY。这里另写一遍，因为 skin.ts 不能在页面之外加载
+ * （它导入的 i18n 模块在加载时设置文档的标题）。 */
 const SKIN_KEY = 'weflow.skin';
-/** The file of a set that names its skin. */
+/** 一套截图里记录皮肤的文件。 */
 const SKIN_FILE = 'skin';
 
 const out = join(target, 'web-shots');
@@ -70,7 +68,7 @@ function usage(): never {
   process.exit(2);
 }
 
-/** The skin the shots in `dir` are in; none for a set shot before sets named theirs. */
+/** `dir` 里的截图所用的皮肤；没有 `skin` 文件时为 undefined。 */
 function skinOf(dir: string): string | undefined {
   const file = join(dir, SKIN_FILE);
   return existsSync(file) ? readFileSync(file, 'utf8').trim() : undefined;
@@ -102,11 +100,11 @@ async function shoot(name: string, only: string[], skin: string | undefined): Pr
   const started = performance.now();
   let failed = 0, shots = 0, next = 0;
   try {
-    // the skin is tried in one tab first, so that one the page does not have fails once, before the set is touched
+    // 先在一个标签页里试这个皮肤：网页没有这个皮肤时只失败一次，而且是在动这套截图之前
     const probe = await browser.newPage({ isolated: true });
     const shown = await open(probe, address, skin).finally(() => probe.close());
     const kept = skinOf(dir);
-    // a full run starts afresh; a partial one replaces the shots of its scenes only, in the skin of the set
+    // 截全部场景时从头开始；只截部分场景时只替换这些场景的截图，皮肤要与这套截图相同
     if (only.length && kept && kept !== shown) throw new Error(`the shots in ${dir} are in the skin ${kept}: shoot ${shown} into a set of its own`);
     if (!only.length) rmSync(dir, { recursive: true, force: true });
     mkdirSync(dir, { recursive: true });
@@ -139,14 +137,14 @@ async function shoot(name: string, only: string[], skin: string | undefined): Pr
 }
 
 /**
- * The weflow every set of shots is served by: a copy of the one built for the first set, kept in target/web-shots/
- * (deleted, the next set keeps a copy of its own). A weflow built again shows another version and build time in the
- * settings, which is no change of the page, and the shots are to compare the page only.
+ * 每套截图的服务端都用的 weflow：第一套截图时编译的 weflow 的副本，放在 target/web-shots/ 下（删掉后，
+ * 下一套截图会复制一份新的）。重新编译的 weflow 在设置里显示另一个版本号和构建时间，这不是网页的变化，
+ * 而截图只用来比较网页。
  */
 function pinned(built: string): string {
   const path = join(out, basename(built));
   if (!existsSync(path)) {
-    // a target directory no set was shot in yet has no target/web-shots/
+    // 还没在这个 target 目录里截过图时，没有 target/web-shots/
     mkdirSync(out, { recursive: true });
     copyFileSync(built, path);
   }
@@ -163,22 +161,22 @@ function suffix(variant: Variant): string {
 }
 
 /**
- * Opens the page in `page` (a tab of a context of its own, where nothing is kept yet) in the skin `skin`, the default
- * for none, until it has connected to weflow serve: the skin it shows. Fails when that is not the skin asked for (one
- * src/skin.ts does not have, or whose sheet could not be fetched, leaves the default on).
+ * 在 `page`（自己的上下文里的标签页，还没有保存任何东西）里用皮肤 `skin` 打开网页，不写时用默认皮肤；
+ * 等它连上 weflow serve，返回它显示的皮肤。显示的不是要求的皮肤时失败（src/skin.ts 里没有的皮肤，
+ * 或者样式表取不到的皮肤，都会让网页保持默认皮肤）。
  */
 async function open(page: Page, address: string, skin: string | undefined): Promise<string> {
-  // kept before the page's first script reads it: index.html puts the skin on before the first paint
+  // 在页面的第一个脚本读取之前写进去：index.html 在第一次绘制之前设好皮肤
   if (skin) await page.send('Page.addScriptToEvaluateOnNewDocument', { source: `localStorage.setItem(${JSON.stringify(SKIN_KEY)}, ${JSON.stringify(skin)});` });
   await page.goto(address);
   await page.waitFor('the page to connect to weflow serve', () => document.querySelector('.connection.ready') !== null);
-  // main.tsx draws the page once the skin is on, so it is the one on now
+  // main.tsx 在皮肤换上之后才绘制页面，所以现在生效的就是它
   const shown = await page.eval(() => document.documentElement.dataset.skin ?? '');
   if (skin && shown !== skin) throw new Error(`the page shows the skin ${shown}, not ${skin}: no skin ${skin} in src/skin.ts, or its sheet could not be fetched`);
   return shown;
 }
 
-/** The scene in a new tab of its own context, in the skin `skin`: the number of shots it took. */
+/** 在自己的上下文里新开标签页，用皮肤 `skin` 运行场景，返回截了几张。 */
 async function run(browser: Browser, address: string, skin: string | undefined, scene: Scene, variant: Variant, dir: string): Promise<number> {
   const page = await browser.newPage({ isolated: true });
   let taken = 0;
@@ -193,7 +191,7 @@ async function run(browser: Browser, address: string, skin: string | undefined, 
     });
     await open(page, address, skin);
     const shoot: Shoot = async (label, around) => {
-      // the viewport is shot with the mouse off every control; a part of it, as the scene left the mouse
+      // 截整个视口时先把鼠标移开所有控件；只截一部分时，鼠标留在场景放下的位置
       if (!around) await page.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...REST });
       const left = await settle(page);
       if (left.length) console.warn(`  ${scene.name}${label ? ' ' + label : ''}: loading placeholders still on the page, in ${[...new Set(left)].join(', ')}`);
@@ -217,11 +215,10 @@ async function run(browser: Browser, address: string, skin: string | undefined, 
 }
 
 /**
- * Waits until nothing on the page is still changing on its own: the fonts and the pictures in view loaded, every
- * transition and finite animation over, no scrollbar showing for a scroll, the connection's label faded, no notice up,
- * and no loading placeholder left outside a folded card (or five seconds gone); the same twice in a row. Then the loops
- * are stopped at their start, a text field loses the focus (its caret blinks), and the page draws a frame. The loading
- * placeholders left (the class of what holds each): a shot with any is not to be trusted, as they may go at any time.
+ * 等到页面上没有东西还在自己变化：字体和视野里的图片加载完，所有过渡和有限次的动画结束，没有因滚动显示的滚动条，
+ * 连接状态的标签已经淡出，没有提示条，折叠的卡片之外没有加载占位（或者已经过了五秒）；这几项前后各查一次。
+ * 输入框失去焦点（光标会闪烁），无限循环的动画停在开头，再等页面画出一帧。返回剩下的加载占位（各自所在元素的类名）：
+ * 有占位的截图不可信，它们随时可能消失。
  */
 async function settle(page: Page): Promise<string[]> {
   await page.eval(() => document.fonts.ready.then(() => true));
@@ -232,7 +229,7 @@ async function settle(page: Page): Promise<string[]> {
   await calm(page);
   const deadline = Date.now() + 5_000;
   let placeholders: string[];
-  // a folded card keeps its body, placeholders included, out of sight and reads nothing for it
+  // 折叠的卡片把内容（包括加载占位）留在看不见的地方，也不为它读取数据
   const left = () => [...document.querySelectorAll('.skeleton')].filter(element => !element.closest('.card.collapsed'))
     .map(element => element.parentElement?.className || element.className);
   while ((placeholders = await page.eval(left)).length && Date.now() < deadline) await Bun.sleep(100);
@@ -250,8 +247,8 @@ async function settle(page: Page): Promise<string[]> {
 }
 
 /**
- * Waits up to thirty seconds (the pictures are decoded by a debug build, several tabs at once) until nothing changes on
- * its own; else fails with what still did. A picture out of view is left out: one loaded lazily never loads there.
+ * 最多等三十秒（图片由 debug 构建解码，几个标签页同时在截），直到没有东西自己在变化；否则失败，并报出还在变化的东西。
+ * 视野外的图片不算：懒加载的图片在视野外不会加载。
  */
 async function calm(page: Page): Promise<void> {
   const changing = () => {

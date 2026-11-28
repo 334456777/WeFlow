@@ -1,18 +1,18 @@
-//! Times as a reader says them, in the local time zone: `11:16` today, `昨天` / `yesterday`, `11-20` this year,
-//! `2025-10-07` before it.
+//! 按读者的说法写出本地时区的时间：今天的写 `11:16`，昨天的写 `昨天` / `yesterday`，
+//! 今年的写 `11-20`，更早的写 `2025-10-07`。
 
 use chrono::{DateTime, Datelike, Local, NaiveDate, TimeZone};
 
 use super::layout::Style;
 
-/// The local time of `seconds` since the Unix epoch; none for 0 or less, which stand for no time.
+/// 从 Unix 纪元起 `seconds` 秒的本地时间；0 和负数表示没有时间，为 `None`。
 pub(crate) fn local(seconds: i64) -> Option<DateTime<Local>> {
     (seconds > 0)
         .then(|| Local.timestamp_opt(seconds, 0).single())
         .flatten()
 }
 
-/// `day` as a word when it is today or yesterday.
+/// `day` 是今天或昨天时，写成文字。
 fn day_word(day: NaiveDate, style: &Style) -> Option<&'static str> {
     let today = style.now.date_naive();
     if day == today {
@@ -24,7 +24,7 @@ fn day_word(day: NaiveDate, style: &Style) -> Option<&'static str> {
     }
 }
 
-/// A short time for a list: the clock today, `昨天` yesterday, the month and day this year, else the date.
+/// 列表用的短时间：今天的写钟点，昨天的写 `昨天`，今年的写月和日，更早的写日期。
 pub(crate) fn short(seconds: i64, style: &Style) -> String {
     let Some(time) = local(seconds) else {
         return String::new();
@@ -41,7 +41,7 @@ pub(crate) fn short(seconds: i64, style: &Style) -> String {
     }
 }
 
-/// A time with its clock: `11:16` today, `昨天 23:40`, `11-20 09:05` this year, else `2025-09-01 08:30`.
+/// 带钟点的时间：今天的写 `11:16`，昨天的写 `昨天 23:40`，今年的写 `11-20 09:05`，更早的写 `2025-09-01 08:30`。
 pub(crate) fn stamp(seconds: i64, style: &Style) -> String {
     let Some(time) = local(seconds) else {
         return String::new();
@@ -59,22 +59,22 @@ pub(crate) fn stamp(seconds: i64, style: &Style) -> String {
     }
 }
 
-/// The clock of `seconds`: `11:16`.
+/// `seconds` 的钟点：`11:16`。
 pub(crate) fn clock(seconds: i64) -> String {
     local(seconds).map_or_else(String::new, |t| t.format("%H:%M").to_string())
 }
 
-/// The date and clock of `seconds`: `2025-10-07 22:49`.
+/// `seconds` 的日期和钟点：`2025-10-07 22:49`。
 pub(crate) fn full(seconds: i64) -> String {
     local(seconds).map_or_else(String::new, |t| t.format("%Y-%m-%d %H:%M").to_string())
 }
 
-/// The date of `seconds`: `2025-10-07`.
+/// `seconds` 的日期：`2025-10-07`。
 pub(crate) fn date(seconds: i64) -> String {
     local(seconds).map_or_else(String::new, |t| t.format("%Y-%m-%d").to_string())
 }
 
-/// The heading of a day of messages: `2026-11-23 周一`, with `今天` or `昨天` for those days.
+/// 一天的消息上方的标题：`2026-11-23 周一`，今天和昨天再加上 `今天` 或 `昨天`。
 pub(crate) fn day_heading(day: NaiveDate, style: &Style) -> String {
     let weekday = match style.lang {
         weflow_core::locale::Lang::Zh => ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]

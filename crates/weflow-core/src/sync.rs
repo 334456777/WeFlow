@@ -1,37 +1,35 @@
-//! Lock acquisition that treats a poisoned `std::sync` lock as fatal.
+//! 把 `std::sync` 的锁中毒当作致命错误的加锁方法。
 //!
-//! A lock is poisoned when a thread panicked while holding it, so the guarded state may be half updated.
-//! Nothing in WeFlow can repair such state, so every lock is acquired through these methods, which panic
-//! with one message instead of each call site repeating `.expect("lock poisoned")`.
+//! 线程持有锁时 panic，锁就中毒了，受保护的状态可能只更新了一半。WeFlow 无法修复这样的状态，
+//! 所以锁都通过这些方法获取，用同一条消息 panic，不必在每个调用处各写一遍 `.expect("lock poisoned")`；
+//! 只有中毒后仍能放心继续的少数地方（如 [`crate::status`] 的输出行）自己处理。
 
 use std::sync::{Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
+/// 锁中毒时 panic 的消息。
 const POISONED: &str = "lock poisoned: a thread panicked while holding it";
 
-/// Poison-fatal acquisition for [`Mutex`].
+/// [`Mutex`] 的加锁方法，锁中毒时 panic。
 pub trait MutexExt<T: ?Sized> {
-    /// Locks the mutex, blocking until it is free.
+    /// 加锁，阻塞到锁空闲为止。
     ///
     /// # Panics
     ///
-    /// Panics if another thread panicked while holding the lock.
+    /// 其他线程持有这个锁时 panic 过（锁中毒）时。
     fn lock_or_panic(&self) -> MutexGuard<'_, T>;
 
-    /// Consumes the mutex and returns the guarded value.
+    /// 消耗这个互斥锁，返回受保护的值。
     ///
     /// # Panics
     ///
-    /// Panics if another thread panicked while holding the lock.
+    /// 其他线程持有这个锁时 panic 过（锁中毒）时。
     fn into_inner_or_panic(self) -> T
     where
         Self: Sized,
         T: Sized;
 }
 
-#[expect(
-    clippy::expect_used,
-    reason = "a poisoned lock guards state that cannot be trusted"
-)]
+#[expect(clippy::expect_used, reason = "中毒的锁保护的状态不可信")]
 impl<T: ?Sized> MutexExt<T> for Mutex<T> {
     fn lock_or_panic(&self) -> MutexGuard<'_, T> {
         self.lock().expect(POISONED)
@@ -45,27 +43,24 @@ impl<T: ?Sized> MutexExt<T> for Mutex<T> {
     }
 }
 
-/// Poison-fatal acquisition for [`RwLock`].
+/// [`RwLock`] 的加锁方法，锁中毒时 panic。
 pub trait RwLockExt<T: ?Sized> {
-    /// Locks for shared reading, blocking until no writer holds the lock.
+    /// 加共享的读锁，阻塞到没有写者持有锁为止。
     ///
     /// # Panics
     ///
-    /// Panics if another thread panicked while holding the lock for writing.
+    /// 其他线程持有写锁时 panic 过（锁中毒）时。
     fn read_or_panic(&self) -> RwLockReadGuard<'_, T>;
 
-    /// Locks for exclusive writing, blocking until no reader or writer holds the lock.
+    /// 加独占的写锁，阻塞到没有读者和写者持有锁为止。
     ///
     /// # Panics
     ///
-    /// Panics if another thread panicked while holding the lock for writing.
+    /// 其他线程持有写锁时 panic 过（锁中毒）时。
     fn write_or_panic(&self) -> RwLockWriteGuard<'_, T>;
 }
 
-#[expect(
-    clippy::expect_used,
-    reason = "a poisoned lock guards state that cannot be trusted"
-)]
+#[expect(clippy::expect_used, reason = "中毒的锁保护的状态不可信")]
 impl<T: ?Sized> RwLockExt<T> for RwLock<T> {
     fn read_or_panic(&self) -> RwLockReadGuard<'_, T> {
         self.read().expect(POISONED)

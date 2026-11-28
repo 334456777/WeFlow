@@ -1,5 +1,4 @@
-//! The insight records: what the engine wrote about each conversation, a file per account in WeFlow's home folder
-//! (#1014).
+//! 见解记录：引擎为各个会话写下的见解，保存在 WeFlow 的主文件夹中，每个账号一个文件（#1014）。
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::io;
@@ -14,19 +13,19 @@ use crate::error::{AppError, AppResult};
 use crate::locale::tr;
 use crate::model_api::ModelApiFormat;
 
+/// 每个账号保留的记录数，超出时删掉最旧的。
 const MAX_RECORDS_PER_SCOPE: usize = 1000;
 
-/// The folder of the records in WeFlow's home folder, a file per account ([`records_file`]).
+/// 记录在 WeFlow 主文件夹中所在的文件夹，每个账号一个文件（[`records_file`]）。
 const RECORDS_DIR: &str = "insights";
 
-/// The file in WeFlow's home folder that holds the records of every account in WeFlow 7.0.0 and earlier;
-/// [`split_legacy_records`] moves them into the accounts' files.
+/// WeFlow 7.0.0 及更早的版本在主文件夹中存放所有账号记录的文件；
+/// [`split_legacy_records`] 把其中的记录移到各账号的文件中。
 const LEGACY_RECORDS_FILE: &str = "weflow-insight-records.json";
 
-/// The file of the account `scope`'s records in the home folder `home`: `insights/<wxid>.json` for `wxid:<wxid>`,
-/// `insights/db-<hash>.json` for `db:<hash>`, else `insights/<scope>.json`. Characters other than ASCII letters,
-/// digits, `_` and `-` become `_`; the records carry their account, so two accounts sharing a file still see only
-/// their own.
+/// 主文件夹 `home` 中账号 `scope` 的记录文件：`wxid:<wxid>` 为 `insights/<wxid>.json`，`db:<hash>` 为
+/// `insights/db-<hash>.json`，其他为 `insights/<scope>.json`。ASCII 字母、数字、`_` 和 `-` 以外的字符换成 `_`；
+/// 每条记录带有所属账号，所以共用一个文件的两个账号仍只看到各自的记录。
 pub(crate) fn records_file(home: &Path, scope: &str) -> PathBuf {
     let name = match scope.strip_prefix("wxid:") {
         Some(wxid) => wxid.to_string(),
@@ -45,8 +44,8 @@ pub(crate) fn records_file(home: &Path, scope: &str) -> PathBuf {
     home.join(RECORDS_DIR).join(format!("{name}.json"))
 }
 
-/// The copies of the records file at `path` that [`records_to_change`] set aside because they did not read as
-/// records: `<file>.corrupt-<time>` beside it.
+/// `path` 处的记录文件无法解析时被 [`records_to_change`] 改名保留的文件：旁边的 `<file>.corrupt-<time>`，
+/// 按名称（即时间）排序。
 pub(crate) fn set_aside_records_files(path: &Path) -> Vec<PathBuf> {
     let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else {
         return Vec::new();
@@ -64,24 +63,23 @@ pub(crate) fn set_aside_records_files(path: &Path) -> Vec<PathBuf> {
     found
 }
 
-/// What comes between the name of a records file and the time in the name of a copy set aside.
+/// 改名保留的文件的名称中，记录文件名与时间之间的部分。
 const SET_ASIDE_MARK: &str = ".corrupt-";
 
-/// What a records file holds.
+/// 记录文件的内容。
 enum Stored {
-    /// There is no file.
+    /// 文件不存在。
     Missing,
-    /// The records it holds.
+    /// 文件中的记录。
     Records(Vec<InsightRecord>),
-    /// A file that does not read as records: cut short, or not WeFlow's.
+    /// 无法解析为记录的文件：写到一半被截断，或者不是 WeFlow 写的。
     NotRecords,
 }
 
-/// What the file at `path` holds: a list of records, or an object with the list under `records`. A record that does
-/// not read as one is left out.
+/// `path` 处文件的内容：记录的列表，或者在 `records` 下放着这个列表的对象。无法解析的单条记录被跳过。
 ///
 /// # Errors
-/// When the file is there but cannot be read.
+/// 文件存在但无法读取时。
 fn read_records(path: &Path) -> io::Result<Stored> {
     let bytes = match fs::read(path) {
         Ok(bytes) => bytes,
@@ -103,7 +101,7 @@ fn read_records(path: &Path) -> io::Result<Stored> {
     ))
 }
 
-/// Makes the folder of the records file at `path`, its owner's only (#812).
+/// 创建 `path` 处记录文件所在的文件夹，只允许所有者访问（#812）。
 fn make_folder(path: &Path) -> AppResult<()> {
     let Some(folder) = path.parent() else {
         return Ok(());
@@ -112,22 +110,21 @@ fn make_folder(path: &Path) -> AppResult<()> {
         .map_err(|e| AppError::runtime(format!("failed to create {}: {e}", folder.display())))
 }
 
-/// Locks the records file at `path` against other processes and threads changing it (#1137), making its folder; the
-/// lock holds until the file returned is dropped.
+/// 锁住 `path` 处的记录文件，防止其他进程和线程同时修改它（#1137），需要时先创建文件夹；
+/// 返回的文件丢弃之前锁一直有效。
 fn lock_records(path: &Path) -> AppResult<fs::File> {
     make_folder(path)?;
     crate::fs_atomic::lock_beside(path)
         .map_err(|e| AppError::runtime(format!("failed to lock {}.lock: {e}", path.display())))
 }
 
-/// The records of the file at `path`, read to be changed and written back with [`lock_records`] held; none when
-/// there is no file.
+/// 在持有 [`lock_records`] 的锁时读取 `path` 处文件中的记录，供修改后写回；没有文件时为空。
 ///
-/// A file that does not read as records (written by something else, or cut short by a crash) is not written over:
-/// it is renamed to `<file>.corrupt-<time>` beside it, with a warning, and the change starts from no records.
+/// 无法解析为记录的文件（别的程序写的，或者崩溃时写到一半）不会被覆盖：它被改名为旁边的 `<file>.corrupt-<time>`，
+/// 同时输出一条警告，修改从空的记录列表开始。
 ///
 /// # Errors
-/// When the file cannot be read, or cannot be set aside.
+/// 无法读取文件，或者无法把它改名保留时。
 fn records_to_change(path: &Path) -> AppResult<Vec<InsightRecord>> {
     let stored = read_records(path)
         .map_err(|e| AppError::runtime(format!("failed to read {}: {e}", path.display())))?;
@@ -159,16 +156,15 @@ fn records_to_change(path: &Path) -> AppResult<Vec<InsightRecord>> {
     }
 }
 
-/// A file of records as it is written.
+/// 写入时记录文件的结构。
 #[derive(Serialize)]
 struct RecordsFile<'a> {
     version: u32,
     records: &'a [InsightRecord],
 }
 
-/// Writes `records` to the file at `path` through a temporary file renamed into place, so no reader sees it half
-/// written (#1137), making its folder; both are their owner's only (#812), since the records hold what was sent to
-/// the model.
+/// 把 `records` 写到 `path` 处的文件：先写临时文件再改名替换，读取的一方不会看到写了一半的文件（#1137）；
+/// 需要时先创建文件夹。文件夹和文件都只允许所有者访问（#812），因为记录中有发给模型的内容。
 fn write_records(path: &Path, records: &[InsightRecord]) -> AppResult<()> {
     make_folder(path)?;
     let failed = |e: &dyn std::fmt::Display| {
@@ -182,11 +178,10 @@ fn write_records(path: &Path, records: &[InsightRecord]) -> AppResult<()> {
     crate::fs_atomic::write_private(path, &bytes).map_err(|e| failed(&e))
 }
 
-/// Moves the records of [`LEGACY_RECORDS_FILE`] in the home folder `home` into the files of their accounts, beside the
-/// records there (one with the same id there already stays as it is), then removes it.
+/// 把主文件夹 `home` 中 [`LEGACY_RECORDS_FILE`] 的记录移到各自账号的文件中，
+/// 与那里的记录放在一起（那里已有同一 id 的记录时保留那一条），然后删除旧文件。
 ///
-/// The old file stays when it does not read as records, or when one of the accounts' files cannot be written; the
-/// next call tries again.
+/// 旧文件无法解析为记录，或者有账号的文件写不了时，保留旧文件，下一次调用时再试。
 pub(crate) fn split_legacy_records(home: &Path) {
     let legacy = home.join(LEGACY_RECORDS_FILE);
     let Ok(Stored::Records(records)) = read_records(&legacy) else {
@@ -207,7 +202,7 @@ pub(crate) fn split_legacy_records(home: &Path) {
     let _ = fs::remove_file(legacy);
 }
 
-/// Adds `moved` to the records of the file at `path` with its lock held, leaving out those whose id is there already.
+/// 在持有锁时把 `moved` 加进 `path` 处文件的记录，跳过 id 已经在其中的。
 fn merge_records(path: &Path, moved: Vec<InsightRecord>) -> AppResult<()> {
     let _lock = lock_records(path)?;
     let mut kept = records_to_change(path)?;
@@ -216,68 +211,69 @@ fn merge_records(path: &Path, moved: Vec<InsightRecord>) -> AppResult<()> {
     write_records(path, &kept)
 }
 
-/// What was asked of the AI model for a record, and what it answered.
+/// 为一条记录向 AI 模型提的问题，以及模型的回答。
 #[derive(Debug, Clone, Serialize, Deserialize, Default, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct InsightRecordLog {
-    /// The format of the model API asked; records written before there was a choice asked an OpenAI one.
+    /// 请求的接口格式；没有这一项的记录写于只有 OpenAI 格式的时候，读作 `openai`。
     #[serde(default)]
     pub format: ModelApiFormat,
-    /// The address asked.
+    /// 请求的地址。
     pub endpoint: String,
-    /// The model that answered, as the service names it, else the one asked for.
+    /// 回答的模型，用服务给出的名称；服务没有给出时为请求的模型。
     pub model: String,
-    /// The most tokens the answer could have.
+    /// 回答的 token 上限。
     pub max_tokens: u64,
-    /// Why it was asked: `activity`, `silence`, `test`, …
+    /// 提问的原因：`activity`、`silence`、`test` 等。
     pub trigger_reason: String,
-    /// Whether the conversation's latest messages went with the question.
+    /// 提问时是否带上了会话的最近消息。
     pub allow_context: bool,
-    /// How many of them, at most.
+    /// 最多带上几条最近消息。
     pub context_count: u64,
-    /// The system prompt sent.
+    /// 发送的系统提示词。
     pub system_prompt: String,
-    /// The user prompt sent.
+    /// 发送的用户提示词。
     pub user_prompt: String,
-    /// The model's answer as it came.
+    /// 模型的原始回答。
     pub raw_output: String,
-    /// The insight kept from it.
+    /// 从回答中得到的最终见解。
     pub final_insight: String,
-    /// From the question to the answer.
+    /// 从提问到收到回答的用时，单位毫秒。
     pub duration_ms: i64,
-    /// When the answer came, in Unix milliseconds.
+    /// 收到回答的时间，Unix 毫秒。
     pub created_at: i64,
 }
 
-/// An insight the engine wrote about a conversation.
+/// 引擎为一个会话写下的一条见解。
 #[derive(Debug, Clone, Serialize, Deserialize, Default, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct InsightRecord {
-    /// A UUID.
+    /// 记录的 UUID。
     pub id: String,
-    /// The account it belongs to: `wxid:<wxid>`, else `db:` and a hash of the data directory.
+    /// 所属的账号：`wxid:<wxid>`；没有 wxid 时为 `db:<hash>`（数据目录路径的 SHA-1 的前 16 位十六进制）；
+    /// 都没有时为 `default`。
     pub account_scope: String,
-    /// Unix milliseconds.
+    /// 写下的时间，Unix 毫秒。
     pub created_at: i64,
-    /// The conversation it is about.
+    /// 见解所关于的会话的 ID。
     pub session_id: String,
-    /// The conversation's name.
+    /// 会话的名称。
     pub display_name: String,
-    /// The address of the conversation's avatar; left out when there is none.
+    /// 会话头像的地址；没有时省略。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub avatar_url: Option<String>,
-    /// Why it was written: `activity`, `silence`, `test`, …
+    /// 写下的原因：`activity`、`silence`、`test` 等。
     pub trigger_reason: String,
-    /// What the model wrote.
+    /// 模型写的见解。
     pub insight: String,
-    /// Whether it was marked read.
+    /// 是否已标为已读。
     pub read: bool,
-    /// What was asked of the model, and what it answered.
+    /// 向模型提的问题和模型的回答。
     pub log: InsightRecordLog,
 }
 
 impl InsightRecord {
-    /// The record as lists and events name it, without its log.
+    /// 列表和事件中用的记录摘要，不含 `log`。
     pub fn summary(&self) -> crate::contract::InsightSummary {
         crate::contract::InsightSummary {
             id: self.id.clone(),
@@ -292,27 +288,25 @@ impl InsightRecord {
     }
 }
 
-/// Which records `insight records` lists and `insight clear` removes; an empty or zero filter matches all.
+/// `insight records` 列出、`insight clear` 删除哪些记录；为空或为 0 的条件不限制。
 #[derive(Debug, Clone, Default)]
 pub struct RecordFilters {
-    /// Text the conversation's name, its username or the insight holds, in any case; `insight clear` does not read
-    /// it.
+    /// 会话的名称、会话 ID 或见解中含有的文字，不分大小写；`insight clear` 不读这一项。
     pub keyword: String,
-    /// The conversation.
+    /// 会话 ID。
     pub session_id: String,
-    /// The earliest time, in Unix milliseconds.
+    /// 最早的时间，Unix 毫秒。
     pub start_time: i64,
-    /// The latest time, in Unix milliseconds.
+    /// 最晚的时间（含），Unix 毫秒。
     pub end_time: i64,
-    /// The most records of the page, 1 to 200; 100 when none or 0.
+    /// 一页最多的记录数，1～200；没有给出或为 0 时为 100。
     pub limit: Option<i64>,
-    /// The records skipped before the page.
+    /// 这一页之前跳过的记录数。
     pub offset: Option<i64>,
 }
 
 impl RecordFilters {
-    /// Whether `insight clear` with these filters deletes `r`: its conversation and its time match; the keyword is
-    /// not read.
+    /// 带这些条件的 `insight clear` 是否删除 `r`：会话和时间都符合时删除，不读关键词。
     fn clears(&self, r: &InsightRecord) -> bool {
         (self.session_id.is_empty() || r.session_id == self.session_id)
             && (self.start_time <= 0 || r.created_at >= self.start_time)
@@ -320,16 +314,16 @@ impl RecordFilters {
     }
 }
 
-/// The insight records of one account, kept in its file in `insights/` of WeFlow's home folder.
+/// 一个账号的见解记录，保存在 WeFlow 主文件夹 `insights/` 中该账号的文件里。
 pub struct RecordStore {
     path: PathBuf,
-    /// The account, as [`InsightRecord::account_scope`] names it.
+    /// 账号，写法同 [`InsightRecord::account_scope`]。
     scope: String,
-    /// What the file holds: the account's records, and those of any other account whose file name is the same.
+    /// 文件中的内容：这个账号的记录，以及文件名相同的其他账号的记录。
     records: Vec<InsightRecord>,
 }
 
-/// The file and how many records it holds, not the records.
+/// 只显示文件和其中的记录条数，不显示记录。
 impl std::fmt::Debug for RecordStore {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("RecordStore")
@@ -349,28 +343,27 @@ fn start_of_today_ms() -> i64 {
         .unwrap_or(0)
 }
 
-/// What a new insight record says and about whom; [`RecordStore::add`] fills in the id, account, time and read flag.
+/// 新见解记录的内容和所关于的会话；id、账号、时间和已读标记由 [`RecordStore::add`] 填上。
 #[derive(Debug)]
 pub struct NewRecord<'a> {
-    /// The conversation.
+    /// 会话 ID。
     pub session_id: &'a str,
-    /// The conversation's name.
+    /// 会话的名称。
     pub display_name: &'a str,
-    /// The address of the conversation's avatar.
+    /// 会话头像的地址。
     pub avatar_url: Option<String>,
-    /// Why it was written.
+    /// 写下的原因。
     pub trigger_reason: &'a str,
-    /// What the model wrote.
+    /// 模型写的见解。
     pub insight: &'a str,
 }
 
 impl RecordStore {
-    /// The records of the account `scope` in the home folder `home`, once the file holding every account's records
-    /// that WeFlow 7.0.0 and earlier wrote is split into the accounts' files; none when the account's file is missing
-    /// or cannot be read.
+    /// 读取主文件夹 `home` 中账号 `scope` 的记录；先把 WeFlow 7.0.0 及更早的版本写的、
+    /// 存放所有账号记录的文件拆分到各账号的文件中。账号的文件不存在或无法读取时没有记录。
     ///
-    /// [`list`](Self::list) and [`get`](Self::get) answer from what is read here; [`add`](Self::add),
-    /// [`mark_read`](Self::mark_read) and [`clear`](Self::clear) read the file again with its lock held.
+    /// [`list`](Self::list) 和 [`get`](Self::get) 按这里读到的内容回答；[`add`](Self::add)、
+    /// [`mark_read`](Self::mark_read) 和 [`clear`](Self::clear) 在持有锁时重新读取文件。
     pub fn load(home: &Path, scope: &str) -> Self {
         split_legacy_records(home);
         let path = records_file(home, scope);
@@ -385,8 +378,8 @@ impl RecordStore {
         }
     }
 
-    /// Reads the file again with its lock held, applies `change` to what it holds, and writes the records back when
-    /// `change` says it changed them, so a change another process or thread made meanwhile is not lost (#1137).
+    /// 在持有锁时重新读取文件，对其中的记录执行 `change`，`change` 表示改动了记录时再写回；
+    /// 这样其他进程或线程在此期间做的修改不会丢失（#1137）。
     fn update<R>(
         &mut self,
         change: impl FnOnce(&mut Self) -> AppResult<(R, bool)>,
@@ -400,16 +393,17 @@ impl RecordStore {
         Ok(result)
     }
 
+    /// 文件中属于这个账号的记录。
     fn scoped(&self) -> impl Iterator<Item = &InsightRecord> {
         self.records
             .iter()
             .filter(|r| r.account_scope == self.scope)
     }
 
-    /// Adds the record and saves the file, keeping the newest 1000 of its account.
+    /// 加入记录并保存文件，这个账号只保留最新的 1000 条。
     ///
     /// # Errors
-    /// When the file cannot be locked, read or written.
+    /// 无法锁住、读取或写入文件时。
     pub fn add(&mut self, new: NewRecord<'_>, log: InsightRecordLog) -> AppResult<InsightRecord> {
         let NewRecord {
             session_id,
@@ -450,8 +444,8 @@ impl RecordStore {
         Ok(record)
     }
 
-    /// When the account's newest record about `session_id` written for `trigger_reason` was written, in Unix
-    /// milliseconds; none when there is no such record.
+    /// 这个账号关于 `session_id`、原因为 `trigger_reason` 的最新一条记录的写下时间，Unix 毫秒；
+    /// 没有这样的记录时为 `None`。
     pub fn last_written(&self, session_id: &str, trigger_reason: &str) -> Option<i64> {
         self.scoped()
             .filter(|r| r.session_id == session_id && r.trigger_reason == trigger_reason)
@@ -459,7 +453,8 @@ impl RecordStore {
             .max()
     }
 
-    /// A page of the account's records that `f` matches, the newest first, with the counts over all of them.
+    /// 这个账号中符合 `f` 的记录的一页，最新的在前。`total` 是符合条件的条数；
+    /// 今天的条数、未读条数和各会话的条数按这个账号的全部记录统计。
     pub fn list(&self, f: &RecordFilters) -> crate::contract::InsightRecords {
         let all: Vec<&InsightRecord> = self.scoped().collect();
         let today = start_of_today_ms();
@@ -518,11 +513,10 @@ impl RecordStore {
         }
     }
 
-    /// The account's record `id`.
+    /// 这个账号中 id 为 `id` 的记录。
     ///
     /// # Errors
-    /// A usage error when `id` is empty, and a not-found error (a 404 of the command API, #822) when the account has
-    /// no such record.
+    /// `id` 为空时返回用法错误；这个账号没有这条记录时返回未找到的错误（命令 API 的 404，#822）。
     pub fn get(&self, id: &str) -> AppResult<crate::contract::InsightLookup> {
         let id = id.trim();
         if id.is_empty() {
@@ -534,11 +528,10 @@ impl RecordStore {
             .ok_or_else(not_found)
     }
 
-    /// Marks the account's record `id` read and saves the file.
+    /// 把这个账号中 id 为 `id` 的记录标为已读并保存文件；已经是已读时不改写文件。
     ///
     /// # Errors
-    /// A not-found error when the account has no such record, and an error when the file cannot be locked, read or
-    /// written.
+    /// 这个账号没有这条记录时返回未找到的错误；无法锁住、读取或写入文件时返回错误。
     pub fn mark_read(&mut self, id: &str) -> AppResult<crate::contract::InsightMarked> {
         let id = id.trim();
         self.update(|store| {
@@ -556,16 +549,15 @@ impl RecordStore {
         })
     }
 
-    /// How many of the account's records [`clear`](Self::clear) with `f` would remove, as the file held them when
-    /// the store was loaded.
+    /// 按加载时文件中的内容，带 `f` 的 [`clear`](Self::clear) 会删除这个账号的多少条记录。
     pub fn clearable(&self, f: &RecordFilters) -> usize {
         self.scoped().filter(|r| f.clears(r)).count()
     }
 
-    /// Removes the account's records that the conversation and the times of `f` match, and saves the file.
+    /// 删除这个账号中会话和时间符合 `f` 的记录，并保存文件。
     ///
     /// # Errors
-    /// When the file cannot be locked, read or written.
+    /// 无法锁住、读取或写入文件时。
     pub fn clear(&mut self, f: &RecordFilters) -> AppResult<crate::contract::InsightCleared> {
         self.update(|store| {
             let mut removed = 0;
@@ -579,7 +571,7 @@ impl RecordStore {
     }
 }
 
-/// The failure of a record id the account has no record of.
+/// 这个账号没有该 id 的记录时的错误。
 fn not_found() -> AppError {
     AppError::not_found(tr("insight record not found", "未找到该见解记录"))
 }
@@ -605,7 +597,7 @@ mod tests {
 
     use super::*;
 
-    /// Adds to `store` a record about `session_id` named `name`, saying `insight`.
+    /// 在 `store` 中加入一条关于 `session_id`（名称为 `name`）、内容为 `insight` 的记录。
     fn add(store: &mut RecordStore, session_id: &str, name: &str, insight: &str) -> InsightRecord {
         let new = NewRecord {
             session_id,
@@ -617,7 +609,7 @@ mod tests {
         store.add(new, InsightRecordLog::default()).unwrap()
     }
 
-    /// The records the file at `path` holds.
+    /// `path` 处文件中的记录。
     fn on_disk(path: &Path) -> Vec<InsightRecord> {
         match read_records(path).unwrap() {
             Stored::Records(records) => records,
@@ -626,7 +618,7 @@ mod tests {
         }
     }
 
-    /// The names of the files in the folder `dir`, sorted.
+    /// 文件夹 `dir` 中的文件名，已排序。
     fn names_in(dir: &Path) -> Vec<String> {
         let mut names: Vec<String> = fs::read_dir(dir)
             .unwrap()
@@ -636,7 +628,7 @@ mod tests {
         names
     }
 
-    /// A record `id` of the account `scope`, as an older WeFlow wrote it.
+    /// 旧版 WeFlow 写的、账号 `scope` 中 id 为 `id` 的记录。
     fn stored(id: &str, scope: &str, read: bool) -> InsightRecord {
         InsightRecord {
             id: id.into(),
@@ -690,8 +682,8 @@ mod tests {
         );
     }
 
-    /// What `insight clear --dry-run` counts is what `insight clear` removes (#1243): the conversation and the times
-    /// pick, the keyword is not read, and another account's records never count.
+    /// `insight clear --dry-run` 统计的就是 `insight clear` 删除的（#1243）：按会话和时间选择，不读关键词，
+    /// 其他账号的记录从不计入。
     #[test]
     fn what_clear_would_remove_is_what_it_removes() {
         let filters = [
@@ -756,7 +748,7 @@ mod tests {
             serde_json::to_vec(&json!({ "version": 1, "records": records })).unwrap(),
         )
         .unwrap();
-        // a record in the account's file already stays as it is there
+        // 账号文件中已有的记录保持原样
         write_records(
             &records_file(&home, "wxid:me"),
             &[stored("a", "wxid:me", true)],
@@ -818,7 +810,7 @@ mod tests {
         let first = add(&mut store, "wxid_a", "Alice", "one");
         add(&mut store, "wxid_b", "Bob", "two");
         let path = records_file(&home, "wxid:me");
-        // as another process would leave it, killed while writing it in place
+        // 模拟另一个进程原地写入时被结束而留下的文件
         let whole = fs::read(&path).unwrap();
         let half = &whole[..whole.len() / 2];
         fs::write(&path, half).unwrap();
@@ -865,7 +857,7 @@ mod tests {
     #[test]
     fn two_stores_taking_turns_lose_no_change() {
         let home = weflow_native::fixture::TestDir::new("weflow-insight-turns");
-        // as the engine in `serve` and a `mark-read` child process each hold one, read before the other's changes
+        // 像 `serve` 中的引擎和 `mark-read` 子进程那样各持有一个，都在对方修改之前读取
         let mut engine = RecordStore::load(&home, "wxid:me");
         let mut child = RecordStore::load(&home, "wxid:me");
         for i in 0..5 {

@@ -1,4 +1,4 @@
-//! `weflow web`: the WebUI versions kept here and published, the one `serve` shows, and opening it in a browser.
+//! `weflow web`：本机保存的和已发布的 WebUI 版本、`serve` 显示的版本，以及在浏览器中打开网页。
 
 use clap::{Args, Subcommand};
 
@@ -42,11 +42,10 @@ enum WebSubcommand {
     Prune,
 }
 
-/// The WebUI version this build defaults to (web/package.json at build time): only the version number is in the
-/// binary, the page itself is downloaded.
+/// 这个构建默认使用的 WebUI 版本（构建时 `web/package.json` 中的版本）：二进制里只有版本号，网页本身要下载。
 const WEB_VERSION: &str = env!("WEFLOW_WEB_VERSION");
 
-/// What a WebUI has to suit: this command API and this weflow.
+/// WebUI 必须适合的后端：这个命令 API 和这个 weflow。
 pub(super) fn web_backend() -> weflow_core::webui::Backend<'static> {
     weflow_core::webui::Backend {
         api_version: serve_api::API_VERSION,
@@ -54,27 +53,27 @@ pub(super) fn web_backend() -> weflow_core::webui::Backend<'static> {
     }
 }
 
-/// The version `serve` aims to show without `--ui-dir` and `--web-version`: the one picked with `weflow web use`,
-/// else the default version of this weflow.
+/// 不带 `--ui-dir` 和 `--web-version` 时 `serve` 要显示的版本：用 `weflow web use` 选定的版本，
+/// 没有选定时为这个 weflow 的默认版本。
 fn web_wanted(store: &WebStore) -> Option<String> {
     store
         .chosen()
         .or_else(|| (!WEB_VERSION.is_empty()).then(|| WEB_VERSION.to_string()))
 }
 
-/// What `serve` shows of the versions kept here when it starts without `--ui-dir` and `--web-version`.
+/// 不带 `--ui-dir` 和 `--web-version` 启动时，`serve` 显示本机保存的哪个版本。
 #[derive(Debug, Default)]
 struct WebShown {
-    /// The version shown when the server starts: kept here, and suits this weflow.
+    /// 服务启动时显示的版本：保存在本机，且适合这个 weflow。
     now: Option<WebMeta>,
-    /// The version downloaded beside the server, shown once it is in place.
+    /// 服务运行时在后台下载的版本，下载完成后就显示它。
     fetch: Option<String>,
-    /// Why the version wanted is passed over, and what to do about it, in the language of this run.
+    /// 为什么不显示想要的版本、应该怎么办，用这次运行的语言写。
     note: Option<String>,
 }
 
 impl WebShown {
-    /// The version `serve` ends up showing: the one downloaded beside it, else the one it starts with.
+    /// `serve` 最终显示的版本：后台下载的版本，没有时为启动时显示的版本。
     fn target(&self) -> Option<&str> {
         self.fetch
             .as_deref()
@@ -82,10 +81,9 @@ impl WebShown {
     }
 }
 
-/// The version wanted when it is kept and suits this weflow; while it is downloaded, the newest suitable one kept
-/// here. One kept that does not suit (picked before this weflow changed its API, say) gives way to the newest
-/// suitable one kept here, else to the default version of this weflow, downloaded: downloading the one kept again
-/// would not help.
+/// 想要的版本保存在本机且适合这个 weflow 时显示它；它还要下载时，先显示本机保存的最新的合适版本。
+/// 保存着但不适合的版本（如在这个 weflow 改变 API 之前选定的）让位给本机保存的最新的合适版本，
+/// 没有时下载这个 weflow 的默认版本：重新下载保存着的那个版本也没有用。
 fn web_shown(store: &WebStore) -> WebShown {
     let Some(wanted) = web_wanted(store) else {
         return WebShown::default();
@@ -129,9 +127,9 @@ fn web_shown(store: &WebStore) -> WebShown {
     }
 }
 
-/// The WebUI `serve` starts with, and the version to download beside it (issue #148): none with `--api-only`; the
-/// folder of `--ui-dir`; `--web-version` (downloaded first); else what [`web_shown`] gives, after a warning when the
-/// version wanted is passed over.
+/// `serve` 启动时的 WebUI，以及要在后台下载的版本（#148）：带 `--api-only` 时没有网页；带 `--ui-dir` 时是那个文件夹；
+/// 带 `--web-version` 时是那个版本（先下载）；否则按 [`web_shown`] 选择，不显示想要的版本时先发出警告。
+/// `--ui-dir` 里没有 `index.html` 时返回用法错误，下载 `--web-version` 失败时返回下载的错误。
 pub(super) async fn serve_webui(
     command: &ServeCommand,
     hub: &ServiceHub,
@@ -175,7 +173,7 @@ pub(super) async fn serve_webui(
     Ok((ui, shown.fetch))
 }
 
-/// `weflow web …`: the WebUI versions kept here and published (issue #148).
+/// `weflow web …`：本机保存的和已发布的 WebUI 版本（#148）。
 pub(crate) async fn handle_web(command: &WebCommand, hub: &ServiceHub) -> AppResult<Value> {
     use weflow_core::contract::{
         WebChosen, WebInfo, WebInstalled, WebPruned, WebPublished, WebUpdated,
@@ -272,7 +270,7 @@ pub(crate) async fn handle_web(command: &WebCommand, hub: &ServiceHub) -> AppRes
                     suitable.push(version);
                 }
             }
-            // the newest release, or the newest pre-release when there is no release yet
+            // 最新的正式版；还没有正式版时用最新的预发布版
             let newest = suitable
                 .iter()
                 .find(|v| !v.contains('-'))
@@ -305,7 +303,7 @@ pub(crate) async fn handle_web(command: &WebCommand, hub: &ServiceHub) -> AppRes
                 match store.remove(&meta.version) {
                     Ok(true) => removed.push(meta.version),
                     Ok(false) => {}
-                    // a running serve shows it: kept until that stops
+                    // 正在运行的 serve 显示着它：保留到那个 serve 停止
                     Err(e) if e.code == "in_use" => shown.push(meta.version),
                     Err(e) => return Err(e),
                 }
@@ -320,8 +318,8 @@ pub(crate) async fn handle_web(command: &WebCommand, hub: &ServiceHub) -> AppRes
     }
 }
 
-/// Why a published version does not suit this weflow, or `None` when it does: one whose metadata leaves out the API
-/// or the lowest weflow it needs cannot be told to suit.
+/// 已发布的版本为什么不适合这个 weflow，适合时为 `None`：元数据没有写明需要的 API 或最低的 weflow 版本时，
+/// 无法判断是否适合，当作不适合。
 fn published_refusal(
     backend: &weflow_core::webui::Backend<'_>,
     api_version: Option<&str>,
@@ -339,8 +337,8 @@ fn published_refusal(
     }
 }
 
-/// `value` as a URL query value: every byte but the unreserved ones (RFC 3986) percent-encoded, so a token with `+`,
-/// `&`, `#` or `=` reaches the page as it is.
+/// 把 `value` 写成 URL 查询参数的值：除了非保留字符（RFC 3986）以外的每个字节都用百分号编码，
+/// 带 `+`、`&`、`#` 或 `=` 的令牌才能原样到达网页。
 pub(super) fn query_escape(value: &str) -> String {
     value
         .bytes()
@@ -353,7 +351,7 @@ pub(super) fn query_escape(value: &str) -> String {
         .collect()
 }
 
-/// Opens `url` in the default browser, as `serve` does with the WebUI; nothing happens where there is none.
+/// 在默认浏览器中打开 `url`，`serve` 用它打开 WebUI；没有浏览器时什么也不做。
 pub(super) fn open_in_browser(url: &str) {
     let mut opener = if cfg!(windows) {
         let mut cmd = std::process::Command::new("rundll32");
@@ -374,8 +372,8 @@ pub(super) fn open_in_browser(url: &str) {
         .stderr(std::process::Stdio::null())
         .spawn();
     if let Ok(mut child) = spawned {
-        // waited for off this thread, so the opener, which ends once it handed the address over, is reaped (on
-        // Unix it would stay a zombie while the server runs)
+        // 在另一个线程里等待打开浏览器的进程：它交出地址后就结束，等待它才能回收；
+        // 不等待时，在 Unix 上它会在服务运行期间一直是僵尸进程
         std::thread::spawn(move || {
             let _ = child.wait();
         });

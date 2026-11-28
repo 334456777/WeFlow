@@ -1,5 +1,4 @@
-//! The subcommands, one file each: a command's clap definition (`XxxCommand`, `XxxSubcommand` and their
-//! arguments) beside the function that runs it.
+//! 各个子命令，每个一个文件：命令的 clap 定义（`XxxCommand`、`XxxSubcommand` 及其参数）和执行它的函数放在一起。
 
 pub(crate) mod analytics;
 pub(crate) mod backup;

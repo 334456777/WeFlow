@@ -1,37 +1,35 @@
-//! Baseline JPEG of planar YCbCr or gray samples: the files WXGF images are converted to ([`crate::hevc`]).
+//! 把平面排列的 YCbCr 或灰度采样写成基线 JPEG：WXGF 图片转换成的文件（[`crate::hevc`]）。
 //!
-//! The file is the one `jpeg-encoder` 0.7 writes for the same picture and quality, byte for byte: the JFIF header,
-//! the tables of Annex K of the JPEG standard scaled to the quality the way the Independent JPEG Group's software
-//! scales them, its integer DCT (`jfdctint.c`, after Loeffler, Ligtenberg and Moschytz: this part is based on the
-//! work of the Independent JPEG Group), quantization by a reciprocal, and one interleaved scan. What differs is how
-//! it gets there: each block is read straight from its plane, chroma at the resolution the picture has it, rather
-//! than from rows widened to the luma's width and sampled again; where the CPU has AVX2, the DCT and the
-//! quantization of a block work on eight lanes at once; and on x86_64 the coefficients that are not 0, which the
-//! Huffman coding visits, are found sixteen at a time. The tests compare the files with `jpeg-encoder`'s.
+//! 写出的文件与 `jpeg-encoder` 0.7 对同一图片、同一质量写出的逐字节相同：JFIF 文件头；JPEG 标准附录 K 的表，
+//! 按 Independent JPEG Group（IJG）的软件的做法随质量缩放；IJG 的整数 DCT，即 `jfdctint.c`，
+//! 源自 Loeffler、Ligtenberg 和 Moschytz 的算法（这部分基于 Independent JPEG Group 的工作，
+//! this part is based on the work of the Independent JPEG Group）；用倒数做的量化；以及一次交错扫描。
+//! 不同的是得到结果的方式：每个块直接从所在的平面读取，色度按图片本身的分辨率取块，
+//! 而不是先把各行拉宽到亮度的宽度再重新采样；CPU 有 AVX2 时，一个块的 DCT 和量化同时处理八路；
+//! 在 x86_64 上，霍夫曼编码要访问的非零系数一次找出 16 个。测试把写出的文件与 `jpeg-encoder` 写出的比较。
 
-/// The samples of one plane, brought to 8 bits.
+/// 一个平面的采样，已换成 8 位。
 pub(crate) trait Plane {
-    /// Samples across and down.
+    /// 横向和纵向的采样数。
     fn size(&self) -> (usize, usize);
 
-    /// The 8 × 8 samples from column `x`, row `y`, row by row and less 128, into `out`. Columns and rows past the
-    /// plane's last one repeat it: a block may start past the plane.
+    /// 把从第 `x` 列、第 `y` 行起的 8 × 8 个采样逐行减去 128 后写入 `out`。
+    /// 超出平面的列和行重复最后一列、一行：块的起点可以在平面之外。
     fn block(&self, x: usize, y: usize, out: &mut [i16; 64]);
 }
 
-/// The chroma planes of a picture, and how often each luma block is sampled against one of theirs: `(2, 2)` for
-/// 4:2:0, `(2, 1)` for 4:2:2, `(1, 1)` for 4:4:4.
+/// 图片的色度平面，以及亮度块相对色度块的采样倍数：4:2:0 为 `(2, 2)`，4:2:2 为 `(2, 1)`，4:4:4 为 `(1, 1)`。
 pub(crate) struct Chroma<'a, P> {
-    /// Cb.
+    /// Cb 平面。
     pub(crate) cb: &'a P,
-    /// Cr.
+    /// Cr 平面。
     pub(crate) cr: &'a P,
-    /// Luma blocks across and down an MCU.
+    /// 一个 MCU 中横向和纵向的亮度块数。
     pub(crate) factors: (usize, usize),
 }
 
-/// The JPEG of the picture whose luma is `luma` (gray without `chroma`) at `quality` (1 to 100); `None` when its
-/// size cannot be written in a JPEG (no samples, or more than 65,535 across or down).
+/// 以质量 `quality`（1 到 100）写出亮度为 `luma` 的图片（没有 `chroma` 时为灰度）的 JPEG；
+/// 尺寸无法写进 JPEG（没有采样，或者横向、纵向超过 65,535），或者色度的采样倍数不是上面三种之一时为 `None`。
 pub(crate) fn encode<P: Plane>(
     luma: &P,
     chroma: Option<Chroma<'_, P>>,
@@ -82,15 +80,15 @@ pub(crate) fn encode<P: Plane>(
     Some(out.finish())
 }
 
-/// `ZIGZAG[i]`: where in the block (row by row) the `i`th coefficient in zigzag order is (figure A.6).
+/// `ZIGZAG[i]`：之字形顺序中第 `i` 个系数在块中（逐行）的位置（图 A.6）。
 const ZIGZAG: [usize; 64] = [
     0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27, 20,
     13, 6, 7, 14, 21, 28, 35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51, 58, 59,
     52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63,
 ];
 
-/// The coefficients of a block (row by row) in zigzag order. [`ZIGZAG`] written out, an index a constant, so that
-/// each coefficient is one load and one store with no table of indices to read and no loop.
+/// 把块（逐行）的系数按之字形顺序排列。[`ZIGZAG`] 展开来写，每个下标都是常量，
+/// 所以每个系数只需一次读和一次写，不用读下标表，也没有循环。
 fn zigzag(c: &[i16; 64]) -> [i16; 64] {
     macro_rules! gather {
         ($($i:literal)*) => { [$(c[$i]),*] };
@@ -101,21 +99,21 @@ fn zigzag(c: &[i16; 64]) -> [i16; 64] {
     )
 }
 
-/// The luminance quantization table of Annex K.1, row by row.
+/// 附录 K.1 的亮度量化表，逐行排列。
 const LUMA_QUANT: [u16; 64] = [
     16, 11, 10, 16, 24, 40, 51, 61, 12, 12, 14, 19, 26, 58, 60, 55, 14, 13, 16, 24, 40, 57, 69, 56,
     14, 17, 22, 29, 51, 87, 80, 62, 18, 22, 37, 56, 68, 109, 103, 77, 24, 35, 55, 64, 81, 104, 113,
     92, 49, 64, 78, 87, 103, 121, 120, 101, 72, 92, 95, 98, 112, 100, 103, 99,
 ];
 
-/// The chrominance quantization table of Annex K.1, row by row.
+/// 附录 K.1 的色度量化表，逐行排列。
 const CHROMA_QUANT: [u16; 64] = [
     17, 18, 24, 47, 99, 99, 99, 99, 18, 21, 26, 66, 99, 99, 99, 99, 24, 26, 56, 99, 99, 99, 99, 99,
     47, 66, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99,
     99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99,
 ];
 
-/// The Huffman tables of Annex K.3: how many codes of each length from 1 to 16 bits, and the values they code.
+/// 附录 K.3 的霍夫曼表：1 到 16 位每种长度的码字数，以及它们编码的值。
 const LUMA_DC_LENGTHS: [u8; 16] = [0, 1, 5, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0];
 const CHROMA_DC_LENGTHS: [u8; 16] = [0, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0];
 const DC_VALUES: [u8; 12] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
@@ -148,20 +146,19 @@ const CHROMA_AC_VALUES: [u8; 162] = [
     0xf9, 0xfa,
 ];
 
-/// Bits of the reciprocals [`Quant`] divides by.
+/// [`Quant`] 用来做除法的倒数的位数。
 const RECIPROCAL_BITS: u32 = 15;
 
-/// A quantization table at a quality: the values written in the file, and how each coefficient is divided by eight
-/// times its value (the DCT leaves the coefficients eight times too large).
+/// 某个质量下的量化表：写进文件的值，以及每个系数怎样除以这个值的八倍（DCT 得到的系数是实际的八倍）。
 struct Quant {
-    /// Row by row.
+    /// 写进文件的值，逐行排列。
     written: [u8; 64],
     reciprocals: [i32; 64],
     corrections: [i32; 64],
 }
 
 impl Quant {
-    /// `table` scaled to `quality` as the IJG's software scales it.
+    /// 按 IJG 的软件的做法把 `table` 缩放到质量 `quality`。
     fn new(table: &[u16; 64], quality: u8) -> Self {
         let quality = u32::from(quality.clamp(1, 100));
         let scale = if quality < 50 {
@@ -182,11 +179,11 @@ impl Quant {
         q
     }
 
-    /// Coefficient `i` (row by row) of a block quantized: rounded to the nearest multiple, by the reciprocal.
+    /// 量化块中（逐行的）第 `i` 个系数：乘以倒数，舍入到最近的倍数。
     fn quantize(&self, value: i16, i: usize) -> i16 {
         let v = i32::from(value);
         let q = ((v.abs() + self.corrections[i]) * self.reciprocals[i]) >> RECIPROCAL_BITS;
-        #[expect(clippy::cast_possible_truncation, reason = "below 2^15")]
+        #[expect(clippy::cast_possible_truncation, reason = "小于 2^15")]
         let q = q as i16;
         if v < 0 {
             -q
@@ -196,8 +193,7 @@ impl Quant {
     }
 }
 
-/// The reciprocal of `divisor` (above 1) in [`RECIPROCAL_BITS`] bits, and what to add before multiplying by it so
-/// that the product rounds to the nearest.
+/// `divisor`（大于 1）的 [`RECIPROCAL_BITS`] 位倒数，以及乘以它之前要加的数，使乘积舍入到最近的整数。
 fn reciprocal(divisor: u32) -> (i32, i32) {
     let (mut r, fraction) = (
         (1 << RECIPROCAL_BITS) / divisor,
@@ -211,18 +207,18 @@ fn reciprocal(divisor: u32) -> (i32, i32) {
             r += 1;
         }
     }
-    // both below 2^15
+    // 两者都小于 2^15
     (
         i32::try_from(r).unwrap_or(i32::MAX),
         i32::try_from(correction).unwrap_or(i32::MAX),
     )
 }
 
-/// The codes of a Huffman table: `(length, code)` of each value.
+/// 霍夫曼表的码字：每个值的（长度，码字）。
 struct Huffman([(u8, u16); 256]);
 
 impl Huffman {
-    /// The canonical codes of `values`, of the `lengths` given (Annex C).
+    /// 按给出的各长度码字数 `lengths` 为 `values` 生成规范霍夫曼码（附录 C）。
     fn new(lengths: &[u8; 16], values: &[u8]) -> Self {
         let mut codes = [(0, 0); 256];
         let (mut code, mut k) = (0u16, 0);
@@ -238,7 +234,7 @@ impl Huffman {
     }
 }
 
-/// The table numbers and lengths of the four Huffman tables, as written.
+/// 四个霍夫曼表按写出的顺序排列的表号、各长度的码字数和值。
 const HUFFMAN_SEGMENTS: [(u8, &[u8; 16], &[u8]); 4] = [
     (0x00, &LUMA_DC_LENGTHS, &DC_VALUES),
     (0x10, &LUMA_AC_LENGTHS, &LUMA_AC_VALUES),
@@ -246,10 +242,10 @@ const HUFFMAN_SEGMENTS: [(u8, &[u8; 16], &[u8]); 4] = [
     (0x11, &CHROMA_AC_LENGTHS, &CHROMA_AC_VALUES),
 ];
 
-/// The file being written: the segments, then the entropy-coded scan bit by bit.
+/// 正在写的文件：先是各段，然后逐位写熵编码的扫描数据。
 struct Writer {
     out: Vec<u8>,
-    /// Bits not yet written, the last `bits` of them.
+    /// 还没写出的位，即其中最低的 `bits` 位。
     pending: u64,
     bits: u32,
 }
@@ -271,8 +267,8 @@ impl Writer {
         self.out.extend(v.to_be_bytes());
     }
 
-    /// Everything before the scan: SOI, the JFIF header, SOF0, both quantization tables, the Huffman tables and SOS.
-    /// `subsampling` is the luma's factors of a colour picture, `None` for gray.
+    /// 扫描数据之前的所有内容：SOI、JFIF 文件头、SOF0、两张量化表、霍夫曼表和 SOS。
+    /// `subsampling` 是彩色图片亮度的采样倍数，灰度为 `None`。
     fn headers(
         &mut self,
         width: u16,
@@ -281,13 +277,13 @@ impl Writer {
         tables: &[Quant; 2],
     ) {
         self.marker(0xd8);
-        // JFIF 1.02, no density unit, aspect ratio 1:1, no thumbnail
+        // JFIF 1.02，没有密度单位，宽高比 1:1，没有缩略图
         self.marker(0xe0);
         self.out.extend([
             0x00, 0x10, b'J', b'F', b'I', b'F', 0x00, 0x01, 0x02, 0x00, 0x00, 0x01, 0x00, 0x01,
             0x00, 0x00,
         ]);
-        // (id, sampling factors, quantization and Huffman tables) of each component
+        // 每个分量的（ID，采样倍数，量化表和霍夫曼表的表号）
         let components: &[(u8, u8, u8)] = match subsampling {
             None => &[(0, 0x11, 0)],
             Some((2, 2)) => &[(0, 0x22, 0), (1, 0x11, 1), (2, 0x11, 1)],
@@ -313,7 +309,7 @@ impl Writer {
         let segments = if components.len() == 1 { 2 } else { 4 };
         for (class, lengths, values) in &HUFFMAN_SEGMENTS[..segments] {
             self.marker(0xc4);
-            // 2 + 1 + 16 + at most 162 values
+            // 2 + 1 + 16 + 最多 162 个值
             self.u16(u16::try_from(19 + values.len()).unwrap_or(u16::MAX));
             self.out.push(*class);
             self.out.extend_from_slice(*lengths);
@@ -328,16 +324,16 @@ impl Writer {
         self.out.extend([0, 63, 0]);
     }
 
-    /// Appends the last `size` bits of `value` (at most 32) to the scan, a 0 after each `0xff` byte.
+    /// 把 `value` 的最低 `size` 位（最多 32 位）追加到扫描数据，每个 `0xff` 字节后面补一个 0。
     #[inline]
     fn put(&mut self, value: u32, size: u32) {
         self.pending = self.pending << size | u64::from(value);
         self.bits += size;
         if self.bits >= 32 {
             self.bits -= 32;
-            #[expect(clippy::cast_possible_truncation, reason = "the 32 bits wanted")]
+            #[expect(clippy::cast_possible_truncation, reason = "要的就是这 32 位")]
             let word = (self.pending >> self.bits) as u32;
-            // a byte that is 0xff: its top bit set, and the top bit lost when 1 is added to it
+            // 值为 0xff 的字节：最高位为 1，加 1 后最高位变成 0
             if word & !word.wrapping_add(0x0101_0101) & 0x8080_8080 == 0 {
                 self.out.extend(word.to_be_bytes());
             } else {
@@ -346,8 +342,8 @@ impl Writer {
         }
     }
 
-    /// [`Writer::put`]'s 32 bits `word`, of which a byte is `0xff`: each such byte followed by a 0. Kept out of
-    /// `put`, which is in the loop over every coefficient, for the one word in some tens that needs it.
+    /// 写出 [`Writer::put`] 的 32 位 `word`，其中有字节为 `0xff`：每个这样的字节后面补一个 0。
+    /// 放在 `put` 之外，因为 `put` 在遍历每个系数的循环中，而几十个字中才有一个需要这样处理。
     #[cold]
     fn stuffed(&mut self, word: u32) {
         for byte in word.to_be_bytes() {
@@ -358,8 +354,8 @@ impl Writer {
         }
     }
 
-    /// Codes one block of samples (less 128) of a component with `quant` and its Huffman tables (DC, AC), after a
-    /// block of the component whose DC coefficient was `prev_dc`.
+    /// 用 `quant` 和分量的霍夫曼表（DC、AC）编码这个分量的一块采样（已减去 128）；
+    /// `prev_dc` 是同一分量上一块的 DC 系数，编码后换成这一块的。
     fn block(
         &mut self,
         samples: &[i16; 64],
@@ -376,7 +372,7 @@ impl Writer {
             u32::from(code) << size | u32::from(bits),
             u32::from(len) + u32::from(size),
         );
-        // the AC coefficients that are not 0, from the first
+        // 从第一个开始的非零 AC 系数
         let mut nonzero = nonzero(&zz) & !1;
         let mut last = 0;
         while nonzero != 0 {
@@ -391,7 +387,7 @@ impl Writer {
             let (size, bits) = magnitude(zz[i as usize]);
             #[expect(
                 clippy::cast_possible_truncation,
-                reason = "a run below 16, a size below 16"
+                reason = "游程小于 16，大小类别小于 16"
             )]
             let symbol = (run << 4) as u8 | size;
             let (len, code) = ac.0[usize::from(symbol)];
@@ -407,13 +403,13 @@ impl Writer {
         }
     }
 
-    /// The scan's last bits padded with 1s to a whole byte, and EOI.
+    /// 用 1 把扫描数据最后的几位补齐到整字节，再写 EOI。
     fn finish(mut self) -> Vec<u8> {
         let pad = (8 - self.bits % 8) % 8;
         self.put((1 << pad) - 1, pad);
         while self.bits >= 8 {
             self.bits -= 8;
-            #[expect(clippy::cast_possible_truncation, reason = "one byte")]
+            #[expect(clippy::cast_possible_truncation, reason = "一个字节")]
             let byte = (self.pending >> self.bits) as u8;
             self.out.push(byte);
             if byte == 0xff {
@@ -425,14 +421,14 @@ impl Writer {
     }
 }
 
-/// Bit `i` set where `zz[i]` is not 0.
+/// `zz[i]` 不为 0 时第 `i` 位为 1。
 #[cfg(target_arch = "x86_64")]
 fn nonzero(zz: &[i16; 64]) -> u64 {
-    // SAFETY: SSE2 is part of x86_64: every CPU that runs this code has it.
+    // SAFETY: SSE2 是 x86_64 的一部分，运行这段代码的每个 CPU 都有它。
     unsafe { nonzero_sse2(zz) }
 }
 
-/// [`nonzero`] sixteen coefficients at a time: compared with 0, and their bytes' top bits gathered.
+/// 一次处理 16 个系数的 [`nonzero`]：与 0 比较，再收集各字节的最高位。
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "sse2")]
 fn nonzero_sse2(zz: &[i16; 64]) -> u64 {
@@ -444,14 +440,14 @@ fn nonzero_sse2(zz: &[i16; 64]) -> u64 {
     let mut mask = 0u64;
     for (k, sixteen) in sixteens.iter().enumerate() {
         let (low, high) = sixteen.split_at(8);
-        // SAFETY: each half is eight `i16`s, the 16 bytes an unaligned load reads.
+        // SAFETY: 每一半是 8 个 `i16`，正是一次非对齐加载读取的 16 个字节。
         let (low, high) = unsafe {
             (
                 _mm_loadu_si128(low.as_ptr().cast()),
                 _mm_loadu_si128(high.as_ptr().cast()),
             )
         };
-        // every lane of the comparisons 0 or -1, which the saturating pack keeps
+        // 比较结果的每一路都是 0 或 -1，饱和打包后不变
         let zeros = _mm_packs_epi16(_mm_cmpeq_epi16(low, zero), _mm_cmpeq_epi16(high, zero));
         let zeros = _mm_movemask_epi8(zeros).cast_unsigned() & 0xffff;
         mask |= u64::from(!zeros & 0xffff) << (16 * k);
@@ -459,13 +455,13 @@ fn nonzero_sse2(zz: &[i16; 64]) -> u64 {
     mask
 }
 
-/// Bit `i` set where `zz[i]` is not 0.
+/// `zz[i]` 不为 0 时第 `i` 位为 1。
 #[cfg(not(target_arch = "x86_64"))]
 fn nonzero(zz: &[i16; 64]) -> u64 {
     nonzero_each(zz)
 }
 
-/// [`nonzero`] a coefficient at a time.
+/// 逐个系数计算的 [`nonzero`]。
 #[cfg(any(test, not(target_arch = "x86_64")))]
 fn nonzero_each(zz: &[i16; 64]) -> u64 {
     zz.iter()
@@ -473,22 +469,21 @@ fn nonzero_each(zz: &[i16; 64]) -> u64 {
         .fold(0u64, |m, (i, &v)| m | u64::from(v != 0) << i)
 }
 
-/// The size category of a coefficient and its bits as coded: the low bits of the value, of the value less one when
-/// it is negative.
+/// 系数的大小类别和编码用的位：值的低位；值为负时取值减 1 后的低位。
 fn magnitude(v: i16) -> (u8, u16) {
     let size = 16 - v.unsigned_abs().leading_zeros();
-    #[expect(clippy::cast_possible_truncation, reason = "at most 16")]
+    #[expect(clippy::cast_possible_truncation, reason = "最多为 16")]
     let size = size as u8;
     let mask = u16::try_from((1u32 << size) - 1).unwrap_or(u16::MAX);
     let bits = (v - i16::from(v < 0)).cast_unsigned() & mask;
     (size, bits)
 }
 
-/// The DCT of `samples` (row by row), quantized with `quant`, row by row.
+/// `samples`（逐行）的 DCT，用 `quant` 量化，结果逐行排列。
 fn dct_quantize(samples: &[i16; 64], quant: &Quant) -> [i16; 64] {
     #[cfg(target_arch = "x86_64")]
     if std::arch::is_x86_feature_detected!("avx2") {
-        // SAFETY: the CPU has AVX2, which `avx2::dct_quantize` is compiled for
+        // SAFETY: CPU 有 AVX2，`avx2::dct_quantize` 是为它编译的
         return unsafe { avx2::dct_quantize(samples, quant) };
     }
     let mut coefficients = dct(samples);
@@ -498,9 +493,9 @@ fn dct_quantize(samples: &[i16; 64], quant: &Quant) -> [i16; 64] {
     coefficients
 }
 
-/// The fixed-point constants of the integer DCT, in 13 bits: `FIX_x` is `x * 2^13` rounded.
+/// 整数 DCT 的定点常数的位数（13 位）：`FIX_x` 是 `x * 2^13` 舍入后的值。
 const CONST_BITS: i32 = 13;
-/// The extra bits the first pass keeps.
+/// 第一遍多保留的位数。
 const PASS1_BITS: i32 = 2;
 const FIX_0_298631336: i32 = 2446;
 const FIX_0_390180644: i32 = 3196;
@@ -515,13 +510,13 @@ const FIX_2_053119869: i32 = 16819;
 const FIX_2_562915447: i32 = 20995;
 const FIX_3_072711026: i32 = 25172;
 
-/// `x / 2^n`, rounded half up.
+/// `x / 2^n`，正好一半时向上舍入。
 fn descale(x: i32, n: i32) -> i32 {
     (x + (1 << (n - 1))) >> n
 }
 
-/// One pass of the integer DCT over eight values `s` (a row, then a column), its outputs scaled down by `shift`
-/// bits where a product is taken and by `even_shift` where not (`even_shift` negative: scaled up).
+/// 对 8 个值 `s`（先是一行，再是一列）做一遍整数 DCT：做过乘法的输出缩小 `shift` 位，没做乘法的缩小
+/// `even_shift` 位（`even_shift` 为负时放大）。
 fn dct_1d(s: [i32; 8], shift: i32, even_shift: i32) -> [i32; 8] {
     let (tmp0, tmp7) = (s[0] + s[7], s[0] - s[7]);
     let (tmp1, tmp6) = (s[1] + s[6], s[1] - s[6]);
@@ -556,7 +551,7 @@ fn dct_1d(s: [i32; 8], shift: i32, even_shift: i32) -> [i32; 8] {
     out
 }
 
-/// The integer DCT of a block (row by row), its coefficients eight times a true DCT's.
+/// 一个块（逐行）的整数 DCT，系数是真正 DCT 的八倍。
 fn dct(samples: &[i16; 64]) -> [i16; 64] {
     let mut rows = [[0i32; 8]; 8];
     for (r, row) in rows.iter_mut().enumerate() {
@@ -571,10 +566,7 @@ fn dct(samples: &[i16; 64]) -> [i16; 64] {
             PASS1_BITS,
         );
         for (r, v) in column.into_iter().enumerate() {
-            #[expect(
-                clippy::cast_possible_truncation,
-                reason = "below 2^15 for 8-bit samples"
-            )]
+            #[expect(clippy::cast_possible_truncation, reason = "8 位采样的结果小于 2^15")]
             let v = v as i16;
             out[r * 8 + c] = v;
         }
@@ -584,8 +576,8 @@ fn dct(samples: &[i16; 64]) -> [i16; 64] {
 
 #[cfg(target_arch = "x86_64")]
 mod avx2 {
-    //! [`super::dct_quantize`] on eight lanes: the arithmetic of [`super::dct`] and [`super::Quant::quantize`]
-    //! exactly, eight rows or columns at once.
+    //! 八路并行的 [`super::dct_quantize`]：运算与 [`super::dct`] 和 [`super::Quant::quantize`] 完全相同，
+    //! 一次处理八行或八列。
 
     use std::arch::x86_64::{
         __m256i, _mm256_abs_epi32, _mm256_add_epi32, _mm256_cvtepi16_epi32, _mm256_loadu_si256,
@@ -601,20 +593,21 @@ mod avx2 {
         FIX_2_053119869, FIX_2_562915447, FIX_3_072711026, PASS1_BITS, RECIPROCAL_BITS,
     };
 
-    /// `x / 2^N`, rounded half up, in each lane.
+    /// 每一路的 `x / 2^N`，正好一半时向上舍入。
     #[inline]
     #[target_feature(enable = "avx2")]
     fn descale<const N: i32>(x: __m256i) -> __m256i {
         _mm256_srai_epi32::<N>(_mm256_add_epi32(x, _mm256_set1_epi32(1 << (N - 1))))
     }
 
+    /// 每一路乘以 `k`，保留乘积的低 32 位。
     #[inline]
     #[target_feature(enable = "avx2")]
     fn mul(x: __m256i, k: i32) -> __m256i {
         _mm256_mullo_epi32(x, _mm256_set1_epi32(k))
     }
 
-    /// The 8 × 8 lanes of `v` transposed: lane `j` of `v[i]` becomes lane `i` of `v[j]`.
+    /// 转置 `v` 的 8 × 8 路：`v[i]` 的第 `j` 路变成 `v[j]` 的第 `i` 路。
     #[inline]
     #[target_feature(enable = "avx2")]
     fn transpose(v: [__m256i; 8]) -> [__m256i; 8] {
@@ -646,9 +639,9 @@ mod avx2 {
         ]
     }
 
-    /// [`super::dct_1d`] in each lane: `s[k]` holds the `k`th value of eight rows (or columns). `FIRST`: the first
-    /// pass (the even outputs scaled up by [`PASS1_BITS`], the others down by `CONST_BITS - PASS1_BITS`); otherwise
-    /// the second (scaled down by `PASS1_BITS` and `CONST_BITS + PASS1_BITS`).
+    /// 每一路的 [`super::dct_1d`]：`s[k]` 中是八行（或八列）各自的第 `k` 个值。
+    /// `FIRST` 为 `true` 时是第一遍：偶数输出放大 [`PASS1_BITS`] 位，其余缩小 `CONST_BITS - PASS1_BITS` 位；
+    /// 否则是第二遍：分别缩小 `PASS1_BITS` 位和 `CONST_BITS + PASS1_BITS` 位。
     #[inline]
     #[target_feature(enable = "avx2")]
     fn dct_1d<const FIRST: bool>(s: [__m256i; 8]) -> [__m256i; 8] {
@@ -697,23 +690,23 @@ mod avx2 {
         ]
     }
 
-    /// [`super::dct_quantize`].
+    /// 用 AVX2 实现的 [`super::dct_quantize`]。
     #[target_feature(enable = "avx2")]
     pub(super) fn dct_quantize(samples: &[i16; 64], quant: &Quant) -> [i16; 64] {
-        // rows: lane `c` of `rows[r]` is sample `(r, c)`
+        // 各行：`rows[r]` 的第 `c` 路是采样 `(r, c)`
         let rows: [__m256i; 8] = std::array::from_fn(|r| {
-            // SAFETY: the 8 samples of row `r` are in `samples`, and the load needs no alignment
+            // SAFETY: 第 `r` 行的 8 个采样都在 `samples` 中，加载不要求对齐
             _mm256_cvtepi16_epi32(unsafe { _mm_loadu_si128(samples[r * 8..].as_ptr().cast()) })
         });
-        // the first pass works along each row: `columns[c]` holds sample `(r, c)` of every row `r`
+        // 第一遍沿着每一行做：转置后的第 `c` 个向量中是每一行 `r` 的采样 `(r, c)`
         let pass1 = dct_1d::<true>(transpose(rows));
-        // and the second along each column: lane `c` of `rows[r]` is coefficient `(r, c)`
+        // 第二遍沿着每一列做：结果 `out[r]` 的第 `c` 路是系数 `(r, c)`
         let out = dct_1d::<false>(transpose(pass1));
         let mut coefficients = [0i16; 64];
         for (r, pair) in out.as_chunks::<2>().0.iter().enumerate() {
             let quantized: [__m256i; 2] = std::array::from_fn(|k| {
                 let at = (2 * r + k) * 8;
-                // SAFETY: eight `i32` of each table from `at`, which ends at 64; the load needs no alignment
+                // SAFETY: 每张表从 `at` 起的 8 个 `i32`，最多到 64 为止；加载不要求对齐
                 let (reciprocal, correction) = unsafe {
                     (
                         _mm256_loadu_si256(quant.reciprocals[at..].as_ptr().cast()),
@@ -725,15 +718,15 @@ mod avx2 {
                     _mm256_add_epi32(_mm256_abs_epi32(v), correction),
                     reciprocal,
                 ));
-                // the sign of the coefficient (0 stays 0)
+                // 恢复系数的符号（0 仍是 0）
                 _mm256_sign_epi32(q, v)
             });
-            // packed lane by lane within each 128-bit half: put the two rows back in order
+            // 打包是在每个 128 位的半边内逐路进行的：把两行恢复成原来的顺序
             let packed = _mm256_permute4x64_epi64::<0b11_01_10_00>(_mm256_packs_epi32(
                 quantized[0],
                 quantized[1],
             ));
-            // SAFETY: sixteen `i16` from `16 * r`, which ends at 64; the store needs no alignment
+            // SAFETY: 从 `16 * r` 起的 16 个 `i16`，最多到 64 为止；存储不要求对齐
             unsafe { _mm256_storeu_si256(coefficients[16 * r..].as_mut_ptr().cast(), packed) };
         }
         coefficients

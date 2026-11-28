@@ -1,5 +1,5 @@
-//! Backups of an account: `backup create` ([`create_backup`]), `backup inspect` ([`inspect_backup`]) and
-//! `backup restore` ([`restore_backup`]), and the manifest a backup carries.
+//! 账号的备份：`backup create`（[`create_backup`]）、`backup inspect`（[`inspect_backup`]）和
+//! `backup restore`（[`restore_backup`]），以及备份中的清单。
 
 use std::fs;
 use std::io::Read;
@@ -18,70 +18,68 @@ pub use restore::restore_backup;
 
 const MANIFEST_NAME: &str = "weflow_backup_manifest.json";
 
-/// Where WeFlow's sticker cache is kept in a backup.
+/// WeFlow 的表情缓存在备份中所在的文件夹。
 const EMOJI_FOLDER: &str = "emojis";
 
-/// What a backup holds besides the databases (`db_storage/`, always there; the voice messages are in them).
+/// 备份中除数据库（`db_storage/`，总会备份，语音也保存在其中）以外的内容。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct BackupOptions {
-    /// The images WeChat keeps: `msg/attach/`.
+    /// 微信保存的图片：`msg/attach/`。
     pub images: bool,
-    /// The videos WeChat keeps: `msg/video/`.
+    /// 微信保存的视频：`msg/video/`。
     pub videos: bool,
-    /// The files sent and received: `msg/file/`.
+    /// 收发的文件：`msg/file/`。
     pub files: bool,
-    /// WeFlow's cache of the stickers it downloaded, kept in the backup as `emojis/`.
+    /// WeFlow 下载的表情的缓存，在备份中为 `emojis/`。
     pub emojis: bool,
 }
 
-/// A file in a backup.
+/// 备份中的一个文件。
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct BackupEntry {
-    /// Its path in the backup: `db_storage/…`, `msg/attach/…`, `msg/video/…`, `msg/file/…` or `emojis/…`; a backup
-    /// of an older WeFlow can also hold `FileStorage/…`.
+    /// 在备份中的路径：`db_storage/…`、`msg/attach/…`、`msg/video/…`、`msg/file/…` 或 `emojis/…`；
+    /// 旧版 WeFlow 写的备份还可能有 `FileStorage/…`。
     pub path: String,
-    /// The SHA-256 of its content, in lowercase hex.
+    /// 内容的 SHA-256，小写十六进制。
     pub sha256: String,
-    /// Bytes.
+    /// 大小（字节）。
     pub size: u64,
 }
 
-/// What a backup holds (`backup inspect`): the manifest stored in the archive.
+/// 备份的内容（`backup inspect`）：压缩包中保存的清单。
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct BackupManifest {
-    /// The manifest's own format.
+    /// 清单自身的格式版本。
     pub version: String,
-    /// Unix seconds.
+    /// 创建时间，Unix 秒。
     pub created_at: u64,
-    /// The account backed up.
+    /// 被备份的账号，即账号目录的名字（带后缀）。
     pub wxid: String,
-    /// The WeFlow that wrote it.
+    /// 写入备份的 WeFlow 的版本。
     pub weflow_version: String,
-    /// The files in it.
+    /// 备份中的文件。
     pub entries: Vec<BackupEntry>,
-    /// Files of the media and stickers that could not be read and are not in the backup. Left out when there are
-    /// none, and in a backup of an older WeFlow.
+    /// 媒体和表情中读不了、因而没有写入备份的文件。没有时省略，旧版 WeFlow 写的备份也没有这一项。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skipped: Vec<SkippedFile>,
-    /// Databases (their path in the backup) WeChat kept writing to while they were copied: their main file and WAL
-    /// in the backup may be of two moments. Left out when there are none.
+    /// 复制期间微信一直在写入的数据库（在备份中的路径）：备份中它们的主文件和 WAL 可能属于两个时刻。没有时省略。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unsettled: Vec<String>,
 }
 
-/// A file left out of a backup because it could not be read.
+/// 因为读不了而没有写入备份的文件。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct SkippedFile {
-    /// Its path in the backup, as it would have been.
+    /// 它本来在备份中的路径。
     pub path: String,
-    /// What the system said.
+    /// 系统给出的原因。
     pub reason: String,
 }
 
-/// The manifest of the backup at `archive_path`.
+/// 读取 `archive_path` 处备份的清单。
 ///
 /// # Errors
-/// When the file cannot be opened, is not a zip, or holds no manifest that reads as one.
+/// 文件无法打开、不是 zip，或者其中没有能解析的清单时。
 pub fn inspect_backup(archive_path: &Path) -> Result<BackupManifest> {
     let file =
         fs::File::open(archive_path).with_context(|| format!("open {}", archive_path.display()))?;

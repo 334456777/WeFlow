@@ -1,5 +1,8 @@
-//! What the tests share: running `weflow` and `weflow serve`, requests and their replies, the synthetic accounts
-//! and the contract the answers are held against.
+//! 各测试共用的辅助代码：运行 `weflow` 和 `weflow serve`，发送请求、读取回答，合成账号，以及用来检查回答的契约。
+//!
+//! # Panics
+//!
+//! 辅助函数运行不了 `weflow`、写不出合成账号或配置、收到的回答不是预期的格式时 panic，让调用它的测试失败。
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -16,17 +19,16 @@ pub(crate) fn weflow(home: &Path) -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_weflow"));
     cmd.env("WEFLOW_HOME", home)
         .env("WEFLOW_LANG", "en")
-        // the fake AI server of `jobs_are_cancelled_and_limited` is on this machine
+        // 测试在本机起的服务（AI 接口、媒体服务器、网页的仓库）不经过本机配置的代理
         .env("NO_PROXY", "127.0.0.1,localhost")
-        // no registry: `serve` would download its default WebUI from GHCR, and `/` would turn into a
-        // redirect once it had (a test that wants a registry sets its own)
+        // 不连仓库：否则 `serve` 会从 GHCR 下载默认的网页，下载完后 `/` 会变成跳转（要用仓库的测试自己另设）
         .env("WEFLOW_WEB_REGISTRY", "http://127.0.0.1:9")
         .env_remove("WEFLOW_HTTP_TOKEN")
         .stdin(Stdio::null());
     cmd
 }
 
-/// `weflow <args>` run directly: (exit code, stdout, stderr).
+/// 直接运行 `weflow <args>`：（退出码，stdout，stderr）。
 pub(crate) fn run_cli(home: &Path, args: &[&str]) -> (i32, String, String) {
     let out = weflow(home).args(args).output().unwrap();
     (
@@ -36,11 +38,12 @@ pub(crate) fn run_cli(home: &Path, args: &[&str]) -> (i32, String, String) {
     )
 }
 
+/// 运行中的 `weflow serve`，丢弃时结束它的进程。
 pub(crate) struct Server {
     pub(crate) child: Child,
     pub(crate) addr: String,
     pub(crate) home: PathBuf,
-    /// The lines the server printed on stderr after it started.
+    /// 服务启动后在 stderr 上打印的各行。
     pub(crate) stderr: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
 }
 
@@ -51,6 +54,7 @@ impl Drop for Server {
     }
 }
 
+/// 测试自己的目录 `serve-api-<tag>-<随机后缀>`，建在 Cargo 的 `CARGO_TARGET_TMPDIR` 下，丢弃时删除。
 pub(crate) fn temp_root(tag: &str) -> TestDir {
     TestDir::new_in(
         Path::new(env!("CARGO_TARGET_TMPDIR")),
@@ -58,11 +62,12 @@ pub(crate) fn temp_root(tag: &str) -> TestDir {
     )
 }
 
-/// Starts `weflow serve` on a free port and waits for its `server_started` event.
+/// 在系统分配的空闲端口上启动 `weflow serve`，等到它的 `server_started` 事件。
 pub(crate) fn start(home: &Path, extra: &[&str]) -> Server {
     start_env(home, extra, &[])
 }
 
+/// 同 [`start`]，另给服务进程设上 `env` 中的环境变量。
 pub(crate) fn start_env(home: &Path, extra: &[&str], env: &[(&str, &str)]) -> Server {
     let mut child = weflow(home)
         .envs(env.iter().copied())
@@ -81,7 +86,7 @@ pub(crate) fn start_env(home: &Path, extra: &[&str], env: &[(&str, &str)]) -> Se
             }
         }
     };
-    // keep draining stderr so the server never blocks on a full pipe
+    // 一直读走 stderr，服务就不会因为管道写满而阻塞
     let stderr = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let printed = stderr.clone();
     std::thread::spawn(move || {
@@ -109,7 +114,7 @@ pub(crate) struct Reply {
     pub(crate) bytes: Vec<u8>,
 }
 
-/// The body of a `Transfer-Encoding: chunked` answer.
+/// `Transfer-Encoding: chunked` 回答的正文。
 fn dechunk(mut raw: &[u8]) -> Vec<u8> {
     let mut out = Vec::new();
     loop {
@@ -192,19 +197,19 @@ impl Server {
     }
 }
 
-/// A WeFlow home under `root` set up for a synthetic account.
+/// 在 `root` 下建标准的合成账号和配置好它的 `WEFLOW_HOME`，返回 `WEFLOW_HOME` 的路径。
 pub(crate) fn account_home(root: &Path) -> PathBuf {
     account_home_with(root, |_| {})
 }
 
-/// [`account_home`] with more done to the account first.
+/// 同 [`account_home`]，返回之前先用 `more` 改动账号。
 pub(crate) fn account_home_with(root: &Path, more: impl FnOnce(&Fixture)) -> PathBuf {
     let (home, fixture) = account(root);
     more(&fixture);
     home
 }
 
-/// [`account_home`] and the account, to change it later.
+/// 同 [`account_home`]，同时返回账号，供之后再改动。
 pub(crate) fn account(root: &Path) -> (PathBuf, Fixture) {
     let fixture = Fixture::standard(&root.join("data"));
     let home = root.join("home");
@@ -212,7 +217,7 @@ pub(crate) fn account(root: &Path) -> (PathBuf, Fixture) {
         ("db_path", fixture.account_dir.to_string_lossy().to_string()),
         ("wxid", "wxid_me_ab12".to_string()),
         ("decrypt_key", fixture.key_hex()),
-        // the tests must not hook a real WeChat on this machine
+        // 测试不能挂钩本机上真正的微信（原图自动下载）
         ("serve_image_auto_download", "false".to_string()),
     ] {
         let (exit, _, stderr) = run_cli(&home, &["config", "set", key, &value]);
@@ -221,7 +226,7 @@ pub(crate) fn account(root: &Path) -> (PathBuf, Fixture) {
     (home, fixture)
 }
 
-/// `text` as it goes in a query string.
+/// `text` 写进查询串时的样子（百分号编码）。
 pub(crate) fn percent(text: &str) -> String {
     text.bytes()
         .map(|b| match b {
@@ -233,7 +238,7 @@ pub(crate) fn percent(text: &str) -> String {
         .collect()
 }
 
-/// The parts of a `multipart/form-data` answer: (headers, content).
+/// `multipart/form-data` 回答的各个部分：（头部，内容）。
 pub(crate) fn form_parts(reply: &Reply) -> Vec<(String, Vec<u8>)> {
     let boundary = reply.headers["content-type"]
         .split("boundary=")
@@ -254,7 +259,7 @@ pub(crate) fn form_parts(reply: &Reply) -> Vec<(String, Vec<u8>)> {
     starts
         .windows(2)
         .map(|w| {
-            // skip the delimiter's line break; drop the one before the next delimiter
+            // 跳过分隔符后面的换行，去掉下一个分隔符前面的换行
             let part = &raw[w[0] + delimiter.len() + 2..w[1] - 2];
             let split = part.windows(4).position(|x| x == b"\r\n\r\n").unwrap();
             (
@@ -265,7 +270,7 @@ pub(crate) fn form_parts(reply: &Reply) -> Vec<(String, Vec<u8>)> {
         .collect()
 }
 
-/// The contract the WebUI is built against (#399).
+/// 网页依照的契约（#399），读自 web/contract/openapi.json。
 pub(crate) fn contract() -> Value {
     let text = std::fs::read_to_string(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -275,7 +280,7 @@ pub(crate) fn contract() -> Value {
     serde_json::from_str(&text).unwrap()
 }
 
-/// The errors of `value` against `schema`, whose `$ref`s point into the contract's components, as `path: error`.
+/// `value` 不符合 `schema` 的地方，每条写成 `path: error`；`schema` 中的 `$ref` 指向契约的 `components`。
 pub(crate) fn misfits(contract: &Value, schema: &Value, value: &Value) -> Vec<String> {
     let mut root = schema.clone();
     root["$schema"] = json!("https://json-schema.org/draft/2020-12/schema");

@@ -42,7 +42,7 @@ describe('my footprint', () => {
       { preset: 'thisWeek', label: '本周', from: '2026-10-19', to: '2026-10-21' },
       { preset: 'lastWeek', label: '上周', from: '2026-10-12', to: '2026-10-18' },
     ]);
-    // a Sunday is the end of its week
+    // 周日是它所在一周的最后一天
     expect(presetRanges(new Date(2026, 9, 25, 15))[2]).toEqual({ preset: 'thisWeek', label: '本周', from: '2026-10-19', to: '2026-10-25' });
     expect(rangeOf({ preset: 'lastWeek' }, new Date(2026, 9, 21, 15))).toEqual({ label: '上周', from: '2026-10-12', to: '2026-10-18' });
     expect(rangeOf({ from: '2026-10-01', to: '2026-10-03' })).toEqual({ label: '2026-10-01 至 2026-10-03', from: '2026-10-01', to: '2026-10-03' });
@@ -158,6 +158,13 @@ describe('my footprint', () => {
     expect(sent.mention_groups).toEqual([{ session_id: 'room@chatroom', display_name: '周末徒步群', count: 2 }]);
     expect(JSON.stringify(sent)).not.toContain('集合');
     expect(screen.getByLabelText('AI 足迹总结').textContent).toBe('本周这周和林沐聊得最多。');
+  });
+
+  it('says where in the settings to fill in the API key while there is none', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => json({ success: true, data: [] })));
+    render(<FootprintAi range={{ label: '本周', from: '2026-10-19', to: '2026-10-21' }} data={DATA} aiReady={false} />);
+    await act(async () => {});
+    expect(screen.getByText('还没有填写 AI 的 API Key，先到「设置 → AI 见解」里填写。')).toBeTruthy();
   });
 
   it('exports the range as JSON, kept by the server', async () => {

@@ -1,19 +1,17 @@
-//! Files and folders only their owner may read (#812).
+//! 只允许所有者读取的文件和文件夹（#812）。
 //!
-//! The config file holds the database key, the image keys and the token of the command API, and the cache holds
-//! decrypted images and voices. On Unix they are made with mode
-//! 0600 (files) and 0700 (folders). On Windows they take the access of the folder they are made in, which for the
-//! default places is the user's own profile.
+//! 配置文件中有数据库密钥、图片密钥和命令 API 的令牌，缓存中有解密后的图片和语音。
+//! 在 Unix 上，它们按 0600（文件）和 0700（文件夹）的权限创建。在 Windows 上，它们沿用所在文件夹的访问权限，
+//! 默认位置都在用户自己的用户目录中。
 
 use std::fs;
 use std::io;
 use std::path::Path;
 
-/// Creates `dir` and its missing parents; each folder made here is its owner's only. Folders that are there already
-/// keep their mode.
+/// 创建 `dir` 和缺少的上级文件夹，这里新建的每个文件夹都只允许所有者访问。已经存在的文件夹保持原来的权限。
 ///
 /// # Errors
-/// As [`fs::create_dir_all`].
+/// 同 [`fs::create_dir_all`]。
 pub fn create_dir_all(dir: &Path) -> io::Result<()> {
     #[cfg(unix)]
     {
@@ -29,10 +27,10 @@ pub fn create_dir_all(dir: &Path) -> io::Result<()> {
     }
 }
 
-/// [`fs::OpenOptions`] that make a new file its owner's only; a file that is there already keeps its mode.
+/// 新建的文件只允许所有者访问的 [`fs::OpenOptions`]；已经存在的文件保持原来的权限。
 #[must_use]
 pub fn open_options() -> fs::OpenOptions {
-    #[cfg_attr(not(unix), expect(unused_mut, reason = "the mode is set on Unix only"))]
+    #[cfg_attr(not(unix), expect(unused_mut, reason = "只在 Unix 上设置权限"))]
     let mut options = fs::OpenOptions::new();
     #[cfg(unix)]
     {
@@ -42,10 +40,10 @@ pub fn open_options() -> fs::OpenOptions {
     options
 }
 
-/// Whether `path` lets others than its owner in.
+/// `path` 是否允许所有者以外的人访问。
 ///
-/// True when its group or anyone else may read, write or (a folder) enter it. False when it cannot be read, and
-/// always on Windows, whose access lists this does not judge.
+/// 它的组或其他人可以读、写或（对文件夹）进入时为 `true`。读不到它的信息时为 `false`；
+/// 在 Windows 上总是 `false`，这里不判断 Windows 的访问控制列表。
 #[must_use]
 pub fn open_to_others(path: &Path) -> bool {
     #[cfg(unix)]
@@ -67,7 +65,7 @@ mod tests {
 
     use super::*;
 
-    /// The permission bits of `path`; 0 when it is not there.
+    /// `path` 的权限位；不存在时为 0。
     fn mode(path: &Path) -> u32 {
         fs::metadata(path).map_or(0, |meta| meta.permissions().mode() & 0o777)
     }

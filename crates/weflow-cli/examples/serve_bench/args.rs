@@ -1,4 +1,4 @@
-//! The command line of the benchmark.
+//! 基准测试的命令行参数。
 
 use std::path::PathBuf;
 
@@ -9,7 +9,7 @@ use super::{PAGE, SHARDS};
 pub(crate) struct Args {
     pub(crate) work: PathBuf,
     pub(crate) weflow: Option<PathBuf>,
-    /// The WeFlow home of the real account.
+    /// 真实账号的 WeFlow home。
     pub(crate) home: PathBuf,
     pub(crate) runs: usize,
     pub(crate) messages: i64,

@@ -27,21 +27,21 @@ regex.workspace = true
 regex-syntax.workspace = true
 reqwest.workspace = true
 rust_xlsxwriter.workspace = true
-# the TLS provider of the HTTP clients (src/http_client.rs)
+# HTTP 客户端的 TLS 实现，加密提供者用 ring（src/http_client.rs）
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
 thiserror.workspace = true
-# `time`: the pause before a model API request is tried again (src/model_api/retry.rs)
+# `time`：模型接口的请求重试之前的等待（src/model_api.rs，时长由 model_api/retry.rs 决定）
 tokio = { workspace = true, features = ["time"] }
 toml.workspace = true
 sha1.workspace = true
 terminal_size.workspace = true
 rand.workspace = true
 sha2.workspace = true
-# `render::display_width`, the columns the human-readable output lines up on
+# `render::display_width` 用它计算文字在终端里占的列数，让人类可读的输出按列对齐
 unicode-width.workspace = true
 walkdir.workspace = true
 weflow-native = { path = "../weflow-native" }
@@ -51,26 +51,27 @@ icu_collator.workspace = true
 icu_locale_core.workspace = true
 jpeg-decoder = { version = "0.3", default-features = false }
 
-# the effective user and the password database, for `sudo weflow` (#855)
+# `sudo weflow` 时读取有效用户和密码数据库（#855）；`process.rs` 查进程是否仍在运行，
+# `output.rs` 认出已挂断的终端（`EIO`）
 [target."cfg(unix)".dependencies]
 libc = "0.2"
 
-# lists running processes (WeChat's pids) without starting `tasklist`, and reads their command lines (#101); turns on
-# colours in the console (`colour`)
+# 列出正在运行的进程（微信的 pid）并读取它们的命令行（#101）；在控制台中打开颜色（`colour`）；
+# 原图自动下载在微信进程中挂钩（`image_download/hook.rs`，#762）
 [target."cfg(windows)".dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Diagnostics_Debug", "Win32_System_Memory", "Win32_System_ProcessStatus", "Win32_System_Threading", "Wdk_System_Threading"] }
 
 [dev-dependencies]
-# tests/webui_e2e.rs serves WebUI packages from a registry of its own
+# tests/webui_e2e.rs 用它在本机起一个 OCI 仓库，提供网页版本的下载
 axum.workspace = true
-# the files src/jpeg.rs writes are compared with its own, and tests make JPEGs with it
+# src/jpeg.rs 写出的文件与它写出的相比较，测试也用它生成 JPEG
 jpeg-encoder.workspace = true
 proptest.workspace = true
-# the probes under examples/ read WeChat's compressed message text
+# examples/ 下的探针用它解压微信压缩存放的消息文字
 zstd.workspace = true
 weflow-native = { path = "../weflow-native", features = ["test-fixtures"] }
 weflow-silk = { path = "../weflow-silk", features = ["test-encoder"] }
-# the model API the insight tests ask (tests/model_api_e2e.rs, tests/insight_e2e.rs)
+# 见解的测试请求的模型接口，即假模型服务（tests/model_api_e2e.rs、tests/insight_e2e.rs）
 weflow-fake-model = { path = "../weflow-fake-model" }
-# examples/search_probe.rs reads rows through `Account::with_db`
+# examples/ 下的 search_probe、account_profile_probe 和 reply_record_probe 经 `Account::with_db` 直接读取行
 rusqlite = "0.40"

@@ -1,9 +1,8 @@
-//! Where WeChat keeps that a conversation is pinned (#885): the bits of `SessionTable.status` and of `contact.flag`
-//! over the conversation list, and the first conversations by their place, kind and bits.
-//! Usage: `pinned_probe <config.json>`
-//! No name, WeChat ID, message, key or path is printed: a conversation is its place in the list (by `sort_timestamp`),
-//! its kind and a short hash of its username, so that two runs (before and after pinning one in WeChat) can be told
-//! apart. The config and the databases are only read.
+//! 找出微信用哪些位记录会话置顶（#885）：统计会话列表中 `SessionTable.status` 和 `contact.flag` 的各位，
+//! 再逐个列出前面的会话的位置、种类和这些位。
+//! 用法：`pinned_probe <config.json>`
+//! 不打印名字、微信号、消息、密钥或路径：会话只以它在列表中的位置（按 `sort_timestamp`）、种类和用户名的短哈希表示，
+//! 同一会话每次运行的哈希相同，两次运行（如在微信中置顶一个会话前后）的输出可以对照。只读取配置和数据库。
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
@@ -13,7 +12,7 @@ use serde_json::Value;
 use weflow_core::config::{expand_home, resolve_account_dir, ConfigStore};
 use weflow_native::db::Account;
 
-/// The conversations listed one by one: the first ones, where WeChat shows the pinned.
+/// 逐个列出的会话数：置顶的会话在列表最前面，所以列出前这么多个；之后的只列出 `status` 不为 0 的。
 const SHOWN: usize = 40;
 
 fn int(row: &Value, key: &str) -> i64 {
@@ -28,7 +27,7 @@ fn text<'r>(row: &'r Value, key: &str) -> &'r str {
     row[key].as_str().unwrap_or_default()
 }
 
-/// FNV-1a of the username: the same conversation has the same hash in every run, and says nothing of who it is.
+/// 用户名的 FNV-1a 哈希：同一会话每次运行的哈希相同，又不透露是谁。
 fn hash(username: &str) -> String {
     let value = username.bytes().fold(0x811c_9dc5_u32, |h, b| {
         (h ^ u32::from(b)).wrapping_mul(0x0100_0193)
@@ -48,7 +47,7 @@ fn kind(username: &str) -> &'static str {
     }
 }
 
-/// How many values have each bit set, the bits no value has left out.
+/// 每一位被多少个值置位；没有值置位的位不列出。
 fn bits(values: impl IntoIterator<Item = i64>) -> BTreeMap<u32, usize> {
     let mut counts = BTreeMap::new();
     for value in values {

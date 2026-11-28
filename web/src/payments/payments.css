@@ -1,5 +1,7 @@
-/* WeChat Pay: the notices of the payments page. */
+/* 微信支付（#204）：微信支付页上的支付通知，以及筛选卡片里选中的商户。 */
 @layer pages {
+/* 与同一张卡片里日期框中的日期一样大 */
+.pay-filter-merchant { min-width: 0; font-size: var(--text-sm); }
 .pay-row { display: flex; flex-direction: column; }
 
 .pay-body { display: flex; flex: 1; flex-direction: column; gap: var(--space-2); min-width: 0; }

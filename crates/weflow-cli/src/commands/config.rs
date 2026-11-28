@@ -1,4 +1,4 @@
-//! `weflow config`: the config file and its keys, and the progress settings it holds.
+//! `weflow config`：配置文件和其中的键，以及配置中的进度设置。
 
 use std::path::PathBuf;
 
@@ -31,7 +31,7 @@ pub(crate) enum ConfigSubcommand {
     /// Set a key
     Set {
         #[arg(
-            help = "Key name; `<profile>.<key>`, such as `work.wxid`, sets the key in another existing profile, which `current_profile` makes\n  db_path                  WeChat data directory; `db detect` finds it\n  wxid                     Account wxid; `db wxid` prints it\n  decrypt_key              Database key in hex; `key db` prints it\n  image_xor_key            Image XOR key, a number; `key image` prints it, and on Linux x64 and macOS `key image-mem` without --ciphertext may too\n  image_aes_key            Image AES key; the same commands print it\n  cache_path               Folder for cached images, voices, stickers and Moments; default: `cache` next to the config file\n  http_api_token           Access token of the HTTP API of `serve`\n  ai_model_api_format      openai or anthropic: the API format of the AI model API used by `insight`, OpenAI's Chat Completions or Anthropic's Messages; default: openai\n  ai_model_api_base_url    Base URL of the AI model API; default: the service of the format\n  ai_model_api_key         API key of the AI model API\n  ai_model_api_model       Model name; `insight models` lists them\n  ai_model_api_max_tokens  Most tokens in one AI reply, 1 to 2000000; default 4096\n  ai_insight_enabled       true or false: turn AI insight on or off\n  auto_download_whitelist  JSON array of the conversation ids the image auto-download takes originals for\n  no_progress              true or false: true hides the automatic progress bar\n  progress_delay_seconds   Seconds a command runs before the progress bar appears; default 5, and 0 shows it at once\nSettings of the AI insights, the message push and the statistics, in the profile as well:\n  ai_insight_filter_mode   whitelist or blacklist: insights for the conversations of ai_insight_filter_list only, or for all but them; default: whitelist\n  ai_insight_filter_list   JSON array of conversation ids\n  ai_insight_silence_days  Days without a message before a conversation counts as silent, 1 to 365; default 3\n  ai_insight_scan_interval_hours  Hours between two scans for silent conversations, 0.1 to 168; default 4\n  ai_insight_cooldown_minutes  Minutes before new messages of a conversation are asked about again, 0 to 10080; default 120, and 0 does not wait\n  ai_insight_notification_enabled  true or false: false keeps `serve --insight` from printing the insights; default: true\n  ai_insight_allow_context  true or false: send the recent messages with the question; default: false\n  ai_insight_context_count  Messages sent, 1 to 1000; default 40\n  ai_insight_allow_moments_context  true or false: send the Moments of the conversations ai_insight_moments_bindings turns on; default: false\n  ai_insight_moments_bindings  JSON object such as {\"<conversation id>\": {\"enabled\": true}}\n  ai_insight_moments_context_count  Moments posts sent, 1 to 20; default 5\n  ai_insight_allow_social_context  true or false: send the public Weibo posts of the UIDs in ai_insight_weibo_bindings; default: false\n  ai_insight_weibo_bindings  JSON object such as {\"<conversation id>\": {\"uid\": \"<Weibo UID>\"}}\n  ai_insight_weibo_cookie  Cookie used to read Weibo\n  ai_insight_social_context_count  Weibo posts sent, 1 to 5; default 3\n  ai_insight_system_prompt  Prompt used instead of the default one of the insights\n  ai_insight_telegram_enabled  true or false: also send the insights to Telegram; default: false\n  ai_insight_telegram_token  Telegram bot token\n  ai_insight_telegram_chat_ids  Telegram chat ids, separated by commas\n  ai_footprint_enabled     true or false: let `insight footprint-summary` ask the model; default: false\n  ai_footprint_system_prompt  Prompt used instead of the default one of the footprint summary\n  message_push_filter_mode  all, whitelist or blacklist: push every conversation, those of message_push_filter_list only, or all but them; default: all\n  message_push_filter_list  JSON array of conversation ids\n  analytics_excluded_usernames  JSON array of the conversations the statistics leave out, as `analytics excluded --set` keeps it\nSettings of the config file itself, stored in that file and not in a profile; each config file has its own:\n  lang                     Output language, en or zh, the same as `weflow lang`\n  current_profile          Active profile name, created when it does not exist; it cannot be empty, hold a dot, a slash or a backslash, or be the name of a key; default: default\nOptions of `serve`, used when its command line does not give them:\n  serve_host               Listen address, as --host\n  serve_port               Listen port, as --port\n  serve_max_tasks          Tasks run at once, as --max-tasks\n  serve_max_reads          Other commands run at once, as --max-reads\n  serve_max_media          Images and voices decoded at once, as --max-media\n  serve_log_requests       true or false: true logs each request, as --log-requests\n  serve_insight            true or false: true runs the AI insight engine, as --insight\n  serve_image_auto_download  true or false: turn the image auto-download hook on or off; default: on\n  serve_open_browser       true or false: false does not open the WebUI at the start, as --no-browser\nWhich config file is used, kept next to the default location and not in any config file:\n  config_path              Config file used from now on; `config unset config_path` or the default path switches back"
+            help = "Key name; `<profile>.<key>`, such as `work.wxid`, sets the key in another existing profile, which `current_profile` makes\n  db_path                  WeChat data directory; `db detect` finds it\n  wxid                     Account wxid; `db wxid` prints it\n  decrypt_key              Database key in hex; `key db` prints it\n  image_xor_key            Image XOR key, a number; `key image` prints it, and on Linux x64 and macOS `key image-mem` without --ciphertext may too\n  image_aes_key            Image AES key; the same commands print it\n  cache_path               Folder for cached images, voices, stickers and Moments; default: `cache` next to the config file\n  http_api_token           Access token of the HTTP API of `serve`\n  ai_model_api_format      openai or anthropic: the API format of the AI model API used by `insight`, OpenAI's Chat Completions or Anthropic's Messages; default: openai\n  ai_model_api_base_url    Base URL of the AI model API; default: the service of the format\n  ai_model_api_key         API key of the AI model API\n  ai_model_api_model       Model name; `insight models` lists them\n  ai_model_api_max_tokens  Most tokens in one AI reply, 1 to 2000000; default 4096\n  ai_insight_enabled       true or false: turn AI insight on or off\n  auto_download_whitelist  JSON array of the conversation ids the image auto-download takes originals for\n  no_progress              true or false: true hides the automatic progress bar\n  progress_delay_seconds   Seconds a command runs before the progress bar appears; default 5, and 0 shows it at once\nSettings of the AI insights, the message push and the statistics, in the profile as well:\n  ai_insight_filter_mode   whitelist or blacklist: insights for the conversations of ai_insight_filter_list only, or for all but them; default: whitelist\n  ai_insight_filter_list   JSON array of conversation ids\n  ai_insight_silence_days  Days without a message before a conversation counts as silent, 1 to 365; default 3\n  ai_insight_scan_interval_hours  Hours between two scans for silent conversations, 0.1 to 168; default 4\n  ai_insight_cooldown_minutes  Minutes before new messages of a conversation are asked about again, 0 to 10080; default 120, and 0 does not wait\n  ai_insight_notification_enabled  true or false: false keeps `serve --insight` from printing the insights; default: true\n  ai_insight_allow_context  true or false: send the recent messages with the question; default: false\n  ai_insight_context_count  Messages sent, 1 to 1000; default 40\n  ai_insight_allow_moments_context  true or false: send the Moments of the conversations ai_insight_moments_bindings turns on; default: false\n  ai_insight_moments_bindings  JSON object such as {\"<conversation id>\": {\"enabled\": true}}\n  ai_insight_moments_context_count  Moments posts sent, 1 to 20; default 5\n  ai_insight_allow_social_context  true or false: send the public Weibo posts of the UIDs in ai_insight_weibo_bindings; default: false\n  ai_insight_weibo_bindings  JSON object such as {\"<conversation id>\": {\"uid\": \"<Weibo UID>\"}}\n  ai_insight_weibo_cookie  Cookie used to read Weibo\n  ai_insight_social_context_count  Weibo posts sent, 1 to 5; default 3\n  ai_insight_system_prompt  Prompt used instead of the default one of the insights\n  ai_insight_telegram_enabled  true or false: also send the insights to Telegram; default: false\n  ai_insight_telegram_token  Telegram bot token\n  ai_insight_telegram_chat_ids  Telegram chat ids, separated by commas\n  ai_footprint_enabled     true or false: let `insight footprint-summary` ask the model; default: false\n  ai_footprint_system_prompt  Prompt used instead of the default one of the footprint summary\n  message_push_filter_mode  all, whitelist or blacklist: push every conversation, those of message_push_filter_list only, or all but them; default: all\n  message_push_filter_list  JSON array of conversation ids\n  analytics_excluded_usernames  JSON array of the conversations the statistics leave out, as `analytics excluded --set` keeps it\nSettings of the config file itself, stored in that file and not in a profile; each config file has its own:\n  lang                     Output language, en or zh, the same as `weflow lang`\n  current_profile          Active profile name, created when it does not exist; it cannot be empty, hold a dot, a slash or a backslash, or be the name of a key; default: default\nOptions of `serve`, used when its command line does not give them:\n  serve_host               Listen address, as --host\n  serve_port               Listen port, as --port\n  serve_max_tasks          Tasks run at once, as --max-tasks\n  serve_max_reads          Other commands run at once, as --max-reads\n  serve_max_media          Media requests of the command API served at once, as --max-media\n  serve_log_requests       true or false: true logs each request, as --log-requests\n  serve_insight            true or false: true runs the AI insight engine, as --insight\n  serve_image_auto_download  true or false: turn the image auto-download hook on or off; default: on\n  serve_open_browser       true or false: false does not open the WebUI at the start, as --no-browser\nWhich config file is used, kept next to the default location and not in any config file:\n  config_path              Config file used from now on; `config unset config_path` or the default path switches back"
         )]
         key: String,
         /// Value to store: as typed for paths, keys, tokens and names; as JSON for numbers, true/false and arrays
@@ -57,13 +57,13 @@ pub(crate) enum ConfigSubcommand {
     },
 }
 
-/// Progress bar settings from the config (`no_progress`, `progress_delay_seconds`) and `WEFLOW_PROGRESS_DELAY`;
-/// `--progress` keeps NDJSON events whatever the config says.
+/// 按配置（`no_progress`、`progress_delay_seconds`）和 `WEFLOW_PROGRESS_DELAY` 设置进度条，
+/// 环境变量优先于配置；带 `--progress` 时不论配置如何都输出 NDJSON 事件。
 pub(crate) fn apply_progress_settings(
     config: &ConfigStore,
     progress: weflow_core::output::ProgressMode,
 ) {
-    // `ConfigStore::load` has given `progress_delay_seconds` the type `set_key` keeps it in
+    // `ConfigStore::load` 已经把 `progress_delay_seconds` 转成 `set_key` 保存它时用的类型，下面可以直接按数读取
     if progress == weflow_core::output::ProgressMode::Auto
         && config.setting(None, &weflow_core::config::keys::NO_PROGRESS)
     {
@@ -78,9 +78,9 @@ pub(crate) fn apply_progress_settings(
     }
 }
 
-/// For `config path` and `db test`: a line on stderr for the config file and the folder of WeFlow's files when other
-/// users of the machine may read them (#812). What WeFlow makes is its owner's only; what was there before, or was
-/// changed since, keeps its mode until the config is saved again (the file) or the user changes it (the folder).
+/// 用于 `config path` 和 `db test`：机器上的其他用户可以读取配置文件或 WeFlow 的文件夹时，
+/// 在 stderr 上警告（#812）。WeFlow 创建的文件和文件夹只有所有者能访问；
+/// 不是 WeFlow 创建的、或之后被改过权限的，保持现有的权限，直到配置再次保存（配置文件）或用户自己修改（文件夹）。
 pub(crate) fn warn_if_open_to_others(ctx: &AppContext) {
     use weflow_core::locale::tr;
     use weflow_core::private_files::open_to_others;
@@ -104,6 +104,8 @@ pub(crate) fn warn_if_open_to_others(ctx: &AppContext) {
     }
 }
 
+/// 运行 `config` 中不是读取的子命令。`config_path` 不在配置文件里：`config set config_path` 和
+/// `config unset config_path` 改的是默认位置旁边记下的配置文件路径。
 pub(crate) fn handle_config(
     command: ConfigCommand,
     ctx: &AppContext,
@@ -158,7 +160,7 @@ pub(crate) fn handle_config(
             Ok(written(Some(ctx.config_path.clone())))
         }
         ConfigSubcommand::RemoveProfile { name, yes } => {
-            // the refusals come before the question: nothing is asked about what cannot be done
+            // 先检查能不能删除，再提问：做不到的事不问
             config.clone().remove_profile(&name)?;
             if !confirm_profile_removal(&name, yes)? {
                 return Ok(json!(weflow_core::contract::Cancelled { cancelled: true }));
@@ -169,8 +171,8 @@ pub(crate) fn handle_config(
     }
 }
 
-/// Asks on stderr for `y` before the profile `name` is removed: its account settings and keys go from the config
-/// file. `yes` skips the question; without a terminal to ask on, it is required.
+/// 删除档案 `name` 之前在 stderr 上要求输入 `y` 确认：它的账号设置和密钥会从配置文件中删除。
+/// `yes` 跳过提问；没有可以提问的终端时必须给出 `yes`，否则返回用法错误。
 fn confirm_profile_removal(name: &str, yes: bool) -> AppResult<bool> {
     use weflow_core::locale::tr;
 
@@ -194,7 +196,7 @@ mod tests {
     use clap::CommandFactory;
     use weflow_core::config::keys;
 
-    /// The lines of `config set --help` that name a key, in English and in Chinese.
+    /// `config set --help` 中列出键的各行，英文和中文成对。
     fn key_lines() -> Vec<(String, String)> {
         let cli = crate::cli::Cli::command();
         let set = cli
@@ -217,8 +219,8 @@ mod tests {
         named(&help).into_iter().zip(named(&zh)).collect()
     }
 
-    /// `config set --help` lists every key `config set` knows and no other, and writes the bounds and defaults of the
-    /// keys with a description as their descriptions say, in both languages (#1265).
+    /// `config set --help` 列出 `config set` 认识的每个键，不多也不少；有取值范围和默认值的键，
+    /// 两种语言的帮助写出的范围和默认值都与 `config/keys.rs` 中的描述一致（#1265）。
     #[test]
     fn the_help_lists_every_key_with_its_bounds_and_default() {
         let lines = key_lines();

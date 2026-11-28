@@ -1,12 +1,11 @@
-//! Read-only coverage of the built-in WXGF decoder on a configured account (#494): decrypts every image `.dat` under
-//! the account's `msg/attach`, and for each WXGF picture tries the candidate streams the way the image service does,
-//! counting why the ones it cannot decode fail. `decoded_jpegs_sha256`, one hash of the JPEGs of all decoded pictures,
-//! tells whether two builds write the same files. `decoded_shapes` sums up the decoded pictures by the file of the
-//! picture they are and by the size of their `.dat`: picture and stream sizes, bits per luma sample, chroma and
-//! profile, the numbers the benchmark account's WXGF pictures copy (#1221).
-//! Usage: `wxgf_coverage_probe <isolated config.json>`
-//! Stdout contains only aggregate counts. No key, identifier, file name, image or local path is printed, and nothing
-//! is written.
+//! 在已配置的账号上只读地统计内置 WXGF 解码器的覆盖面（#494）：解密账号 `msg/attach` 下的每个图片 `.dat`，
+//! 对每张 WXGF 图片像图片服务那样逐个尝试候选的流，统计解不了的原因。
+//! `decoded_jpegs_sha256` 是所有解码出的 JPEG 合起来的一个哈希，用来判断两个构建写出的文件是否相同。
+//! `decoded_shapes` 把解码出的图片按它是哪个文件（普通图、原图或缩略图）和 `.dat` 的大小分组汇总：
+//! 文件、流和画面的大小、宽高比、每千个亮度样本的比特数、色度和 profile，
+//! 基准账号的 WXGF 图片按这些数字挑选尺寸和码率（#1221）。
+//! 用法：`wxgf_coverage_probe <isolated config.json>`
+//! 标准输出只有汇总的计数。不打印密钥、标识、文件名、图片或本机路径，也不写任何文件。
 
 use anyhow::{Context, Result};
 use serde_json::json;
@@ -19,14 +18,14 @@ use weflow_core::config::{resolve_account_dir, ConfigStore};
 use weflow_core::hevc::{self, Unsupported};
 use weflow_core::image as img;
 
-/// What one `.dat` file turned out to be.
+/// 一个 `.dat` 文件的检查结果。
 enum Outcome {
     NotDecrypted,
     NotWxgf,
     Embedded,
     Decoded {
         candidate: usize,
-        /// SHA-256 of the JPEG.
+        /// JPEG 的 SHA-256。
         jpeg: [u8; 32],
         samples: Option<u64>,
         took: Duration,
@@ -36,22 +35,22 @@ enum Outcome {
     NoCandidate,
 }
 
-/// What a decoded WXGF picture is like, for the benchmark account's pictures (#1221): which file of the picture it is,
-/// the sizes of the file and of the stream, the picture's size and its chroma and profile.
+/// 解码出的一张 WXGF 图片的形态，供基准账号的图片参照（#1221）：它是图片的哪个文件，文件和流的大小，
+/// 画面的尺寸、色度和 profile。
 struct Shape {
-    /// `normal`, `hd` (`_h.dat`) or `thumb` (`_t.dat`).
+    /// `normal`、`hd`（`_h.dat`）或 `thumb`（`_t.dat`）。
     variant: &'static str,
     file_bytes: u64,
     stream_bytes: u64,
     width: u64,
     height: u64,
-    /// `420`, `422`, `444` or `gray`, as the JPEG keeps it.
+    /// `420`、`422`、`444` 或 `gray`，取自 JPEG；认不出时为 `other`，读不到 JPEG 的尺寸时为 `unread`。
     chroma: &'static str,
-    /// `general_profile_idc` of the first SPS (1 Main, 2 Main 10, 3 Main Still Picture, 4 range extensions).
+    /// 第一个 SPS 的 `general_profile_idc`（1 为 Main，2 为 Main 10，3 为 Main Still Picture，4 为范围扩展）。
     profile: Option<u8>,
 }
 
-/// (height, width, chroma) of a baseline JPEG, from its SOF0 segment.
+/// 基线 JPEG 的（高，宽，色度），取自它的 SOF0 段。
 fn jpeg_shape(jpg: &[u8]) -> Option<(u64, u64, &'static str)> {
     let sof = jpg.windows(2).position(|w| w == [0xFF, 0xC0])? + 2;
     let seg = jpg.get(sof..sof + 12)?;
@@ -67,7 +66,7 @@ fn jpeg_shape(jpg: &[u8]) -> Option<(u64, u64, &'static str)> {
     Some((height, width, chroma))
 }
 
-/// `general_profile_idc` of the first SPS in an Annex-B stream.
+/// Annex-B 流中第一个 SPS 的 `general_profile_idc`。
 fn profile_idc(stream: &[u8]) -> Option<u8> {
     let at = stream.windows(5).position(|w| w == [0, 0, 1, 0x42, 0x01])? + 5;
     Some(stream.get(at + 1)? & 0x1f)
@@ -138,12 +137,12 @@ struct Tally {
     shapes: Vec<Shape>,
 }
 
-/// The `.dat` sizes [`shapes`] groups the pictures by, from each edge to the next.
+/// [`shapes`] 按 `.dat` 的大小分组时的分界，每组从一个分界到下一个。
 const FILE_BUCKETS: &[u64] = &[
     0, 20_000, 50_000, 100_000, 200_000, 500_000, 1_000_000, 2_000_000,
 ];
 
-/// `n`, median, 10th and 90th percentile and largest of `v`.
+/// `v` 的个数 `n`、中位数、第 10 和第 90 百分位数，以及最大值。
 fn spread(mut v: Vec<u64>) -> serde_json::Value {
     v.sort_unstable();
     let at = |q: f64| {
@@ -151,7 +150,7 @@ fn spread(mut v: Vec<u64>) -> serde_json::Value {
             clippy::cast_possible_truncation,
             clippy::cast_sign_loss,
             clippy::cast_precision_loss,
-            reason = "an index into the list"
+            reason = "算的是列表的下标"
         )]
         v.get(((v.len().saturating_sub(1)) as f64 * q).round() as usize)
             .copied()
@@ -159,8 +158,8 @@ fn spread(mut v: Vec<u64>) -> serde_json::Value {
     json!({"n": v.len(), "p10": at(0.1), "p50": at(0.5), "p90": at(0.9), "max": v.last()})
 }
 
-/// The decoded pictures summed up by the file of the picture they are, and by the size of their `.dat` file: sizes,
-/// bits per thousand luma samples, chroma and profile. Nothing that tells one picture from another.
+/// 解码出的图片按它是哪个文件、按 `.dat` 文件的大小分组汇总：大小、每千个亮度样本的比特数、色度和 profile。
+/// 不含能区分各张图片的内容。
 fn shapes(shapes: &[Shape]) -> serde_json::Value {
     let summary = |of: &[&Shape]| {
         let mut chroma: BTreeMap<&str, usize> = BTreeMap::new();
@@ -278,7 +277,7 @@ fn main() -> Result<()> {
     });
     let mut t = tally.into_inner().unwrap_or_else(PoisonError::into_inner);
     t.times.sort();
-    // whatever order the threads found them in: compares two builds without showing any image
+    // 先排序，哈希就与线程找到它们的顺序无关：不显示任何图片就能比较两个构建
     t.jpegs.sort_unstable();
     let digest: String = Sha256::digest(t.jpegs.concat())
         .iter()

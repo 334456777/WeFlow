@@ -17,7 +17,8 @@ describe('group analytics', () => {
     const onSelect = vi.fn();
     render(<GroupPicker state={{ status: 'ready', groups }} selected={GROUP} onSelect={onSelect} onRetry={() => {}} />);
     const picker = screen.getByRole('button', { name: /周末徒步群/ });
-    expect(picker.textContent).toContain('86 位成员');
+    // 选择器只写群名和成员数，它本身就是带展开箭头的按钮
+    expect(picker.textContent).toBe('周末徒步群86 位成员');
     fireEvent.click(picker);
     expect(screen.getAllByRole('option').map(o => o.textContent)).toEqual(['周末徒步群86 位成员', '家人6 位成员']);
     expect(screen.getByRole('option', { selected: true }).textContent).toContain('周末徒步群');
@@ -64,6 +65,8 @@ describe('group analytics', () => {
     const onBack = vi.fn();
     render(<MemberView group={GROUP} member={BOB} range={NO_RANGE} onBack={onBack} />);
     await act(async () => {});
+    // 标题只写成员的名字：所在的群就是它上面的群选择器选中的那个
+    expect(document.querySelector('.member-head .rank-copy')?.textContent).toBe('阿杰');
     expect(screen.getByLabelText('成员总览').textContent).toContain('发过言的天数5 天');
     expect(screen.getByLabelText('常用语').textContent).toBe('好的4');
     expect(screen.getByLabelText('常用表情').textContent).toBe('[呲牙]3');
@@ -108,10 +111,15 @@ describe('group analytics', () => {
       return ok({ id: 'j' + calls.length, status: 'queued', command: ['weflow'], createdAt: 0, startedAt: null, finishedAt: null, exitCode: null, httpStatus: null, progress: null });
     }));
     const { rerender } = render(<GroupExport group={GROUP} member={null} range={NO_RANGE} />);
+    // 还没有打开成员时，成员的消息的导出按钮的位置写着怎样打开一个成员
+    const hint = '在「最活跃的成员」里点「查看」，可以导出这个成员的消息。';
     expect(screen.queryByRole('button', { name: /的消息$/ })).toBeNull();
+    expect(screen.getByText(hint)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '导出成员列表' }));
     await act(async () => {});
     rerender(<GroupExport group={GROUP} member={BOB} range={{ from: '2026-01-01', to: '2026-03-31' }} />);
+    expect(screen.queryByText(hint)).toBeNull();
+    expect(Array.from(document.querySelectorAll('button'), b => b.textContent)).toEqual(['导出成员列表', '导出阿杰的消息']);
     fireEvent.click(screen.getByRole('button', { name: '导出阿杰的消息' }));
     await act(async () => {});
     expect(calls).toEqual([

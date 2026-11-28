@@ -1,5 +1,4 @@
-//! What a command prints: its JSON answer, events and warnings on stderr, and the progress bar. Lines that say what
-//! is under way are in [`crate::status`].
+//! 命令输出的内容：JSON 回答、stderr 上的事件和警告，以及进度条。说明正在做什么的行在 [`crate::status`]。
 
 use serde::Serialize;
 use serde_json::Value;
@@ -9,28 +8,28 @@ use crate::error::ErrorPayload;
 use crate::num::count_f64;
 use crate::sync::MutexExt;
 
-/// The JSON answer of a command: `{ "success": true, "data": … }` or `{ "success": false, "error": … }`.
+/// 命令的 JSON 回答：`{ "success": true, "data": … }` 或 `{ "success": false, "error": … }`。
 #[derive(Debug, Serialize)]
 #[serde(untagged)]
 pub enum CliResponse<T: Serialize> {
-    /// The command did its work.
+    /// 命令成功完成。
     Success {
-        /// Always true.
+        /// 总是 `true`。
         success: bool,
-        /// What it answered; left out when it answers nothing.
+        /// 回答的内容；没有内容时省略。
         #[serde(skip_serializing_if = "Option::is_none")]
         data: Option<T>,
     },
-    /// The command failed.
+    /// 命令失败。
     Failure {
-        /// Always false.
+        /// 总是 `false`。
         success: bool,
-        /// What went wrong.
+        /// 出错的原因。
         error: ErrorPayload,
     },
 }
 
-/// The answer of a command that did its work.
+/// 成功完成的命令的回答。
 pub fn success<T: Serialize>(data: T) -> CliResponse<T> {
     CliResponse::Success {
         success: true,
@@ -38,7 +37,7 @@ pub fn success<T: Serialize>(data: T) -> CliResponse<T> {
     }
 }
 
-/// The answer of a command that failed.
+/// 失败的命令的回答。
 pub fn failure(error: ErrorPayload) -> CliResponse<Value> {
     CliResponse::Failure {
         success: false,
@@ -46,37 +45,38 @@ pub fn failure(error: ErrorPayload) -> CliResponse<Value> {
     }
 }
 
+/// 这次运行是否输出 JSON。
 static JSON_OUTPUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// `--json`: print JSON (results on stdout, events on stderr) instead of text for people.
+/// `--json`：输出 JSON（结果在 stdout，事件在 stderr），而不是给人看的文字。
 pub fn set_json_output(on: bool) {
     JSON_OUTPUT.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// Whether this run prints JSON (see [`set_json_output`]).
+/// 这次运行是否输出 JSON（见 [`set_json_output`]）。
 pub fn json_output() -> bool {
     JSON_OUTPUT.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// Writes `text` to stdout and flushes it. Output that nothing reads any more is dropped without an error, where
-/// `print!` would panic: the reader of a pipe has exited (`weflow chat sessions | head -1`), or the terminal hung up,
-/// as when it is closed while `weflow serve` runs in it (#989).
+/// 把 `text` 写到 stdout 并刷新。已经没有人读的输出直接丢掉、不报错，而 `print!` 在这时会 panic：
+/// 管道的读取方已经退出（`weflow chat sessions | head -1`），或者终端已挂断，
+/// 例如 `weflow serve` 运行时关掉了它所在的终端（#989）。
 ///
 /// # Errors
-/// When stdout cannot take the text for another reason, such as a full disk under `> file`.
+/// stdout 因为其他原因写不进去时，例如 `> file` 时磁盘已满。
 pub fn print(text: &str) -> std::io::Result<()> {
     write_to(&mut std::io::stdout().lock(), text)
 }
 
-/// [`print()`] on stderr.
+/// 同 [`print()`]，写到 stderr。
 ///
 /// # Errors
-/// As for [`print()`].
+/// 同 [`print()`]。
 pub fn eprint(text: &str) -> std::io::Result<()> {
     write_to(&mut std::io::stderr().lock(), text)
 }
 
-/// Writes `text` to `out` and flushes it, dropping it when nothing reads `out` any more; see [`print()`].
+/// 把 `text` 写到 `out` 并刷新，`out` 已经没有人读时丢掉；见 [`print()`]。
 fn write_to(out: &mut impl std::io::Write, text: &str) -> std::io::Result<()> {
     match out.write_all(text.as_bytes()).and_then(|()| out.flush()) {
         Err(err) if reader_gone(&err) => Ok(()),
@@ -84,8 +84,7 @@ fn write_to(out: &mut impl std::io::Write, text: &str) -> std::io::Result<()> {
     }
 }
 
-/// Whether a write failed because nothing reads the stream: a pipe without a reader, or on Unix a terminal that hung
-/// up, which fails writes with EIO.
+/// 写入失败是否是因为没有人读这个流：管道没有读取方，或者 Unix 上终端已挂断（写入时返回 EIO）。
 fn reader_gone(err: &std::io::Error) -> bool {
     #[cfg(unix)]
     let hung_up = err.raw_os_error() == Some(libc::EIO);
@@ -94,11 +93,11 @@ fn reader_gone(err: &std::io::Error) -> bool {
     hung_up || err.kind() == std::io::ErrorKind::BrokenPipe
 }
 
-/// A status event on stderr: one JSON line with `--json`, lines for people otherwise.
+/// 在 stderr 上输出一个状态事件：带 `--json` 时为一行 JSON，否则为给人看的几行。
 pub fn event(event: Value) {
     if json_output() {
         crate::status::break_line();
-        // an event that cannot be written has nowhere else to go
+        // 写不出的事件也没有别处可去
         let _ = eprint(&format!("{event}\n"));
     } else {
         let text = human_event(&event, Paint::of(Stream::Stderr));
@@ -108,13 +107,12 @@ pub fn event(event: Value) {
     }
 }
 
-/// A warning on stderr: `warning: <message>` for people, with what to do on the lines after it; a `warning` event
-/// with `--json`.
+/// 在 stderr 上输出一条警告：给人看时为 `warning: <message>`，处理办法写在后面几行；带 `--json` 时为 `warning` 事件。
 pub fn warn(message: &str) {
     event(serde_json::json!({ "type": "warning", "message": message }));
 }
 
-/// The text of `event` for people; empty for an event that is said another way (a pending line, the result).
+/// 给人看的 `event` 文字；以其他方式表达的事件（进行中的行、结果）为空。
 fn human_event(event: &Value, paint: Paint) -> String {
     use crate::render::{labelled, render};
     let text = |key: &str| event[key].as_str().unwrap_or("").to_string();
@@ -127,11 +125,11 @@ fn human_event(event: &Value, paint: Paint) -> String {
             &text("message"),
             paint,
         ),
-        // the command shows a pending line until it stops
+        // 命令在停止之前一直显示一行进行中的说明
         "auto_download_started" => String::new(),
         "insight" => format!(
             "{}\n{}",
-            paint.paint(Role::Strong, tr("Insight record", "洞察记录")),
+            paint.paint(Role::Strong, tr("Insight record", "见解记录")),
             render(&event["record"], paint)
         ),
         "request" => {
@@ -159,7 +157,7 @@ fn human_event(event: &Value, paint: Paint) -> String {
         "server_started" => {
             let mut services = vec![tr("HTTP API", "HTTP API")];
             for (key, en, zh) in [
-                ("insight", "insight", "洞察"),
+                ("insight", "insight", "见解"),
                 ("imageAutoDownload", "image auto download", "原图自动下载"),
             ] {
                 if enabled(key) {
@@ -190,7 +188,7 @@ fn human_event(event: &Value, paint: Paint) -> String {
             if let Some(url) = event["uiUrl"].as_str() {
                 out.push_str(&field(tr("Web UI:", "网页："), url));
             }
-            // a WebUI being downloaded is said on a pending line of its own
+            // 正在下载网页时，用单独一行进行中的说明告知
             if event["ui"] == false && event["uiDownloading"].is_null() {
                 out.push_str(&paint.paint(
                     Role::Muted,
@@ -204,7 +202,7 @@ fn human_event(event: &Value, paint: Paint) -> String {
             out
         }
         "webui_ready" => field(tr("Web UI:", "网页："), &text("uiUrl")),
-        // after the pending line that ends with `failed`
+        // 跟在以 `failed` 结尾的进行中的行后面
         "webui_unavailable" => {
             let then = if enabled("kept") {
                 tr(
@@ -224,34 +222,35 @@ fn human_event(event: &Value, paint: Paint) -> String {
     }
 }
 
-/// How progress events are reported on stderr.
+/// 在 stderr 上报告进度的方式。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProgressMode {
-    /// Nothing.
+    /// 不报告。
     Off,
-    /// One NDJSON event per line (`--progress`).
+    /// 每行一个 NDJSON 事件（`--progress`）。
     Ndjson,
-    /// A single-line progress bar that appears once a command has run for 5 seconds, only when
-    /// stderr is a terminal.
+    /// 单行的进度条，命令运行超过设定的延迟（默认 5 秒）后出现，只在 stderr 是终端时显示。
     Auto,
 }
 
-/// Default number of seconds a command must run before the automatic progress bar appears.
+/// 自动进度条出现之前命令要运行的默认秒数。
 const DEFAULT_BAR_DELAY_SECS: u64 = 5;
 
+/// 自动进度条出现之前命令要运行的秒数（[`set_progress_delay`]）。
 static BAR_DELAY_SECS: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(DEFAULT_BAR_DELAY_SECS);
 
-/// Sets the delay before the automatic bar appears (`0` = from the start).
+/// 设置自动进度条出现之前的延迟（`0` 表示一开始就显示）。
 pub fn set_progress_delay(secs: u64) {
     BAR_DELAY_SECS.store(secs, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// Parses a delay setting given as a number or a numeric string.
+/// 解析延迟的设置：去掉首尾空白后是非负整数时为它，否则为 `None`。
 pub fn parse_delay(value: &str) -> Option<u64> {
     value.trim().parse::<u64>().ok()
 }
 
+/// 进度条的状态。
 struct BarState {
     mode: ProgressMode,
     started: std::time::Instant,
@@ -259,15 +258,16 @@ struct BarState {
     stage_started: std::time::Instant,
     last_draw: Option<std::time::Instant>,
     last_line: String,
-    /// visible width of the last drawn line, to pad shorter updates instead of clearing the row
+    /// 上一次画的行的可见宽度，更短的更新用空格补齐，不必清空整行
     last_width: usize,
-    /// smoothed items per second of the current stage
+    /// 当前阶段平滑后的每秒处理数
     rate: Option<f64>,
     rate_sample: Option<(std::time::Instant, usize)>,
     drawn: bool,
     is_tty: bool,
 }
 
+/// 进程内唯一的进度条状态。
 fn bar_state() -> &'static std::sync::Mutex<BarState> {
     static STATE: std::sync::OnceLock<std::sync::Mutex<BarState>> = std::sync::OnceLock::new();
     STATE.get_or_init(|| {
@@ -288,7 +288,7 @@ fn bar_state() -> &'static std::sync::Mutex<BarState> {
     })
 }
 
-/// Selects the progress mode and starts the clock for the automatic bar.
+/// 选择报告进度的方式，并开始为自动进度条计时。
 pub fn set_progress_mode(mode: ProgressMode) {
     use std::io::IsTerminal;
     let mut st = bar_state().lock_or_panic();
@@ -299,6 +299,7 @@ pub fn set_progress_mode(mode: ProgressMode) {
 
 use crate::locale::tr;
 
+/// 把秒数写成 `1h02m05s`、`2m05s` 或 `9s`。
 fn format_duration(secs: u64) -> String {
     if secs >= 3600 {
         format!("{}h{:02}m{:02}s", secs / 3600, secs % 3600 / 60, secs % 60)
@@ -309,8 +310,8 @@ fn format_duration(secs: u64) -> String {
     }
 }
 
-/// One line of the bar; `total == 0` means the total is unknown (spinner, no percentage).
-/// `eta_secs` is the (smoothed) remaining time, when known.
+/// 进度条的一行；`total == 0` 表示不知道总数（显示转圈，没有百分比）。
+/// `eta_secs` 是（平滑后的）剩余时间，知道时才有。
 fn render_bar(
     message: &str,
     current: usize,
@@ -332,7 +333,7 @@ fn render_bar(
     #[expect(
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,
-        reason = "`frac` is in [0, 1], so both fit"
+        reason = "`frac` 在 [0, 1] 内，两者都放得下"
     )]
     let (filled, percent) = (
         (frac * count_f64(width)).round() as usize,
@@ -352,7 +353,7 @@ fn render_bar(
     )
 }
 
-/// Cuts a line to `max` characters so it never wraps (a wrapped line cannot be redrawn in place).
+/// 把一行截到 `max` 个字符，不让它折行（折行后就不能原地重画）。
 fn fit_line(line: &str, max: usize) -> String {
     if max == 0 || line.chars().count() <= max {
         line.to_string()
@@ -361,6 +362,7 @@ fn fit_line(line: &str, max: usize) -> String {
     }
 }
 
+/// stderr 所在终端的列数；取不到或不超过 8 列时为 100。
 fn terminal_columns() -> usize {
     terminal_size::terminal_size_of(std::io::stderr())
         .map(|(w, _)| w.0 as usize)
@@ -368,8 +370,8 @@ fn terminal_columns() -> usize {
         .unwrap_or(100)
 }
 
-/// [`progress`] of the formats of one export written side by side (#628): `(format, written)`. With `--progress` the
-/// event also says which are written, as `formats`, for the WebUI to show them running at once.
+/// 一次导出中同时写出的几种格式的 [`progress`]（#628）：`(format, written)`。
+/// 带 `--progress` 时，事件还在 `formats` 中写明哪些已写完，供 WebUI 同时显示它们的进度。
 pub fn progress_formats(formats: &[(String, bool)]) {
     const MESSAGE: &str = "writing formats";
     let total = formats.len();
@@ -389,8 +391,8 @@ pub fn progress_formats(formats: &[(String, bool)]) {
     let _ = eprint(&format!("{event}\n"));
 }
 
-/// Reports that `current` of `total` steps of `stage` are done, as the [`ProgressMode`] says: an NDJSON `progress`
-/// event on stderr with `--progress`, else a progress bar on a terminal once the command has run for the delay set.
+/// 按 [`ProgressMode`] 报告 `stage` 的 `total` 步中已完成 `current` 步：带 `--progress` 时在 stderr 上输出
+/// NDJSON 的 `progress` 事件，否则在命令运行超过设定的延迟后在终端上显示进度条。
 pub fn progress(stage: &str, message: &str, current: usize, total: usize) {
     let message = &crate::locale::localize(message.to_string());
     let mut st = bar_state().lock_or_panic();
@@ -401,7 +403,7 @@ pub fn progress(stage: &str, message: &str, current: usize, total: usize) {
             #[expect(
                 clippy::cast_possible_truncation,
                 clippy::cast_sign_loss,
-                reason = "a percentage, not negative; `as` saturates should `current` pass `total`"
+                reason = "百分比不为负；`current` 超过 `total` 时 `as` 会饱和"
             )]
             let percent = if total > 0 {
                 ((count_f64(current) / count_f64(total)) * 100.0) as u8
@@ -420,7 +422,7 @@ pub fn progress(stage: &str, message: &str, current: usize, total: usize) {
                 st.rate = None;
                 st.rate_sample = None;
             }
-            // smoothed rate (exponential average over ~1 s samples) so `remaining` does not jump around
+            // 平滑的速率（约 1 秒取一个样本做指数平均），让剩余时间不会跳来跳去
             match st.rate_sample {
                 Some((t, c)) if now.duration_since(t).as_millis() >= 1000 && current >= c => {
                     let inst = count_f64(current - c) / now.duration_since(t).as_secs_f64();
@@ -448,7 +450,7 @@ pub fn progress(stage: &str, message: &str, current: usize, total: usize) {
             #[expect(
                 clippy::cast_possible_truncation,
                 clippy::cast_sign_loss,
-                reason = "seconds left, not negative; `as` saturates"
+                reason = "剩余的秒数不为负；`as` 会饱和"
             )]
             let eta = st
                 .rate
@@ -465,10 +467,10 @@ pub fn progress(stage: &str, message: &str, current: usize, total: usize) {
             }
             st.last_draw = Some(now);
             if !st.drawn {
-                // the bar takes a line of its own, below an open pending line
+                // 进度条单独占一行，在打开着的进行中的行下面
                 crate::status::break_line();
             }
-            // one write: return to column 0, overwrite in place, pad over a longer previous line
+            // 一次写完：回到第 0 列原地覆盖，上一次的行更长时用空格盖住多出的部分
             let width = line.chars().count();
             let pad = st.last_width.saturating_sub(width);
             let mut out = String::with_capacity(line.len() + pad + 2);
@@ -488,13 +490,13 @@ pub fn progress(stage: &str, message: &str, current: usize, total: usize) {
     }
 }
 
-/// Erases the automatic progress bar and ends an open pending line (call before printing the final result).
+/// 擦掉自动进度条，并结束打开着的进行中的行（在输出最终结果之前调用）。
 pub fn finish_progress() {
     crate::status::break_line();
     let mut st = bar_state().lock_or_panic();
     if st.drawn {
         use std::io::Write;
-        // blank the row once and return to its start so the next output begins on a clean line
+        // 把这一行清空一次并回到行首，让后面的输出从干净的一行开始
         let blank = " ".repeat(st.last_width);
         let mut err = std::io::stderr().lock();
         let _ = write!(err, "\r{blank}\r");
@@ -549,7 +551,7 @@ mod tests {
         assert_eq!(format_duration(3725), "1h02m05s");
     }
 
-    /// A writer that fails every write with `error`.
+    /// 每次写入都以 `self.0` 给出的错误失败的写入器。
     struct Failing(fn() -> std::io::Error);
     impl std::io::Write for Failing {
         fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {

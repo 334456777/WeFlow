@@ -1,32 +1,29 @@
-//! Export pipeline probe on a synthetic encrypted account; no WeChat data is opened.
+//! 在合成的加密账号上测量导出流程的各个阶段，不打开任何微信数据。
 //!
-//! Usage: `export_pipeline_probe <work dir> [--messages N] [--shards N] [--format F] [--runs N]`
+//! 用法：`export_pipeline_probe <work dir> [--messages N] [--shards N] [--format F] [--runs N]`
 //!                              [--mode all|full|stages|read|keys] [--connections N]
 //!
-//! `<work dir>/data` is wiped and rebuilt: one group with N messages (default 200000) spread evenly over the
-//! shards (default 2), cycling through text, zstd-compressed link and quote appmsgs, images, stickers and system
-//! messages from 50 senders. Outputs go to `<work dir>/out`. Modes:
-//! - `full`: the real `export_messages` pipeline (worker threads read and parse pages, the caller writes; set
-//!   `WEFLOW_EXPORT_WORKERS` to fix the worker count, `RUST_LOG=weflow::export=debug` to see the stages), `--runs`
-//!   times;
-//! - `stages`: each stage alone on one thread (cursor key scan, batch fetch, parse, write), then the parser on
-//!   2/4/all threads over the same pages;
-//! - `read`: the conversation's range split into 1/2/4/8 parts, each read by its own cursor and thread, which
-//!   shows how far reads of one database file run in parallel. A database gets one connection unless
-//!   `--connections N` allows more (exports use one per worker).
-//! - `keys`: warm-snapshot cursor preparation and first internal batch for exact, index-derived and sender-filtered
-//!   cursors. Fetch times exclude validation; row counts and ordered SHA-256 digests must agree across runs and
-//!   cursor types. These are internal batch timings, not final-file availability or cold-disk measurements.
+//! `<work dir>/data` 先清空再重建：一个有 N 条消息（默认 200000）的群，平均分布在各分片（默认 2 个）中，
+//! 消息轮流是文字、zstd 压缩的链接和引用 app 消息、图片、表情和系统消息，来自 50 个发送者。
+//! 输出写到 `<work dir>/out`，`--format` 默认为 `chatlab`，`--runs` 默认为 3。各模式：
+//! - `full`：真实的 `export_messages` 流程（工作线程读取、解析各页，调用方写出；设 `WEFLOW_EXPORT_WORKERS`
+//!   固定工作线程数，设 `RUST_LOG=weflow::export=debug` 看各阶段），运行 `--runs` 次；
+//! - `stages`：每个阶段单独在一个线程上运行（游标建键、取批、解析、写出），
+//!   再在 2、4 和全部 CPU 个线程上解析同样的页；
+//! - `read`：把会话的时间范围分成 1、2、4、8 段，每段用自己的游标和线程读取，
+//!   看对同一个数据库文件的读取能并行到什么程度。
+//!   一个数据库只开一个连接（导出给每个工作线程一个），`--connections N` 可以允许更多；
+//! - `keys`：在热快照上测量精确、按索引建键和按发送者过滤三种游标的准备时间和第一批内部数据的时间。
+//!   取批的计时不含校验；行数和按顺序算的 SHA-256 摘要在各次运行和各种游标之间必须一致。
+//!   这些是内部批次的计时，不代表最终文件可用的时间，也不是冷磁盘上的测量。
 //!
-//! Process CPU time (user/sys) is printed on Linux only. To compare allocators without rebuilding, run the same
-//! command with `LD_PRELOAD=<path to libjemalloc.so.2>`.
-#![expect(
-    clippy::expect_used,
-    reason = "probe code reports failure by panicking"
-)]
+//! `all`（默认）依次运行 `full`、`stages` 和 `read`，不含 `keys`。
+//! 只在 Linux 上打印进程的 CPU 时间（user/sys）。不重新编译就要比较内存分配器时，用
+//! `LD_PRELOAD=<path to libjemalloc.so.2>` 运行同一条命令。
+#![expect(clippy::expect_used, reason = "探针用 panic 报告失败")]
 #![expect(
     clippy::cast_possible_truncation,
-    reason = "probe and benchmark data are small values that fit"
+    reason = "探针和基准的数据都是放得下的小值"
 )]
 use std::path::Path;
 use std::time::Instant;
@@ -47,7 +44,7 @@ use weflow_native::wcdb::Wcdb;
 const ROOM: &str = "room_probe@chatroom";
 const OWNER: &str = "wxid_me_ab12";
 const SENDERS: i64 = 50;
-/// Seconds between two synthetic messages.
+/// 相邻两条合成消息相隔的秒数。
 const STEP: i64 = 7;
 const BATCH: i32 = 2000;
 
@@ -57,7 +54,7 @@ struct Args {
     format: String,
     runs: usize,
     mode: String,
-    /// Connections a database may open for the `read` mode's threads.
+    /// `read` 模式的线程读取时，一个数据库最多可以打开的连接数。
     connections: usize,
 }
 
@@ -96,14 +93,14 @@ fn parse_args() -> anyhow::Result<(std::path::PathBuf, Args)> {
     Ok((dir.into(), args))
 }
 
-/// (user, system) CPU seconds of this process; Linux only.
+/// 本进程的（用户态，内核态）CPU 秒数；只在 Linux 上有。
 fn cpu_times() -> Option<(f64, f64)> {
     let stat = std::fs::read_to_string("/proc/self/stat").ok()?;
     let fields: Vec<&str> = stat
         .get(stat.rfind(')')? + 2..)?
         .split_whitespace()
         .collect();
-    // utime and stime are fields 14 and 15 of the file, in clock ticks (USER_HZ, 100 on Linux)
+    // `utime` 和 `stime` 是这个文件的第 14、15 个字段，单位是时钟滴答（`USER_HZ`，Linux 上为 100）
     let tick = |i: usize| fields.get(i)?.parse::<f64>().ok().map(|t| t / 100.0);
     Some((tick(11)?, tick(12)?))
 }
@@ -128,11 +125,8 @@ fn leak(s: String) -> &'static str {
     Box::leak(s.into_boxed_str())
 }
 
-/// (`local_type`, content, stored compressed) of the `i`-th synthetic message.
-#[expect(
-    clippy::cast_sign_loss,
-    reason = "`i` counts up from 0 and `r` is masked to 16 bits"
-)]
+/// 第 `i` 条合成消息的（`local_type`，内容，是否压缩存放）。
+#[expect(clippy::cast_sign_loss, reason = "`i` 不为负，`r` 被掩成 16 位")]
 fn message(i: i64) -> (i64, String, bool) {
     let r = (i.wrapping_mul(2_654_435_761) >> 7) & 0xffff;
     let words: Vec<char> =
@@ -193,10 +187,7 @@ fn message(i: i64) -> (i64, String, bool) {
     }
 }
 
-#[expect(
-    clippy::cast_sign_loss,
-    reason = "message and shard numbers count up from 0"
-)]
+#[expect(clippy::cast_sign_loss, reason = "消息和分片的序号都不为负")]
 fn build(root: &Path, args: &Args) -> Fixture {
     let f = Fixture::new(root, OWNER);
     let members: Vec<&'static str> = (0..SENDERS).map(|k| leak(format!("wxid_m{k}"))).collect();
@@ -266,7 +257,7 @@ fn request(format: &str) -> MessageExportRequest {
     }
 }
 
-/// Every page of the conversation's cursor over `[begin, end]` (`0` = unbounded), in order.
+/// 会话在 `[begin, end]`（`0` 表示不限）上的游标的每一页，按顺序排列。
 fn read_pages(wcdb: &Wcdb, begin: i32, end: i32) -> anyhow::Result<Vec<Vec<MsgRow>>> {
     let cursor =
         wcdb.open_message_cursor(ROOM, BATCH, Order::OldestFirst, begin, end, Columns::All)?;
@@ -275,8 +266,7 @@ fn read_pages(wcdb: &Wcdb, begin: i32, end: i32) -> anyhow::Result<Vec<Vec<MsgRo
     pages
 }
 
-/// Rows of the conversation's cursor over `[begin, end]`, each page dropped as soon as it is read (what a
-/// streaming reader costs, without holding the pages).
+/// 会话在 `[begin, end]` 上的游标读出的行数，每页读完就丢弃（即流式读取的开销，不留住各页）。
 fn count_rows(wcdb: &Wcdb, begin: i32, end: i32) -> anyhow::Result<usize> {
     let cursor =
         wcdb.open_message_cursor(ROOM, BATCH, Order::OldestFirst, begin, end, Columns::All)?;
@@ -325,7 +315,7 @@ fn full(root: &Path, fixture: &Fixture, args: &Args) -> anyhow::Result<()> {
     profile.wxid = Some(OWNER.into());
     let hub = ServiceHub::new(ctx, config);
     let out = root.join("out");
-    // first run pays the key derivations and remembers the verified key: keep it out of the numbers
+    // 第一次运行要派生密钥并记住校验过的密钥：不计入测得的数字
     timed("full pipeline warm-up (txt)", || {
         hub.export_messages(&request("txt"), &out.join("warm-up.txt"))
     })?;
@@ -347,7 +337,7 @@ fn full(root: &Path, fixture: &Fixture, args: &Args) -> anyhow::Result<()> {
 }
 
 fn keys(wcdb: &Wcdb, args: &Args) -> anyhow::Result<()> {
-    // Open the encrypted snapshots and read every row before measuring; key derivation is excluded.
+    // 测量之前先打开加密的快照、读一遍所有的行，不计入密钥派生
     anyhow::ensure!(count_rows(wcdb, 0, 0)? == usize::try_from(args.messages)?);
     let mut reference = None;
     let mut sender_reference = None;
@@ -382,8 +372,8 @@ fn keys(wcdb: &Wcdb, args: &Args) -> anyhow::Result<()> {
                     fetch_time += t.elapsed();
                     first_batch.get_or_insert_with(|| started.elapsed());
                     count += rows.len();
-                    // Validation deliberately stays outside the fetch timer. Hash complete rows in cursor order,
-                    // including their content, sender and shard: fewer or differently ordered rows cannot look faster.
+                    // 校验不计入取批的计时。按游标的顺序对完整的行（包括内容、发送者和分片）求哈希：
+                    // 读得少或顺序不对的游标不会被当成更快的
                     for row in &rows {
                         let bytes = format!("{row:?}");
                         digest.update(&bytes);
@@ -468,7 +458,7 @@ fn stages(root: &Path, wcdb: &Wcdb, args: &Args) -> anyhow::Result<()> {
 
         let all = std::thread::available_parallelism().map_or(4, |n| n.get());
         for workers in [2, 4, all] {
-            // the parser takes the rows, so each run parses pages of its own
+            // 解析会拿走行，所以每轮解析各自读一份页
             let pages: Vec<std::sync::Mutex<Vec<MsgRow>>> = read_pages(wcdb, 0, 0)?
                 .into_iter()
                 .map(std::sync::Mutex::new)
@@ -526,14 +516,14 @@ fn stages(root: &Path, wcdb: &Wcdb, args: &Args) -> anyhow::Result<()> {
 fn parallel_read(wcdb: &Wcdb, args: &Args) -> anyhow::Result<()> {
     wcdb.set_read_connections(args.connections);
     let span = args.messages * STEP;
-    // opens every shard's snapshot, so the rows below compare the same warm state
+    // 先打开每个分片的快照，下面各轮读取比较的都是同样的热状态
     timed("reader: warm-up pass", || count_rows(wcdb, 0, 0))?;
     for parts in [1i64, 2, 4, 8] {
         let rows = timed(&format!("reader: range split over {parts} threads"), || {
             std::thread::scope(|s| {
                 let handles: Vec<_> = (0..parts)
                     .map(|k| {
-                        // disjoint inclusive ranges covering every message
+                        // 互不重叠、两端都包含的范围，合起来覆盖所有消息
                         let begin = T0 + k * span / parts + 1;
                         let end = T0 + (k + 1) * span / parts;
                         s.spawn(move || count_rows(wcdb, begin as i32, end as i32))

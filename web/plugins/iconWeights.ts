@@ -1,14 +1,14 @@
-// Phosphor icons carry the paths of six weights each, though the app draws three (#159): the build keeps those and
-// drops the others from each icon's definition, `new Map([["bold", …], ["duotone", …], …])`. A production build
-// then keeps, for each icon, only the weights that icon is actually drawn with.
+// Phosphor 的每个图标都带有六种粗细的路径，网页只画其中三种（#159）：这个插件从每个图标的定义
+// `new Map([["bold", …], ["duotone", …], …])` 里保留这三种，去掉其余几种。
+// 生产构建再进一步，每个图标只保留它实际画出的粗细。
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Plugin } from 'vite';
 
-/** The weights the app draws; `iconWeights.test.ts` checks that it asks for no other. */
+/** 网页画的粗细；`iconWeights.test.ts` 检查网页没有用到其他粗细。 */
 export const ICON_WEIGHTS = ['regular', 'fill', 'bold'];
 
-/** The end of the string, comment or bracket that starts at `i` (exclusive), skipping what is inside. */
+/** 从 `i` 开始的字符串或块注释之后的位置，其中的内容一并跳过；`i` 处是其他字符时为 `i + 1`。 */
 function skip(code: string, i: number): number {
   const c = code[i];
   if (c === '"' || c === "'" || c === '`') {
@@ -26,7 +26,10 @@ function skip(code: string, i: number): number {
   return i + 1;
 }
 
-/** `code` (an icon's definition) with only the `keep` weights in its map; null when it is not one. */
+/**
+ * 只保留 `keep` 里的粗细后的 `code`（一个图标的定义）；`code` 不是图标的定义时为 null。
+ * 定义的格式认不出，或者定义里的粗细都不在 `keep` 中时抛出异常。
+ */
 export function dropWeights(code: string, keep: readonly string[]): string | null {
   const open = code.indexOf('new Map([');
   if (open < 0) return null;
@@ -36,7 +39,7 @@ export function dropWeights(code: string, keep: readonly string[]): string | nul
     while (i < code.length && /[\s,]/.test(code[i])) i++;
     if (code[i] === ']') break;
     if (code[i] !== '[') throw new Error('unexpected icon definition at ' + i);
-    // one entry: [ "weight", element ]
+    // 一项是 `[ "weight", element ]`
     const from = i;
     let depth = 0;
     let weight = '';
@@ -55,15 +58,15 @@ export function dropWeights(code: string, keep: readonly string[]): string | nul
 }
 
 interface OpenTag {
-  /** The attributes, without the name. Empty when the tag never ends. */
+  /** 标签的属性部分，不含标签名。标签没有结束时为空。 */
   attrs: string;
-  /** False when no `>` closes the tag: the weight cannot be known. */
+  /** 没有 `>` 结束这个标签时为 false：这时无法知道粗细。 */
   closed: boolean;
-  /** Index just after the tag, or just after `<name` when it does not close. */
+  /** 紧跟在标签之后的位置；标签没有结束时，是紧跟在 `<name` 之后的位置。 */
   next: number;
 }
 
-/** The opening tag at `<` (`from`), skipping `>` inside strings and `{…}` so `=>` is not the end. */
+/** 从 `from` 处的 `<` 开始的开始标签；跳过字符串和 `{…}` 里的 `>`，所以 `=>` 不会被当成标签的结束。 */
 function openTag(text: string, from: number): OpenTag {
   let i = from + 1;
   while (i < text.length && /[\w$]/.test(text[i])) i++;
@@ -84,11 +87,11 @@ function openTag(text: string, from: number): OpenTag {
       if (c === '>' && brace === 0) return { attrs: text.slice(start, i), closed: true, next: i + 1 };
       i++;
     }
-  } catch { /* an unterminated string: the tag cannot be read */ }
+  } catch { /* 字符串没有结束：读不出这个标签 */ }
   return { attrs: '', closed: false, next: nameEnd };
 }
 
-/** True when the tag itself spreads props (`{...props}`), not a spread inside an expression. */
+/** 标签本身展开了属性（`{...props}`）时为 true；表达式里的展开不算。 */
 function spreadsProps(attrs: string): boolean {
   let brace = 0;
   try {
@@ -105,8 +108,8 @@ function spreadsProps(attrs: string): boolean {
 }
 
 /**
- * Weights named on one tag. No `weight` on a tag that ends is `regular`. A spread, an unclosed tag, or a
- * `weight` whose value names nothing keeps every weight: the build must not drop one the page might draw.
+ * 一个标签上写出的粗细。结束了的标签没有 `weight` 时为 `regular`。展开属性、没有结束的标签，或者 `weight`
+ * 的值里没有写出粗细的名字时，保留全部粗细：构建不能去掉网页可能画出的粗细。
  */
 function drawnWeights(tag: OpenTag): string[] {
   if (!tag.closed || spreadsProps(tag.attrs)) return [...ICON_WEIGHTS];
@@ -134,11 +137,11 @@ function drawnWeights(tag: OpenTag): string[] {
   } catch { return [...ICON_WEIGHTS]; }
   if (depth !== 0) return [...ICON_WEIGHTS];
   const named = [...tag.attrs.slice(start + 1, i - 1).matchAll(/['"]([A-Za-z]+)['"]/g)].map(match => match[1]);
-  // `weight={variable}` can be any of the three at runtime
+  // `weight={variable}` 运行时可能是三种中的任何一种
   return named.length ? named : [...ICON_WEIGHTS];
 }
 
-/** `text` with every `<name` tag removed. `visit` sees each one, including a tag that never ends. */
+/** 去掉每个 `<name` 标签后的 `text`。每个标签都交给 `visit`，包括没有结束的标签。 */
 function visitTags(text: string, name: string, visit: (tag: OpenTag) => void): string {
   let out = '';
   let cursor = 0;
@@ -166,14 +169,13 @@ function phosphorImports(text: string): Map<string, string> {
   return imported;
 }
 
-/** Source with comments, quoted text and JSX text removed, so a word in a label is not a use of an icon. */
+/** 去掉注释、引号里的文字和 JSX 文字后的源码，界面文字里的词就不会被当成用到了图标。 */
 function codeOnly(text: string): string {
+  // 注释和字符串按源码的顺序一次匹配，谁先出现先算谁：`//` 注释里的引号不开始字符串，字符串里的 `//` 也不开始注释。
+  // 单引号和双引号的字符串不跨行，没有配对的引号最多只影响它所在的一行（#1354）
   return text
-    .replace(/\/\*[\s\S]*?\*\//g, ' ')
-    .replace(/'(?:\\.|[^'\\])*'/g, "''")
-    .replace(/"(?:\\.|[^"\\])*"/g, '""')
-    .replace(/`(?:\\[\s\S]|[^`\\])*`/g, '``')
-    .replace(/\/\/[^\n]*/g, ' ')
+    .replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*|'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*"|`(?:\\[\s\S]|[^`\\])*`/g, found =>
+      found.startsWith('/') ? ' ' : found[0] + found[0])
     .replace(/>([^<{]*)</g, '><');
 }
 
@@ -184,9 +186,10 @@ function addWeights(uses: Map<string, Set<string>>, icon: string, weights: reado
 }
 
 /**
- * The weights each Phosphor icon is drawn with, by its export name (`Gear`). A tag with no `weight` counts as
- * `regular`. Icons handed to the sidebar or the phone navigation take `fill` and `regular`; a page heading takes
- * `regular`. A spread prop or a tag that does not end keeps every weight, and so does an icon used some other way.
+ * 每个 Phosphor 图标画出的粗细，以导出名（`Gear`）为键。没有 `weight` 的标签算作 `regular`。
+ * 放进对象（`icon: Gear`）再经别名画出的图标取别名的标签上写的粗细（侧栏和手机导航是 `fill` 和 `regular`）；
+ * 交给页面标题（`ScrollPage` 的 `icon`）的取 `regular`。展开属性或没有结束的标签保留全部粗细，
+ * 以其他方式用到的图标也是。
  */
 export function iconUses(files: readonly { text: string }[]): Map<string, string[]> {
   const uses = new Map<string, Set<string>>();
@@ -228,7 +231,7 @@ export function iconUses(files: readonly { text: string }[]): Map<string, string
   ]]));
 }
 
-/** Source files under `root` that can draw an icon. Tests are left out: they do not ship. */
+/** `root` 下可能画出图标的源文件。测试不算：测试不进发布的构建。 */
 export function readIconSources(root: string): { text: string }[] {
   const out: { text: string }[] = [];
   const walk = (dir: string) => {
@@ -253,7 +256,7 @@ export function iconWeights(keep: readonly string[] = ICON_WEIGHTS): Plugin {
     transform(code, id) {
       const file = id.match(/@phosphor-icons[\\/]react[\\/]dist[\\/]defs[\\/](\w+)\.es\.js/);
       if (!file) return null;
-      // Dev keeps every drawn weight, so changing a `weight` does not wait on this transform cache.
+      // 开发服务器保留网页画的三种粗细：图标定义的转换结果会被缓存，改了页面上的 `weight` 后不会重新裁剪。
       let weights = keep;
       if (build && keep === ICON_WEIGHTS) {
         uses ??= iconUses(readIconSources(join(process.cwd(), 'src')));

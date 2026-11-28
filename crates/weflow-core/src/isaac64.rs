@@ -1,14 +1,14 @@
-//! ISAAC-64 keystream used to decrypt WeChat Moments images and videos.
+//! 解密微信朋友圈图片和视频用的 ISAAC-64 密钥流。
 //!
-//! WeFlow's desktop app ships the vendor's WASM (`WxIsaac64`) for this; its output is
-//! the textbook ISAAC-64 generator seeded with the decimal key in `randrsl[0]`,
-//! emitting each batch from `randrsl[255]` down to `randrsl[0]`, every 64-bit word
-//! serialised big-endian. (The desktop app's pure-TypeScript fallback indexes `mm`
-//! through a lossy `Number()` conversion and does not produce this stream; the vectors
-//! in the tests were captured from the real WASM module.)
+//! 桌面版为此附带了厂商的 WASM（`WxIsaac64`），它的输出就是标准的 ISAAC-64 生成器：用十进制的密钥作为
+//! `randrsl[0]` 初始化，每一批从 `randrsl[255]` 输出到 `randrsl[0]`，每个 64 位字按大端序列化。
+//!
+//! 桌面版的纯 TypeScript 回退实现通过有损的 `Number()` 转换索引 `mm`，生成的不是这个密钥流；
+//! 测试中的向量取自真实的 WASM 模块的输出。
 
 const SIZE: usize = 256;
 
+/// ISAAC-64 生成器的状态。
 struct Isaac64 {
     mm: [u64; SIZE],
     rs: [u64; SIZE],
@@ -19,6 +19,7 @@ struct Isaac64 {
 }
 
 impl Isaac64 {
+    /// 以 `seed` 作为 `randrsl[0]` 初始化的生成器。
     pub fn new(seed: u64) -> Self {
         let mut s = Isaac64 {
             mm: [0; SIZE],
@@ -29,7 +30,7 @@ impl Isaac64 {
             count: 0,
         };
         s.rs[0] = seed;
-        // golden ratio after four mix rounds (precomputed in the reference implementation)
+        // 黄金分割数经过四轮混合后的值（参考实现中预先算好）
         let mut v: [u64; 8] = [
             0x647c4677a2884b7c,
             0xb9f8b322c73ac862,
@@ -54,7 +55,7 @@ impl Isaac64 {
         s
     }
 
-    /// Parses the decimal key the way `strtoull(key, NULL, 10)` does (leading digits only).
+    /// 解析十进制的密钥：与 `strtoull(key, NULL, 10)` 一样只取开头的数字。
     fn from_key(key: &str) -> Self {
         let digits: String = key
             .trim()
@@ -64,6 +65,7 @@ impl Isaac64 {
         Self::new(digits.parse::<u64>().unwrap_or(0))
     }
 
+    /// 生成下一批 256 个数，放进 `rs`。
     fn refill(&mut self) {
         self.cc = self.cc.wrapping_add(1);
         self.bb = self.bb.wrapping_add(self.cc);
@@ -86,6 +88,7 @@ impl Isaac64 {
         self.count = SIZE;
     }
 
+    /// 密钥流的下一个 64 位字：每一批从 `rs[255]` 往下取到 `rs[0]`。
     pub fn next_u64(&mut self) -> u64 {
         if self.count == 0 {
             self.refill();
@@ -94,7 +97,7 @@ impl Isaac64 {
         self.rs[self.count]
     }
 
-    /// `size` bytes of keystream (big-endian words, truncated to `size`).
+    /// `size` 字节的密钥流（各个字按大端写出，截到 `size`）。
     fn keystream(&mut self, size: usize) -> Vec<u8> {
         let mut out = Vec::with_capacity(size + 8);
         while out.len() < size {
@@ -105,6 +108,7 @@ impl Isaac64 {
     }
 }
 
+/// ISAAC-64 初始化时对八个数做的一轮混合。
 fn mix(v: &mut [u64; 8]) {
     let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = *v;
     a = a.wrapping_sub(e);
@@ -134,8 +138,7 @@ fn mix(v: &mut [u64; 8]) {
     *v = [a, b, c, d, e, f, g, h];
 }
 
-/// XOR `data` with the keystream for `key`; with `limit`, only the first `limit` bytes
-/// are touched (video headers only encrypt the first 128 KiB).
+/// 把 `data` 与 `key` 的密钥流异或；给了 `limit` 时只处理前 `limit` 个字节（视频只加密了开头的 128 KiB）。
 pub fn xor_in_place(data: &mut [u8], key: &str, limit: Option<usize>) {
     let n = limit.map_or(data.len(), |l| l.min(data.len()));
     let ks = Isaac64::from_key(key).keystream(n);
@@ -147,7 +150,7 @@ pub fn xor_in_place(data: &mut [u8], key: &str, limit: Option<usize>) {
 #[cfg(test)]
 #[expect(
     clippy::cast_possible_truncation,
-    reason = "test values are known to fit, or are meant to wrap"
+    reason = "测试的值都在范围内，或者本来就要回绕"
 )]
 mod tests {
     use super::*;
@@ -156,7 +159,7 @@ mod tests {
         b.iter().map(|x| format!("{x:02x}")).collect()
     }
 
-    // Vectors captured from the vendor WASM module of WeFlow's desktop app (wasm_video_decode.wasm, WxIsaac64).
+    // 测试向量取自桌面版附带的厂商 WASM 模块（wasm_video_decode.wasm，WxIsaac64）的输出。
     #[test]
     fn matches_vendor_wasm_first_batch() {
         let ks = Isaac64::from_key("2105122989").keystream(32);

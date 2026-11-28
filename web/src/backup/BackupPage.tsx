@@ -1,5 +1,5 @@
-// The database backup page (#212): a backup made as a job of the server and saved from the browser, the backups this
-// tab made, and what a backup on the server's computer holds or restoring it into a folder there.
+// 数据库备份页（#212）：作为服务端的作业创建备份并从浏览器下载，列出这个标签页创建的备份，
+// 以及查看服务端电脑上的备份里有什么、把它恢复到那台电脑上的某个文件夹。
 import { useContext, useState } from 'react';
 import type { FormEvent } from 'react';
 import { Archive, ArrowCounterClockwise, Check, CircleNotch, DownloadSimple, FolderOpen, MagnifyingGlass } from '@phosphor-icons/react';
@@ -23,20 +23,20 @@ function Check3({ label, hint, checked, onChange }: { label: string; hint: strin
     <span className="checkbox-box" aria-hidden="true"><Check size={12} weight="bold" /></span><span>{label} <small>{hint}</small></span></label>;
 }
 
-/** What a backup lacks (`backupGaps`), one warning a line; nothing when it lacks nothing. */
+/** 备份缺少的内容（`backupGaps`），每项一行警告；什么都不缺时不显示。 */
 const Gaps = ({ lines }: { lines: string[] }) => <>{lines.map(line => <p key={line} className="card-note setting-warning backup-gap">{line}</p>)}</>;
 
-/** Where the backup a job made sits on the server, from its result. */
+/** 作业创建的备份在服务端的路径，取自作业的结果；结果里没有时为 null。 */
 const backupPath = (job: Job) => {
   const out = job.result?.data?.out;
   return typeof out === 'string' ? out : null;
 };
 
-/** The backup page: making a backup, the ones this tab made, and inspecting or restoring one. */
+/** 备份页的内容：创建备份、这个标签页创建的备份，以及查看或恢复一个备份。 */
 export function BackupPage({ jobs }: { jobs: JobsState }) {
   const [parts, setParts] = useState<BackupChoice>({ images: false, videos: false, files: false, emojis: false });
   const [note, setNote] = useState<Note>(null);
-  // the sample's backup (#879), to look at as one would a backup on the server's computer
+  // 示例数据里的备份（#879），可以像服务端电脑上的备份一样查看
   const sample = useContext(SampleContext);
   const [path, setPath] = useState(sample ? 'weflow-backup.zip' : '');
   const [target, setTarget] = useState('');
@@ -69,8 +69,9 @@ export function BackupPage({ jobs }: { jobs: JobsState }) {
     if (!manifest || !target.trim()) return;
     setBusy('restore'); setLookNote(null);
     try {
+      // `backup restore` 先按清单校验备份里每个文件的 SHA-256，全部通过后才写入目标文件夹
       await runJob(t('恢复备份'), 'POST', 'backup/restore', { path: manifest.path, out: target.trim() }, false);
-      setLookNote({ text: t('已开始恢复：先完整校验备份，校验通过才写入。进度在任务中心。') });
+      setLookNote({ text: t('已开始恢复，进度在任务中心。') });
     } catch (problem) {
       setLookNote({ text: reason(problem, t('没有开始，请重试。')), error: true });
     } finally {
@@ -81,12 +82,13 @@ export function BackupPage({ jobs }: { jobs: JobsState }) {
   return <div className="backup-page">
     <section className="backup-block" aria-label={t('创建备份')}>
       <h2><Archive size={18} />{t('创建备份')}</h2>
-      <p className="muted">{t('把当前账号的数据库打包成一个 zip，在服务端生成，完成后从浏览器下载。')}</p>
+      <p className="muted">{t('把当前账号的数据库打包成一个 zip。')}</p>
       <p className="muted">{t('数据库里已经有聊天记录和语音。图片、视频和文件可能很大，需要时再勾选。')}</p>
+      {/* 图片、视频和文件是账号目录下的 msg/attach、msg/video 和 msg/file（见 api/backup.ts 的 `backupParts`） */}
       <div className="backup-parts">
-        <Check3 label={t('图片')} hint={t('微信保存的聊天图片（msg/attach）')} checked={parts.images} onChange={images => setParts(p => ({ ...p, images }))} />
-        <Check3 label={t('视频')} hint={t('微信保存的视频（msg/video）')} checked={parts.videos} onChange={videos => setParts(p => ({ ...p, videos }))} />
-        <Check3 label={t('文件')} hint={t('收发的文件（msg/file）')} checked={parts.files} onChange={files => setParts(p => ({ ...p, files }))} />
+        <Check3 label={t('图片')} hint={t('微信保存的聊天图片')} checked={parts.images} onChange={images => setParts(p => ({ ...p, images }))} />
+        <Check3 label={t('视频')} hint={t('微信保存的视频')} checked={parts.videos} onChange={videos => setParts(p => ({ ...p, videos }))} />
+        <Check3 label={t('文件')} hint={t('收发的文件')} checked={parts.files} onChange={files => setParts(p => ({ ...p, files }))} />
         <Check3 label={t('表情')} hint={t('WeFlow 下载的表情，恢复时放回表情缓存')} checked={parts.emojis} onChange={emojis => setParts(p => ({ ...p, emojis }))} />
       </div>
       <button type="button" className="primary-button large export-pending" disabled={busy === 'create'} onClick={create}>{busy === 'create' ? <CircleNotch size={18} className="spin" /> : <Archive size={18} />}{t('创建备份')}</button>
@@ -108,7 +110,7 @@ export function BackupPage({ jobs }: { jobs: JobsState }) {
 
     <section className="backup-block" aria-label={t('查看与恢复')}>
       <h2><ArrowCounterClockwise size={18} />{t('查看与恢复')}</h2>
-      <p className="muted">{t('备份在运行 weflow serve 的电脑上：填它的完整路径，或者在上面点「查看内容」。网页还不能上传备份包。')}</p>
+      <p className="muted">{t('备份在运行 weflow serve 的电脑上：填它的完整路径，或者在上面点「查看内容」。')}</p>
       <form className="token-form" onSubmit={event => { event.preventDefault(); void inspect(path); }}>
         <label className="token-input"><Archive size={16} aria-hidden="true" />
           <input type="text" spellCheck={false} aria-label={t('备份的路径')} placeholder={t('备份 zip 在服务端的完整路径')} value={path} onChange={event => setPath(event.target.value)} /></label>
@@ -127,7 +129,8 @@ export function BackupPage({ jobs }: { jobs: JobsState }) {
             <input type="text" spellCheck={false} aria-label={t('恢复到的文件夹')} placeholder={t('恢复到服务端的哪个文件夹')} value={target} onChange={event => setTarget(event.target.value)} /></label>
           <button type="submit" className="secondary-button" disabled={!target.trim() || busy === 'restore'}>{busy === 'restore' ? <CircleNotch size={12} className="spin" /> : <ArrowCounterClockwise size={12} />}{t('恢复')}</button>
         </form>
-        <p className="card-note">{t('恢复会先校验备份里每个文件的 SHA-256，全部通过才写入这个文件夹。不要选微信正在使用的数据目录。')}</p>
+        {/* 恢复会覆盖文件夹里同名的文件 */}
+        <p className="card-note">{t('不要选微信正在使用的数据目录。')}</p>
       </div>}
       <NoteLine note={lookNote} />
     </section>
@@ -135,9 +138,8 @@ export function BackupPage({ jobs }: { jobs: JobsState }) {
 }
 
 /**
- * The page in the workspace: the task centre beside it shows the backup running. Another server or account (the
- * scope, which a server taking the sample's place starts too) starts it afresh: the path and the backup read are of
- * the one before.
+ * 工作区里的备份页，旁边的任务中心显示正在运行的备份。换了服务端或账号（即作用域；
+ * 连上的服务端取代示例数据时也会换新的作用域）时页面重新开始，因为已填的路径和读到的备份都属于之前的那一个。
  */
 export function backupPage(shell: Shell): Page {
   const view = <ScrollPage label={t('数据库备份')} icon={Archive}>

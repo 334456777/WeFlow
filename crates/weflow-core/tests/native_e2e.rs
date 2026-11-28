@@ -1,8 +1,7 @@
-//! Service-layer behaviour on the native database backend, against a synthetic account made of real
-//! encrypted databases (`weflow_native::fixture::Fixture::standard`).
+//! 服务层在只读数据库层上的行为，主要用标准的合成账号（`weflow_native::fixture::Fixture::standard`）测试。
 #![expect(
     clippy::cast_possible_truncation,
-    reason = "test values are known to fit, or are meant to wrap"
+    reason = "测试用的值都放得下，或者本来就要回绕"
 )]
 
 mod common;
@@ -36,7 +35,7 @@ fn connection_opens_the_encrypted_account() {
 #[test]
 fn a_wrong_key_is_reported_as_a_native_error() {
     let (_root, hub) = common::mock_hub_with("n-badkey", |_| {});
-    // same account, different key
+    // 同一个账号，换一个密钥
     let bad = common::hub_for_account(
         &_root,
         &_root.join("data/wxid_me_ab12"),
@@ -46,7 +45,7 @@ fn a_wrong_key_is_reported_as_a_native_error() {
     );
     let err = bad.db_test().unwrap_err();
     assert_eq!(err.code, "native_error");
-    // ordinary commands check the key on the first database they read: same error, same exit code
+    // 普通命令在读第一个数据库时检查密钥：错误和退出码都相同
     for err in [
         bad.contacts().unwrap_err(),
         bad.messages("wxid_bob", 10, 0).unwrap_err(),
@@ -64,18 +63,15 @@ fn session_list_is_filtered_sorted_and_carries_unread_counts() {
     let (_root, hub) = common::mock_hub("n-sessions");
     let sessions = hub.chat_sessions_list().unwrap();
     let names: Vec<&str> = sessions.iter().map(|s| s.username.as_str()).collect();
-    // official accounts are not real conversations: their session row is replaced by the history placeholder
+    // 公众号不是真正的会话：会话表里它的那一行换成指向历史消息的占位行
     assert_eq!(names, ["wxid_bob", "room1@chatroom", "gh_news"]);
     assert_eq!(sessions[0].unread_count, 2);
     assert_eq!(sessions[0].summary, "see you");
     assert_ne!(sessions[2].summary, "daily");
 }
 
-/// `chat message` without `parsed`, as JSON: the row and the message.
-#[expect(
-    clippy::unwrap_used,
-    reason = "test helpers fail the test by panicking"
-)]
+/// 不带 `parsed` 的 `chat message` 的回答（JSON）：数据库的行和消息。
+#[expect(clippy::unwrap_used, reason = "测试辅助函数用 panic 让测试失败")]
 fn lookup_id(
     hub: &weflow_core::services::ServiceHub,
     session: &str,
@@ -86,10 +82,8 @@ fn lookup_id(
     serde_json::json!(hub.message_lookup(row, session))
 }
 
-#[expect(
-    clippy::unwrap_used,
-    reason = "test helpers fail the test by panicking"
-)]
+/// 同 [`lookup_id`]，按服务器 ID 查找。
+#[expect(clippy::unwrap_used, reason = "测试辅助函数用 panic 让测试失败")]
 fn lookup_server_id(hub: &weflow_core::services::ServiceHub, session: &str, id: &str) -> Value {
     let row = hub.chat_message_by_server_id(session, id).unwrap();
     serde_json::json!(hub.message_lookup(row, session))
@@ -107,7 +101,7 @@ fn single_messages_are_normalised_across_shards_and_compression() {
     assert_eq!(mine["message"]["isSend"], 1);
     assert_eq!(mine["message"]["senderUsername"], "wxid_me");
 
-    // local_id 4 lives in shard 1 and is stored as a zstd blob
+    // `local_id` 4 在分片 1 中，存成 zstd 压缩的 blob
     let compressed = lookup_server_id(&hub, "wxid_bob", "1004");
     assert_eq!(compressed["message"]["text"], "later, compressed");
     assert!(
@@ -119,7 +113,7 @@ fn single_messages_are_normalised_across_shards_and_compression() {
 #[test]
 fn a_local_id_shared_by_two_message_databases_is_told_apart() {
     use weflow_native::fixture::{MsgSpec, SessionSpec, DAY, T0};
-    // local id 1 is an image in shard 0 and a text in shard 1 (issue #144)
+    // 本地 ID 1 在分片 0 中是图片，在分片 1 中是文字（#144）
     let (_root, hub, _f) = common::custom_hub("n-local-id", |f| {
         f.session_db(&[SessionSpec {
             username: "wxid_bob",
@@ -153,7 +147,7 @@ fn a_local_id_shared_by_two_message_databases_is_told_apart() {
         );
     });
 
-    // without a create time the lookup does not guess
+    // 不给发送时间时不猜是哪一条
     let err = hub
         .chat_message_by_id("wxid_bob", 1, None)
         .unwrap_err()
@@ -169,17 +163,17 @@ fn a_local_id_shared_by_two_message_databases_is_told_apart() {
             .collect::<Vec<_>>(),
         [T0 + DAY, T0]
     );
-    // the create time picks one
+    // 发送时间选出其中一条
     let image = lookup_id(&hub, "wxid_bob", 1, Some(T0));
     assert_eq!(image["message"]["localType"], 3);
     let text = lookup_id(&hub, "wxid_bob", 1, Some(T0 + DAY));
     assert_eq!(text["message"]["text"], "newer text");
     assert!(hub.chat_message_by_id("wxid_bob", 1, Some(T0 + 5)).is_err());
-    // an id held by one database needs nothing more
+    // 只有一个数据库有的 ID 不需要别的信息
     let only = lookup_id(&hub, "wxid_bob", 2, None);
     assert_eq!(only["message"]["text"], "only here");
 
-    // the image of message 1 is the image, not the newer text: it gets as far as looking for the file
+    // 消息 1 的图片取的是那张图片，不是较新的文字：一直走到查找文件那一步
     let err = hub
         .image_data_for_message("wxid_bob", "1", None)
         .unwrap_err()
@@ -238,7 +232,7 @@ fn dates_counts_statuses_and_tab_counts() {
 
     let tabs = json!(hub.chat_tab_counts().unwrap());
     assert_eq!(tabs["group"], 1);
-    // bob and carol: not the account's own row (#1079), nor the file helper
+    // bob 和 carol：不算账号自己的那一行（#1079），也不算文件传输助手
     assert_eq!(tabs["private"], 2, "{tabs}");
 }
 
@@ -283,8 +277,8 @@ fn parsed_contacts_are_grouped_and_named_with_their_avatar() {
             )
         })
         .collect();
-    // newest conversation first, then by name; the kind of each, and the name WeFlow's desktop app shows; the
-    // account's own row (`wxid_me`, kept as a friend's) is not a contact (#1079)
+    // 最近有会话的在前，其余按名字排列；每个联系人的种类和名字与桌面版显示的相同；
+    // 账号自己的那一行（`wxid_me`，存得与好友的一样）不是联系人（#1079）
     assert_eq!(
         rows,
         [
@@ -371,8 +365,7 @@ fn group_export_uses_group_nicknames_and_strips_sender_prefixes() {
     let doc: Value = serde_json::from_slice(&std::fs::read(&out).unwrap()).unwrap();
     let msgs = doc["messages"].as_array().unwrap();
     assert_eq!(msgs.len(), 3);
-    // WeChat stores group text as "<wxid>:\n<text>"; the export drops the "<wxid>:" part, as WeFlow's desktop app does
-    // (the newline that follows it is kept, hence the trim).
+    // 微信把群里的文字存成 `<wxid>:\n<text>`；导出与桌面版一样去掉 `<wxid>:`（其后的换行保留，所以比较前要 trim）
     let welcome = msgs
         .iter()
         .find(|m| m["content"].as_str().map(str::trim) == Some("welcome"))
@@ -396,13 +389,13 @@ fn date_range_and_sender_filters_apply() {
     );
 }
 
-// ── statistics ──
+// ── 统计 ──
 
 #[test]
 fn overall_statistics_count_private_chats_by_type_and_direction() {
     let (_root, hub) = common::mock_hub("n-overall");
     let s = json!(hub.analytics_overall_statistics().unwrap());
-    // read from the databases every time: nothing kept that could go stale when messages arrive
+    // 每次都从数据库读取：不保存任何在新消息到来后会过期的东西
     let cache = hub
         .image_cache_root()
         .parent()
@@ -413,7 +406,7 @@ fn overall_statistics_count_private_chats_by_type_and_direction() {
         s["totalMessages"], 5,
         "only private chats count: the group is excluded"
     );
-    // the five are on four days (T0 twice, then 1, 3 and 4 days later), not 20 a month (#307)
+    // 这五条分布在四天里（T0 两条，之后的第 1、3、4 天各一条），按实际的天数计（#307）
     assert_eq!(s["activeDays"], 4);
     assert_eq!(
         (s["textMessages"].as_i64(), s["imageMessages"].as_i64()),
@@ -486,7 +479,7 @@ fn group_ranking_hours_and_media_mix() {
         .unwrap();
     assert_eq!(ranking.len(), 3);
     assert!(ranking.iter().all(|r| r.message_count == 1));
-    // a limit of 0 is every member, as it is for the other lists (#1047)
+    // 上限为 0 时列出所有成员，与其他列表一样（#1047）
     let ranked = |limit| {
         hub.group_message_ranking("room1@chatroom", limit, 0, 0)
             .unwrap()
@@ -516,7 +509,7 @@ fn report_years_come_from_the_data() {
     assert_eq!(y.strategy, "native");
 }
 
-// ── Moments ──
+// ── 朋友圈 ──
 
 #[test]
 fn moments_timeline_is_enriched_with_names_avatars_and_fixed_urls() {
@@ -529,7 +522,7 @@ fn moments_timeline_is_enriched_with_names_avatars_and_fixed_urls() {
         start: 0,
         end: 0,
     };
-    // as `sns timeline` answers them
+    // 与 `sns timeline` 的回答相同
     let answer = json!(hub.sns_timeline_query(&q).unwrap());
     let posts = answer.as_array().unwrap();
     let descs: Vec<&str> = posts
@@ -564,7 +557,7 @@ fn moments_timeline_is_enriched_with_names_avatars_and_fixed_urls() {
     );
     assert_eq!(media[0]["key"], "2");
     assert_eq!(trip["likes"], json!(["Me Nick", "Carol"]));
-    // the unsigned snowflake that SQLite stores as a negative number
+    // SQLite 存成负数的无符号雪花 ID
     assert_eq!(posts[0]["tid"], "18446744073709551611");
 
     let only_me = weflow_core::services::SnsTimelineQuery {
@@ -593,7 +586,7 @@ fn moments_users_and_export_stats() {
     );
 }
 
-// ── reports ──
+// ── 报告 ──
 
 #[test]
 fn dual_report_combines_native_counts_with_service_side_details() {
@@ -604,7 +597,7 @@ fn dual_report_combines_native_counts_with_service_side_details() {
         (Some("Bobby"), Some("Me Nick"))
     );
     let s = &d["stats"];
-    // words: "hello" 5 + "hi bob" 6 + "later, compressed" 17 + "see you" 7; the image XML is not text
+    // 字数：`hello` 5 + `hi bob` 6 + `later, compressed` 17 + `see you` 7；图片的 XML 不算文字
     assert_eq!(
         (
             s["totalMessages"].as_i64(),
@@ -690,14 +683,14 @@ fn annual_report_uses_native_extras_and_native_moments() {
         "the owner's own Moments posts"
     );
     assert_eq!(a["snsStats"]["topLikers"][0]["username"], "wxid_bob");
-    // a year without messages is an empty report, not an error; year 0 covers everything
+    // 没有消息的年份得到空报告，不报错；年份 0 包括所有年份
     assert_eq!(hub.report_annual(0).unwrap().total_messages, 5);
 }
 
 #[test]
 fn a_report_year_outside_1970_to_2100_is_refused() {
     let (_root, hub) = common::mock_hub("n-report-year");
-    // the messages are all of 2023: a year before 1970 once reported all of them
+    // 消息都在 2023 年：1970 年以前的年份算出的起止秒数是负数，读取层把它当作「不限」，会报告全部消息
     for year in [1969, 1800, -5, 2101, i32::MIN, i32::MAX] {
         let annual = hub.report_annual(year).unwrap_err();
         assert_eq!(annual.code, "invalid_arguments", "annual {year}");
@@ -706,7 +699,7 @@ fn a_report_year_outside_1970_to_2100_is_refused() {
         assert_eq!(dual.code, "invalid_arguments", "dual {year}");
         assert_eq!(dual.exit_code, 2, "dual {year}");
     }
-    // the ends of the range are years like any other: no messages, and an empty report rather than an error
+    // 范围的两端与其他年份一样：没有消息，得到空报告而不是报错
     for year in [1970, 2100] {
         let annual = hub.report_annual(year).unwrap();
         assert_eq!((annual.year, annual.total_messages), (year, 0));
@@ -719,7 +712,7 @@ fn a_report_year_outside_1970_to_2100_is_refused() {
 fn annual_report_breaks_ties_the_same_way_every_time() {
     use chrono::TimeZone;
     use weflow_native::fixture::{MsgSpec, SessionSpec};
-    // 1:00 local time, so the messages are midnight ones wherever the test runs
+    // 本地时间 1:00：不论测试在哪个时区运行，这些消息都在 0:00 到 6:00 之间
     let night = chrono::Local
         .with_ymd_and_hms(2023, 11, 14, 1, 0, 0)
         .unwrap()
@@ -733,7 +726,7 @@ fn annual_report_breaks_ties_the_same_way_every_time() {
             last_msg_type: 1,
         };
         f.session_db(&[session("wxid_ann"), session("wxid_cat")]);
-        // the same number of messages with each, the same night: a tie for the peak day and the midnight king
+        // 与两人的消息一样多，又在同一个夜里：`peakDay` 和 `midnightKing` 选的好友都打成平手
         let two = |who: &'static str, first: i64| {
             (
                 who,
@@ -794,7 +787,7 @@ fn reports_count_what_quotes_say_as_phrases() {
                 vec![
                     MsgSpec::text(1, "wxid_pal", noon, "吃饭了吗"),
                     quote(2, "wxid_me", 60, "吃过了"),
-                    // stored compressed, as WeChat stores most app messages
+                    // 压缩存放，微信对多数 app 消息都这样存
                     quote(3, "wxid_me", 120, "吃过了").compressed(),
                     quote(4, "wxid_pal", 180, "好的呀"),
                     quote(5, "wxid_pal", 240, "好的呀").compressed(),
@@ -837,11 +830,11 @@ fn footprint_reports_private_chats_segments_and_mentions() {
         ),
         (Some(3), Some(2), Some(true))
     );
-    // messages 1+2 share a segment; 3, 4 and 5 are each more than an hour apart
+    // 消息 1 和 2 在同一段里；3、4、5 彼此都相隔一小时以上
     assert_eq!(f["private_segments"].as_array().unwrap().len(), 4);
     assert_eq!(f["private_segments"][0]["message_count"], 2);
     assert_eq!(f["diagnostics"]["truncated"], false);
-    // read into the contract's types and written back out the same, every field of it (#430)
+    // 读进契约的类型再写出来，每个字段都不变（#430）
     assert_eq!(
         hub.insight_footprint(0, 0)
             .unwrap()
@@ -852,7 +845,7 @@ fn footprint_reports_private_chats_segments_and_mentions() {
     let typed = weflow_core::contract::Footprint::of(f.clone()).unwrap();
     assert!(!typed.private_segments.is_empty());
     assert_eq!(serde_json::to_value(&typed).unwrap(), f);
-    // from the second day through the fourth (inclusive): messages 3 (Bob's) and 4 (mine), a segment each
+    // 从第二天到第四天（含）：消息 3（Bob 发的）和 4（我发的），各成一段
     let d = hub.footprint(1_700_086_400, 1_700_259_200).unwrap();
     assert_eq!(
         (
@@ -862,14 +855,14 @@ fn footprint_reports_private_chats_segments_and_mentions() {
         ),
         (Some(1), Some(1), Some(2))
     );
-    // a range without messages has no private chats
+    // 没有消息的时间范围里没有私聊
     assert_eq!(
         hub.footprint(1_800_000_000, 0).unwrap()["summary"]["private_inbound_people"],
         0
     );
 }
 
-/// Protobuf bytes (length-delimited string fields) the way WeChat stores a contact's `extra_buffer`.
+/// 与微信存联系人的 `extra_buffer` 一样的 protobuf 字节（按长度分隔的字符串字段）。
 fn extra(fields: &[(u8, &str)]) -> &'static [u8] {
     let mut out = Vec::new();
     for (n, text) in fields {
@@ -969,10 +962,10 @@ fn clearing_account_data_removes_only_that_account() {
     let exports = root.join("exports");
     let mine_export = put(exports.join("wxid_me_chat.json"));
     let other_export = put(exports.join("someone_else.json"));
-    // a longer id that starts with the account's is another account (#907)
+    // 以本账号的 ID 开头、但更长的 ID 是另一个账号（#907）
     let longer_id_export = put(exports.join("wxid_me2.json"));
 
-    // what `cache clear-account` shows before asking is what goes
+    // `cache clear-account` 询问之前列出的，就是要删除的
     let shown = hub
         .account_data_paths(std::slice::from_ref(&exports))
         .unwrap();
@@ -1006,7 +999,7 @@ fn clearing_account_data_takes_its_insights_and_hints_wherever_the_cache_is() {
         std::fs::write(&p, text).unwrap();
         p
     };
-    // the file of every account's insight records, and a hint file in each of the two caches
+    // 存全部账号见解记录的文件，以及两个缓存目录中各一份群里「我的消息数」的文件
     let record = |id: &str, scope: &str| weflow_core::insight::InsightRecord {
         id: id.into(),
         account_scope: scope.into(),
@@ -1059,7 +1052,7 @@ fn cache_parts_clear_on_their_own_and_all_together() {
         put(hub.serve_files_dir().join("0123/voice.wav")),
         put(hub.cache_part_paths(CachePart::Keys)[0].clone()),
     ];
-    // runtime directories and ffmpeg builds of earlier versions; a file of one's own in ffmpeg/ stays
+    // 旧版本的运行时目录和 ffmpeg 构建；用户自己放在 `ffmpeg/` 里的文件保留
     let home = hub.context().home_dir.clone();
     let older = put(home.join("runtime/2.0.0/t/manifest.json"));
     let ffmpeg = put(home.join("ffmpeg/b6.1.1/ffmpeg"));
@@ -1103,7 +1096,7 @@ fn cache_parts_clear_on_their_own_and_all_together() {
     assert!(!older.exists() && !ffmpeg.exists());
     assert!(own.exists());
 
-    // with nothing left to clear, every part takes no space
+    // 没有可清理的东西之后，每一部分都不占空间
     let list = json!(hub.cache_list());
     assert!(list
         .as_array()
@@ -1112,8 +1105,8 @@ fn cache_parts_clear_on_their_own_and_all_together() {
         .all(|e| e["bytes"] == json!(0) && e["files"] == json!(0)));
 }
 
-/// `cache clear --web` leaves the WebUI version a running `weflow serve` holds, and the pick of it, as `web prune`
-/// does (#1139); `cache list` leaves it out of what the part takes.
+/// `cache clear --web` 与 `web prune` 一样，保留正在运行的 `weflow serve` 占用的网页版本和对它的选定（#1139）；
+/// `cache list` 统计这部分占用的空间时不算它。
 #[test]
 fn cache_clear_leaves_the_webui_version_a_server_shows() {
     use weflow_core::contract::CachePart;
@@ -1150,7 +1143,7 @@ fn cache_clear_leaves_the_webui_version_a_server_shows() {
     assert!(store.dir("0.6.0").join("index.html").is_file());
     assert_eq!(store.chosen().as_deref(), Some("0.6.0"));
 
-    // the server stopped: it goes with its pick
+    // 服务停止后，这个版本连同对它的选定一起删除
     drop(hold);
     let r = hub.cache_clear(&CachePart::ALL);
     assert!(r.warnings.is_empty(), "{r:?}");

@@ -1,45 +1,45 @@
-//! The error every service call returns, its exit codes and the `error` object of a failed answer.
+//! 每个服务调用返回的错误、它的退出码，以及失败的回答中的 `error` 对象。
 
 use serde::Serialize;
 use serde_json::Value;
 use thiserror::Error;
 
-/// What went wrong (`error` of a failed answer): `code` names the kind of failure, `message` says it for a person,
-/// `details` adds what some codes have to say.
+/// 出了什么错（失败的回答中的 `error`）：`code` 是失败的种类，`message` 是给人看的说明，
+/// `details` 是某些错误码附带的信息。
 #[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 #[schemars(rename = "Error")]
 pub struct ErrorPayload {
-    /// The kind of failure, for a program to tell them apart.
+    /// 失败的种类，供程序区分。
     #[schemars(extend("examples" = [
         "invalid_arguments", "unauthorized", "invalid_host", "not_found", "method_not_allowed",
         "config_error", "busy", "user_interrupt", "runtime_error", "native_error"
     ]))]
     pub code: String,
-    /// What went wrong, for a person, in the language of the run.
+    /// 给人看的错误说明，语言与这次运行的相同。
     pub message: String,
-    /// What some codes add to the message; left out when there is nothing.
+    /// 某些错误码在说明之外附带的信息；没有时省略。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub details: Option<Value>,
 }
 
-/// The fields of an [`AppError`], read and written through it.
+/// [`AppError`] 的各个字段，通过它读写。
 #[derive(Debug)]
 pub struct AppErrorInner {
-    /// The kind of failure, as [`ErrorPayload::code`] gives it.
+    /// 失败的种类，同 [`ErrorPayload::code`]。
     pub code: String,
-    /// What went wrong, for a person, in the language of the run.
+    /// 给人看的错误说明，语言与这次运行的相同。
     pub message: String,
-    /// The process exit code of a command that fails with this error.
+    /// 因这个错误而失败的命令的进程退出码。
     pub exit_code: i32,
-    /// What some codes add to the message, as [`ErrorPayload::details`] gives it.
+    /// 某些错误码附带的信息，同 [`ErrorPayload::details`]。
     pub details: Option<Value>,
 }
 
-/// The error of every service call.
+/// 每个服务调用的错误。
 ///
-/// The payload is boxed so that `Result<T, AppError>` stays one pointer wide instead of over 128 bytes; the fields are
-/// still read and written through `Deref`/`DerefMut` (`err.exit_code`, `err.details = …`), but cannot be moved out
-/// that way: use [`AppError::into_message`].
+/// 内容放在 `Box` 中，使 `Result<T, AppError>` 只有一个指针宽，而不是超过 128 字节；
+/// 字段仍通过 `Deref`、`DerefMut` 读写（`err.exit_code`、`err.details = …`），但不能这样移出：
+/// 用 [`AppError::into_message`]。
 #[derive(Debug, Error)]
 #[error("{}: {}", .0.code, .0.message)]
 pub struct AppError(Box<AppErrorInner>);
@@ -58,12 +58,11 @@ impl std::ops::DerefMut for AppError {
     }
 }
 
-/// The result of a service call.
+/// 服务调用的结果。
 pub type AppResult<T> = Result<T, AppError>;
 
 impl AppError {
-    /// An error of the kind `code` that ends a command with `exit_code`; `message` is translated into the language
-    /// of the run.
+    /// 种类为 `code`、以退出码 `exit_code` 结束命令的错误；`message` 译成这次运行的语言。
     pub fn new(code: impl Into<String>, message: impl Into<String>, exit_code: i32) -> Self {
         Self(Box::new(AppErrorInner {
             code: code.into(),
@@ -73,49 +72,49 @@ impl AppError {
         }))
     }
 
-    /// A failure while doing the work (`runtime_error`, exit code 1).
+    /// 执行过程中的失败（`runtime_error`，退出码 1）。
     pub fn runtime(message: impl Into<String>) -> Self {
         Self::new("runtime_error", message, 1)
     }
 
-    /// A [`runtime`](Self::runtime) error for what is not there (a message, a record, a file): `failureKind` is
-    /// `not_found`, which the command API answers with 404 (#822).
+    /// 要找的东西（消息、记录、文件）不存在时的 [`runtime`](Self::runtime) 错误：`failureKind` 为 `not_found`，
+    /// 命令 API 以 404 回答（#822）。
     pub fn not_found(message: impl Into<String>) -> Self {
         Self::runtime(message).with_details(serde_json::json!({ "failureKind": "not_found" }))
     }
 
-    /// Arguments that cannot be used as given (`invalid_arguments`, exit code 2).
+    /// 参数无法按给出的样子使用（`invalid_arguments`，退出码 2）。
     pub fn usage(message: impl Into<String>) -> Self {
         Self::new("invalid_arguments", message, 2)
     }
 
-    /// A configuration that is missing or wrong, such as an account without a key (`config_error`, exit code 3).
+    /// 配置缺失或有误，例如账号没有密钥（`config_error`，退出码 3）。
     pub fn config(message: impl Into<String>) -> Self {
         Self::new("config_error", message, 3)
     }
 
-    /// A failure of the database layer (`native_error`, exit code 4).
+    /// 数据库层的失败（`native_error`，退出码 4）。
     pub fn native(message: impl Into<String>) -> Self {
         Self::new("native_error", message, 4)
     }
 
-    /// A database-layer error ([`native`](Self::native)) whose message has every context and the error under them.
+    /// 数据库层的错误（[`native`](Self::native)），说明中带有每一层上下文和最底层的错误。
     pub fn from_native(err: anyhow::Error) -> Self {
         Self::native(format!("{err:#}"))
     }
 
-    /// This error with `details` (see [`AppErrorInner::details`]).
+    /// 加上 `details` 的这个错误（见 [`AppErrorInner::details`]）。
     pub fn with_details(mut self, details: Value) -> Self {
         self.details = Some(details);
         self
     }
 
-    /// Moves the message out (fields cannot be moved out through `Deref`).
+    /// 移出错误说明（字段不能通过 `Deref` 移出）。
     pub fn into_message(self) -> String {
         self.0.message
     }
 
-    /// The `error` object of a failed answer.
+    /// 失败的回答中的 `error` 对象。
     pub fn payload(&self) -> ErrorPayload {
         ErrorPayload {
             code: self.code.clone(),
@@ -125,8 +124,8 @@ impl AppError {
     }
 }
 
-/// A runtime error saying every context and the error under them (`{:#}`, #816): `create <path>: <why>`, where
-/// `to_string` gives the outermost context alone. Every conversion of an error into an [`AppError`] says it this way.
+/// 运行时错误，写出每一层上下文和最底层的错误（`{:#}`，#816）：`create <path>: <why>`，
+/// 而 `to_string` 只给出最外层的上下文。把错误转换成 [`AppError`] 时都这样写。
 impl From<anyhow::Error> for AppError {
     fn from(value: anyhow::Error) -> Self {
         Self::runtime(format!("{value:#}"))
@@ -206,7 +205,7 @@ mod tests {
 
     #[test]
     fn results_stay_one_pointer_wide() {
-        // Guards the point of boxing: a large error type makes every Result in the services large.
+        // 守住装箱的目的：错误类型大了，服务中的每个 Result 都会变大。
         assert_eq!(size_of::<AppError>(), size_of::<usize>());
         assert_eq!(size_of::<AppResult<()>>(), size_of::<usize>());
         assert!(size_of::<AppResult<String>>() <= 3 * size_of::<usize>());

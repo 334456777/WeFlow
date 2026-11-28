@@ -1,6 +1,5 @@
-//! The AI insights besides the services that run them: record storage ([`RecordStore`]), the Telegram push,
-//! prompt assembly and text helpers. The model API itself is
-//! [`crate::model_api`].
+//! AI 见解中运行它的服务以外的部分：记录的存储（[`RecordStore`]）、Telegram 推送、提示词的组装和文字处理。
+//! 模型接口本身在 [`crate::model_api`]。
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use chrono::{Datelike, Local, TimeZone, Timelike};
@@ -15,7 +14,7 @@ mod records;
 pub(crate) use records::{records_file, set_aside_records_files, split_legacy_records};
 pub use records::{InsightRecord, InsightRecordLog, NewRecord, RecordFilters, RecordStore};
 
-/// The time now in Unix milliseconds; 0 before 1970.
+/// 现在的 Unix 毫秒时间；早于 1970 年时为 0。
 pub fn now_millis() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -23,7 +22,7 @@ pub fn now_millis() -> i64 {
         .unwrap_or(0)
 }
 
-/// `{name}` placeholder substitution of WeFlow's `mt()` helper.
+/// 把 `template` 中的 `{name}` 占位符换成 `vars` 中对应的值，占位符的写法与桌面版的 `mt()` 相同。
 pub fn fill(template: &str, vars: &[(&str, String)]) -> String {
     let mut out = template.to_string();
     for (k, v) in vars {
@@ -32,16 +31,19 @@ pub fn fill(template: &str, vars: &[(&str, String)]) -> String {
     out
 }
 
-// ───────────────────────── Telegram ─────────────────────────
+// ───────────────────────── Telegram 推送 ─────────────────────────
 
-/// The body of a Telegram `sendMessage` request. It has no `parse_mode`, so Telegram
-/// shows the text as it is: an insight saying `<5` or `<b>` is neither refused as a
-/// broken entity nor turned into markup.
+/// Telegram `sendMessage` 请求的请求体。不带 `parse_mode`，Telegram 就按原样显示文字：
+/// 见解中的 `<5` 或 `<b>` 既不会被当作损坏的实体而遭拒绝，也不会变成格式。
 fn telegram_message(chat_id: &str, text: &str) -> Value {
     json!({ "chat_id": chat_id, "text": text })
 }
 
-/// Telegram Bot API `sendMessage` of plain text (15 s timeout).
+/// 用 Telegram Bot API 的 `sendMessage` 发送纯文本（超时 15 秒）。
+///
+/// # Errors
+/// 请求失败或超时、回答不是 JSON，或者 Telegram 的回答中 `ok` 不为 `true` 时，返回可以显示给用户的原因，
+/// 其中不含带机器人令牌的地址。
 pub async fn send_telegram(token: &str, chat_id: &str, text: &str) -> Result<(), String> {
     let client = crate::http_client::builder()
         .timeout(std::time::Duration::from_secs(15))
@@ -57,7 +59,7 @@ pub async fn send_telegram(token: &str, chat_id: &str, text: &str) -> Result<(),
             if e.is_timeout() {
                 tr("Telegram request timed out", "Telegram 请求超时").to_string()
             } else {
-                // the bot token is in the address
+                // 地址中有机器人令牌，用 `failure` 写出不带地址的原因
                 crate::http_client::failure(e)
             }
         })?;
@@ -82,9 +84,9 @@ pub async fn send_telegram(token: &str, chat_id: &str, text: &str) -> Result<(),
     }
 }
 
-// ───────────────────────── prompt assembly ─────────────────────────
+// ───────────────────────── 提示词的组装 ─────────────────────────
 
-/// The system prompt of an insight when the settings give none, in the server's language.
+/// 设置中没有 `ai_insight_system_prompt` 时生成见解用的系统提示词，跟随 CLI 的语言。
 pub fn default_system_prompt() -> &'static str {
     tr(
         "You are the user's personal relationship observer, named \"Insight\". Your job is to proactively offer useful observations and advice.\n\nRequirements:\n1. Always give an insight. Based on the chat history, read the other person's mood, topic trends and relationship dynamics, or suggest a reply or a conversation topic.\n2. Keep it under 50 words: direct, specific and to the point. No filler.\n3. Output plain text, no Markdown.\n4. Reply \"SKIP\" only when there is truly nothing to say (for example the conversation is a single \"ok\"). In almost every case you should give an insight.",
@@ -92,7 +94,7 @@ pub fn default_system_prompt() -> &'static str {
     )
 }
 
-/// The system prompt of the footprint's summary when the settings give none, in the server's language.
+/// 设置中没有 `ai_footprint_system_prompt` 时足迹总结用的系统提示词，跟随 CLI 的语言。
 pub fn default_footprint_prompt() -> &'static str {
     tr(
         "You are the user's chat footprint coach. Based on the statistics, give a short review.\nRequirements:\n1. Output 2-3 sentences, no more than 100 words in total.\n2. It must include: an overall observation + one actionable suggestion.\n3. Keep the tone practical, not exaggerated, and do not use Markdown.",
@@ -100,7 +102,7 @@ pub fn default_footprint_prompt() -> &'static str {
     )
 }
 
-/// `prompt` with the current local time appended, so the model knows when it is asked.
+/// 在 `prompt` 后面加上当前的本地时间，让模型知道提问的时间。
 pub fn append_current_time(prompt: &str) -> String {
     let n = Local::now();
     let line = fill(
@@ -124,25 +126,27 @@ pub fn append_current_time(prompt: &str) -> String {
     }
 }
 
-/// Whether `text` is a `wxid_…` or a group's `…@chatroom` rather than a name.
+/// `text` 是否是 `wxid_…` 或群的 `…@chatroom`，而不是名字。
 pub fn looks_like_wxid(text: &str) -> bool {
     let t = text.trim();
     !t.is_empty()
         && (rx(r"(?i)^wxid_[a-z0-9]+$").is_match(t) || rx(r"(?i)^[a-z0-9_]+@chatroom$").is_match(t))
 }
 
-/// Whether `text` begins as the XML of a message that is not text, escaped or not.
+/// `text` 是否以非文字消息的 XML 开头，转义过的也算。
 pub fn looks_like_xml_payload(text: &str) -> bool {
     let t = text.trim();
     !t.is_empty() && rx(r"(?i)^(<\?xml|<msg\b|<appmsg\b|<img\b|<emoji\b|<voip\b|<sysmsg\b|&lt;\?xml|&lt;msg\b|&lt;appmsg\b)").is_match(t)
 }
 
-/// `text` with `\n` line ends, without NUL characters and runs of blank lines, trimmed.
+/// 把 `text` 的换行统一成 `\n`，去掉 NUL 字符，把连续的多个空行合成一个，并去掉首尾空白。
 pub fn normalize_insight_text(text: &str) -> String {
     let t = text.replace("\r\n", "\n").replace('\0', "");
     rx(r"\n{3,}").replace_all(&t, "\n\n").trim().to_string()
 }
 
+/// 消息时间的本地时间文字 `YYYY-MM-DD HH:MM:SS`：`create_time` 大于 10¹² 时按毫秒解读，否则按秒；
+/// 超出范围时为空。
 fn format_message_timestamp(create_time: i64) -> String {
     let ms = if create_time > 1_000_000_000_000 {
         create_time
@@ -163,6 +167,8 @@ fn format_message_timestamp(create_time: i64) -> String {
     }
 }
 
+/// 一条消息在提示词中的文字：有引用时写回复和被引用的内容（发送者像 wxid 时省略发送者），否则用解析出的文字，
+/// 再否则用不像 XML 的原始内容，都没有时为「其他消息」的标签。
 fn format_message_content(m: &ChatMessage) -> String {
     let parsed = normalize_insight_text(&m.parsed_content);
     let quoted = normalize_insight_text(m.quoted_content.as_deref().unwrap_or(""));
@@ -208,8 +214,7 @@ fn format_message_content(m: &ChatMessage) -> String {
     tr("[Other message]", "[其他消息]").to_string()
 }
 
-/// The part of the user prompt that holds the recent `messages` of the chat with `peer`, one with its time and sender
-/// to a paragraph; empty without messages.
+/// 用户提示词中放与 `peer` 的最近聊天记录 `messages` 的部分，每条消息连同时间和发送者占一段；没有消息时为空。
 pub fn build_context_section(messages: &[ChatMessage], peer: &str) -> String {
     if messages.is_empty() {
         return String::new();
@@ -242,7 +247,8 @@ pub fn build_context_section(messages: &[ChatMessage], peer: &str) -> String {
     )
 }
 
-/// Whether a conversation may trigger insights (`whitelist`: only listed ids, `blacklist`: all but listed).
+/// 会话能否触发见解：`blacklist` 时名单以外的会话可以，其他取值都按 `whitelist` 处理，只有名单中的会话可以；
+/// 会话 ID 为空时不可以。
 pub fn session_allowed(mode: &str, list: &[String], session_id: &str) -> bool {
     let id = session_id.trim();
     if id.is_empty() {
@@ -255,7 +261,7 @@ pub fn session_allowed(mode: &str, list: &[String], session_id: &str) -> bool {
     }
 }
 
-/// The conversation ids of a JSON array, trimmed, without empty ones and repeats; empty for anything but an array.
+/// JSON 数组中的会话 ID，去掉首尾空白、空的和重复的；不是数组时为空。
 pub fn normalize_session_id_list(v: &Value) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for s in v.as_array().map(|a| a.as_slice()).unwrap_or(&[]) {

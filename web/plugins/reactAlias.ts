@@ -1,10 +1,8 @@
-// The page is written with React's components and hooks, and the Vite build renders it with Preact (#783).
-// react-dom is about 66 kB gzip of the first screen. Preact's compatibility layer covers the hooks, portals and
-// flushSync the page uses, so the build stays inside the size budget with room to spare. Tests keep React: Preact's
-// scheduler and Testing Library's `act` do not flush the same turns, and bending the tests to match changes what
-// they assert.
+// 网页按 React 的组件和钩子来写，Vite 构建时由 Preact 渲染（#783）。react-dom 会在首屏 gzip 后占约 66 kB；
+// Preact 的兼容层提供网页用到的钩子、portal 和 flushSync，构建因此远在体积上限之内。测试仍用 React：
+// Preact 的调度和 Testing Library 的 `act` 刷新的时机不同，为迁就它而改测试，会改变测试断言的内容。
 
-/** Bare specifiers the page imports, and the Preact module each one is. */
+/** 网页导入的裸模块名，以及各自对应的 Preact 模块。 */
 export const REACT_TO_PREACT: Record<string, string> = {
   'react': 'preact/compat',
   'react/jsx-runtime': 'preact/jsx-runtime',
@@ -13,7 +11,7 @@ export const REACT_TO_PREACT: Record<string, string> = {
   'react-dom/client': 'preact/compat/client',
 };
 
-/** Vite aliases. Exact, so `react` does not swallow `react/jsx-runtime` before that entry is reached. */
+/** Vite 的别名。按整个名字匹配，`react` 才不会在轮到 `react/jsx-runtime` 那一项之前把它吞掉。 */
 export function viteReactAlias(): { find: RegExp; replacement: string }[] {
   return Object.entries(REACT_TO_PREACT).map(([from, to]) => ({
     find: new RegExp('^' + from.replace('/', '\\/') + '$'),

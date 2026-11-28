@@ -1,25 +1,25 @@
 /*
- * Design tokens of the WeFlow WebUI (#192, #193, #828). Pages use these variables only; no stray sizes, colours,
- * shadows, durations or curves. Sizes and motion follow the parameters studied in #191.
+ * WeFlow WebUI 的设计令牌（#192、#193、#828）。页面只用这些变量，不另写尺寸、颜色、阴影、时长或缓动曲线。
+ * 尺寸和动效采用 #191 研究得出的参数。
  *
- * This sheet holds what every skin shares: type, sizes, spacing, layout and motion. A skin (#784) gives the rest:
- *   - the colours: text (`--fg`, `--fg-muted`, `--fg-subtle`), the focus ring, the overlay under a dialog, the states
- *     (`--state-ok`, `--state-busy`, `--state-idle`, `--state-danger`) and an accent with the text on it (`--accent`,
- *     `--on-accent`) for a skin that shows a selection in colour;
- *   - its own raw tokens, prefixed with its name (`--neu-` for neumorphism), which no other sheet uses;
- *   - the roles: what each kind of control or surface looks like in each of its states, named by what it is for (a
- *     button, a row, a field, a card, …) and not by how the skin draws it. Pages use the roles only.
- * Neumorphism (styles/neumorphism.css) is the default skin and gives all of them; it lists the roles. Another skin is
- * a sheet of styles/skins/ in the `skin` layer, all of it under `:root[data-skin='<id>']`, fetched when it is chosen
- * (skin.ts); it overrides what it changes and keeps the default skin's tokens for the rest.
+ * 这个样式表放各皮肤共用的令牌：字体和字号、尺寸、间距、布局和动效。其余的由皮肤（#784）给出：
+ *   - 颜色：文字（`--fg`、`--fg-muted`、`--fg-subtle`）、焦点框、对话框下的遮罩、状态色（`--state-ok`、`--state-busy`、
+ *     `--state-idle`、`--state-danger`），以及给用颜色表达选中的皮肤留的强调色和其上的文字色
+ *     （`--accent`、`--on-accent`）；
+ *   - 皮肤自己的原始令牌，以皮肤的前缀开头（新拟态是 `--neu-`，其他皮肤是 `--<id>-`），其他样式表不使用；
+ *   - 角色令牌：每种控件或表面在各个状态下的样子，按用途命名（按钮、列表行、输入框、卡片等），不按皮肤的画法命名。
+ *     页面只用角色令牌。
+ * 新拟态（styles/neumorphism.css）是默认皮肤，给出以上全部令牌，并列出所有角色。其他皮肤是 styles/skins/ 下的样式表，
+ * 在 `skin` 层里，全部写在 `:root[data-skin='<id>']` 下，选中时才下载（skin.ts）；
+ * 它只覆盖要改的令牌，其余沿用默认皮肤的。
  */
 
 /*
- * The cascade layers (#827), from the lowest: these tokens, app.css (what the pages share), the pages' own sheets, the
- * look of the interactive roles in their states (styles/roles.css, #829) and a skin's. A rule of a later layer wins
- * over one of an earlier layer whatever their specificity, so a page's rule overrides a shared one without a longer
- * selector, the roles' states hold over both, and a skin's rules over all. The order is stated here before any rule,
- * main.tsx loads this sheet first, and every rule of a sheet is in that sheet's layer (styles/layers.test.ts).
+ * 层叠层（#827），从低到高：令牌（这个样式表和默认皮肤）、app.css（各页面共用的样式）、各页面自己的样式表、
+ * 交互角色在各状态下的样子（styles/roles.css，#829），以及皮肤。后面的层里的规则不论优先级都胜过前面的层：
+ * 页面规则不用加长选择器就能盖过共用规则，角色的状态胜过这两者，皮肤的规则又胜过所有的层。
+ * 层的顺序在这里、在任何规则之前声明，main.tsx 最先加载这个样式表，每个样式表的全部规则都在它所属的层里
+ * （styles/layers.test.ts）。
  */
 @layer tokens, app, pages, roles, skin;
 
@@ -27,7 +27,7 @@
 :root {
   color-scheme: light;
 
-  /* Type: captions 11–12px, body 13–14px, headings 14px, page titles 20px. */
+  /* 字号：说明文字 11–12px，正文 13–14px，小标题 14px，页面标题 20px。 */
   --font-sans: 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
   --font-mono: ui-monospace, 'SFMono-Regular', 'Cascadia Mono', Consolas, monospace;
   --text-2xs: 11px; --leading-2xs: 16px;
@@ -36,19 +36,19 @@
   --text-md: 14px;  --leading-md: 22px;
   --text-lg: 16px;  --leading-lg: 24px;
   --text-xl: 20px;  --leading-xl: 28px;
-  /* Inputs on touch screens; below 16px iOS zooms the page on focus. */
+  /* 触屏上输入框的字号；小于 16px 时，iOS 会在输入框获得焦点时放大页面。 */
   --text-input-touch: 16px;
   --weight-regular: 400;
   --weight-medium: 500;
   --weight-semibold: 600;
 
-  /* Control heights; icon buttons are square at the same sizes. */
+  /* 控件的高度；图标按钮是同样大小的正方形。 */
   --control-xs: 24px;
   --control-sm: 28px;
   --control-md: 32px;
   --control-lg: 40px;
 
-  /* Radii. Nested corners: outer = inner + the padding between them. */
+  /* 圆角。嵌套的圆角：外圆角 = 内圆角 + 两者之间的内边距。 */
   --radius-xs: 4px;
   --radius-sm: 6px;
   --radius-md: 8px;
@@ -57,18 +57,18 @@
   --radius-2xl: 16px;
   --radius-full: 999px;
 
-  /* Spacing on a 4px grid. */
+  /* 间距，以 4px 为单位。 */
   --space-1: 4px; --space-2: 8px; --space-3: 12px; --space-4: 16px;
   --space-5: 20px; --space-6: 24px; --space-8: 32px;
 
-  /* Layout. */
+  /* 布局。 */
   --sidebar-width: 184px;
   --sidebar-rail: 56px;
   --list-width: 288px;
-  /* The console column on the right (#130). */
+  /* 右侧操作控制台一栏的宽度（#130）。 */
   --console-width: clamp(340px, 30vw, 440px);
 
-  /* Motion. Durations: micro, snap, base, panel, page; hover and exits have their own. */
+  /* 动效。时长分 micro、snap、base、panel、page 几档；悬停和退出各有自己的时长。 */
   --duration-micro: 60ms;
   --duration-snap: 120ms;
   --duration-base: 200ms;
@@ -76,35 +76,34 @@
   --duration-page: 450ms;
   --duration-hover: 150ms;
   --duration-exit: 150ms;
-  /* Loops that show a state: a spinner, a pulsing dot, a loading sweep. Not zeroed by reduced motion. */
+  /* 表示状态的循环动画：转圈、闪烁的圆点、加载占位的扫光。减少动画时不归零。 */
   --loop-spin: 1s;
   --loop-pulse: 1.2s;
   --loop-sweep: 1.4s;
   --ease-out: cubic-bezier(.165, .84, .44, 1);
-  /* Controls and panels settle on it, quick to start and without overshoot (#780). */
+  /* 控件和面板按这条曲线到位，起步快、不回弹（#780）。 */
   --ease-snap: cubic-bezier(.32, .72, 0, 1);
   --ease-glow: cubic-bezier(.16, 1, .3, 1);
   --press-scale: .98;
-  /* Small controls (a check box, a switch's knob) shrink more, or the press would not show. */
+  /* 小控件（勾选框、开关的旋钮）缩得更多，否则看不出按下。 */
   --press-scale-sm: .9;
   --enter-scale: .95;
   --enter-offset: 6px;
 }
 
 /*
- * Dark (#252): `data-theme` on <html> is the theme in force, set before the first paint (index.html) and kept
- * by theme.ts, which follows the system's light or dark mode unless one is chosen in the settings. Each skin gives
- * its colours for both.
+ * 深色（#252）：<html> 上的 `data-theme` 是生效的主题，在第一次绘制之前设好（index.html），之后由 theme.ts 维护：
+ * 设置里没有选定主题时，跟随系统的浅色或深色模式。各皮肤分别给出两种主题的颜色。
  */
 :root[data-theme='dark'] { color-scheme: dark; }
 
 /*
- * The skin (#830): `data-skin` on <html>, set like the theme (index.html, skin.ts). While the sheet of a skin other than
- * the default is on its way, nothing of the page shows, rather than the page in the default skin.
+ * 皮肤（#830）：<html> 上的 `data-skin`，与主题一样设置（index.html、skin.ts）。默认以外的皮肤的样式表还没下载完时，
+ * 页面什么都不显示，而不是先以默认皮肤显示。
  */
 :root[data-skin-pending] body { visibility: hidden; }
 
-/* The system setting and the 「减少动画」 switch both make every transition immediate. */
+/* 系统设置和「减少动画」开关都让所有过渡立即完成。 */
 @media (prefers-reduced-motion: reduce) {
   :root {
     --duration-micro: 0ms; --duration-snap: 0ms; --duration-base: 0ms; --duration-panel: 0ms;

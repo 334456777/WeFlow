@@ -1,33 +1,32 @@
-//! What the views draw with: the [`Style`] of a run, pieces of text in colours, lines fitted to the terminal,
-//! tables, cards, bars and the numbers in them.
+//! 视图的绘制工具：一次运行的 [`Style`]、带颜色的文字片段、适合终端宽度的行、表格、卡片、条形图和其中的数字。
 
 use chrono::{DateTime, Local};
 use weflow_core::colour::{Paint, Role, Stream};
 use weflow_core::locale::Lang;
 use weflow_core::render::display_width;
 
-/// The columns a view fits its lines to when stdout is not a terminal and `COLUMNS` does not say.
+/// stdout 不是终端、`COLUMNS` 也没有给出时，视图的行宽（列数）。
 const DEFAULT_WIDTH: usize = 100;
-/// The fewest columns a view fits its lines to, however narrow the terminal says it is.
+/// 视图的最小行宽，不论终端报告的宽度有多窄。
 const MIN_WIDTH: usize = 40;
-/// The columns between two columns of a table, and between a card's labels and values.
+/// 表格的两列之间、卡片的标签和值之间相隔的列数。
 const GAP: usize = 2;
-/// The fewest columns a table squeezes a column of text to before it lets the line run past the width.
+/// 表格把一列文字压缩到的最小宽度，再窄就让这一行超出行宽。
 const MIN_COLUMN: usize = 8;
-/// What a cut piece of text ends with.
+/// 截断的文字末尾加上的符号。
 const ELLIPSIS: &str = "…";
 
-/// The characters bars and rules are drawn with.
+/// 画条形图和分隔线所用的字符。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Glyphs {
-    /// Block and box-drawing characters.
+    /// 方块字符和框线字符。
     Unicode,
-    /// ASCII only (`--ascii`), for a font without the others.
+    /// 只用 ASCII（`--ascii`），用于没有其他字符的字体。
     Ascii,
 }
 
 impl Glyphs {
-    /// A filled cell of a bar.
+    /// 条形图中填满的一格。
     fn full(self) -> &'static str {
         match self {
             Self::Unicode => "█",
@@ -35,7 +34,7 @@ impl Glyphs {
         }
     }
 
-    /// An empty cell of a bar.
+    /// 条形图中空的一格。
     fn empty(self) -> &'static str {
         match self {
             Self::Unicode => "░",
@@ -43,7 +42,7 @@ impl Glyphs {
         }
     }
 
-    /// A piece of a horizontal rule.
+    /// 水平分隔线的一段。
     pub(crate) fn rule(self) -> &'static str {
         match self {
             Self::Unicode => "─",
@@ -51,7 +50,7 @@ impl Glyphs {
         }
     }
 
-    /// What a line under another one starts with to say it belongs to it (a quote under its reply).
+    /// 行首表示这一行从属于上一行的符号（如回复下面的引用）。
     pub(crate) fn branch(self) -> &'static str {
         match self {
             Self::Unicode => "└ ",
@@ -59,7 +58,7 @@ impl Glyphs {
         }
     }
 
-    /// The heights of a sparkline, lowest first.
+    /// 迷你图（sparkline）的各级高度，从低到高。
     fn levels(self) -> [&'static str; 8] {
         match self {
             Self::Unicode => ["▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"],
@@ -68,25 +67,25 @@ impl Glyphs {
     }
 }
 
-/// How the views of a run draw: colours, characters, width, language, and the time "today" is counted from.
+/// 一次运行中视图的绘制方式：颜色、字符、宽度、语言，以及计算「今天」所依据的时间。
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Style {
-    /// The colours of stdout, where a view's lines go.
+    /// stdout 的颜色，视图的各行写到这里。
     pub(crate) paint: Paint,
-    /// The colours of stderr, where its note goes.
+    /// stderr 的颜色，视图的附注写到这里。
     pub(crate) note_paint: Paint,
-    /// The characters of bars and rules.
+    /// 条形图和分隔线的字符。
     pub(crate) glyphs: Glyphs,
-    /// The columns a line may take.
+    /// 一行最多占的列数。
     pub(crate) width: usize,
-    /// The language of the words.
+    /// 文字的语言。
     pub(crate) lang: Lang,
-    /// Now, which says what "today" and "yesterday" are.
+    /// 现在的时间，据此判断「今天」和「昨天」。
     pub(crate) now: DateTime<Local>,
 }
 
 impl Style {
-    /// The style of this run: the streams' colours, the terminal's width, the run's language and the time now.
+    /// 这次运行的样式：两个输出流的颜色、终端的宽度、运行的语言和现在的时间。
     pub(crate) fn of_run(glyphs: Glyphs) -> Self {
         Self {
             paint: Paint::of(Stream::Stdout),
@@ -98,7 +97,7 @@ impl Style {
         }
     }
 
-    /// `en` or `zh`, by the style's language.
+    /// 按样式的语言取 `en` 或 `zh`。
     pub(crate) fn tr(&self, en: &'static str, zh: &'static str) -> &'static str {
         match self.lang {
             Lang::En => en,
@@ -106,7 +105,7 @@ impl Style {
         }
     }
 
-    /// A count with its unit: `123,456 条`, `1 message`, `2 messages`.
+    /// 带单位的计数：`123,456 条`、`1 message`、`2 messages`。
     pub(crate) fn count(&self, n: i64, one: &str, many: &str, zh_unit: &str) -> String {
         match self.lang {
             Lang::Zh => format!("{} {zh_unit}", digits(n)),
@@ -114,13 +113,13 @@ impl Style {
         }
     }
 
-    /// What goes between a name and what it says: `：` in Chinese, `: ` in English.
+    /// 名字和所说内容之间的符号：中文为 `：`，英文为 `: `。
     pub(crate) fn colon(&self) -> &'static str {
         self.tr(": ", "：")
     }
 }
 
-/// The columns of stdout when it is a terminal, else `COLUMNS`, else [`DEFAULT_WIDTH`]; at least [`MIN_WIDTH`].
+/// stdout 是终端时为终端的列数，否则为 `COLUMNS`，都没有时为 [`DEFAULT_WIDTH`]；至少为 [`MIN_WIDTH`]。
 fn terminal_width() -> usize {
     terminal_size::terminal_size_of(std::io::stdout())
         .map(|(w, _)| usize::from(w.0))
@@ -129,43 +128,43 @@ fn terminal_width() -> usize {
         .max(MIN_WIDTH)
 }
 
-/// A piece of a line, and the role it is shown as (`None`: the terminal's own colour).
+/// 一行中的一段文字，以及显示它所用的角色（`None` 表示终端自己的颜色）。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Span {
     text: String,
     role: Option<Role>,
 }
 
-/// Pieces of text shown one after another: a line, or a cell of a table.
+/// 依次显示的几段文字：一行，或表格的一个单元格。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Text {
     spans: Vec<Span>,
 }
 
 impl Text {
-    /// Text in the terminal's own colour.
+    /// 用终端自己的颜色显示的文字。
     pub(crate) fn plain(text: impl Into<String>) -> Self {
         Self::default().then(text)
     }
 
-    /// Text shown as `role`.
+    /// 按 `role` 显示的文字。
     pub(crate) fn styled(role: Role, text: impl Into<String>) -> Self {
         Self::default().then_as(role, text)
     }
 
-    /// This, then `text` in the terminal's own colour.
+    /// 在后面接上用终端自己的颜色显示的 `text`。
     pub(crate) fn then(mut self, text: impl Into<String>) -> Self {
         self.push(None, text.into());
         self
     }
 
-    /// This, then `text` shown as `role`.
+    /// 在后面接上按 `role` 显示的 `text`。
     pub(crate) fn then_as(mut self, role: Role, text: impl Into<String>) -> Self {
         self.push(Some(role), text.into());
         self
     }
 
-    /// This, then `other`.
+    /// 在后面接上 `other`。
     pub(crate) fn append(mut self, other: Text) -> Self {
         for span in other.spans {
             self.push(span.role, span.text);
@@ -173,6 +172,7 @@ impl Text {
         self
     }
 
+    /// 加上一段文字：空的不加，角色与上一段相同时并入上一段。
     fn push(&mut self, role: Option<Role>, text: String) {
         if text.is_empty() {
             return;
@@ -183,23 +183,23 @@ impl Text {
         }
     }
 
-    /// Whether there is nothing to show.
+    /// 是否没有可显示的内容。
     pub(crate) fn is_empty(&self) -> bool {
         self.spans.is_empty()
     }
 
-    /// The columns it takes.
+    /// 占的列数。
     pub(crate) fn width(&self) -> usize {
         self.spans.iter().map(|s| display_width(&s.text)).sum()
     }
 
-    /// Its words without colours.
+    /// 不带颜色的文字。
     #[cfg(test)]
     pub(crate) fn plain_text(&self) -> String {
         self.spans.iter().map(|s| s.text.as_str()).collect()
     }
 
-    /// The first `width` columns of it, ending with `…` when something was cut.
+    /// 前 `width` 列；截掉了内容时以 `…` 结尾。
     pub(crate) fn cut(&self, width: usize) -> Text {
         if self.width() <= width {
             return self.clone();
@@ -226,7 +226,7 @@ impl Text {
         out
     }
 
-    /// It in `paint`'s colours.
+    /// 用 `paint` 的颜色写出的文字。
     pub(crate) fn show(&self, paint: Paint) -> String {
         self.spans
             .iter()
@@ -238,8 +238,8 @@ impl Text {
     }
 }
 
-/// A message's words: the `[kind]` they start with (`[图片]`, `[链接]`), as the chat window labels a message that is not
-/// text, soft teal; the rest as it is.
+/// 消息的文字：开头方括号里的种类（`[图片]`、`[链接]`，聊天窗口用它标示不是文字的消息）显示为柔和的青绿色，
+/// 其余原样显示。
 pub(crate) fn with_kind(words: &str) -> Text {
     if words.starts_with('[') {
         if let Some(end) = words.find(']') {
@@ -250,8 +250,8 @@ pub(crate) fn with_kind(words: &str) -> Text {
     Text::plain(words)
 }
 
-/// `text` on one line: line breaks and tabs as spaces, a run of spaces as one, the ends trimmed, and without
-/// control characters, which a terminal does not show but which would count in the width (a name of `DEL`s).
+/// 把 `text` 写成一行：换行和制表符换成空格，连续的空格合成一个，去掉首尾的空白；
+/// 去掉控制字符，终端不显示它们，但它们会计入宽度（如由 `DEL` 组成的名字）。
 pub(crate) fn one_line(text: &str) -> String {
     text.split_whitespace()
         .map(|word| word.chars().filter(|c| !c.is_control()).collect::<String>())
@@ -260,9 +260,8 @@ pub(crate) fn one_line(text: &str) -> String {
         .join(" ")
 }
 
-/// `text` in lines of at most `width` columns: its own line breaks kept, a long line broken between words (any two
-/// CJK characters are a place to break), a word longer than a line broken where it reaches the end; tabs as spaces,
-/// other control characters left out.
+/// 把 `text` 折成每行不超过 `width` 列的几行：保留原有的换行；长的行在词之间断开，
+/// 任意两个汉字等全角字符之间都可以断；比一行还长的词在到达行尾处断开；制表符换成空格，去掉其他控制字符。
 pub(crate) fn wrap(text: &str, width: usize) -> Vec<String> {
     let width = width.max(1);
     let text: String = text
@@ -311,8 +310,7 @@ pub(crate) fn wrap(text: &str, width: usize) -> Vec<String> {
     lines
 }
 
-/// The words of `text`: a run of characters other than spaces that are not wide, each wide character on its own,
-/// and each run of spaces.
+/// `text` 中的词：连续的非空白窄字符为一个词，每个宽字符单独为一个词，每段连续的空白也是一个词。
 fn words(text: &str) -> Vec<&str> {
     let mut out = Vec::new();
     let mut start = 0;
@@ -337,7 +335,7 @@ fn words(text: &str) -> Vec<&str> {
     out
 }
 
-/// `123456` → `123,456`.
+/// 加上千位分隔符：`123456` → `123,456`。
 pub(crate) fn digits(n: i64) -> String {
     let text = n.unsigned_abs().to_string();
     let mut out = String::with_capacity(text.len() + text.len() / 3 + 1);
@@ -353,7 +351,7 @@ pub(crate) fn digits(n: i64) -> String {
     out
 }
 
-/// `part` of `whole` in hundredths, rounded; 0 without a whole.
+/// `part` 占 `whole` 的份额，以 `of` 为满份（`of` 为 100 时即百分数），四舍五入；`part` 或 `whole` 不为正时为 0。
 fn share(part: i64, whole: i64, of: i64) -> i64 {
     if whole <= 0 || part <= 0 {
         return 0;
@@ -363,12 +361,12 @@ fn share(part: i64, whole: i64, of: i64) -> i64 {
     i64::try_from(scaled).unwrap_or(of)
 }
 
-/// `part` of `whole` as a whole percent: `41%`.
+/// `part` 占 `whole` 的整数百分比：`41%`。
 pub(crate) fn percent(part: i64, whole: i64) -> String {
     format!("{}%", share(part, whole, 100))
 }
 
-/// A bar of `cells` cells, `part` of `whole` of them filled: the filled cells soft teal, the rest grey.
+/// 共 `cells` 格的条形图，按 `part` 占 `whole` 的比例填满其中的若干格：填满的格为柔和的青绿色，其余为灰色。
 pub(crate) fn bar(part: i64, whole: i64, cells: usize, style: &Style) -> Text {
     let filled = usize::try_from(share(part, whole, i64::try_from(cells).unwrap_or(0)))
         .unwrap_or(0)
@@ -377,7 +375,7 @@ pub(crate) fn bar(part: i64, whole: i64, cells: usize, style: &Style) -> Text {
         .then_as(Role::Muted, style.glyphs.empty().repeat(cells - filled))
 }
 
-/// One character per value, as high as the value is against the largest; the lowest height for nothing.
+/// 每个值一个字符，高度按它与最大值之比；值为 0 时为最低的高度。
 pub(crate) fn sparkline(values: &[i64], style: &Style) -> Text {
     let levels = style.glyphs.levels();
     let top = values.iter().copied().max().unwrap_or(0);
@@ -393,17 +391,17 @@ pub(crate) fn sparkline(values: &[i64], style: &Style) -> Text {
     Text::styled(Role::Accent, line)
 }
 
-/// How a column of a table lines its cells up.
+/// 表格的一列中单元格的对齐方式。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Align {
-    /// Text, flush left; the columns squeezed first when a line is too long.
+    /// 文字，左对齐；一行太长时压缩的是这种列。
     Left,
-    /// Numbers, flush right.
+    /// 数字，右对齐。
     Right,
 }
 
-/// Rows of cells under a grey header, lined up in columns two spaces apart and fitted to the width: a column with
-/// nothing in any row is left out, and when a line would be too long the widest text columns are cut (with `…`).
+/// 灰色表头下的若干行单元格，排成相隔两个空格的列并适合行宽：每行都为空的列省去，
+/// 一行会太长时截短最宽的文字列（以 `…` 结尾）。
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Table {
     headers: Vec<&'static str>,
@@ -413,7 +411,7 @@ pub(crate) struct Table {
 }
 
 impl Table {
-    /// A table of these columns: each a header and how its cells line up.
+    /// 由这些列组成的表格：每列是表头和它的单元格的对齐方式。
     pub(crate) fn new(columns: &[(&'static str, Align)]) -> Self {
         Self {
             headers: columns.iter().map(|(h, _)| *h).collect(),
@@ -423,7 +421,7 @@ impl Table {
         }
     }
 
-    /// The same table with the cells of `column` cut to `width` columns, however wide the terminal is.
+    /// 不论终端有多宽，都把第 `column` 列的单元格截到 `width` 列宽。
     pub(crate) fn cap(mut self, column: usize, width: usize) -> Self {
         if let Some(cap) = self.caps.get_mut(column) {
             *cap = Some(width);
@@ -431,17 +429,17 @@ impl Table {
         self
     }
 
-    /// Adds a row; a missing cell is empty.
+    /// 加一行；缺少的单元格为空。
     pub(crate) fn row(&mut self, cells: Vec<Text>) {
         self.rows.push(cells);
     }
 
-    /// Whether it has no rows.
+    /// 是否没有任何行。
     pub(crate) fn is_empty(&self) -> bool {
         self.rows.is_empty()
     }
 
-    /// The header and the rows, each a line.
+    /// 表头和各行，每个占一行。
     pub(crate) fn lines(&self, style: &Style) -> Vec<String> {
         let empty = Text::default();
         let cell = |row: &[Text], i: usize| row.get(i).unwrap_or(&empty).clone();
@@ -492,7 +490,7 @@ impl Table {
         lines
     }
 
-    /// Narrows the widest text columns until a line fits `width`, none below [`MIN_COLUMN`] or its header.
+    /// 依次收窄最宽的文字列，直到一行能放进 `width`；每列都不窄于 [`MIN_COLUMN`] 和它的表头。
     fn squeeze(&self, shown: &[usize], widths: &mut [usize], width: usize) {
         loop {
             let total = widths.iter().sum::<usize>() + GAP * widths.len().saturating_sub(1);
@@ -509,28 +507,28 @@ impl Table {
     }
 }
 
-/// Labels and their values, the labels grey and lined up: one thing's facts.
+/// 一项东西的各项信息：标签和它的值，标签为灰色并对齐。
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Card {
     rows: Vec<(String, Vec<Text>)>,
 }
 
 impl Card {
-    /// Adds `label` with the value `value`, unless the value is empty.
+    /// 加上标签 `label` 和值 `value`；值为空时不加。
     pub(crate) fn field(&mut self, label: &str, value: Text) {
         if !value.is_empty() {
             self.rows.push((label.to_string(), vec![value]));
         }
     }
 
-    /// Adds `label` with a value of several lines, unless there are none.
+    /// 加上标签 `label` 和有几行的值；一行也没有时不加。
     pub(crate) fn lines_field(&mut self, label: &str, lines: Vec<Text>) {
         if !lines.is_empty() {
             self.rows.push((label.to_string(), lines));
         }
     }
 
-    /// The rows, each `indent` columns in; a value that does not fit is cut.
+    /// 各行，每行缩进 `indent` 列；放不下的值被截短。
     pub(crate) fn lines(&self, indent: usize, style: &Style) -> Vec<String> {
         let label_width = self
             .rows
@@ -559,8 +557,8 @@ impl Card {
     }
 }
 
-/// The note under a view, its parts joined by ` · `, grey: what was left out and how to see more. It goes to stderr,
-/// so a file the view is written to holds only the view.
+/// 视图下方的灰色附注，各部分以 ` · ` 连接：省去了什么、怎样看到更多。
+/// 附注写到 stderr，把视图写进文件时，文件里只有视图。
 pub(crate) fn note(parts: &[String], style: &Style) -> Option<String> {
     let parts: Vec<&str> = parts
         .iter()
@@ -575,7 +573,7 @@ pub(crate) fn note(parts: &[String], style: &Style) -> Option<String> {
     })
 }
 
-/// The note's part that says `--verbose` shows the fields the view leaves out.
+/// 附注中说明 `--verbose` 能显示视图省去的字段的那一部分。
 pub(crate) fn verbose_hint(style: &Style) -> String {
     style
         .tr("--verbose shows every field", "--verbose 显示全部字段")
@@ -587,7 +585,7 @@ pub(crate) mod tests {
     use super::*;
     use chrono::TimeZone;
 
-    /// A plain style of `width` columns in `lang`, its now 2026-11-23 12:00 local time.
+    /// 不带颜色、宽 `width` 列、语言为 `lang` 的样式，现在的时间为本地时间 2026-11-23 12:00。
     pub(crate) fn style(lang: Lang, width: usize) -> Style {
         Style {
             paint: Paint::plain(),

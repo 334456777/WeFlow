@@ -1,13 +1,10 @@
-//! The Windows-only image auto-download hook: makes WeChat download original-size images for a whitelist of
-//! conversations.
+//! 原图自动下载（只在 Windows x64 上）：挂钩微信，让它为白名单中的会话下载原图。
 //!
-//! The hook is installed in the main `Weixin.exe` process and re-checked every 30 seconds, so a restarted WeChat is
-//! hooked again. A process that could not be hooked is tried again after a delay that doubles with each failure, up
-//! to 32 minutes, as each try reads all of `Weixin.dll`; a new process is tried at once. On every other platform the
-//! service reports `supported: false`.
+//! 钩子装在 `Weixin.exe` 的主进程中，每 30 秒检查一次，重启后的微信因此会被重新挂钩。
+//! 挂钩失败的进程等一段时间再试，每失败一次等待时间加倍，最长 32 分钟，因为每次尝试都要读一遍整个 `Weixin.dll`；
+//! 新的进程立即尝试。其他平台上服务报告 `supported: false`。
 //!
-//! This is the Rust replacement for `img_helper.dll`; it is compiled into `weflow.exe` and needs no Visual C++
-//! runtime.
+//! 这是桌面版 `img_helper.dll` 的 Rust 实现，编译进 `weflow.exe`，不需要 Visual C++ 运行库。
 mod hook;
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod shellcode;
@@ -22,11 +19,12 @@ use crate::sync::MutexExt;
 
 pub use hook::supported;
 
-/// How often the poll thread checks that WeChat is hooked.
+/// 轮询线程检查微信是否已挂钩的间隔。
 const POLL_INTERVAL: Duration = Duration::from_secs(30);
-/// The longest wait before the poll thread tries again a process it could not hook.
+/// 轮询线程重试挂钩失败的进程之前最长的等待时间。
 const MAX_RETRY_DELAY: Duration = Duration::from_secs(32 * 60);
 
+/// [`ImageAutoDownload`] 的各个克隆共享的状态。
 #[derive(Default)]
 struct Inner {
     hook: Option<hook::Hook>,
@@ -36,7 +34,7 @@ struct Inner {
     failure: Option<Failure>,
 }
 
-/// The last failed hook of a WeChat process, and when the poll thread may try that process again.
+/// 最近一次挂钩微信进程失败的记录，以及轮询线程何时可以再试这个进程。
 #[derive(Debug)]
 struct Failure {
     pid: u32,
@@ -46,7 +44,7 @@ struct Failure {
 }
 
 impl Failure {
-    /// A failure to hook `pid` at `now`, counting the failures of the same process before it.
+    /// 在 `now` 挂钩 `pid` 失败的记录，失败次数接着同一个进程之前的失败计数。
     fn after(previous: Option<&Failure>, pid: u32, error: String, now: Instant) -> Self {
         let attempts = previous
             .filter(|f| f.pid == pid)
@@ -60,14 +58,14 @@ impl Failure {
         }
     }
 
-    /// Whether the poll thread leaves `pid` alone at `now`.
+    /// 在 `now` 时轮询线程是否暂不处理 `pid`。
     fn holds(&self, pid: u32, now: Instant) -> bool {
         self.pid == pid && now < self.retry_at
     }
 }
 
-/// The wait after the `attempts`-th failure on one process: [`POLL_INTERVAL`], doubled for each failure before it,
-/// up to [`MAX_RETRY_DELAY`].
+/// 同一个进程第 `attempts` 次失败后的等待时间：[`POLL_INTERVAL`]，之前每失败一次加倍，
+/// 最长为 [`MAX_RETRY_DELAY`]。
 fn retry_delay(attempts: u32) -> Duration {
     let doublings = attempts.saturating_sub(1);
     POLL_INTERVAL
@@ -75,21 +73,21 @@ fn retry_delay(attempts: u32) -> Duration {
         .min(MAX_RETRY_DELAY)
 }
 
-/// The image auto-download hook and its state, shared by every clone.
+/// 原图自动下载的钩子及其状态，所有克隆共享同一份。
 #[derive(Clone, Default)]
 pub struct ImageAutoDownload {
     inner: Arc<Mutex<Inner>>,
 }
 
-/// The name only: the state is the hooked process and its handles.
+/// 只显示名称：状态是挂钩的进程及其句柄。
 impl std::fmt::Debug for ImageAutoDownload {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ImageAutoDownload").finish_non_exhaustive()
     }
 }
 
-/// The main WeChat process among `(pid, command line)` of the `Weixin.exe` processes: of those whose command line
-/// names `weixin.exe` (ignoring case), the one with the shortest; the others carry `--type=…` and such.
+/// 从 `Weixin.exe` 进程的 `(pid, 命令行)` 中找出微信的主进程：在命令行含 `weixin.exe`（不分大小写）的进程中，
+/// 取命令行最短的一个；其他进程的命令行带有 `--type=…` 等参数。
 #[cfg(any(windows, test))]
 fn pick_main_pid(processes: &[(u32, String)]) -> Option<u32> {
     processes
@@ -99,9 +97,10 @@ fn pick_main_pid(processes: &[(u32, String)]) -> Option<u32> {
         .map(|(pid, _)| *pid)
 }
 
+/// 微信主进程（[`pick_main_pid`]）的 PID；微信没有运行时为 `None`。
 #[cfg(windows)]
 fn find_main_wechat_pid() -> Option<u32> {
-    // a process whose command line cannot be read (one this user may not open) is left out
+    // 读不到命令行的进程（当前用户可能无权打开）不算在内
     let lines: Vec<(u32, String)> = crate::process::processes()
         .iter()
         .filter(|p| p.image.eq_ignore_ascii_case("Weixin.exe"))
@@ -112,12 +111,13 @@ fn find_main_wechat_pid() -> Option<u32> {
     main
 }
 
+/// 其他平台上不查找微信，总是 `None`。
 #[cfg(not(windows))]
 fn find_main_wechat_pid() -> Option<u32> {
     None
 }
 
-/// The whitelist as the shellcode expects it: UTF-8 names separated by NUL, terminated by two NULs.
+/// 按 shellcode 要求的格式写出白名单：UTF-8 的名称以 NUL 分隔，以两个 NUL 结尾；白名单为空时为 `None`。
 fn whitelist_buffer(whitelist: &[String]) -> Option<Vec<u8>> {
     if whitelist.is_empty() {
         return None;
@@ -128,12 +128,15 @@ fn whitelist_buffer(whitelist: &[String]) -> Option<Vec<u8>> {
 }
 
 impl ImageAutoDownload {
-    /// No hook yet.
+    /// 还没有挂钩的服务。
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Hooks WeChat when it runs and is not hooked yet; nothing to do while it is not running.
+    /// 微信在运行且还没有挂钩时挂钩；微信没有运行时卸下旧的钩子并清除状态。
+    ///
+    /// `manual_start` 为 `false`（轮询线程）时，最近失败过、还在等待中的进程直接返回上次的错误；
+    /// 为 `true`（[`Self::start`]）时立即重试，失败时停止轮询线程。
     fn check_and_hook(&self, manual_start: bool) -> Result<(), String> {
         let pid = find_main_wechat_pid();
         let mut inner = self.inner.lock_or_panic();
@@ -195,10 +198,10 @@ impl ImageAutoDownload {
         }
     }
 
-    /// Hooks WeChat now when it runs, and from then on whenever it starts.
+    /// 微信在运行时立即挂钩，之后每 30 秒检查一次，微信重新启动后再次挂钩；立即挂钩失败时停止检查。
     ///
     /// # Errors
-    /// Why WeChat could not be hooked, or that this computer cannot download its images.
+    /// 返回微信无法挂钩的原因，或者这台电脑不支持原图自动下载。
     pub fn start(&self, whitelist: Vec<String>) -> Result<(), String> {
         if !supported() {
             return Err("image auto download is only supported on Windows x64".into());
@@ -225,7 +228,7 @@ impl ImageAutoDownload {
                     if stop.load(Ordering::Relaxed) {
                         return;
                     }
-                    // a failure is logged and kept, and tried again after its delay
+                    // 失败记入日志并保留，等待时间过后再试
                     let _ = me.check_and_hook(false);
                 });
             }
@@ -233,7 +236,7 @@ impl ImageAutoDownload {
         self.check_and_hook(true)
     }
 
-    /// Removes the hook and stops looking for WeChat.
+    /// 卸下钩子，不再查找微信。
     pub fn stop(&self) {
         let mut inner = self.inner.lock_or_panic();
         if let Some(stop) = inner.poll_stop.take() {
@@ -246,7 +249,7 @@ impl ImageAutoDownload {
         inner.failure = None;
     }
 
-    /// Whether the hook is in WeChat, in which process, and whether this computer can run it.
+    /// 钩子是否装在微信中、装在哪个进程中，以及这台电脑是否支持：`{"isHooked", "pid", "supported"}`。
     pub fn status(&self) -> Value {
         let inner = self.inner.lock_or_panic();
         json!({ "isHooked": inner.hook.is_some(), "pid": inner.pid, "supported": supported() })
@@ -281,7 +284,7 @@ mod tests {
         );
         assert_eq!(pick_main_pid(&[]), None);
         assert_eq!(pick_main_pid(&procs(&[(1, "other.exe")])), None);
-        // of equal lengths, the first listed
+        // 长度相同时取列在前面的
         assert_eq!(
             pick_main_pid(&procs(&[(5, "weixin.exe"), (6, "Weixin.exe")])),
             Some(5)

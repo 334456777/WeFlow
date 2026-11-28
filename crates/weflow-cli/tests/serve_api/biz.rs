@@ -1,4 +1,4 @@
-//! Official accounts and WeChat Pay records as the WebUI reads them.
+//! 网页读取公众号和「微信支付」记录的路由：公众号列表和推送的分页，付款、退款记录的分页。
 
 use serde_json::json;
 
@@ -43,7 +43,7 @@ fn official_accounts_and_their_pushes_as_the_webui_reads_them() {
         "",
     );
     assert_eq!(r.status, 200, "{}", r.body);
-    // as the contract says (#430)
+    // 与契约一致（#430）
     let fits = misfits(
         &contract(),
         &json!({ "$ref": "#/components/schemas/BizMessages" }),
@@ -51,7 +51,7 @@ fn official_accounts_and_their_pushes_as_the_webui_reads_them() {
     );
     assert!(fits.is_empty(), "{fits:#?}");
     let pushes = r.json()["data"]["messages"].as_array().unwrap().clone();
-    // newest first, the lead article and the others of the push
+    // 最新的在前，每次推送带着头条文章和其余的文章
     let titles: Vec<&str> = pushes
         .iter()
         .map(|p| p["title"].as_str().unwrap())
@@ -134,7 +134,7 @@ fn wechat_pay_records_come_in_pages_that_say_whether_more_follow() {
                         &notice("微信支付凭证", "付款金额¥28.00\n支付方式零钱", "Cafe"),
                     )
                     .of_type(49),
-                    // not a notice: left out, but still read
+                    // 不是通知：不列出，但分页时仍算作读过的一条
                     MsgSpec::text(
                         2,
                         PAY,
@@ -157,7 +157,7 @@ fn wechat_pay_records_come_in_pages_that_say_whether_more_follow() {
             "",
         );
         assert_eq!(r.status, 200, "{}", r.body);
-        // as the contract says (#430)
+        // 与契约一致（#430）
         let fits = misfits(
             &contract(),
             &json!({ "$ref": "#/components/schemas/PayRecords" }),
@@ -166,13 +166,13 @@ fn wechat_pay_records_come_in_pages_that_say_whether_more_follow() {
         assert!(fits.is_empty(), "{fits:#?}");
         r.json()["data"].clone()
     };
-    // newest first: the refund, then the message that is no notice
+    // 最新的在前：先是退款，然后是那条不是通知的消息
     let first = page(0);
     assert_eq!(first["hasMore"], true);
     let records = first["records"].as_array().unwrap();
     assert_eq!(records.len(), 1);
     assert_eq!(records[0]["title"], "退款到账");
-    // no merchant named: WeChat Pay itself, in the server's language
+    // 没有写商户时，商户就是「微信支付」本身，名字用服务端的语言
     assert!(!records[0]["merchantName"].as_str().unwrap().is_empty());
     let second = page(2);
     assert_eq!(second["hasMore"], false);
@@ -180,7 +180,7 @@ fn wechat_pay_records_come_in_pages_that_say_whether_more_follow() {
     assert_eq!(records[0]["merchantName"], "Cafe");
     assert_eq!(records[0]["description"], "付款金额¥28.00\n支付方式零钱");
     assert_eq!(records[0]["timestamp"], T0);
-    // all of them at once
+    // `limit=0` 一次读出全部
     let all = server.call("GET", "/biz/pay-records?limit=0", "").json();
     assert_eq!(all["data"]["records"].as_array().unwrap().len(), 2);
     assert_eq!(all["data"]["hasMore"], false);
@@ -216,10 +216,10 @@ fn pay_records_include_the_cards_among_the_service_notices() {
     let records = all["data"]["records"].as_array().unwrap();
     assert_eq!(records.len(), 1);
     assert_eq!(records[0]["title"], "已支付¥9.99");
-    // the method of the card's top line and the state of its title
+    // 支付方式取自卡片的首行，状态取自标题
     assert_eq!(records[0]["method"], "零钱");
     assert_eq!(records[0]["status"], "已支付");
-    // a page counts the card of another account too
+    // 分页时其他公众号的卡片也算一条
     let newest = server.call("GET", "/biz/pay-records?limit=1", "").json();
     assert_eq!(newest["data"]["records"].as_array().unwrap().len(), 0);
     assert_eq!(newest["data"]["hasMore"], true);

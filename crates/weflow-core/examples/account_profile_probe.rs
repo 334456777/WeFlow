@@ -1,18 +1,17 @@
-//! Aggregate profile of a configured account, the numbers the synthetic benchmark account copies (#488, #605).
-//! Usage: `account_profile_probe <config.json> [--calibrate <profile.json>]`
-//! Prints one JSON object of counts, proportions and quantiles. No conversation, user name, message content, key or
-//! local path is printed: message types are WeChat's numeric codes, everything else is counted. The config is only
-//! read.
+//! 汇总已配置账号的分布特征，基准账号按这些数字生成（#488、#605）。
+//! 用法：`account_profile_probe <config.json> [--calibrate <profile.json>]`
+//! 打印一个 JSON 对象，内容是计数、比例和分位数。不打印会话、用户名、消息内容、密钥或本机路径：
+//! 消息类型只是微信的数字代码，其余的都只计数。只读取配置。
 //!
-//! With `--calibrate`, prints nothing of the account: the numbers become a benchmark profile
-//! (`weflow_native::fixture::bench::Profile`) that replaces the one in that file when some part of it moved past
-//! [`SHARE_MOVED`] or [`SIZE_MOVED`] (or when the file has none), and only whether it did, how many parts moved and the
-//! profile's hash are printed. The parts the account says nothing of keep the default profile's values.
+//! 带 `--calibrate` 时不打印账号的任何内容：
+//! 这些数字组成基准账号的 profile（`weflow_native::fixture::bench::Profile`），其中某一部分的变化超过 [`SHARE_MOVED`]
+//! 或 [`SIZE_MOVED`]（或者那个文件里还没有 profile）时，替换文件中的 profile；
+//! 只打印是否替换、变化了几个部分和 profile 的哈希。账号反映不出的部分沿用默认 profile 的值。
 #![expect(
     clippy::cast_possible_truncation,
     clippy::cast_precision_loss,
     clippy::cast_sign_loss,
-    reason = "probe and benchmark data are small values that fit (an `f64` holds them exactly)"
+    reason = "探针和基准的数据都是放得下的小值（`f64` 能精确表示）"
 )]
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -26,21 +25,21 @@ use weflow_native::db::Account;
 use weflow_native::fixture::bench::{Profile, Spread};
 use weflow_native::msg::{table_name_for, MsgTable};
 
-/// Offset of the account's clock from UTC, for hours and weekdays (China Standard Time).
+/// 账号所在时区相对 UTC 的偏移，用来算小时和星期（中国标准时间）。
 const TZ: i64 = 8 * 3600;
-/// Image files decrypted to see what they hold, at most.
+/// 最多解密这么多个图片文件，看其中是什么。
 const DAT_SAMPLES: usize = 1500;
-/// The WeChat Pay account, whose notices `biz pay-records` reads.
+/// 「微信支付」公众号，`biz pay-records` 读的就是它的通知。
 const WECHAT_PAY: &str = "gh_3dfda90e39d6";
-/// Groups with fewer messages say little about who speaks.
+/// 只统计至少有这么多条消息的群的发言分布：消息更少的群看不出谁在说话。
 const GROUP_MIN_MESSAGES: usize = 200;
 const TEXT_BUCKETS: &[i64] = &[0, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 5000];
 const GAP_BUCKETS: &[i64] = &[0, 5, 60, 600, 3600, 86_400, 7 * 86_400, 30 * 86_400];
-/// A share (a number in `0..=1`) that moved more than this makes a new profile.
+/// 比例（`0..=1` 中的数）的变化超过这个值时生成新的 profile。
 const SHARE_MOVED: f64 = 0.02;
-/// Any other number (a size, a count, a fitted exponent) that moved more than this share of itself makes one.
+/// 其他数（大小、计数、拟合出的指数）的变化超过自身的这个比例时，同样生成新的 profile。
 const SIZE_MOVED: f64 = 0.25;
-/// The largest video and file the synthetic account writes, as the default profile has it.
+/// 合成账号写出的视频和文件的最大大小，与默认 profile 中的相同。
 const MEDIA_MAX: f64 = 8.0 * 1024.0 * 1024.0;
 
 fn quantiles(mut v: Vec<i64>) -> Value {
@@ -53,7 +52,7 @@ fn quantiles(mut v: Vec<i64>) -> Value {
         "p75": at(0.75), "p90": at(0.9), "p99": at(0.99), "max": v[v.len() - 1]})
 }
 
-/// Counts of `values` by the bucket `[edge, next edge)` they fall in, keyed by the lower edge.
+/// `values` 落在各个区间 `[edge, next edge)` 中的个数，以区间的下界为键。
 fn histogram(values: &[i64], edges: &[i64]) -> Value {
     let mut counts = vec![0u64; edges.len()];
     for v in values {
@@ -100,7 +99,7 @@ fn is_odd_control(c: char) -> bool {
         || matches!(u32::from(c), 0x200B..=0x200F | 0x2028 | 0x2029 | 0xFEFF)
 }
 
-/// The text a group message says, without the `sender:\n` WeChat writes before it.
+/// 群消息说的文字，去掉微信写在前面的 `sender:\n`。
 fn group_text(content: &str) -> &str {
     match content.split_once(":\n") {
         Some((who, rest)) if who.len() < 64 && !who.contains(char::is_whitespace) => rest,
@@ -108,7 +107,7 @@ fn group_text(content: &str) -> &str {
     }
 }
 
-/// The bytes of a column and how they are stored: text, a zstd blob (unpacked here), another blob, or nothing.
+/// 列的字节和它的存储方式：文字、zstd 压缩的 blob（在这里解压）、其他 blob、空值或数字。
 fn column_bytes(value: rusqlite::types::ValueRef<'_>) -> (Vec<u8>, &'static str) {
     match value {
         rusqlite::types::ValueRef::Text(t) => (t.to_vec(), "text"),
@@ -161,13 +160,13 @@ impl Text {
     }
 }
 
-/// One conversation's messages over every shard.
+/// 一个会话在所有分片中的消息。
 #[derive(Default)]
 struct Conversation {
     times: Vec<i64>,
-    /// (local id, shard) of each message.
+    /// 每条消息的（本地 ID，分片）。
     ids: Vec<(i64, usize)>,
-    /// (first, last) message time in each shard that holds some.
+    /// 每个有消息的分片中（第一条，最后一条）消息的时间。
     ranges: BTreeMap<usize, (i64, i64)>,
     senders: HashMap<String, usize>,
 }
@@ -176,17 +175,17 @@ struct Conversation {
 struct Messages {
     total: u64,
     types: BTreeMap<i64, u64>,
-    /// Messages by "<type> <storage>" of the content, and "source <storage>".
+    /// 按内容的 `<type> <storage>` 和按 `source <storage>` 分别计数的消息数。
     storage: BTreeMap<String, u64>,
     content_bytes: BTreeMap<i64, Vec<i64>>,
-    /// Bytes of content and of source as stored (compressed or not) and as read.
+    /// 内容和 source 存储时（压缩或不压缩）的字节数，以及读出后的字节数。
     stored: BTreeMap<&'static str, u64>,
     text: Text,
     sent: u64,
-    /// Messages and those sent by the owner, in groups and in private chats.
+    /// 群聊（这一项）和私聊（下一项）中的（消息数，其中账号所有者发的数）。
     group: (u64, u64),
     private: (u64, u64),
-    /// Text messages in groups, and those that mention someone.
+    /// 群里的（文字消息数，其中 @ 了人的数）。
     group_texts: (u64, u64),
     sort_seq_missing: u64,
     sort_seq_off: u64,
@@ -287,8 +286,7 @@ fn read_table(
     })
 }
 
-/// The conversation of each message table, by the table's name: a table is named after its conversation, and every
-/// conversation appears in some shard's `Name2Id`.
+/// 每张消息表对应的会话，以表名为键：表以它的会话命名，而每个会话都出现在某个分片的 `Name2Id` 中。
 fn session_names(account: &Account, shards: &[PathBuf]) -> Result<HashMap<String, String>> {
     let mut session_of = HashMap::new();
     for db in shards {
@@ -408,16 +406,15 @@ fn conversations(account: &Account) -> Result<Value> {
     }))
 }
 
-/// The first `<type>` of an app message, the kind of card it is (5 for a link or an official account's push).
+/// app 消息的第一个 `<type>`，即它是哪种卡片（5 为链接或公众号的推送）。
 fn appmsg_type(xml: &str) -> Option<i64> {
     let start = xml.find("<type>")? + "<type>".len();
     let end = start + xml[start..].find("</type>")?;
     xml[start..end].trim().parse().ok()
 }
 
-/// What official accounts send (#1068): how many accounts have messages, how many each, which databases hold them,
-/// their types and sizes, the articles per push; the WeChat Pay account's notices apart, by the parts
-/// `biz pay-records` reads.
+/// 公众号发的消息（#1068）：多少个公众号有消息、各有多少条、在哪些数据库里、类型和大小、每次推送的文章数；
+/// 「微信支付」的通知单独统计，按 `biz pay-records` 读取的各部分计数。
 fn official(account: &Account) -> Result<Value> {
     let shards = account.message_dbs();
     let session_of = session_names(account, &shards)?;
@@ -477,7 +474,7 @@ fn official(account: &Account) -> Result<Value> {
                     *types.entry(kind).or_default() += 1;
                     *storage.entry(format!("{kind} {stored}")).or_default() += 1;
                     bytes.entry(kind).or_default().push(len);
-                    // an app message's type carries its kind of card above the low 32 bits
+                    // app 消息的 `local_type` 在低 32 位之上还带着卡片的种类，所以只比较低 32 位
                     if kind & 0xFFFF_FFFF == 49 {
                         let sub = appmsg_type(&xml).unwrap_or(-1);
                         *appmsg_types.entry(sub).or_default() += 1;
@@ -566,7 +563,7 @@ fn others(account: &Account) -> Result<Value> {
         let name = entry.file_name().to_string_lossy().to_string();
         if let Some(db) = name.strip_suffix(".db-wal") {
             let size = entry.metadata()?.len();
-            // WAL header 32 bytes, then frames of a 24-byte header and a 4096-byte page.
+            // WAL 的文件头 32 字节，之后每帧是 24 字节的帧头加一页 4096 字节
             wal.insert(db.to_string(), json!(size.saturating_sub(32) / (4096 + 24)));
         }
     }
@@ -736,19 +733,19 @@ fn main() -> Result<()> {
     Ok(())
 }
 
-// ---- --calibrate ----
+// ---- `--calibrate`：把汇总的数字换成 profile ----
 
 fn num(v: &Value) -> Option<f64> {
     v.as_f64().filter(|x| x.is_finite())
 }
 
-/// `(median, 90th percentile, largest)` of quantiles, the largest at most `cap`.
+/// 分位数中的（中位数，第 90 百分位数，最大值），最大值不超过 `cap`；样本少于 20 个或中位数不为正时为 `None`。
 fn spread(q: &Value, cap: f64) -> Option<Spread> {
     let (p50, p90, max) = (num(&q["p50"])?, num(&q["p90"])?, num(&q["max"])?);
     (q["n"].as_u64()? >= 20 && p50 > 0.0).then_some((p50, p90.max(p50), max.max(p90).min(cap)))
 }
 
-/// The shares of `shares` (`{"key": {"share": x}}`) over the keys `keys`, renormalized; None when they hold none.
+/// `shares`（`{"key": {"share": x}}`）中 `keys` 各键的比例，重新归一化；这些键的比例都为 0 时为 `None`。
 fn picked(shares: &Value, keys: impl Iterator<Item = String>) -> Option<Vec<f64>> {
     let v: Vec<f64> = keys
         .map(|k| num(&shares[&k]["share"]).unwrap_or(0.0))
@@ -757,8 +754,8 @@ fn picked(shares: &Value, keys: impl Iterator<Item = String>) -> Option<Vec<f64>
     (total > 0.0).then(|| v.iter().map(|x| x / total).collect())
 }
 
-/// `(q, s)` of the speaker weights `(r + 1 + q) ^ -s` that give a group of `speakers` the share of the first speaker
-/// and of the first tenth closest to `top1` and `top10`.
+/// 发言者权重 `(r + 1 + q) ^ -s` 的参数 `(q, s)`，取使 `speakers` 人的群中第一位发言者和前十分之一发言者的份额最接近
+/// `top1` 和 `top10` 的一组。
 fn fit_speakers(speakers: usize, top1: f64, top10: f64) -> (f64, f64) {
     let tenth = speakers.div_ceil(10);
     let mut best = (f64::INFINITY, 0.0, 0.0);
@@ -780,7 +777,7 @@ fn fit_speakers(speakers: usize, top1: f64, top10: f64) -> (f64, f64) {
     (best.1, best.2)
 }
 
-/// The benchmark profile of the account's numbers, from the default one: what the account says nothing of stays.
+/// 由账号的数字得出的基准 profile，在默认 profile 上修改：账号反映不出的部分保持不变。
 fn to_profile(p: &Value) -> Profile {
     let mut out = Profile::default();
     let (c, d, m) = (&p["conversations"], &p["databases"], &p["media"]);
@@ -836,7 +833,7 @@ fn to_profile(p: &Value) -> Profile {
 
     let time = &mut out.time;
     if let Some(v) = picked(&c["hour_utc8"], (0..24).map(|h| h.to_string())) {
-        // every hour keeps a little: the generator divides by an hour's share
+        // 每个小时都留一点比例：生成器要除以每个小时的比例
         for (h, x) in time.hours.iter_mut().zip(v) {
             *h = x.max(0.0001);
         }
@@ -845,7 +842,7 @@ fn to_profile(p: &Value) -> Profile {
         time.weekdays.iter_mut().zip(v).for_each(|(w, x)| *w = x);
     }
     if let Some(buckets) = c["gap_seconds"].as_array() {
-        // the gaps within a burst: those under an hour
+        // 连发之内的间隔，即一小时以内的那些
         let v: Vec<(i64, i64, f64)> = buckets
             .windows(2)
             .filter_map(|w| {
@@ -993,8 +990,8 @@ fn to_profile(p: &Value) -> Profile {
     out
 }
 
-/// How many numbers moved past [`SHARE_MOVED`] or [`SIZE_MOVED`] from `old` to `new`, as JSON; a list of a
-/// different length counts as one.
+/// 从 `old` 到 `new`（都是 JSON）有多少个数的变化超过 [`SHARE_MOVED`] 或 [`SIZE_MOVED`]；
+/// 长度不同的列表和 `old` 中没有的键各算一个。
 fn moved(old: &Value, new: &Value) -> usize {
     match (old, new) {
         (Value::Object(a), Value::Object(b)) => b
@@ -1018,14 +1015,14 @@ fn moved(old: &Value, new: &Value) -> usize {
     }
 }
 
-/// Writes `new` to `file` unless the profile there is close enough, and says which, without a number of the account.
+/// 把 `new` 写进 `file`，除非那里的 profile 已经足够接近；打印是哪一种情况，不打印账号的任何数字。
 fn adopt(new: &Profile, file: &Path) -> Result<()> {
     new.check().context("the calibrated profile")?;
     let mut fresh = serde_json::to_value(new)?;
     let old = Profile::load(file).ok();
     if let Some(old) = &old {
         let mut kept = serde_json::to_value(old)?;
-        // the day it was measured is not a change
+        // 测量的日期不同不算变化
         kept["measured"] = Value::Null;
         fresh["measured"] = Value::Null;
         let n = moved(&kept, &fresh);

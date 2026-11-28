@@ -1,5 +1,5 @@
-//! The message exports on a synthetic account: what each format writes of senders, quotes and group nicknames, and
-//! how a range or a format that does not fit fails.
+//! 合成账号上的消息导出：各种格式怎样写发送者、引用、群昵称和 app 消息的种类，消息按什么顺序写出，
+//! 以及时间范围内没有消息、格式不支持时怎样报错。
 mod common;
 
 use serde_json::Value;
@@ -50,7 +50,7 @@ fn chatlab_content_keeps_quotes_markup_and_big_server_ids() {
             "<msg><img md5=\"aabbccddeeff00112233445566778899\"/></msg>",
         )
         .of_type(3);
-        picture.server_id = 9_007_199_254_740_993; // 2^53 + 1: not representable as a double
+        picture.server_id = 9_007_199_254_740_993; // 2^53 + 1：双精度浮点数表示不了
         f.message_shard(
             0,
             &[(
@@ -59,7 +59,7 @@ fn chatlab_content_keeps_quotes_markup_and_big_server_ids() {
                     MsgSpec::text(1, "wxid_me", T0, "hello, \"world\""),
                     MsgSpec::text(2, "wxid_bob", T0 + 60, "hi <there>"),
                     picture,
-                    // every media kind is stored as `<msg>...` XML and must keep its own ChatLab type
+                    // 每种媒体都存成 `<msg>...` 的 XML，必须保留各自的 ChatLab 类型
                     MsgSpec::text(4, "wxid_bob", T0 + 180, "<msg><voicemsg length=\"1000\"/></msg>").of_type(34),
                     MsgSpec::text(5, "wxid_bob", T0 + 240, "<msg><videomsg md5=\"aabbccddeeff00112233445566778899\"/></msg>").of_type(43),
                     MsgSpec::text(6, "wxid_bob", T0 + 300, "<msg><emoji md5=\"aabbccddeeff00112233445566778899\"/></msg>").of_type(47),
@@ -74,19 +74,19 @@ fn chatlab_content_keeps_quotes_markup_and_big_server_ids() {
         .unwrap();
     let v: Value = serde_json::from_slice(&std::fs::read(&out).unwrap()).unwrap();
     let msgs = v["messages"].as_array().unwrap();
-    // chronological: hello (me), hi (Bob), image (Bob)
+    // 按时间先后：hello（我）、hi（Bob）、图片（Bob）
     assert_eq!(msgs[0]["content"], "hello, \"world\"");
     assert_eq!(msgs[0]["sender"], "wxid_me");
     assert_eq!(msgs[1]["content"], "hi <there>");
     assert_eq!(msgs[1]["accountName"], "Bobby");
     let types: Vec<i64> = msgs.iter().map(|m| m["type"].as_i64().unwrap()).collect();
-    // text, text, image, voice, video, sticker, link, file
+    // 文字、文字、图片、语音、视频、表情、链接、文件
     assert_eq!(
         types,
         [0, 0, 1, 2, 3, 5, 7, 4],
         "media messages are not links"
     );
-    // 16+ digit server ids survive as exact strings
+    // 16 位以上的服务器 ID 写成字符串，一位不差
     assert_eq!(msgs[2]["platformMessageId"], "9007199254740993");
     assert_eq!(v["meta"]["name"], "Bobby");
 }
@@ -144,6 +144,26 @@ fn group_export_uses_group_nicknames_members_and_system_messages() {
         .iter()
         .any(|m| m["wxid"] == "wxid_bob" && m["groupNickname"] == "Bob in room"));
     assert!(members.iter().any(|m| m["wxid"] == "wxid_quiet"));
+    // 与群成员面板相同：Bob 是好友；Quiet 不是（`local_type` 为 3），账号自己也不是（#1343）
+    let is_friend = |wxid: &str| {
+        members
+            .iter()
+            .find(|m| m["wxid"] == wxid)
+            .map(|m| m["isFriend"].clone())
+    };
+    assert_eq!(is_friend("wxid_bob"), Some(Value::Bool(true)));
+    assert_eq!(is_friend("wxid_quiet"), Some(Value::Bool(false)));
+    assert_eq!(is_friend("wxid_me"), Some(Value::Bool(false)));
+    let (panel, _) = hub.group_members_panel("room1@chatroom", false).unwrap();
+    assert!(!panel.is_empty());
+    for m in &panel {
+        assert_eq!(
+            is_friend(&m.username),
+            Some(Value::Bool(m.is_friend)),
+            "{}",
+            m.username
+        );
+    }
     let msgs = v["messages"].as_array().unwrap();
     let system = msgs.iter().find(|m| m["localType"] == 10000).unwrap();
     assert!(
@@ -152,7 +172,7 @@ fn group_export_uses_group_nicknames_members_and_system_messages() {
         "system messages are wrapped: {}",
         system["content"]
     );
-    // arkme-json lists each sender once and refers to it by `senderID`
+    // arkme-json 把每个发送者列出一次，消息用 `senderID` 指向它
     let senders = v["senders"].as_array().unwrap();
     let bob = senders.iter().find(|s| s["wxid"] == "wxid_bob").unwrap();
     assert_eq!(
@@ -239,7 +259,7 @@ fn arkme_json_names_the_app_kind_of_app_messages_only() {
 
 #[test]
 fn media_replies_keep_their_quote_and_no_app_fields_in_the_json_exports() {
-    // a reply to a text, and one to a link, whose XML would make the reply look like an app message
+    // 一条回复文字，一条回复链接；被引用的链接的 XML 会让回复看起来像 app 消息
     let refers = [
         "<refermsg><type>1</type><svrid>9001</svrid><fromusr>wxid_bob</fromusr><chatusr>wxid_bob</chatusr>\
          <displayname>Bob</displayname><content>hi there</content></refermsg>",
@@ -281,14 +301,14 @@ fn media_replies_keep_their_quote_and_no_app_fields_in_the_json_exports() {
             .collect();
         f.message_shard(0, &[("wxid_bob", msgs)]);
     });
-    // the fields of what each reply quotes, as an app message's quote has them
+    // 每条回复引用的内容的字段，与 app 消息的引用带的字段相同
     let to_text = serde_json::json!({
         "quotedContent": "hi there",
         "quotedSender": "Bob",
         "quotedType": "1",
         "quotedSvrid": "9001",
     });
-    // a quoted link by its title (#1263)
+    // 被引用的链接写成它的标题（#1263）
     let to_link = serde_json::json!({
         "quotedContent": "A link",
         "quotedSender": "Bob",
@@ -305,7 +325,7 @@ fn media_replies_keep_their_quote_and_no_app_fields_in_the_json_exports() {
         for (m, want) in msgs.iter().zip([&to_text, &to_link].into_iter().cycle()) {
             let mut want = want.as_object().unwrap().clone();
             let svrid = want["quotedSvrid"].clone();
-            // arkme-json keeps no server id of the quote
+            // arkme-json 不保留被引用消息的服务器 ID
             if format == "arkme-json" {
                 want.remove("quotedSvrid");
             }
@@ -376,7 +396,7 @@ fn txt_names_senders_and_honours_sender_and_display_name() {
             .collect()
     };
 
-    // default naming: group nickname, then remark, then nickname (no remark: the nickname, not the wxid)
+    // 默认的叫法（`group-nickname`）：依次取群昵称、备注、昵称（没有备注时用昵称，不用 wxid）
     let r = serde_json::to_value(
         hub.export_messages(
             &txt_request(None, DisplayPref::GroupNickname),
@@ -392,7 +412,7 @@ fn txt_names_senders_and_honours_sender_and_display_name() {
         "the sender prefix is stripped"
     );
 
-    // --sender keeps one person's messages
+    // `--sender` 只保留一个人的消息
     let r = serde_json::to_value(
         hub.export_messages(
             &txt_request(Some("wxid_quiet"), DisplayPref::GroupNickname),
@@ -404,7 +424,7 @@ fn txt_names_senders_and_honours_sender_and_display_name() {
     assert_eq!(r["count"], 1);
     assert_eq!(headers(&read("quiet.txt")), ["Quiet"]);
 
-    // --display-name remark
+    // `--display-name remark`：先取备注
     hub.export_messages(
         &txt_request(None, DisplayPref::Remark),
         &root.join("remark.txt"),
@@ -412,7 +432,7 @@ fn txt_names_senders_and_honours_sender_and_display_name() {
     .unwrap();
     assert_eq!(headers(&read("remark.txt")), ["Bobby", "Quiet", "Me"]);
 
-    // SQL and WeClone are written as the messages are read, too: header first, then one entry per message
+    // SQL 和 WeClone 同样边读消息边写：先写表头，再每条消息写一项
     let sql_req = |sender: Option<&str>| MessageExportRequest {
         format: "sql".into(),
         ..txt_request(sender, DisplayPref::GroupNickname)
@@ -453,13 +473,13 @@ fn txt_names_senders_and_honours_sender_and_display_name() {
         "{csv}"
     );
 
-    // an empty range writes no file at all
+    // 时间范围内没有消息时不写任何文件
     let mut empty = sql_req(None);
     empty.start = Some(1_900_000_000);
     assert!(hub.export_messages(&empty, &root.join("none.sql")).is_err());
     assert!(!root.join("none.sql").exists());
 
-    // every format is written while the messages are read: all of them produce a file, and no spool file stays
+    // 每种格式都边读消息边写：都能写出文件，也不留下暂存文件
     for format in weflow_core::services::MESSAGE_EXPORT_FORMATS.split(',') {
         let format = format.trim();
         let out = root.join(format!("all-{format}.out"));
@@ -491,7 +511,7 @@ fn txt_names_senders_and_honours_sender_and_display_name() {
     let chatlab: Value =
         serde_json::from_str(&read("all-chatlab.out")).expect("streamed ChatLab is valid");
     assert_eq!(chatlab["messages"].as_array().unwrap().len(), 3);
-    // the page's data, in its JSON script element
+    // 页面的数据在它的 JSON `<script>` 元素里
     let html = read("all-html.out");
     let open = "<script id=\"wf-data\" type=\"application/json\">";
     let data = &html[html.find(open).expect("the page has its data") + open.len()..];
@@ -514,8 +534,8 @@ fn empty_range_is_an_error_and_bad_format_is_usage_error() {
 
 #[tokio::test]
 async fn an_export_whose_keys_break_the_sort_seq_rule_starts_over_in_the_right_order() {
-    // the same sort_seq for two messages, but message 2 was sent first: keys taken from the sort_seq index list them
-    // 1, 2, the rows 2, 1; the export finds out on its first page and starts over
+    // 两条消息的 `sort_seq` 相同，但消息 2 先发送：从 `sort_seq` 索引取的键把它们排成 1、2，行的顺序却是 2、1；
+    // 导出在第一页就发现这一点，从头再来
     let seq = (T0 + 1) * 1000;
     let (root, hub, _) = common::custom_hub("keys-rule", |f| {
         f.session_db(&[session("wxid_bob")]);
@@ -546,7 +566,7 @@ async fn an_export_whose_keys_break_the_sort_seq_rule_starts_over_in_the_right_o
         .unwrap();
     assert_eq!(texts(&out), ["first", "later", "last"]);
 
-    // an export with media reads the messages first: the same, on a hub that has not met this table yet
+    // 带媒体的导出先把消息读出来：在还没读过这张表的 hub 上，顺序同样正确
     let (root2, hub, _) = common::custom_hub("keys-rule-media", |f| {
         f.session_db(&[session("wxid_bob")]);
         f.contact_db(&[ContactSpec::new("wxid_bob", 1, "Bob")], &[]);

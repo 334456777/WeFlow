@@ -1,9 +1,8 @@
-//! WeFlow's business layer, between the command line (`weflow-cli`) and the database layer (`weflow-native`).
+//! WeFlow 的业务层，位于命令行（`weflow-cli`）和只读数据库层（`weflow-native`）之间。
 //!
-//! [`services::ServiceHub`] serves every command, one module of `services` per domain; [`reads`] holds the typed
-//! reads the CLI and the command API share and [`contract`] the types of the command API's answers. Exports
-//! (`export*`, [`message`]), message push ([`push`]), the configuration ([`config`]) and the decoding of images,
-//! videos and voices sit beside them.
+//! [`services::ServiceHub`] 为每个命令服务，`services` 下每个领域一个模块；[`reads`] 是命令行与命令 API
+//! 共用的类型化读取，[`contract`] 是命令 API 回答的类型。导出（`export*`、[`message`]）、消息推送（[`push`]）、
+//! 配置（[`config`]）以及图片、视频和语音的解码与它们并列。
 
 pub mod api;
 pub mod backup;
@@ -56,13 +55,13 @@ mod zip_time;
 pub use config::{AppContext, ConfigStore, ProfileConfig};
 pub use error::{AppError, AppResult};
 
-/// The database keys `weflow serve` hands to the commands it runs, so they do not derive them again.
+/// `weflow serve` 交给它运行的命令的页密钥，命令不必再派生一遍。
 pub mod page_keys {
     pub use weflow_native::sqlcipher::{export_keys, import_keys};
 }
 
-/// The configuration of a property test (#502): `cases` cases, or `PROPTEST_CASES` of them when it is set (to run
-/// more than CI does). A failure prints its smallest input; it is not saved into the source tree.
+/// 性质测试的配置（#502）：`cases` 个用例，设置了 `PROPTEST_CASES` 时用它给的数（以便比 CI 跑得多）。
+/// 失败时打印最小的输入，不保存到源码树中。
 #[cfg(test)]
 pub(crate) fn property_cases(cases: u32) -> proptest::test_runner::Config {
     let mut config = proptest::test_runner::Config::default();

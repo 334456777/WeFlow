@@ -1,14 +1,14 @@
-//! Read-only check of `image::ending` on a configured account (#1112): decrypts every image `.dat` under the account's
-//! `msg/attach` and counts, by rendition and format, whether the picture is whole, has bytes after its end, or is cut
-//! short. Then it imitates files WeChat is still writing: each non-thumbnail `.dat` cut to a part of its length, or
-//! with its last part zero-filled, decrypted again, counting how the cut shows (a decrypt error, a picture cut short,
-//! or a picture taken as whole). A few hundred WXGF files are cut too, to count how the HEVC decoder reports them.
-//! With `--cache`, it counts instead how the pictures in the image cache of the configuration end (whole, bytes after
-//! the end, cut short, and the zeroed-out JPEGs `is_likely_corrupted_jpeg` finds): the cache WeFlow drops a cut-short
-//! JPEG from, which may be the only copy left of an image WeChat has since removed.
-//! Usage: `dat_ending_probe <isolated config.json>`, `dat_ending_probe <config.json> --cache`
-//! Stdout contains only aggregate counts. No key, identifier, file name, image or local path is printed, and nothing
-//! is written.
+//! 在已配置的账号上只读地检查 `image::ending`（#1112）：解密账号 `msg/attach` 下的每个图片 `.dat`，
+//! 按清晰度和格式统计画面是完整的、结尾之后还有字节，还是被截短了。另外统计文件末尾零字节的长度、
+//! 文件头声明的 AES 段和异或段的长度，以及 WXGF 容器内嵌的 JPEG 或 PNG 怎样结尾。
+//! 然后模拟微信还在写入的文件：把每个不是缩略图的 `.dat` 截到原长的一部分，或者把最后一部分填零，再解密，
+//! 统计截断怎样表现出来（解密出错、画面被截短，或者被当作完整的画面）。几百个 WXGF 文件也这样截断，
+//! 统计 HEVC 解码器怎样报告它们。
+//! 带 `--cache` 时只统计配置的图片缓存中的图片怎样结尾（完整、结尾之后有字节、被截短，以及
+//! `is_likely_corrupted_jpeg` 认出的被填零的 JPEG）：WeFlow 会从缓存中丢掉被截短的 JPEG，
+//! 而它可能是微信已删除的图片仅存的副本。
+//! 用法：`dat_ending_probe <isolated config.json>`，`dat_ending_probe <config.json> --cache`
+//! 标准输出只有汇总的计数。不打印密钥、标识、文件名、图片或本机路径，也不写任何文件。
 
 use anyhow::{Context, Result};
 use serde_json::json;
@@ -20,23 +20,23 @@ use weflow_core::config::{resolve_account_dir, ConfigStore};
 use weflow_core::decrypt;
 use weflow_core::image::{self as img, ending, ImageFormat};
 
-/// How much of a file a cut keeps.
+/// 一次截断保留文件的多少。
 #[derive(Clone, Copy)]
 enum Keep {
-    /// This many tenths of its length.
+    /// 保留长度的这么多个十分之一。
     Tenths(u64),
-    /// All but its last this many bytes.
+    /// 去掉最后这么多字节，其余保留。
     AllBut(u64),
 }
 
-/// The cuts made to each file.
+/// 对每个文件做的几种截断。
 const CUTS: [(&str, Keep); 3] = [
     ("half", Keep::Tenths(5)),
     ("nine_tenths", Keep::Tenths(9)),
     ("all_but_4k", Keep::AllBut(4096)),
 ];
 
-/// How many WXGF files are cut (decoding them is slow).
+/// 截断的 WXGF 文件数（解码它们很慢）。
 const WXGF_CUT_SAMPLE: usize = 300;
 
 #[derive(Default)]
@@ -64,7 +64,7 @@ fn variant(path: &Path) -> &'static str {
     }
 }
 
-/// The kind of a decrypt error, without its text.
+/// 解密错误的种类，不含错误的原文。
 fn error_kind(e: &anyhow::Error) -> &'static str {
     let text = format!("{e:#}");
     if text.contains("invalid xor size") {
@@ -93,7 +93,7 @@ fn format_name(data: &[u8]) -> &'static str {
     }
 }
 
-/// How a picture ends: whole, bytes after its end (and what they look like), or cut short.
+/// 画面怎样结尾：完整、结尾之后还有字节（以及这些字节是什么样）、被截短，或者无法判断（`unknown`）。
 fn ending_name(data: &[u8]) -> String {
     match ending::of(data) {
         ending::Ending::At(end) if end == data.len() => "whole".into(),
@@ -118,8 +118,7 @@ fn ending_name(data: &[u8]) -> String {
     }
 }
 
-/// How a decrypted, possibly cut file shows: a decrypt error, a WXGF the decoder rejects or converts, or the ending
-/// of a picture.
+/// 一个可能被截断的文件解密后的表现：解密出错，解码器拒绝或转换了的 WXGF，或者画面怎样结尾。
 fn cut_outcome(bytes: &[u8], xor_key: u8, aes_key: Option<&[u8; 16]>, decode_wxgf: bool) -> String {
     match decrypt::decrypt_dat(bytes, xor_key, aes_key) {
         Err(e) => format!("error_{}", error_kind(&e)),
@@ -166,7 +165,7 @@ fn examine(path: &Path, xor_key: u8, aes_key: Option<&[u8; 16]>, tally: &Mutex<T
     } else {
         ending_name(&data)
     };
-    // zero bytes the file ends in: a file set aside at its full size and not written to the end would
+    // 文件末尾的零字节数：按完整大小预先占好、却没写到结尾的文件，末尾会是零
     let zeros = bytes.iter().rev().take_while(|&&b| b == 0).count();
     let zeros = match zeros {
         0 => "0",
@@ -179,8 +178,7 @@ fn examine(path: &Path, xor_key: u8, aes_key: Option<&[u8; 16]>, tally: &Mutex<T
         t.add(format!("{rendition}/v{version}/{format}/{end}"));
         t.add(format!("zero_tail/{rendition}/{format}/{zeros}"));
     }
-    // a JPEG or PNG the WXGF container is taken to embed: how it ends, and for one cut short whether the HEVC stream
-    // of the same container decodes
+    // 被认作 WXGF 容器内嵌的 JPEG 或 PNG：它怎样结尾；被截短时，同一个容器里的 HEVC 流能否解码
     if let Some(inner) = img::wxgf_embedded_image(&data) {
         let mut key = format!("wxgf_embedded/{rendition}/{}", ending_name(inner));
         if ending::is_cut_short(inner) {
@@ -226,7 +224,7 @@ fn examine(path: &Path, xor_key: u8, aes_key: Option<&[u8; 16]>, tally: &Mutex<T
     }
 }
 
-/// The ten most common values and how many files have the others.
+/// 最常见的十个值，以及其余的值共有多少个文件。
 fn top(map: &BTreeMap<i32, u64>) -> serde_json::Value {
     let mut v: Vec<(i32, u64)> = map.iter().map(|(&k, &n)| (k, n)).collect();
     v.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
@@ -238,9 +236,8 @@ fn top(map: &BTreeMap<i32, u64>) -> serde_json::Value {
     })
 }
 
-/// How the pictures under `root`, the image cache, end. For a JPEG dropped as cut short, whether the account still
-/// holds a `.dat` of the same image that decrypts to a whole picture (`dats`: the account's `.dat` files by their
-/// normalized base name), from which it is decrypted again.
+/// 图片缓存 `root` 下的图片怎样结尾。对因被截短而丢掉的 JPEG，再看账号里是否还有同一张图片、能解密出完整画面的
+/// `.dat`（`dats`：账号的 `.dat` 文件，以规范化的基名为键），丢掉后就从那里重新解密。
 fn scan_cache(
     root: &Path,
     dats: &BTreeMap<String, Vec<PathBuf>>,
@@ -266,7 +263,7 @@ fn scan_cache(
                 key.push_str("/zeroed");
             }
             if dropped {
-                // whether a decoder reads it to the end: one that is really cut short fails or stops early
+                // 解码器能否读到结尾：真被截短的会失败或提前停下
                 let mut decoder = jpeg_decoder::Decoder::new(data.as_slice());
                 key.push_str(match decoder.decode() {
                     Ok(_) => "/decodes",
@@ -338,7 +335,7 @@ fn main() -> Result<()> {
                 .or_default()
                 .push(path.clone());
         }
-        // `cache_path`, else `cache` beside the configuration file
+        // `cache_path`，没有时为配置文件旁的 `cache`
         let base = profile
             .cache_path
             .as_deref()

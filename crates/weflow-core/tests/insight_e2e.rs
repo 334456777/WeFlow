@@ -1,5 +1,4 @@
-//! The AI insights against the fake model service: the connection test, triggers, the silence scan and the
-//! footprint's summary, in both API formats.
+//! 用假模型服务测试 AI 见解：连接测试、触发、活动分析与冷却、静默扫描和足迹的总结，两种接口格式都测。
 #![cfg(target_os = "linux")]
 mod common;
 
@@ -7,7 +6,7 @@ use serde_json::json;
 use weflow_core::insight::RecordFilters;
 use weflow_fake_model::{FakeModel, KEY};
 
-/// The model API settings of the fake in `format` with `model`, and insights on for the conversations of `filter`.
+/// 指向假模型服务的模型接口设置（接口格式 `format`、模型 `model`），并为 `filter` 中的会话打开见解。
 fn hub_with_ai(
     tag: &str,
     fake: &FakeModel,
@@ -21,7 +20,7 @@ fn hub_with_ai(
     common::mock_hub_with(tag, ai_settings(fake, format, model, filter))
 }
 
-/// The settings [`hub_with_ai`] gives the profile.
+/// [`hub_with_ai`] 给档案的设置。
 fn ai_settings(
     fake: &FakeModel,
     format: &str,
@@ -51,8 +50,8 @@ fn ai_settings(
     }
 }
 
-/// A hub over the standard account in `root`, as a new process would make it: the state of an earlier hub over the
-/// same folder is not shared, only the files.
+/// 连到 `fixture` 的账号的 hub，输出放在 `root` 下，与新进程建的一样：之前连到同一文件夹的 hub 的状态不共享，
+/// 只共享文件。
 fn hub_over(
     root: &std::path::Path,
     fixture: &weflow_native::fixture::Fixture,
@@ -67,8 +66,7 @@ fn hub_over(
     )
 }
 
-/// The messages a conversation had when the engine started are not activity, neither on the first passes nor after a
-/// restart: no model is asked and no insight written (#1140).
+/// 引擎启动时会话里已有的消息不算活动，前几次检查和重启之后都不算：不请求模型，也不写见解（#1140）。
 #[tokio::test]
 async fn activity_starts_from_the_messages_there_when_the_engine_starts() {
     let fake = FakeModel::start().unwrap();
@@ -76,7 +74,7 @@ async fn activity_starts_from_the_messages_there_when_the_engine_starts() {
     let fixture = weflow_native::fixture::Fixture::standard(&root.join("data"));
     let filter = ["wxid_bob", "room1@chatroom"];
     for _ in 0..2 {
-        // a new hub is a restart
+        // 新建一个 hub 就是重启
         let hub = hub_over(
             &root,
             &fixture,
@@ -94,7 +92,7 @@ async fn activity_starts_from_the_messages_there_when_the_engine_starts() {
     );
     assert_eq!(hub.insight_list_records(&RecordFilters::default()).total, 0);
 
-    // the same with the conversations the engine picks itself, the recent ones that no blacklist leaves out
+    // 由引擎自己选会话（最近的、没被黑名单排除的会话）时也一样
     let hub = hub_over(&root, &fixture, |p| {
         ai_settings(&fake, "openai", "fake-chat", &[])(p);
         p.extra
@@ -106,15 +104,14 @@ async fn activity_starts_from_the_messages_there_when_the_engine_starts() {
     assert!(fake.requests().is_empty(), "{:?}", fake.requests());
 }
 
-/// A message newer than the engine's start is activity once; after a restart the cooldown, read from the records,
-/// keeps it from being written again (#1140).
+/// 比引擎启动更晚的消息只算一次活动；重启后，从记录中读出的冷却时间让它不会再写一次见解（#1140）。
 #[tokio::test]
 async fn a_new_message_is_activity_once_across_restarts() {
     use weflow_native::fixture::{ContactSpec, MsgSpec, SessionSpec};
     let fake = FakeModel::start().unwrap();
     let root = common::temp_dir("ins-activity-new");
     let fixture = weflow_native::fixture::Fixture::new(&root.join("data"), "wxid_me_ab12");
-    // after the engine's start, which is now: the clock of the test and of the hub are the same
+    // 在引擎启动（即现在）之后：测试和 hub 用的是同一个时钟
     let later = chrono::Utc::now().timestamp() + 600;
     fixture.contact_db(
         &[
@@ -169,9 +166,96 @@ async fn a_new_message_is_activity_once_across_restarts() {
     assert_eq!(fake.requests().len(), 1);
 }
 
-/// The conversations the engine picks itself, with no list to follow, are people: the file helper and an official
-/// account are newer in the list and silent as long, yet `insight trigger` without a conversation, the silence scan
-/// and the activity scan pass them by (#1249).
+/// 冷却期间到的新消息不触发活动见解，冷却结束后再触发一次；名单的两种模式相同（#1340）。
+#[tokio::test]
+async fn a_message_during_the_cooldown_is_activity_when_it_ends() {
+    use weflow_native::fixture::{ContactSpec, MsgSpec, SessionSpec};
+    for mode in ["whitelist", "blacklist"] {
+        let fake = FakeModel::start().unwrap();
+        let root = common::temp_dir(&format!("ins-activity-cooldown-{mode}"));
+        let fixture = weflow_native::fixture::Fixture::new(&root.join("data"), "wxid_me_ab12");
+        fixture.contact_db(
+            &[
+                ContactSpec::new("wxid_me", 1, "Me Nick"),
+                ContactSpec::new("wxid_bob", 1, "Bob"),
+            ],
+            &[],
+        );
+        // 时间都在引擎启动（即现在）之后
+        let first = chrono::Utc::now().timestamp() + 600;
+        let second = first + 60;
+        let write_chat = |messages: Vec<MsgSpec>, last: i64| {
+            fixture.session_db(&[SessionSpec {
+                username: "wxid_bob",
+                summary: "news",
+                last_timestamp: last,
+                unread: 1,
+                last_msg_type: 1,
+            }]);
+            fixture.message_shard(0, &[("wxid_bob", messages)]);
+        };
+        let settings = |cooldown: u32| {
+            // whitelist 列出 Bob；blacklist 的名单为空，引擎自己选会话
+            let list: &[&str] = if mode == "whitelist" {
+                &["wxid_bob"]
+            } else {
+                &[]
+            };
+            let base = ai_settings(&fake, "openai", "fake-chat", list);
+            move |p: &mut weflow_core::config::ProfileConfig| {
+                base(p);
+                p.extra.insert("ai_insight_filter_mode".into(), json!(mode));
+                p.extra
+                    .insert("ai_insight_cooldown_minutes".into(), json!(cooldown));
+            }
+        };
+
+        write_chat(vec![MsgSpec::text(1, "wxid_bob", first, "news")], first);
+        let hub = hub_over(&root, &fixture, settings(120));
+        let mut got = Vec::new();
+        hub.insight_analyze_activity(&mut |r| got.push(r.clone()))
+            .await;
+        assert_eq!(got.len(), 1, "{mode}: {got:?}");
+
+        // 冷却期间来了一条新消息，之后重启：引擎自己选会话时，会话列表要隔 15 分钟才重读，
+        // 重启后马上读到它；冷却时间从记录里算
+        write_chat(
+            vec![
+                MsgSpec::text(1, "wxid_bob", first, "news"),
+                MsgSpec::text(2, "wxid_bob", second, "more news"),
+            ],
+            second,
+        );
+        let hub = hub_over(&root, &fixture, settings(120));
+        for _ in 0..2 {
+            hub.insight_analyze_activity(&mut |r| got.push(r.clone()))
+                .await;
+        }
+        assert_eq!(got.len(), 1, "{mode}: still cooling: {got:?}");
+
+        // 冷却结束：服务每次都重读配置文件，把冷却时间改成 0 写进去
+        let mut config = weflow_core::config::ConfigStore::default();
+        let p = config.profiles.get_mut("default").unwrap();
+        p.db_path = Some(fixture.account_dir.to_string_lossy().to_string());
+        p.decrypt_key = Some(fixture.key_hex());
+        p.wxid = Some("wxid_me_ab12".into());
+        settings(0)(p);
+        config.save(&root.join("home/config.json")).unwrap();
+        for _ in 0..2 {
+            hub.insight_analyze_activity(&mut |r| got.push(r.clone()))
+                .await;
+        }
+        assert_eq!(
+            got.len(),
+            2,
+            "{mode}: the message waited out the cooldown: {got:?}"
+        );
+        assert_eq!(fake.requests().len(), 2, "{mode}");
+    }
+}
+
+/// 没有名单可依时，引擎自己选的会话都是人：文件传输助手和公众号在会话列表中更靠前，静默的时间也一样长，
+/// 但不指定会话的 `insight trigger`、静默扫描和活动分析都跳过它们（#1249）。
 #[tokio::test]
 async fn the_engine_picks_people_itself_not_the_file_helper_or_official_accounts() {
     use weflow_native::fixture::{ContactSpec, MsgSpec, SessionSpec};
@@ -179,9 +263,9 @@ async fn the_engine_picks_people_itself_not_the_file_helper_or_official_accounts
     let root = common::temp_dir("ins-picks-people");
     let now = chrono::Utc::now().timestamp();
     let silent = now - 10 * 86_400;
-    // after the engine's start, which is now: the clock of the test and of the hub are the same
+    // 在引擎启动（即现在）之后：测试和 hub 用的是同一个时钟
     let later = now + 600;
-    // the file helper first in the list, then the official account, then the person
+    // 列表中先是文件传输助手，再是公众号，最后是这个人
     let ids = [("filehelper", 2), ("gh_news", 1), ("wxid_bob", 0)];
     let account = |root: &std::path::Path, base: i64| {
         let fixture = weflow_native::fixture::Fixture::new(&root.join("data"), "wxid_me_ab12");
@@ -245,8 +329,7 @@ async fn the_engine_picks_people_itself_not_the_file_helper_or_official_accounts
     assert_eq!(got, ["wxid_bob"]);
 }
 
-/// A silence is told once: a second scan, and a scan after a restart, write nothing more while no message ends it
-/// (#1140).
+/// 一段静默只提醒一次：在新消息结束这段静默之前，第二次扫描和重启后的扫描都不再写见解（#1140）。
 #[tokio::test]
 async fn a_silence_is_told_once() {
     let fake = FakeModel::start().unwrap();
@@ -412,7 +495,8 @@ async fn footprint_summary_formats_the_prompt() {
     let (_root, hub) = hub_with_ai("ins-foot", &fake, "anthropic", "fake-claude", &[]);
     let payload = json!({
         "range_label": "Last 7 days",
-        "summary": { "private_inbound_people": 5, "private_outbound_people": 4, "private_reply_rate": 0.8, "mention_count": 2, "mention_group_count": 1 },
+        // 账号所有者发过消息的 6 个私聊里，有 2 个对方从没发过消息：回复的人数是双方都发过的 4 个（#1348）
+        "summary": { "private_inbound_people": 5, "private_outbound_people": 6, "private_replied_people": 4, "private_reply_rate": 0.8, "mention_count": 2, "mention_group_count": 1 },
         "private_segments": [{ "display_name": "Bob", "incoming_count": 3, "outgoing_count": 2, "message_count": 5, "replied": true }],
         "mention_groups": [{ "display_name": "Team", "count": 2 }]
     });
@@ -420,7 +504,12 @@ async fn footprint_summary_formats_the_prompt() {
     assert!(r.insight.unwrap().contains("steady pace"));
     let body = fake.requests()[0].json().unwrap();
     let user = body["messages"][0]["content"].as_str().unwrap();
+    // 回复率 = 回复的人数 / 有聊天的人数 = 4 / 5
+    assert!(user.contains("People chatted with: 5\n"), "{user}");
+    assert!(user.contains("People I replied to: 4\n"), "{user}");
     assert!(user.contains("Reply rate: 80.0%"), "{user}");
+    assert!(user.contains("@-mentions of me: 2\n"), "{user}");
+    assert!(user.contains("Groups involved: 1\n"), "{user}");
     assert!(
         user.contains("1. Bob (in 3/out 2/total 5/replied)"),
         "{user}"

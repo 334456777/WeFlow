@@ -1,17 +1,16 @@
-//! Numeric conversions that saturate instead of truncating.
+//! 超出范围时饱和、而不是截断高位的数值转换。
 //!
-//! JSON numbers from the database layer and WeFlow's desktop app's settings arrive as `f64` and are rounded the way
-//! WeFlow's desktop app's `Math.floor` / `Math.round` / `Math.trunc` round them. Rust's float-to-integer `as` already
-//! saturates at the target's bounds and maps NaN to 0, which is the behavior wanted here, so it is used in one
-//! place instead of at every call site.
+//! 数据库层和桌面版设置中的 JSON 数字以 `f64` 到来，按桌面版的 `Math.floor`、`Math.round`、`Math.trunc`
+//! 的方式取整。Rust 的浮点数转整数的 `as` 本来就在目标类型的边界处饱和，并把 NaN 变成 0，正是这里要的行为，
+//! 所以只在一处使用它，而不是在每个调用处各写一遍。
 //!
-//! The database layer takes limits, offsets and Unix seconds as `i32`; values from requests are wider, and an
-//! integer `as` would wrap them, so they saturate instead.
+//! 数据库层以 `i32` 接受 limit、offset 和 Unix 秒；请求中的值更宽，整数的 `as` 会让它们回绕，
+//! 所以这里用饱和转换。
 //!
-//! Ratios, means and scales take counts and timestamps as `f64`, which holds every integer up to 2^53 exactly: far
-//! above any count, and a Unix time in milliseconds is about 2^41.
+//! 比例、平均值和缩放把计数和时间戳当作 `f64`，它能精确表示 2^53 以内的每个整数：远大于任何计数，
+//! 而毫秒的 Unix 时间约为 2^41。
 
-/// `v` as an `i32`, saturating at `i32::MIN` / `i32::MAX` when it is out of range.
+/// 把 `v` 转成 `i32`，超出范围时饱和到 `i32::MIN` 或 `i32::MAX`。
 #[must_use]
 pub fn saturating_i32<T>(v: T) -> i32
 where
@@ -21,41 +20,39 @@ where
         .unwrap_or(if v < T::default() { i32::MIN } else { i32::MAX })
 }
 
-/// `n`, a count or a length, as the `i64` the database layer and the contract use: saturating at `i64::MAX`, which
-/// no count reaches.
+/// 把计数或长度 `n` 转成数据库层和契约使用的 `i64`：饱和到 `i64::MAX`，不会有计数达到它。
 #[must_use]
 pub fn count_i64(n: usize) -> i64 {
     i64::try_from(n).unwrap_or(i64::MAX)
 }
 
-/// `n`, a count or a length, as an `f64` to divide or scale by: exact, as no count reaches 2^53.
+/// 把计数或长度 `n` 转成用于除法或缩放的 `f64`：结果精确，因为没有计数会达到 2^53。
 #[must_use]
 #[expect(
     clippy::cast_precision_loss,
-    reason = "a count is below 2^53, where an `f64` holds every integer"
+    reason = "计数小于 2^53，`f64` 能精确表示这个范围内的每个整数"
 )]
 pub fn count_f64(n: usize) -> f64 {
     n as f64
 }
 
-/// `n`, a count, a sum or a timestamp the database layer gives as `i64`, as an `f64`: exact within ±2^53, the
-/// nearest `f64` beyond.
+/// 把数据库层以 `i64` 给出的计数、总和或时间戳 `n` 转成 `f64`：±2^53 以内精确，超出时为最接近的 `f64`。
 #[must_use]
 #[expect(
     clippy::cast_precision_loss,
-    reason = "counts, sums and timestamps are within ±2^53, where an `f64` holds every integer"
+    reason = "计数、总和和时间戳都在 ±2^53 以内，`f64` 能精确表示这个范围内的每个整数"
 )]
 pub fn i64_f64(n: i64) -> f64 {
     n as f64
 }
 
-/// `f` truncated toward zero, saturating at the `i64` bounds; NaN becomes 0.
+/// 把 `f` 向零截断为整数，在 `i64` 的边界处饱和；NaN 变成 0。
 ///
-/// Round first (`f.floor()`, `f.round()`) when that is the rounding wanted.
+/// 需要其他取整方式时先取整（`f.floor()`、`f.round()`）。
 #[must_use]
 #[expect(
     clippy::cast_possible_truncation,
-    reason = "float-to-integer `as` saturates, which is the conversion wanted"
+    reason = "浮点数转整数的 `as` 会饱和，正是要的转换"
 )]
 pub fn saturating_i64(f: f64) -> i64 {
     f as i64

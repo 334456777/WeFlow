@@ -1,7 +1,7 @@
-//! `weflow`, the command line of WeFlow, and `weflow serve`, its command API.
+//! WeFlow 的命令行 `weflow`，以及它的命令 API `weflow serve`。
 //!
-//! This file is the entry point: the allocator, the dispatch of a parsed command, and the summary and exit code of
-//! the run. Each subcommand is defined and run in its own module under `commands`.
+//! 本文件是入口：分配器、解析后的命令的分派，以及运行结果的汇总和退出码。
+//! 每个子命令在 `commands` 下自己的模块里定义和执行。
 
 use std::process::ExitCode;
 
@@ -50,38 +50,39 @@ use weflow_core::error::{AppError, AppResult};
 use weflow_core::output::success;
 use weflow_core::services::ServiceHub;
 
-/// Exports read rows on one thread and free them on another; with the system allocator (glibc in particular) that
-/// hand-over costs more than the parsing it runs next to. See issue #14.
+/// 导出在一个线程上读取行，在另一个线程上释放它们；用系统的分配器（尤其是 glibc）时，
+/// 这样跨线程交接的开销比与之并行的解析还大（#14）。
 #[cfg(not(feature = "alloc-stats"))]
 #[global_allocator]
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
-/// The same mimalloc, counting each allocation for the benchmark (#513).
+/// 同样是 mimalloc，另外为基准测试统计每次分配（#513）。
 #[cfg(feature = "alloc-stats")]
 #[global_allocator]
 static ALLOCATOR: alloc_stats::Counting = alloc_stats::Counting;
 
-/// On Windows mimalloc commits memory from the system as it goes, and an export made it commit fresh pages over and
-/// over: on a 200,000-message group about 400,000 extra page faults and 1.2 s of kernel time, enough to make the SQL
-/// export slower than with the system allocator. An arena reserved and committed up front, which mimalloc uses
-/// before it asks the system again, removes that; 128 MiB did as well as 1 GiB. See issue #45.
+/// Windows 上 mimalloc 边用边向系统提交（commit）内存，导出时会一再提交新的页：
+/// 在 20 万条消息的群上多出约 40 万次缺页和 1.2 秒的内核时间，足以让 SQL 导出比用系统的分配器还慢。
+/// 启动时预留并提交一块 arena，mimalloc 先用它，用完才再向系统要，就没有这些开销；
+/// 128 MiB 与 1 GiB 的效果相同（#45）。
 #[cfg(windows)]
 const RESERVED_ARENA: usize = 128 << 20;
 
+/// 启动时为 mimalloc 预留并提交 [`RESERVED_ARENA`] 大小的 arena。
 #[cfg(windows)]
 fn reserve_allocator_arena() {
     extern "C" {
-        // mimalloc's own function, linked in with the `mimalloc` crate
+        // mimalloc 自己的函数，随 `mimalloc` crate 一起链接进来
         fn mi_reserve_os_memory(
             size: usize,
             commit: bool,
             allow_large: bool,
         ) -> std::os::raw::c_int;
     }
-    // MIMALLOC_RESERVE_OS_MEMORY makes mimalloc reserve its own arena at startup (with the same call)
+    // 设了 `MIMALLOC_RESERVE_OS_MEMORY` 时，mimalloc 在启动时自己预留 arena（用的是同一个调用）
     if std::env::var_os("MIMALLOC_RESERVE_OS_MEMORY").is_none() {
-        // a failure leaves mimalloc taking memory as it goes, as without the reservation
-        // SAFETY: mimalloc's own function, with the signature declared above; it takes only a size and two flags.
+        // 预留失败时 mimalloc 照常边用边向系统要内存，与不预留时一样
+        // SAFETY: 这是 mimalloc 自己的函数，签名与上面的声明一致；它只接受一个大小和两个标志。
         unsafe { mi_reserve_os_memory(RESERVED_ARENA, true, true) };
     }
 }
@@ -90,7 +91,7 @@ const VERSION: &str = env!("WEFLOW_VERSION");
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    // dropped last, when `main` returns: the counts then cover the whole command
+    // 在 `main` 返回时最后丢弃：这时的计数涵盖整个命令
     #[cfg(feature = "alloc-stats")]
     let _alloc_report = alloc_stats::Report;
     #[cfg(windows)]
@@ -107,8 +108,7 @@ async fn main() -> ExitCode {
         ascii,
         command,
     } = i18n::parse(launch::args());
-    // a command run by `serve` gets the database keys the server already derived on stdin
-    // (see `serve_api::child::spawn`)
+    // 由 `serve` 运行的命令从 stdin 取得服务已经派生出的页密钥（见 `serve_api::child::spawn`）
     if std::env::var_os(served::KEYS_ON_STDIN).is_some() {
         let mut stdin = std::io::stdin();
         let mut keys = Vec::new();
@@ -132,7 +132,7 @@ async fn main() -> ExitCode {
         views::View::of(&command)
     };
     let outcome = run(command, progress, view.as_ref()).await;
-    // under `sudo`, the config and cache files root wrote go back to the caller (#855)
+    // 在 `sudo` 下运行时，把 root 写出的配置和缓存文件交还给调用者（#855）
     weflow_core::sudo_caller::hand_back();
     weflow_core::output::finish_progress();
     if json {
@@ -156,7 +156,7 @@ async fn main() -> ExitCode {
     }
 }
 
-/// What a command answered, and the names its view shows for the usernames in it.
+/// 命令的回答，以及它的视图为其中的用户名显示的名字。
 struct Answer {
     data: Value,
     names: views::Names,
@@ -171,7 +171,7 @@ impl From<Value> for Answer {
     }
 }
 
-/// Runs `command`; a read shown in `view` is read as the view needs it, and the names it shows are looked up.
+/// 运行 `command`；要用 `view` 显示的读取按视图的需要读取，并查出视图要显示的名字。
 async fn run(
     command: Commands,
     progress: weflow_core::output::ProgressMode,
@@ -207,7 +207,7 @@ async fn run(
     }
 }
 
-/// Runs a command that is not a read.
+/// 运行不是读取的命令。
 async fn run_command(
     command: Commands,
     ctx: AppContext,
@@ -260,7 +260,7 @@ async fn run_command(
                     ));
                 }
                 if let Err(reason) = svc.start(list) {
-                    // why WeChat could not be hooked, as the hook says it
+                    // 钩子自己给出的无法挂钩微信的原因
                     return Err(AppError::runtime(reason));
                 }
                 weflow_core::output::event(
@@ -277,7 +277,7 @@ async fn run_command(
                     stopped: true
                 }))
             }
-            // this process runs no hook; `serve` answers the request itself for the hook it runs
+            // 这个进程没有运行钩子；`serve` 为自己运行的钩子自行回答这个请求
             AutoDownloadSubcommand::Status => {
                 Ok(json!(weflow_core::contract::AutoDownloadStatus {
                     is_hooked: false,
@@ -333,9 +333,8 @@ async fn run_command(
     }
 }
 
-/// The exit status of a run whose answer, with exit code `code`, was written to stdout as `written` says. An answer
-/// that could not be written is a failure of its own, said on stderr; output that nothing reads any more is not one
-/// (see `weflow_core::output::print`).
+/// 一次运行的退出状态：回答的退出码为 `code`，`written` 是把回答写到 stdout 的结果。
+/// 写不出回答本身就是一个失败，在 stderr 上报告；没有人再读的输出不算失败（见 `weflow_core::output::print`）。
 fn answered(written: std::io::Result<()>, code: u8) -> ExitCode {
     if let Err(err) = written {
         print_failure(&AppError::runtime(format!(
@@ -347,8 +346,8 @@ fn answered(written: std::io::Result<()>, code: u8) -> ExitCode {
     ExitCode::from(code)
 }
 
-/// The human-readable output: the payload itself, without the {success, data} envelope, in the command's own words,
-/// else in its `view` (whose note goes to stderr), else as `weflow_core::render` shows any answer.
+/// 供人阅读的输出：只有数据本身，不带 `{success, data}` 的外层。依次选用命令自己的措辞、
+/// 它的 `view`（视图的附注写到 stderr），都没有时按 `weflow_core::render` 显示任意回答的方式显示。
 fn print_response(
     response: &weflow_core::output::CliResponse<Value>,
     summary: Option<Summary>,
@@ -356,10 +355,7 @@ fn print_response(
     names: &views::Names,
     glyphs: views::Glyphs,
 ) -> std::io::Result<()> {
-    #[expect(
-        clippy::expect_used,
-        reason = "a document of JSON values and strings always serializes"
-    )]
+    #[expect(clippy::expect_used, reason = "由 JSON 值和字符串组成的文档总能序列化")]
     let mut value = serde_json::to_value(response).expect("a response serializes");
     weflow_core::locale::localize_json(&mut value);
     let data = value.get("data").cloned().unwrap_or(Value::Null);
@@ -373,33 +369,38 @@ fn print_response(
     };
     weflow_core::output::print(&shown.body)?;
     if let Some(note) = shown.note {
-        // a note that cannot be written on stderr leaves the answer whole
+        // 附注写不到 stderr 时，回答本身仍然完整
         let _ = weflow_core::output::eprint(&note);
     }
     Ok(())
 }
 
-/// The commands whose answer the terminal shows in words of its own, and which words: chosen before the command
-/// runs, which takes the command.
+/// 终端用自己的措辞显示回答的命令，以及用哪种措辞：在命令运行之前选定，因为运行会取走命令。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Summary {
-    /// A command that ends with its outcome on the line that said it was running (`image auto-download start`).
+    /// 在显示「正在运行」的那一行上写出结果后结束的命令（`image auto-download start`）。
     AlreadySaid,
+    /// `cache list`、`cache clear` 和 `cache clear-account`。
     Cache(CacheShown),
-    /// `config set`, `unset`, `clear` and `remove-profile`, which succeed silently: the config file path is not news.
-    /// A key spelt almost as one WeFlow reads is named.
+    /// `config set`、`unset`、`clear` 和 `remove-profile`，成功时不输出：配置文件的路径不是新信息。
+    /// 键的拼写与 WeFlow 读取的某个键相近时指出那个键，`remove-profile` 没有确认时说明已取消。
     ConfigSaved,
+    /// `db detect`：只列出存在的数据目录。
     DbDetect,
+    /// `db wxid`：找到的账号的 wxid。
     DbWxid,
+    /// `key` 的子命令。
     Key(KeyShown),
 }
 
+/// `cache` 的哪一种回答：缓存的列表，或者清理的结果。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum CacheShown {
     List,
     Cleared,
 }
 
+/// `key` 的哪一个子命令。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum KeyShown {
     Db,
@@ -409,6 +410,7 @@ enum KeyShown {
 }
 
 impl Summary {
+    /// `command` 的回答用哪种措辞显示；照原样显示时为 `None`。
     fn of(command: &Commands) -> Option<Self> {
         Some(match command {
             Commands::Cache(CacheCommand { command }) => Self::Cache(match command {
@@ -446,15 +448,15 @@ impl Summary {
     }
 }
 
-/// The process exit status for an error's exit code; one outside 0 to 255 becomes 1 rather than wrapping (256 would
-/// read as success).
+/// 错误的退出码对应的进程退出状态；0 到 255 以外的退出码记为 1，而不是截断回绕（256 会被当成成功）。
 fn exit_status(code: i32) -> u8 {
     u8::try_from(code).unwrap_or(1)
 }
 
+/// 在 stderr 上显示错误和它的细节。
 fn print_failure(err: &AppError) {
     let details = err.details.as_ref();
-    // a failure that cannot be written on stderr has nowhere else to go
+    // 写不到 stderr 的失败也没有别处可写
     let _ = weflow_core::output::eprint(&weflow_core::render::render_error(
         &err.message,
         details,

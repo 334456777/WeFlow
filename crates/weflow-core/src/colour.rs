@@ -1,70 +1,68 @@
-//! Colours and greys for text on a terminal, chosen from what the terminal says it can show.
+//! 终端上文字的颜色和灰色，按终端声明能显示的颜色选择。
 //!
-//! Colour marks the outcome (red for an error, yellow for a warning, green for success) and weight marks the
-//! layers: headings bold, body text in the terminal's own colour, labels and side notes grey. A soft teal and a soft
-//! yellow set apart a part of a line (a message's kind, a search's keyword) at the weight of the text. Words carry the
-//! meaning on their own, so text without colour (piped, `NO_COLOR`, a terminal without colours) reads the same.
+//! 颜色表示结果（错误为红色，警告为黄色，成功为绿色），字重表示层次：标题加粗，正文用终端自己的颜色，
+//! 标签和旁注为灰色。柔和的青色和柔和的黄色用来区分一行中的一部分（消息的种类、搜索的关键词），字重与正文相同。
+//! 文字本身就表达了含义，所以没有颜色的文字（经管道输出、设了 `NO_COLOR`、终端不支持颜色）读起来也一样。
 
 use std::sync::OnceLock;
 
-/// How many colours a stream shows.
+/// 一个输出流能显示多少种颜色。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Depth {
-    /// Plain text: not a terminal, `NO_COLOR`, `TERM=dumb`.
+    /// 纯文字：不是终端、设了 `NO_COLOR` 或 `TERM=dumb`。
     Plain,
-    /// The 16 colours of every colour terminal; grey is bright black.
+    /// 每个彩色终端都有的 16 种颜色；灰色用亮黑色。
     Basic,
-    /// 256 colours or more; grey is a fixed grey of the 256-colour palette, which a theme does not remap to the
-    /// background colour the way some remap bright black.
+    /// 256 种或更多颜色；灰色用 256 色调色板中固定的灰色，主题不会像有时对亮黑色那样把它换成背景色。
     Extended,
 }
 
-/// The stream text goes to.
+/// 文字输出到哪个流。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stream {
-    /// Standard output.
+    /// 标准输出。
     Stdout,
-    /// Standard error.
+    /// 标准错误输出。
     Stderr,
 }
 
-/// What a piece of text is, which decides how it is shown.
+/// 一段文字的作用，决定它怎样显示。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Role {
-    /// The label of a failure: bold red.
+    /// 失败的标签：粗体红色。
     Error,
-    /// The label of a warning: bold yellow.
+    /// 警告的标签：粗体黄色。
     Warning,
-    /// What worked: green.
+    /// 成功的部分：绿色。
     Success,
-    /// Headings and table headers: bold.
+    /// 标题和表头：粗体。
     Strong,
-    /// Labels, side notes, what is left out: grey.
+    /// 标签、旁注和省略的部分：灰色。
     Muted,
-    /// What sets a part of a line apart without asking for attention (a message's kind, a bar): a soft teal.
+    /// 区分一行中的一部分、又不引人注意的内容（消息的种类、条形图）：柔和的青色。
     Accent,
-    /// What the reader looked for or has not seen yet (a search's keyword, unread messages): a soft yellow.
+    /// 读者要找的或者还没看过的内容（搜索的关键词、未读消息）：柔和的黄色。
     Highlight,
 }
 
-/// Shows text in the colours of one stream.
+/// 按一个输出流的颜色显示文字。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Paint {
     depth: Depth,
 }
 
 impl Paint {
-    /// Colours of `depth`, whatever the stream.
+    /// 不论哪个流，都用 `depth` 的颜色。
     pub const fn new(depth: Depth) -> Self {
         Self { depth }
     }
 
-    /// Plain text, whatever the stream.
+    /// 不论哪个流，都输出纯文字。
     pub const fn plain() -> Self {
         Self::new(Depth::Plain)
     }
 
-    /// The colours `stream` shows, worked out once per run.
+    /// `stream` 能显示的颜色，每次运行只判断一次。
     pub fn of(stream: Stream) -> Self {
         static STDOUT: OnceLock<Depth> = OnceLock::new();
         static STDERR: OnceLock<Depth> = OnceLock::new();
@@ -77,12 +75,12 @@ impl Paint {
         }
     }
 
-    /// Whether this paints nothing.
+    /// 是否完全不加颜色。
     pub fn is_plain(self) -> bool {
         self.depth == Depth::Plain
     }
 
-    /// `text` shown as `role`; unchanged when this paints nothing or `text` is empty.
+    /// 按 `role` 显示的 `text`；不加颜色或 `text` 为空时原样返回。
     pub fn paint(self, role: Role, text: &str) -> String {
         let code = match (self.depth, role) {
             (Depth::Plain, _) => return text.to_string(),
@@ -104,6 +102,7 @@ impl Paint {
     }
 }
 
+/// `stream` 能显示的颜色：按环境变量判断（[`depth_from`]）；终端无法显示转义序列时为纯文字。
 fn stream_depth(stream: Stream) -> Depth {
     use std::io::IsTerminal;
     let terminal = match stream {
@@ -112,18 +111,18 @@ fn stream_depth(stream: Stream) -> Depth {
     };
     let env = |name: &str| std::env::var(name).ok();
     let depth = depth_from(&env, terminal);
-    // a console that cannot show escape sequences would print them
+    // 无法显示转义序列的控制台会把它们原样打印出来
     if depth != Depth::Plain && terminal && !console_shows_escapes(stream) {
         return Depth::Plain;
     }
     depth
 }
 
-/// The depth the environment asks for, by the conventions of <https://no-color.org> and
-/// <https://bixense.com/clicolors/>: `NO_COLOR` turns colour off; `CLICOLOR_FORCE` or `FORCE_COLOR` turns it on
-/// even when the stream is not a terminal (`FORCE_COLOR=0` or `false` turns it off); otherwise only a terminal gets
-/// colours, unless `CLICOLOR=0` or `TERM=dumb`. `COLORTERM=truecolor` / `24bit` or a `TERM` with `256color` in it
-/// means 256 colours or more, as does the Windows console.
+/// 按 <https://no-color.org> 和 <https://bixense.com/clicolors/> 的约定读出环境要求的颜色数：
+/// `NO_COLOR` 关闭颜色；`CLICOLOR_FORCE` 或 `FORCE_COLOR` 即使输出流不是终端也打开颜色（`FORCE_COLOR=0` 或 `false`
+/// 关闭颜色，为 `2` 或 `3` 时直接用 256 种以上的颜色）；其他情况下只有终端才有颜色，`CLICOLOR=0` 或 `TERM=dumb`
+/// 时也没有。`COLORTERM=truecolor`、`24bit`，或 `TERM` 中含 `256color`、`direct` 时为 256 种或更多颜色，
+/// Windows 控制台也是；不是 Windows、没有强制、又没有 `TERM` 时为纯文字。
 fn depth_from(env: &dyn Fn(&str) -> Option<String>, terminal: bool) -> Depth {
     let set = |name: &str| env(name).filter(|v| !v.is_empty());
     if set("NO_COLOR").is_some() {
@@ -156,7 +155,7 @@ fn depth_from(env: &dyn Fn(&str) -> Option<String>, terminal: bool) -> Depth {
     }
 }
 
-/// The Windows console shows escape sequences only once asked to; other terminals always do.
+/// Windows 控制台要先请求才显示转义序列，其他终端总是显示。
 #[cfg(windows)]
 fn console_shows_escapes(stream: Stream) -> bool {
     use windows_sys::Win32::System::Console::{
@@ -167,7 +166,7 @@ fn console_shows_escapes(stream: Stream) -> bool {
         Stream::Stdout => STD_OUTPUT_HANDLE,
         Stream::Stderr => STD_ERROR_HANDLE,
     };
-    // SAFETY: console calls on this process's own standard handle; `mode` outlives the call that writes it
+    // SAFETY: 对本进程自己的标准句柄调用控制台函数；`mode` 的生命周期长于写入它的调用
     unsafe {
         let handle = GetStdHandle(which);
         let mut mode = 0;
@@ -177,6 +176,7 @@ fn console_shows_escapes(stream: Stream) -> bool {
     }
 }
 
+/// Windows 以外的终端总是显示转义序列。
 #[cfg(not(windows))]
 fn console_shows_escapes(_stream: Stream) -> bool {
     true
@@ -227,7 +227,7 @@ mod tests {
         ] {
             assert_eq!(depth(env, true), Depth::Plain, "{env:?}");
         }
-        // an empty NO_COLOR is not set
+        // 值为空的 NO_COLOR 不算设置了
         assert_ne!(
             depth(&[("TERM", "xterm-256color"), ("NO_COLOR", "")], true),
             Depth::Plain
@@ -240,7 +240,7 @@ mod tests {
         assert_eq!(depth(&[("CLICOLOR_FORCE", "0")], false), Depth::Plain);
         assert_ne!(depth(&[("FORCE_COLOR", "1")], false), Depth::Plain);
         assert_eq!(depth(&[("FORCE_COLOR", "3")], false), Depth::Extended);
-        // NO_COLOR wins
+        // NO_COLOR 优先
         assert_eq!(
             depth(&[("FORCE_COLOR", "1"), ("NO_COLOR", "1")], false),
             Depth::Plain

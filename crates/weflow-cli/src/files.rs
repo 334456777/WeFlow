@@ -1,4 +1,4 @@
-//! Writing the files of a command: JSON, text and CSV, and the folders they go into.
+//! 写出命令的文件：JSON、文本和 CSV，以及存放它们的文件夹。
 
 use std::path::{Path, PathBuf};
 
@@ -6,6 +6,7 @@ use serde_json::Value;
 use weflow_core::error::{AppError, AppResult};
 use weflow_core::export_msg::{csv_cell, csv_text_cell, write_csv};
 
+/// 把 `value` 写成带缩进的 JSON 文件 `path`，需要时先创建所在的文件夹。
 pub(crate) fn write_json_file(path: &Path, value: &Value) -> AppResult<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|err| {
@@ -18,6 +19,7 @@ pub(crate) fn write_json_file(path: &Path, value: &Value) -> AppResult<()> {
         .map_err(|err| AppError::runtime(format!("failed to write {}: {err}", path.display())))
 }
 
+/// 导出的文件：`out` 有扩展名时就是 `out`，否则是文件夹 `out` 里的 `default_name`。
 pub(crate) fn export_path(out: &Path, default_name: &str) -> PathBuf {
     if out.extension().is_some() {
         out.to_path_buf()
@@ -26,22 +28,22 @@ pub(crate) fn export_path(out: &Path, default_name: &str) -> PathBuf {
     }
 }
 
-/// The zip `--zip` writes (#1040): `out` when it names a `.zip` file, `default_name` in the folder `out` otherwise.
+/// `--zip` 写出的 zip 文件（#1040）：`out` 是 `.zip` 文件名时就是 `out`，否则是文件夹 `out` 里的 `default_name`。
 ///
 /// # Errors
 ///
-/// A usage error when `out` has another extension: a zip is not written under the name of a text, a page or a table.
+/// `out` 带别的扩展名时返回用法错误：zip 不以文本、网页或表格的文件名写出。
 pub(crate) fn zip_target(out: &Path, default_name: &str) -> AppResult<PathBuf> {
     zip_in(out, default_name)
         .ok_or_else(|| AppError::usage("--zip writes a zip: give --out a folder or a .zip file"))
 }
 
-/// The file `backup create` writes (#1134): `default_name` in `out` when `out` is a folder, one that is there already
-/// or a name without an extension; `out` itself when it names a `.zip` file.
+/// `backup create` 写出的文件（#1134）：`out` 是已有的文件夹或不带扩展名的名字时，是其中的 `default_name`；
+/// `out` 是 `.zip` 文件名时就是 `out`。
 ///
 /// # Errors
 ///
-/// A usage error when `out` names a file with another extension: a backup is a zip.
+/// `out` 是带别的扩展名的文件名时返回用法错误：备份是 zip 文件。
 pub(crate) fn backup_target(out: &Path, default_name: &str) -> AppResult<PathBuf> {
     if out.is_dir() {
         return Ok(out.join(default_name));
@@ -50,8 +52,7 @@ pub(crate) fn backup_target(out: &Path, default_name: &str) -> AppResult<PathBuf
         .ok_or_else(|| AppError::usage("a backup is a zip: give --out a folder or a .zip file"))
 }
 
-/// `out` when it names a `.zip` file, `default_name` in the folder `out` when it has no extension; `None` when it has
-/// another one.
+/// `out` 是 `.zip` 文件名时为 `out`，没有扩展名时为文件夹 `out` 里的 `default_name`；带别的扩展名时为 `None`。
 fn zip_in(out: &Path, default_name: &str) -> Option<PathBuf> {
     let other = out
         .extension()
@@ -59,7 +60,7 @@ fn zip_in(out: &Path, default_name: &str) -> Option<PathBuf> {
     (!other).then(|| export_path(out, default_name))
 }
 
-/// The folder `path` goes into, made when it is not there: the writers of xlsx, HTML and SQL do not make it.
+/// 创建 `path` 所在的文件夹（不存在时）：xlsx、HTML 和 SQL 的写出函数不会创建它。
 pub(crate) fn make_parent(path: &Path) -> AppResult<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|err| {
@@ -69,18 +70,22 @@ pub(crate) fn make_parent(path: &Path) -> AppResult<()> {
     Ok(())
 }
 
+/// 把 `text` 写进 `path`，需要时先创建所在的文件夹。
 pub(crate) fn write_text_file(path: &Path, text: &str) -> AppResult<()> {
     make_parent(path)?;
     std::fs::write(path, text)
         .map_err(|err| AppError::runtime(format!("failed to write {}: {err}", path.display())))
 }
 
-/// Writes `text`, the lines of a CSV file, to `path` as every CSV is written: UTF-8 after a byte order mark, so that
-/// Excel reads it as UTF-8 (see [`write_csv`]).
+/// 把 CSV 文件的各行 `text` 按所有 CSV 的写法写进 `path`：字节顺序标记（BOM）之后是 UTF-8，
+/// Excel 才会按 UTF-8 读取（见 [`write_csv`]）。
 pub(crate) fn write_csv_text(path: &Path, text: &str) -> AppResult<()> {
     write_csv(path, text).map_err(|err| AppError::runtime(format!("{err:#}")))
 }
 
+/// 把列表 `value` 写成 CSV 文件 `path`：表头是各个对象出现过的全部键，按首次出现的顺序排列，不是对象的元素略过；
+/// 列表里没有对象时写成 `index,value` 两列。字符串由 [`csv_text_cell`] 写出，以免被当成公式。
+/// `value` 不是列表时返回运行时错误。
 pub(crate) fn write_csv_file(path: &Path, value: &Value) -> AppResult<()> {
     let rows = value.as_array().ok_or_else(|| {
         AppError::runtime("CSV export expects an array; use --format json for nested data")
@@ -142,7 +147,7 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    /// A list's CSV is the byte order mark, then the header of the rows' keys and a line per row (#1075).
+    /// 列表的 CSV 先是字节顺序标记，然后是由各元素的键组成的表头，每个元素占一行（#1075）。
     #[test]
     fn a_list_csv_starts_with_the_byte_order_mark() {
         let dir = weflow_native::fixture::TestDir::new("weflow-list-csv");
@@ -168,7 +173,7 @@ mod tests {
         );
     }
 
-    /// A string that starts like a formula gets a `'` in front; a number keeps its sign (#1219).
+    /// 开头像公式的字符串前面加上 `'`；数字保留正负号（#1219）。
     #[test]
     fn a_list_csv_writes_formula_like_text_as_text() {
         let dir = weflow_native::fixture::TestDir::new("weflow-list-csv-formula");
@@ -217,7 +222,7 @@ mod tests {
         }
     }
 
-    /// A backup goes into a folder that is there, whatever its name, as into a name without an extension (#1134).
+    /// 备份写进已有的文件夹，不论文件夹叫什么名字，与写进不带扩展名的名字一样（#1134）。
     #[test]
     fn a_backup_goes_to_a_zip_file_or_into_a_folder() {
         let dir = weflow_native::fixture::TestDir::new("weflow-backup-target");

@@ -1,10 +1,9 @@
-//! Writing files through a temporary file renamed into place, so no reader ever sees one half written, and locking
-//! them while they are read, changed and written back.
+//! 先写临时文件再改名替换的写入，读取的一方不会看到写了一半的文件；以及读取、修改、写回期间对文件加锁。
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-/// A temporary name next to `path`, unique in this process.
+/// `path` 旁边的临时文件名，在本进程内唯一。
 pub(crate) fn temporary_sibling(path: &Path) -> PathBuf {
     static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -13,9 +12,9 @@ pub(crate) fn temporary_sibling(path: &Path) -> PathBuf {
     PathBuf::from(name)
 }
 
-/// Writes `bytes` to `path` through a temporary file renamed into place. Another thread never sees the file half
-/// written (an export's media threads check for an image another one is still writing, issue #52), and two that
-/// write it at once both leave a complete file.
+/// 先写临时文件再改名替换，把 `bytes` 写到 `path`。
+/// 其他线程不会看到写了一半的文件（导出的媒体线程会检查另一个线程还在写的图片，#52），
+/// 两个线程同时写时都留下完整的文件。
 pub(crate) fn write_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let tmp = temporary_sibling(path);
     let written = std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, path));
@@ -25,7 +24,7 @@ pub(crate) fn write_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()>
     written
 }
 
-/// [`write_atomically`] for a copy of `from`.
+/// 同 [`write_atomically`]，写入的是 `from` 的副本。
 pub(crate) fn copy_atomically(from: &Path, path: &Path) -> std::io::Result<()> {
     let tmp = temporary_sibling(path);
     let copied = std::fs::copy(from, &tmp).and_then(|_| std::fs::rename(&tmp, path));
@@ -35,9 +34,8 @@ pub(crate) fn copy_atomically(from: &Path, path: &Path) -> std::io::Result<()> {
     copied
 }
 
-/// [`write_atomically`] for a file only its owner may read (#812): the new file is made as
-/// [`crate::private_files::open_options`] makes one, whatever the mode of the file it replaces, and reaches the disk
-/// before it replaces it.
+/// 同 [`write_atomically`]，用于只允许所有者读取的文件（#812）：新文件按 [`crate::private_files::open_options`]
+/// 的方式创建，不论被替换的文件是什么权限，并在替换之前写到磁盘。
 pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let tmp = temporary_sibling(path);
     let written = (|| {
@@ -56,8 +54,8 @@ pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     written
 }
 
-/// `fs::rename` over an existing file. On Windows the replace can fail for a moment while another process (a reader,
-/// an antivirus scan) has the old file open, so it is retried briefly there.
+/// 用 `fs::rename` 替换已有的文件。在 Windows 上，其他进程（读取的一方、杀毒扫描）打开着旧文件时，
+/// 替换会短暂地失败，所以在那里短时间内重试。
 pub(crate) fn rename_replacing(from: &Path, to: &Path) -> std::io::Result<()> {
     let mut attempts = 0;
     loop {
@@ -76,8 +74,8 @@ pub(crate) fn rename_replacing(from: &Path, to: &Path) -> std::io::Result<()> {
     }
 }
 
-/// An exclusive lock on `<path>.lock`, waited for, so that processes and threads reading `path`, changing it and
-/// writing it back take turns; released when the file returned is dropped. The folder of `path` must be there.
+/// 等待并取得 `<path>.lock` 的独占锁，让读取、修改、写回 `path` 的进程和线程轮流进行；返回的文件丢弃时释放。
+/// `path` 所在的文件夹必须已经存在。
 pub(crate) fn lock_beside(path: &Path) -> std::io::Result<std::fs::File> {
     let mut name = path.as_os_str().to_os_string();
     name.push(".lock");
@@ -105,7 +103,7 @@ mod tests {
         let copy = dir.join("b.jpg");
         super::copy_atomically(&src, &copy).unwrap();
         assert_eq!(std::fs::read(&copy).unwrap(), b"copied");
-        // a write that fails (no such folder) leaves nothing behind either
+        // 失败的写入（文件夹不存在）也不留下任何东西
         assert!(super::write_atomically(&dir.join("missing").join("c.jpg"), b"x").is_err());
         let mut names: Vec<String> = std::fs::read_dir(&dir)
             .unwrap()
@@ -118,7 +116,7 @@ mod tests {
     #[test]
     fn a_write_that_cannot_be_renamed_into_place_leaves_nothing_behind() {
         let dir = weflow_native::fixture::TestDir::new("weflow-atomic-rename");
-        // a folder where the file goes: the temporary file is written, then renaming it over the folder fails
+        // 文件的位置上是一个文件夹：临时文件能写成，改名替换文件夹时失败
         let path = dir.join("a.wav");
         std::fs::create_dir(&path).unwrap();
         assert!(super::write_atomically(&path, b"RIFF....WAVE").is_err());
@@ -152,7 +150,7 @@ mod tests {
             let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode, 0o600, "the owner's only, whatever the file replaced");
         }
-        // a folder where the file goes: renaming over it fails, and the folder and the file stay as they were
+        // 文件的位置上是一个文件夹：改名替换失败，文件夹和原有的文件保持不变
         let folder = dir.join("a.json");
         std::fs::create_dir(&folder).unwrap();
         assert!(super::write_private(&folder, b"x").is_err());

@@ -1,4 +1,4 @@
-//! `backup create`: the account's databases, each with its WAL, and the media asked for, into a ZIP archive.
+//! `backup create`：把账号的数据库（各连同它的 WAL）和要求的媒体写进 ZIP 压缩包。
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -19,25 +19,25 @@ use super::{
     MANIFEST_NAME,
 };
 
-/// How many times a database is copied when WeChat writes to it, or starts its WAL over, while it is being copied.
-/// The last copy is kept even then, and the backup names the database in `unsettled`.
+/// 复制数据库期间微信写入它或让它的 WAL 从头开始时，这个数据库最多复制的次数。
+/// 最后一次仍有变化时也保留这次的结果，并在备份的 `unsettled` 中列出这个数据库。
 const COPY_ATTEMPTS: usize = 3;
 
-/// The length of a WAL's header (SQLite's `wal.c`): magic, format, page size, checkpoint sequence, the two salts and
-/// its checksum. A checkpoint that starts the WAL over gives it a new sequence number and new salts.
+/// WAL 文件头的长度（SQLite 的 `wal.c`）：魔数、格式版本、页大小、checkpoint 序号、两个 salt 和文件头的校验和。
+/// 让 WAL 从头开始的 checkpoint 会换用新的序号和 salt。
 const WAL_HEADER: usize = 32;
 
-/// A file to put in a backup.
+/// 要放进备份的一个文件。
 struct Collected {
     path: PathBuf,
-    /// Its path in the backup.
+    /// 在备份中的路径。
     name: String,
     method: CompressionMethod,
-    /// A database's WAL (`<name>-wal` beside it) and its path in the backup: copied with the database.
+    /// 数据库的 WAL（旁边的 `<name>-wal`）及其在备份中的路径，与数据库一起复制。
     wal: Option<(PathBuf, String)>,
 }
 
-/// What has gone into a backup so far.
+/// 到目前为止写进备份的条目，以及跳过的文件和一直没有复制稳定的数据库。
 #[derive(Default)]
 struct Written {
     entries: Vec<BackupEntry>,
@@ -54,20 +54,21 @@ impl Written {
     }
 }
 
-/// Write a backup of the account in `account_dir` to `out_path`: its databases, and what `options` add.
-/// `emoji_dir` is WeFlow's sticker cache.
+/// 把 `account_dir` 中账号的备份写到 `out_path`：数据库，以及 `options` 加入的内容。`emoji_dir` 是 WeFlow 的表情缓存。
 ///
-/// Each file is read and written in pieces, so a large video takes no more memory than a small one. The media are
-/// stored as they are, since they are compressed already. The archive is written beside `out_path` under another
-/// name and takes its place only when complete: a backup already at `out_path` stays as it was when this fails.
-/// Neither is backed up itself when it lies in a folder that is.
+/// 数据库和媒体分块读写，大视频占用的内存不比小文件多。媒体本身已经压缩过，原样存放。
+/// 压缩包先以另一个名字写在 `out_path` 旁边，完成后才替换 `out_path`：备份失败时，`out_path` 处原有的备份保持不变。
+/// `out_path` 和临时文件位于被备份的文件夹中时，不会被收进备份。
 ///
-/// A database is copied with its WAL as one: when WeChat writes to the database (a checkpoint) or starts the WAL
-/// over while they are copied, both are copied again, up to three times (`COPY_ATTEMPTS`; `unsettled` names those
-/// that never held still). The WAL index (`-shm`) is left out, since SQLite rebuilds it from the WAL.
+/// 数据库与它的 WAL 作为一组复制：复制期间微信写入数据库（checkpoint）或让 WAL 从头开始时，两者重新复制，
+/// 最多三次（`COPY_ATTEMPTS`；一直没有稳定下来的列在 `unsettled` 中）。WAL 整个读入内存。WAL 索引（`-shm`）不备份，
+/// SQLite 会按 WAL 重建它。
 ///
-/// A file that is gone by the time it is read (WeChat removes some meanwhile) is left out. One that cannot be read is
-/// listed in `skipped` when it is a medium or a sticker, and fails the backup when it is one of the databases.
+/// 读取时已经不在的文件（微信在此期间会删掉一些）不写入备份。
+/// 读不了的文件是媒体或表情时列在 `skipped` 中，是数据库时备份失败。
+///
+/// # Errors
+/// 无法创建临时文件、写入压缩包失败、无法用它替换 `out_path`，或者有读不了的数据库文件（含 WAL）时。
 pub fn create_backup(
     account_dir: &Path,
     options: &BackupOptions,
@@ -87,8 +88,8 @@ pub fn create_backup(
     )
 }
 
-/// [`create_backup`], calling `copied` with each database just copied, before its WAL is read: the tests write to
-/// it there as WeChat would.
+/// 同 [`create_backup`]，另在每个数据库刚复制完、读取它的 WAL 之前，用这个数据库调用 `copied`：
+/// 测试在这里像微信那样写入它。
 fn create_backup_watched(
     account_dir: &Path,
     options: &BackupOptions,
@@ -103,7 +104,7 @@ fn create_backup_watched(
         name.push(format!(".{}.weflow-partial", std::process::id()));
         PathBuf::from(name)
     };
-    // a failure names the file asked for, not the temporary one beside it
+    // 报错中写要求的文件，而不是它旁边的临时文件
     let file =
         fs::File::create(&partial).with_context(|| format!("create {}", out_path.display()))?;
     let excluded: Vec<PathBuf> = [out_path, &partial]
@@ -133,7 +134,7 @@ fn create_backup_watched(
 
 #[expect(
     clippy::too_many_arguments,
-    reason = "the inputs of create_backup, passed on as they are"
+    reason = "create_backup 的参数，原样传下去"
 )]
 fn write_backup(
     mut zip: ZipWriter<fs::File>,
@@ -247,7 +248,7 @@ fn write_backup(
     Ok(manifest)
 }
 
-/// Copy a database, and its WAL with it when it has one, into `zip`, again while WeChat changed either meanwhile.
+/// 把数据库连同它的 WAL（有的话）复制进 `zip`；复制期间微信改动了其中任何一个时重新复制。
 fn add_database(
     zip: &mut ZipWriter<fs::File>,
     item: &Collected,
@@ -266,13 +267,13 @@ fn add_database(
             return Ok(());
         };
         copied(&item.path);
-        // read whole while the database's entry is still open, so that both can be copied again (a WAL is small:
-        // SQLite moves it into the database every thousand pages or so)
+        // 在数据库的条目还没结束时把 WAL 整个读入内存，以便两者都能重新复制（WAL 不大：
+        // SQLite 大约每一千页就做一次 checkpoint，把它写回数据库）
         let wal = match fs::read(wal_path) {
             Ok(bytes) => Some(bytes),
             Err(err) if err.kind() == io::ErrorKind::NotFound => None,
             Err(err) => {
-                // the backup fails for it (it is one of the databases): no point in copying again
+                // WAL 属于数据库，读不了会让备份失败，不必再复制
                 written.entries.push(database);
                 written.skip(wal_name, &err);
                 return Ok(());
@@ -315,8 +316,8 @@ fn add_database(
     Ok(())
 }
 
-/// Start `item` in `zip` and copy the file into it, leaving the entry open so that it can still be aborted. `None`
-/// when the file is gone, or could not be read (then it is in `written.skipped`).
+/// 在 `zip` 中开始 `item` 的条目并把文件复制进去，条目保持未结束，以便还能撤销。
+/// 文件已经不在，或者读不了（这时记入 `written.skipped`）时为 `None`。
 fn copy_file(
     zip: &mut ZipWriter<fs::File>,
     item: &Collected,
@@ -332,7 +333,7 @@ fn copy_file(
     };
     let metadata = source.metadata().ok();
     let size = metadata.as_ref().map_or(0, fs::Metadata::len);
-    // the file's own time, in local time as a zip keeps it (#1215)
+    // 文件自己的修改时间，按 zip 的惯例写成本地时间（#1215）
     let time = metadata
         .and_then(|m| m.modified().ok())
         .unwrap_or_else(SystemTime::now);
@@ -357,7 +358,7 @@ fn copy_file(
     }
 }
 
-/// A file's size and last change, to tell whether it was written to.
+/// 文件的大小和最后修改时间，用来判断它是否被写入过。
 #[derive(Debug, PartialEq, Eq)]
 struct Stamp {
     len: u64,
@@ -372,14 +373,14 @@ fn stamp(path: &Path) -> Option<Stamp> {
     })
 }
 
-/// The header of the WAL at `path`, when there is a whole one.
+/// `path` 处 WAL 的文件头；没有完整的文件头时为 `None`。
 fn wal_header(path: &Path) -> Option<Vec<u8>> {
     let mut header = vec![0; WAL_HEADER];
     fs::File::open(path).ok()?.read_exact(&mut header).ok()?;
     Some(header)
 }
 
-/// The same file as `path` names, its links followed, whether it is there or only its folder.
+/// `path` 跟随链接后的规范路径；文件还不存在时，由所在文件夹的规范路径加上文件名得出。
 fn identity(path: &Path) -> Option<PathBuf> {
     fs::canonicalize(path).ok().or_else(|| {
         let folder = match path.parent() {
@@ -390,8 +391,8 @@ fn identity(path: &Path) -> Option<PathBuf> {
     })
 }
 
-/// The databases with their WAL: each `<name>-wal` beside a `<name>` goes with it, the WAL index (`<name>-shm`) is
-/// left out, and a WAL without its database stays a file of its own.
+/// 把数据库和它的 WAL 配成一组：`<name>` 旁边的 `<name>-wal` 跟着它，WAL 索引（`<name>-shm`）不要，
+/// 没有对应数据库的 WAL 仍作为单独的文件。
 fn with_their_wals(files: Vec<Collected>) -> Vec<Collected> {
     let names: HashSet<String> = files.iter().map(|f| f.name.clone()).collect();
     let mut wals: HashMap<String, (PathBuf, String)> = HashMap::new();
@@ -411,8 +412,8 @@ fn with_their_wals(files: Vec<Collected>) -> Vec<Collected> {
     out
 }
 
-/// The files under `dir`, named in the backup `<prefix>/<their path under dir>`, but those `excluded` names (as
-/// [`identity`] gives them); nothing when `dir` is missing.
+/// `dir` 下的文件，在备份中名为 `<prefix>/<在 dir 下的路径>`，不包括 `excluded` 列出的文件（按 [`identity`]
+/// 给出的路径比较）；`dir` 不存在时什么也不加。
 fn collect_dir(
     dir: &Path,
     prefix: &str,
@@ -427,7 +428,7 @@ fn collect_dir(
         let Ok(relative) = entry.path().strip_prefix(dir) else {
             continue;
         };
-        // the name first: resolving every file's path would cost a look-up of each folder on the way
+        // 先比较文件名：为每个文件解析规范路径要逐级查一遍路径上的文件夹
         let maybe_excluded = excluded
             .iter()
             .any(|x| x.file_name() == Some(entry.file_name()));
@@ -451,15 +452,15 @@ fn collect_dir(
     }
 }
 
-/// What [`copy_hashing`] copied.
+/// [`copy_hashing`] 复制的结果。
 enum Copied {
-    /// All of it: its SHA-256 and size.
+    /// 全部复制完：内容的 SHA-256 和大小。
     Whole { sha256: String, size: u64 },
-    /// Reading failed part way.
+    /// 读到一半失败。
     ReadFailed(io::Error),
 }
 
-/// Copy `reader` into `out`. Failing to write is an error.
+/// 把 `reader` 复制到 `out`，同时计算 SHA-256。读取失败时返回 [`Copied::ReadFailed`]，写入失败时返回错误。
 fn copy_hashing(reader: &mut impl Read, out: &mut impl Write) -> io::Result<Copied> {
     let mut hasher = Sha256::new();
     let mut size = 0u64;
@@ -519,8 +520,8 @@ mod tests {
         assert_eq!(inspected.entries[0].sha256, manifest.entries[0].sha256);
     }
 
-    /// The media of WeChat 4.x (`msg/attach`, `msg/video`, `msg/file`) and WeFlow's sticker cache come in only when
-    /// asked for (#643), stored as they are; the stickers go back into the sticker cache.
+    /// 微信 4.x 的媒体（`msg/attach`、`msg/video`、`msg/file`）和 WeFlow 的表情缓存只在要求时加入（#643），
+    /// 原样存放；恢复时表情放回表情缓存。
     #[test]
     fn media_and_stickers_come_in_when_asked() {
         let account_dir = temp_dir("weflow-backup-media");
@@ -599,7 +600,7 @@ mod tests {
         );
     }
 
-    /// A WAL as SQLite starts it: the header (with `salt` in its checkpoint sequence and salts), then a frame.
+    /// SQLite 新开始的 WAL：文件头（checkpoint 序号和两个 salt 的每个字节都是 `salt`），后面接一帧。
     fn wal(salt: u8, frame: &[u8]) -> Vec<u8> {
         let mut bytes = vec![0x37, 0x7f, 0x06, 0x82, 0, 0x2d, 0xe2, 0x18, 0, 0, 0x10, 0];
         bytes.extend([salt; 12]);
@@ -625,7 +626,7 @@ mod tests {
         bytes
     }
 
-    /// A database and its WAL go in together; the WAL index stays out, since SQLite rebuilds it (#817).
+    /// 数据库和它的 WAL 一起写入；WAL 索引不写入，因为 SQLite 会重建它（#817）。
     #[test]
     fn a_database_goes_with_its_wal_and_without_its_index() {
         let account = account_with_wal("weflow-backup-wal");
@@ -653,7 +654,7 @@ mod tests {
             archived(&archive, "db_storage/message/message_0.db-wal"),
             wal(1, b"frames")
         );
-        // the archive is checked against its manifest on restore, the WAL's entry included
+        // 恢复时按清单检查压缩包，包括 WAL 的条目
         let target = temp_dir("weflow-backup-wal-target");
         restore_backup(&archive, &target, None, &|_, _| {}).unwrap();
         assert_eq!(
@@ -663,8 +664,7 @@ mod tests {
         );
     }
 
-    /// Each file's entry has the file's own time, and the manifest the time of the backup, in local time as a zip
-    /// keeps it, whatever the time zone of the computer (#1215).
+    /// 每个文件的条目带有文件自己的时间，清单带有备份的时间；不论电脑在哪个时区，都按 zip 的惯例写成本地时间（#1215）。
     #[test]
     fn the_entries_have_the_local_time_of_their_files() {
         use chrono::Timelike as _;
@@ -709,8 +709,7 @@ mod tests {
         );
     }
 
-    /// WeChat checkpoints while the database is copied and starts its WAL over: both are copied again, and the
-    /// backup holds the database and WAL of one moment (#817).
+    /// 复制数据库期间微信做了 checkpoint 并让 WAL 从头开始：两者重新复制，备份中的数据库和 WAL 属于同一时刻（#817）。
     #[test]
     fn a_database_written_to_meanwhile_is_copied_again() {
         let account = account_with_wal("weflow-backup-again");
@@ -750,7 +749,7 @@ mod tests {
         );
     }
 
-    /// A database WeChat keeps writing to is copied [`COPY_ATTEMPTS`] times, then kept as it is and named (#817).
+    /// 微信一直在写入的数据库复制 [`COPY_ATTEMPTS`] 次后保留最后一次的结果，并列在 `unsettled` 中（#817）。
     #[test]
     fn a_database_that_never_holds_still_is_named() {
         let account = account_with_wal("weflow-backup-busy");
@@ -783,8 +782,7 @@ mod tests {
         );
     }
 
-    /// A backup written into a folder it backs up does not take itself in, nor its file being written; it replaces
-    /// the backup already there only once complete (#817).
+    /// 写到被备份的文件夹中的备份不收进它自己，也不收进正在写入的临时文件；完成后才替换那里原有的备份（#817）。
     #[test]
     fn the_backup_leaves_itself_out() {
         let account = temp_dir("weflow-backup-self");
@@ -819,7 +817,7 @@ mod tests {
         );
     }
 
-    /// Keeps the file at `path` from being opened by anyone else until dropped, as WeChat may.
+    /// 在丢弃之前让其他人打不开 `path` 处的文件，就像微信有时那样。
     struct Unreadable {
         #[cfg(windows)]
         _held: fs::File,
@@ -858,8 +856,7 @@ mod tests {
         }
     }
 
-    /// A medium that cannot be read is left out and listed; a database that cannot be read fails the backup, and
-    /// the one already at the output stays as it was (#817).
+    /// 读不了的媒体不写入备份并列出来；读不了的数据库使备份失败，输出位置原有的备份保持不变（#817）。
     #[test]
     fn files_that_cannot_be_read_are_reported() {
         let account = temp_dir("weflow-backup-unreadable");

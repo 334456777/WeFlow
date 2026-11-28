@@ -1,4 +1,4 @@
-//! Media: images and voices as files, videos in parts, Moments media.
+//! 媒体：图片和语音作为文件返回，视频按请求的范围分段发送，朋友圈的媒体。
 
 use std::path::{Path, PathBuf};
 
@@ -12,14 +12,14 @@ use super::common::{
 fn media_come_back_as_files_from_the_process() {
     use weflow_native::fixture::{VoiceSpec, DAY, T0};
     let root = temp_root("media");
-    // stand-in JPEGs: SOI, bytes, EOI (without its end one would be taken for one cut short)
+    // 代替真正 JPEG 的数据：SOI、若干字节、EOI（没有结尾标记时会被当成截短的图片）
     let mut jpeg = vec![0xFF, 0xD8, 0xFF, 0xE0];
     jpeg.extend((0..3000u32).map(|i| (i as u8).wrapping_mul(7) | 1));
     jpeg.extend([0xFF, 0xD9]);
     let voice_at = T0 + 500;
     let mut img_dir = PathBuf::new();
     let home = account_home_with(&root, |f| {
-        // the image of `wxid_bob`'s message 3 (an old-style .dat: the whole file XOR-ed) and a real SILK voice
+        // `wxid_bob` 的消息 3 的图片（旧格式的 `.dat`：整个文件做了异或），以及一段真正的 SILK 语音
         let img = f
             .account_dir
             .join("msg/attach")
@@ -55,14 +55,14 @@ fn media_come_back_as_files_from_the_process() {
     );
     let auth = format!("Bearer {TOKEN}");
 
-    // the image: its bytes, the same as the child process writes, with an ETag that answers 304
+    // 图片：回答它的字节，与子进程写出的相同，带着可以换来 304 的 ETag
     let query = format!("session-id=wxid_bob&local-id=3&create-time={}", T0 + DAY);
     let r = server.call("GET", &format!("/api/chat/image-data?{query}"), "");
     assert_eq!(r.status, 200, "{}", r.body);
     assert_eq!(r.headers["content-type"], "image/jpeg");
     assert_eq!(r.bytes, jpeg);
     assert!(r.headers["cache-control"].contains("max-age"));
-    // the time in line for a place to decode, then the decoding
+    // 先是排队等待解码名额的时间，然后是解码
     let timing = &r.headers["server-timing"];
     assert!(
         timing.starts_with("wait;") && timing.contains(", cmd;desc=\"in process\";"),
@@ -95,7 +95,7 @@ fn media_come_back_as_files_from_the_process() {
         "",
     );
     assert_eq!(other.status, 200);
-    // the file as it is, even to a client that takes compressed answers: an image is compressed already
+    // 即使客户端接受压缩的回答，也原样发送文件：图片本来就是压缩过的
     let plain = server.request(
         "GET",
         &format!("/api/chat/image-data?{query}"),
@@ -105,8 +105,8 @@ fn media_come_back_as_files_from_the_process() {
     assert_eq!(plain.headers.get("content-encoding"), None);
     assert_eq!(plain.bytes, jpeg);
 
-    // a part of it, as a player or a resumed download asks: 206, or 416 past the end, or the whole file when it
-    // changed since (`If-Range`)
+    // 像播放器或断点续传那样请求一部分：回答 206；超出结尾时回答 416；
+    // 文件在那之后变过（`If-Range` 不符）时回答整个文件
     let part = |range: &str, if_range: &str| {
         let mut headers = vec![
             ("Authorization", auth.as_str()),
@@ -138,7 +138,7 @@ fn media_come_back_as_files_from_the_process() {
     assert_eq!(r.status, 416);
     assert_eq!(r.headers["content-range"], format!("bytes */{len}"));
 
-    // a thumbnail for a list: WeChat's own `_t.dat` when there is one, else the image
+    // 列表用的缩略图：有微信自己的 `_t.dat` 时用它，否则用图片本身
     let thumb = format!("/api/chat/image-data?{query}&variant=thumb");
     assert_eq!(server.call("GET", &thumb, "").bytes, jpeg);
     let small: Vec<u8> = [0xFF, 0xD8, 0xFF, 0xE0, 1, 2, 3, 0xFF, 0xD9].to_vec();
@@ -162,7 +162,7 @@ fn media_come_back_as_files_from_the_process() {
         ),
     );
     assert_eq!(form_parts(&child)[1].1, small);
-    // and the image itself is still the image
+    // 不带 `variant` 时仍是图片本身
     assert_eq!(
         server
             .call("GET", &format!("/api/chat/image-data?{query}"), "")
@@ -170,7 +170,7 @@ fn media_come_back_as_files_from_the_process() {
         jpeg
     );
 
-    // the files WeChat keeps of it (#194): the thumbnail and the image are here, the HD original is not yet
+    // 微信为这张图片保存的文件（#194）：缩略图和普通图都在，原图还没有
     let info = format!("/api/chat/image-info?{query}");
     let r = server.call("GET", &info, "");
     assert_eq!(r.status, 200, "{}", r.body);
@@ -189,7 +189,7 @@ fn media_come_back_as_files_from_the_process() {
     assert_eq!(server.call("GET", &hd_url, "").status, 404);
     let normal_url = format!("/api/chat/image-data?{query}&variant=normal");
     assert_eq!(server.call("GET", &normal_url, "").bytes, jpeg);
-    // once WeChat has downloaded it: `hd` is the original, and `normal` still the image opened
+    // 微信下载了原图之后：`hd` 是原图，`normal` 仍是之前打开的普通图
     let mut original = vec![0xFF, 0xD8, 0xFF, 0xE0];
     original.extend((0..6000u32).map(|i| (i as u8).wrapping_mul(13) | 1));
     original.extend([0xFF, 0xD9]);
@@ -202,7 +202,7 @@ fn media_come_back_as_files_from_the_process() {
     let r = server.call("GET", &hd_url, "");
     assert_eq!((r.status, r.bytes == original), (200, true));
     assert_eq!(server.call("GET", &normal_url, "").bytes, jpeg);
-    // one file of the image at a time
+    // 一次只能请求图片的一个文件（`variant` 只能给一次）
     assert_eq!(
         server
             .call("GET", &format!("{normal_url}&variant=thumb"), "")
@@ -211,8 +211,7 @@ fn media_come_back_as_files_from_the_process() {
     );
     std::fs::remove_file(img_dir.join("aabbccddeeff00112233445566778899_h.dat")).unwrap();
 
-    // a screen of images asked for at once, one decoded at a time: they wait in line instead of answering 429, and
-    // take no place of the other reads
+    // 一屏的图片同时请求、每次只解码一张：它们排队等待，不回答 429，也不占其他读取的名额
     let statuses: Vec<u16> = std::thread::scope(|s| {
         let all: Vec<_> = (0..20)
             .map(|_| s.spawn(|| server.call("GET", &format!("/api/chat/image-data?{query}"), "")))
@@ -221,7 +220,7 @@ fn media_come_back_as_files_from_the_process() {
         all.into_iter().map(|h| h.join().unwrap().status).collect()
     });
     assert!(statuses.iter().all(|&s| s == 200), "{statuses:?}");
-    // so do the reads of /api/, one at a time here; a child process route is refused at once instead
+    // `/api/` 的读取也排队（这里每次只执行一个）；子进程路由则立即回答 429
     let at_once = |target: &str, n: usize| -> Vec<u16> {
         std::thread::scope(|s| {
             let all: Vec<_> = (0..n)
@@ -235,7 +234,7 @@ fn media_come_back_as_files_from_the_process() {
     let statuses = at_once("/chat/sessions?limit=1", 8);
     assert!(statuses.contains(&429), "{statuses:?}");
 
-    // the voice, decoded to WAV: the same as the child process prints in base64
+    // 语音解码成 WAV：与子进程以 base64 打印的相同
     let query = format!(
         "session-id=wxid_bob&local-id=6&create-time={voice_at}&server-id=9000000000001&sender=wxid_bob"
     );
@@ -273,7 +272,7 @@ fn media_come_back_as_files_from_the_process() {
         r.bytes
     );
 
-    // failures are the command's --json document, as from the child process
+    // 失败的回答是命令的 `--json` 文档，与子进程的相同
     let failed = |api: &str, child_body: &str| {
         let own = server.call("GET", api, "");
         let child = server.call("POST", &api["/api".len()..], child_body);
@@ -286,7 +285,7 @@ fn media_come_back_as_files_from_the_process() {
             child.body
         );
     };
-    // a text message has no image
+    // 文字消息没有图片
     failed(
         "/api/chat/image-data?session-id=wxid_bob&local-id=1",
         r#"{"session-id": "wxid_bob", "local-id": "1", "out": "unused.jpg"}"#,
@@ -295,12 +294,12 @@ fn media_come_back_as_files_from_the_process() {
         "/api/chat/voice-data?session-id=wxid_bob&local-id=99",
         r#"{"session-id": "wxid_bob", "local-id": "99"}"#,
     );
-    // a command line that does not parse is reported by the child process, which writes nothing
+    // 解析不了的命令行由服务进程里的 clap 报错（#432），什么也不写出（没有名为 `-` 的文件）
     let r = server.call("GET", "/api/chat/image-data?session-id=wxid_bob", "");
     assert_eq!(r.status, 400, "{}", r.body);
     assert_eq!(r.json()["error"]["code"], "invalid_arguments");
     assert!(!Path::new("-").exists());
-    // a value given twice is refused, not handed to the next argument: no message 6 of a conversation `wxid_bob`
+    // 给了两次的值被拒绝，不交给下一个参数：不会读成会话 `wxid_bob` 的消息 6
     for (method, route) in [
         ("GET", "/api/chat/voice-data"),
         ("POST", "/chat/voice-data"),
@@ -316,7 +315,7 @@ fn media_come_back_as_files_from_the_process() {
     }
     assert!(!Path::new("-").exists());
 
-    // only GET, and the file is the answer
+    // 只接受 GET，回答就是文件本身，不接受 `out`
     let r = server.call("POST", &format!("/api/chat/image-data?{query}"), "");
     assert_eq!(r.status, 405);
     assert_eq!(r.headers["allow"], "GET");
@@ -328,14 +327,15 @@ fn media_come_back_as_files_from_the_process() {
     assert_eq!(r.status, 400, "{}", r.body);
 }
 
-/// An open `GET /api/push/messages` and what it sent so far.
+/// 视频按请求的范围分段发送：整个视频、几段范围、`If-None-Match` 和 `If-Range`，缩略图和封面，
+/// 经子进程写出的文件，以及不在本机或不是视频的消息。
 #[test]
 fn videos_are_sent_in_the_parts_asked_for() {
     use weflow_native::fixture::{MsgSpec, DAY, T0};
     let root = temp_root("video");
     let md5 = "0123456789abcdef0123456789abcdef";
     let at = T0 + 4 * DAY + 60;
-    // larger than one chunk read, so a range crosses chunks
+    // 比一次读取的块大，范围会跨过块的边界
     let video: Vec<u8> = (0..700_000u32).map(|i| (i % 251) as u8).collect();
     let (cover, thumb) = (b"\xFF\xD8\xFFcover".to_vec(), b"\xFF\xD8\xFFthumb".to_vec());
     let mut folder = PathBuf::new();
@@ -351,7 +351,7 @@ fn videos_are_sent_in_the_parts_asked_for() {
                     MsgSpec::text(4, "wxid_me", T0 + 3 * DAY, "later"),
                     MsgSpec::text(5, "wxid_bob", T0 + 4 * DAY, "see you"),
                     MsgSpec::text(7, "wxid_bob", at, &xml(md5)).of_type(43),
-                    // WeChat has not downloaded this one
+                    // 微信还没有下载这一个
                     MsgSpec::text(
                         8,
                         "wxid_bob",
@@ -380,7 +380,7 @@ fn videos_are_sent_in_the_parts_asked_for() {
         server.request("GET", &format!("/api/chat/video-data?{q}"), &headers, "")
     };
 
-    // the whole video, then parts of it, as a player asks while it plays and seeks
+    // 先请求整个视频，再像播放器边播放边拖动时那样请求其中的几段
     let r = get(&[], &query);
     assert_eq!(r.status, 200, "{}", r.body);
     assert_eq!(r.headers["content-type"], "video/mp4");
@@ -409,7 +409,7 @@ fn videos_are_sent_in_the_parts_asked_for() {
         416
     );
     assert_eq!(get(&[("If-None-Match", &etag)], &query).status, 304);
-    // a changed file is another file
+    // 文件变了就是另一个文件：`If-Range` 不再相符，回答整个文件
     let r = get(&[("Range", "bytes=0-1"), ("If-Range", &etag)], &query);
     assert_eq!(r.status, 206);
     std::fs::write(folder.join(format!("{md5}.mp4")), &video[..1000]).unwrap();
@@ -417,7 +417,7 @@ fn videos_are_sent_in_the_parts_asked_for() {
     assert_eq!((r.status, r.bytes.len()), (200, 1000));
     std::fs::write(folder.join(format!("{md5}.mp4")), &video).unwrap();
 
-    // its thumbnail, else its cover
+    // 有缩略图时给缩略图，否则给封面
     let r = get(&[], &format!("{query}&thumb=true"));
     assert_eq!(
         (r.status, r.headers["content-type"].as_str()),
@@ -427,7 +427,7 @@ fn videos_are_sent_in_the_parts_asked_for() {
     std::fs::remove_file(folder.join(format!("{md5}_thumb.jpg"))).unwrap();
     assert_eq!(get(&[], &format!("{query}&thumb=true")).bytes, cover);
 
-    // through the child process: the video written to a file
+    // 经子进程：视频写进文件
     let child = server.call(
         "POST",
         "/chat/video-data?return=file",
@@ -439,7 +439,7 @@ fn videos_are_sent_in_the_parts_asked_for() {
     let result: Value = serde_json::from_slice(&parts[0].1).unwrap();
     assert_eq!(result["success"], true, "{result}");
 
-    // not on this computer: 404; not a video: 400
+    // 不在这台电脑上：404；不是视频：400
     let r = get(
         &[],
         &format!("session-id=wxid_bob&local-id=8&create-time={}", at + 60),
@@ -459,8 +459,7 @@ fn videos_are_sent_in_the_parts_asked_for() {
 #[test]
 fn moments_media_come_from_the_cache_and_only_from_wechat() {
     use md5::{Digest, Md5};
-    // what `sns media` fetched before is kept in the cache, named after the md5 of its address: the route reads it
-    // from there, without the network (#202)
+    // `sns media` 下载过的文件保存在缓存里，以地址的 md5 命名：路由从那里读取，不联网（#202）
     let root = temp_root("sns-media");
     let home = account_home(&root);
     let (exit, listed, _) = run_cli(&home, &["--json", "cache", "list"]);
@@ -486,7 +485,7 @@ fn moments_media_come_from_the_cache_and_only_from_wechat() {
     let video: Vec<u8> = (0..300_000u32).map(|i| (i % 253) as u8).collect();
     cached(video_url, ".mp4", &video);
 
-    // `sns media` copies a video it finds in the cache to `--out`, and gives its size with or without `--out`
+    // `sns media` 把在缓存中找到的视频复制到 `--out`，带不带 `--out` 都给出它的大小
     let saved = root.join("saved").join("video.mp4");
     let (exit, stdout, stderr) = run_cli(
         &home,
@@ -511,7 +510,7 @@ fn moments_media_come_from_the_cache_and_only_from_wechat() {
 
     let server = start(&home, &["--api-token", TOKEN]);
 
-    // and `return=file` sends that copy
+    // `return=file` 发回缓存中的这个视频
     let body = json!({ "url": video_url });
     let r = server.call("POST", "/sns/media?return=file", &body.to_string());
     assert_eq!(r.status, 200, "{}", r.body);
@@ -533,7 +532,7 @@ fn moments_media_come_from_the_cache_and_only_from_wechat() {
         get(image_url, &[("If-None-Match", &r.headers["etag"])]).status,
         304
     );
-    // a video is sent from its file, in the parts a player asks for
+    // 视频从它的文件发送，按播放器请求的范围分段
     let r = get(video_url, &[("Range", "bytes=1000-1999")]);
     assert_eq!(r.status, 206, "{}", r.body);
     assert_eq!(r.headers["content-type"], "video/mp4");
@@ -543,7 +542,7 @@ fn moments_media_come_from_the_cache_and_only_from_wechat() {
     );
     assert_eq!(r.bytes, video[1000..2000]);
 
-    // only https addresses of WeChat's media servers: the route does not fetch whatever it is given
+    // 只接受微信媒体服务器的 https 地址：路由不会去取给它的任意地址
     for url in [
         "http://shmmsns.qpic.cn/mmsns/abc/0",
         "https://127.0.0.1/secret",
@@ -554,7 +553,7 @@ fn moments_media_come_from_the_cache_and_only_from_wechat() {
         assert_eq!(r.status, 400, "{url}: {}", r.body);
         assert_eq!(r.json()["error"]["code"], "invalid_arguments", "{url}");
     }
-    // and it needs the token, as every /api/ route does
+    // 与每个 `/api/` 路由一样需要令牌
     assert_eq!(
         server
             .request(
@@ -568,9 +567,8 @@ fn moments_media_come_from_the_cache_and_only_from_wechat() {
     );
 }
 
-/// The images of a conversation whose username ends like a folder suffix (`name_1998`) are looked for under the
-/// md5 of the whole username first, then under the md5 of the name without the suffix, where the desktop app
-/// looked (#657): both are found, by the server's own reads and by the command it runs.
+/// 用户名结尾像文件夹后缀（`name_1998`）的会话，它的图片先在整个用户名的 md5 下找，
+/// 再在去掉后缀的名字的 md5 下找，即桌面版查找的位置（#657）：服务自己的读取和它运行的命令都能找到这两种。
 #[test]
 fn images_of_a_username_with_a_folder_like_suffix_are_found() {
     use md5::{Digest, Md5};
@@ -578,7 +576,7 @@ fn images_of_a_username_with_a_folder_like_suffix_are_found() {
     let md5_hex = |s: &str| weflow_native::db::hex(&Md5::digest(s.as_bytes()));
     let root = temp_root("suffixed-session");
     let at = T0 + 6 * DAY;
-    // (session, the folder its images are under, the image's md5, the image)
+    // （会话，图片所在的文件夹名，图片的 md5，图片）
     let cases: Vec<(&'static str, &str, String, Vec<u8>)> =
         [("name_1998", "name_1998"), ("name_2001", "name")]
             .into_iter()
@@ -586,7 +584,7 @@ fn images_of_a_username_with_a_folder_like_suffix_are_found() {
             .map(|(i, (session, folder))| {
                 let mut jpeg = vec![0xFF, 0xD8, 0xFF, 0xE0];
                 jpeg.extend((0..2000u32).map(|n| (n as u8).wrapping_mul(i as u8 + 3) | 1));
-                // EOI: without its end the stand-in would be taken for a JPEG cut short
+                // EOI：没有结尾标记时，这份代替 JPEG 的数据会被当成截短的图片
                 jpeg.extend([0xFF, 0xD9]);
                 (session, folder, md5_hex(session), jpeg)
             })
@@ -604,7 +602,7 @@ fn images_of_a_username_with_a_folder_like_suffix_are_found() {
             .collect();
         f.message_shard(2, &sessions);
         for (_, folder, image_md5, jpeg) in &cases {
-            // an old-style .dat: the whole file XOR-ed
+            // 旧格式的 `.dat`：整个文件做了异或
             let img = f
                 .account_dir
                 .join("msg/attach")

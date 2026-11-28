@@ -1,8 +1,7 @@
-//! Extended contact fields: labels, signature and region.
+//! 联系人的扩展字段：标签、签名和地区。
 //!
-//! WeChat keeps them in the protobuf `extra_buffer` column of the contact row (field 4
-//! signature, 5 country, 6 province, 7 city, 30 label ids) plus the `contact_label` table; the region names are
-//! translated to Chinese with the same lookup tables as WeFlow's desktop app (`data/contact_region.json`).
+//! 微信把它们存在联系人行的 protobuf 列 `extra_buffer` 中（字段 4 为签名，5 为国家，6 为省份，7 为城市，
+//! 30 为标签 ID），另有 `contact_label` 表；地区名用与桌面版相同的对照表译成中文（`data/contact_region.json`）。
 
 use std::cell::OnceCell;
 use std::collections::HashMap;
@@ -13,6 +12,7 @@ use regex::Regex;
 use serde::Deserialize;
 use serde_json::Value;
 
+/// `contact_region.json` 中的地区对照表。
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RegionData {
@@ -23,10 +23,8 @@ struct RegionData {
     city_name_by_key: HashMap<String, String>,
 }
 
-#[expect(
-    clippy::expect_used,
-    reason = "the region table is bundled at compile time and covered by tests"
-)]
+/// 内置的地区对照表，第一次使用时解析。
+#[expect(clippy::expect_used, reason = "地区对照表在编译时内置，并有测试覆盖")]
 fn data() -> &'static RegionData {
     static DATA: OnceLock<RegionData> = OnceLock::new();
     DATA.get_or_init(|| {
@@ -35,14 +33,15 @@ fn data() -> &'static RegionData {
     })
 }
 
-#[expect(clippy::expect_used, reason = "callers pass only static patterns")]
+/// 编译一次并缓存在 `cell` 中的正则 `pattern`。
+#[expect(clippy::expect_used, reason = "调用方只传固定的正则")]
 fn rx(cell: &'static OnceLock<Regex>, pattern: &str) -> &'static Regex {
     cell.get_or_init(|| Regex::new(pattern).expect("static pattern"))
 }
 
-// ── generic helpers ──
+// ── 通用的小函数 ──
 
-/// `String(raw || '')`.
+/// 大致与 JavaScript 的 `String(raw || '')` 相同：`null` 和 `false` 为空，字符串原样，其他值写成 JSON。
 fn value_text(v: &Value) -> String {
     match v {
         Value::Null => String::new(),
@@ -52,7 +51,7 @@ fn value_text(v: &Value) -> String {
     }
 }
 
-/// Value of the first of `names` present in the row (exact name first, then ignoring case).
+/// 行中 `names` 里第一个存在的列的值（先按原名找，再不分大小写找）。
 fn field<'a>(row: &'a Value, names: &[&str]) -> Option<&'a Value> {
     let obj = row.as_object()?;
     names.iter().find_map(|n| {
@@ -64,7 +63,7 @@ fn field<'a>(row: &'a Value, names: &[&str]) -> Option<&'a Value> {
     })
 }
 
-/// One part of a region, without NULs and placeholder values such as `-` or `null`.
+/// 地区的一个部分，去掉 NUL 字符和 `-`、`null` 这类占位的值。
 fn normalize_part(raw: &str) -> String {
     let text = raw.replace('\0', "");
     let text = text.trim();
@@ -74,12 +73,14 @@ fn normalize_part(raw: &str) -> String {
     }
 }
 
+/// `s` 是否含常用汉字（U+4E00～U+9FA5）。
 fn has_cjk(s: &str) -> bool {
     s.chars().any(|c| ('\u{4e00}'..='\u{9fa5}').contains(&c))
 }
 
-// ── protobuf extra_buffer ──
+// ── protobuf 的 extra_buffer ──
 
+/// 行中 `extra_buffer` 的十六进制文字解码出的字节；没有或不是十六进制时为 `None`。
 fn extra_buffer_bytes(row: &Value) -> Option<Vec<u8>> {
     let text = value_text(field(row, &["extra_buffer", "extraBuffer"])?);
     let compact: String = text.split_whitespace().collect();
@@ -96,6 +97,7 @@ fn extra_buffer_bytes(row: &Value) -> Option<Vec<u8>> {
     Some(bytes).filter(|b| !b.is_empty())
 }
 
+/// 从 `offset` 读一个 protobuf varint，返回它的值和之后的位置；被截断或过长时为 `None`。
 fn read_varint(buf: &[u8], mut offset: usize) -> Option<(u64, usize)> {
     let (mut value, mut shift) = (0u64, 0u32);
     while offset < buf.len() {
@@ -113,15 +115,16 @@ fn read_varint(buf: &[u8], mut offset: usize) -> Option<(u64, usize)> {
     None
 }
 
-/// The top-level length-delimited fields of a contact row's `extra_buffer`, up to the first one that does not parse.
+/// 联系人行的 `extra_buffer` 中顶层的长度前缀字段，读到第一个解析不了的为止。
 #[derive(Debug, Default)]
 struct ExtraBuffer {
     bytes: Vec<u8>,
-    /// Field number and byte range of each field, in order.
+    /// 每个字段的编号和字节范围，按顺序排列。
     fields: Vec<(u64, Range<usize>)>,
 }
 
 impl ExtraBuffer {
+    /// 解码 `row` 的 `extra_buffer`；没有时为空。
     fn of(row: &Value) -> Self {
         let Some(bytes) = extra_buffer_bytes(row) else {
             return Self::default();
@@ -171,7 +174,7 @@ impl ExtraBuffer {
         Self { bytes, fields }
     }
 
-    /// The fields numbered `target`, as trimmed UTF-8 text without NULs (empty ones dropped).
+    /// 编号为 `target` 的字段，按 UTF-8 读成文字，去掉 NUL 和首尾空白，空的不要。
     fn strings(&self, target: u64) -> impl Iterator<Item = String> + '_ {
         self.fields
             .iter()
@@ -184,7 +187,7 @@ impl ExtraBuffer {
     }
 }
 
-/// A contact row whose `extra_buffer` is decoded once, on first use, for its labels, signature and region.
+/// 联系人的一行；读标签、签名和地区时，`extra_buffer` 在第一次用到时解码，只解码一次。
 #[derive(Debug)]
 pub struct ContactRow<'row> {
     row: &'row Value,
@@ -192,7 +195,7 @@ pub struct ContactRow<'row> {
 }
 
 impl<'row> ContactRow<'row> {
-    /// The row, its `extra_buffer` not decoded yet.
+    /// 包装 `row`，`extra_buffer` 还没有解码。
     pub fn new(row: &'row Value) -> Self {
         Self {
             row,
@@ -200,7 +203,7 @@ impl<'row> ContactRow<'row> {
         }
     }
 
-    /// The `extra_buffer` fields numbered `target` (see [`ExtraBuffer::strings`]).
+    /// `extra_buffer` 中编号为 `target` 的字段（见 [`ExtraBuffer::strings`]）。
     fn extra_strings(&self, target: u64) -> impl Iterator<Item = String> + '_ {
         self.extra
             .get_or_init(|| ExtraBuffer::of(self.row))
@@ -208,9 +211,9 @@ impl<'row> ContactRow<'row> {
     }
 }
 
-// ── labels ──
+// ── 标签 ──
 
-/// Pick the first candidate column that exists (case-insensitive), returning its real name.
+/// 在 `columns` 中找第一个存在的候选列（不分大小写），返回它的实际名称。
 pub fn pick_column(columns: &[String], candidates: &[&str]) -> Option<String> {
     candidates
         .iter()
@@ -218,8 +221,8 @@ pub fn pick_column(columns: &[String], candidates: &[&str]) -> Option<String> {
 }
 
 impl ContactRow<'_> {
-    /// Label names of the contact: a direct label column, any `*label*`/`*tag*` column, or the label ids in
-    /// `extra_buffer` field 30 looked up in `label_names` (id → name).
+    /// 联系人的标签名：直接的标签列，其次是名称含 `label` 或 `tag` 的列（含 `img`、`head` 的除外），
+    /// 再次是 `extra_buffer` 字段 30 中的标签 ID 在 `label_names`（ID → 名称）中查到的名称。
     pub fn labels(&self, label_names: &HashMap<i64, String>) -> Vec<String> {
         let row = self.row;
         fn split(value: &Value) -> Vec<String> {
@@ -297,8 +300,7 @@ impl ContactRow<'_> {
         names
     }
 
-    /// The contact's signature: a signature or description column, any column named like one, or `extra_buffer`
-    /// field 4.
+    /// 联系人的签名：签名或描述列，其次是名称像这类列的列，再次是 `extra_buffer` 的字段 4。
     pub fn signature(&self) -> String {
         let row = self.row;
         let normalize = |raw: &str| -> String {
@@ -363,8 +365,9 @@ impl ContactRow<'_> {
     }
 }
 
-// ── region ──
+// ── 地区 ──
 
+/// 查对照表用的键：转成小写，只留 ASCII 字母、数字和常用汉字。
 fn lookup_key(raw: &str) -> String {
     static RE: OnceLock<Regex> = OnceLock::new();
     rx(&RE, r"[^a-z0-9\u{4e00}-\u{9fa5}]+")
@@ -372,6 +375,7 @@ fn lookup_key(raw: &str) -> String {
         .into_owned()
 }
 
+/// 查对照表时依次尝试的键：[`lookup_key`]，以及去掉末尾数字后的键。
 fn lookup_candidates(raw: &str) -> Vec<String> {
     let normalized = lookup_key(raw);
     if normalized.is_empty() {
@@ -387,6 +391,7 @@ fn lookup_candidates(raw: &str) -> Vec<String> {
     out
 }
 
+/// 依次去掉 `suffixes` 中的后缀。
 fn strip_suffixes(raw: &str, suffixes: &[&str]) -> String {
     let mut text = raw.trim().to_string();
     for s in suffixes {
@@ -397,6 +402,7 @@ fn strip_suffixes(raw: &str, suffixes: &[&str]) -> String {
     text.trim().to_string()
 }
 
+/// 去掉中文省份名的「省」「自治区」等后缀。
 fn chinese_province(raw: &str) -> String {
     strip_suffixes(
         raw,
@@ -412,10 +418,12 @@ fn chinese_province(raw: &str) -> String {
     )
 }
 
+/// 去掉中文城市名的「市」「自治州」等后缀。
 fn chinese_city(raw: &str) -> String {
     strip_suffixes(raw, &["特别行政区", "自治州", "地区", "盟", "林区", "市"])
 }
 
+/// 省份在对照表中的键；查不到时为第一个候选键。
 fn province_lookup_key(raw: &str) -> String {
     let d = data();
     let candidates = lookup_candidates(raw);
@@ -430,6 +438,7 @@ fn province_lookup_key(raw: &str) -> String {
     candidates.into_iter().next().unwrap_or_default()
 }
 
+/// 国家的中文名；查不到时原样返回。
 fn country_name(raw: &str) -> String {
     let text = normalize_part(raw);
     if text.is_empty() {
@@ -441,6 +450,7 @@ fn country_name(raw: &str) -> String {
         .unwrap_or(text)
 }
 
+/// 省份的中文名；查不到时，中文名去掉行政区划的后缀，其他原样返回。
 fn province_name(raw: &str) -> String {
     let text = normalize_part(raw);
     if text.is_empty() {
@@ -467,6 +477,8 @@ fn province_name(raw: &str) -> String {
     text
 }
 
+/// 城市的中文名，先在省份 `province_raw` 下查，再在所有城市中查；查不到时，中文名去掉行政区划的后缀，
+/// 其他原样返回。
 fn city_name(raw: &str, province_raw: &str) -> String {
     let text = normalize_part(raw);
     if text.is_empty() {
@@ -495,6 +507,7 @@ fn city_name(raw: &str, province_raw: &str) -> String {
     text
 }
 
+/// 把一段地区文字拆开，逐个译成国家、省份或城市的中文名，再用空格连起来。
 fn region_text(raw: &str) -> String {
     let text = normalize_part(raw);
     if text.is_empty() {
@@ -532,6 +545,7 @@ fn region_text(raw: &str) -> String {
     mapped.join(" ").trim().to_string()
 }
 
+/// 是否不显示国家：国家为空，或者是中国且有省份或城市。
 fn hide_country(country: &str, has_province_or_city: bool) -> bool {
     if country.is_empty() {
         return true;
@@ -543,7 +557,7 @@ fn hide_country(country: &str, has_province_or_city: bool) -> bool {
 }
 
 impl ContactRow<'_> {
-    /// `"广东 深圳"`-style region of the contact (empty when nothing is known).
+    /// 联系人的地区，写法如 `"广东 深圳"`；什么都不知道时为空。
     pub fn region(&self) -> String {
         let row = self.row;
         let pick_by_tokens = |tokens: &[&str]| -> String {
@@ -628,7 +642,7 @@ impl ContactRow<'_> {
 #[cfg(test)]
 #[expect(
     clippy::cast_possible_truncation,
-    reason = "test values are known to fit, or are meant to wrap"
+    reason = "测试的值都在范围内，或者本来就要回绕"
 )]
 mod tests {
     use super::*;
@@ -650,7 +664,7 @@ mod tests {
         ContactRow::new(row).region()
     }
 
-    /// Protobuf bytes of the given (field, text) pairs as the lowercase hex WeChat rows carry.
+    /// 把（字段，文字）对编成 protobuf 字节，写成微信的行中那样的小写十六进制。
     fn buffer(fields: &[(u64, &str)]) -> String {
         let mut out = Vec::new();
         for (n, text) in fields {
@@ -675,8 +689,8 @@ mod tests {
         assert!(extra_buffer_strings(&row, 9).is_empty());
         assert!(extra_buffer_strings(&json!({}), 4).is_empty());
         assert!(extra_buffer_strings(&json!({ "extra_buffer": "zz" }), 4).is_empty());
-        // varint (wire type 0) and fixed fields are skipped; truncated payloads stop the scan
-        let mut hex = String::from("0801"); // field 1 varint 1
+        // 跳过 varint（wire type 0）和定长字段；数据被截断时停止扫描
+        let mut hex = String::from("0801"); // 字段 1，varint 值为 1
         hex.push_str(&buffer(&[(4, "kept")]));
         assert_eq!(
             extra_buffer_strings(&json!({ "extra_buffer": hex }), 4),
@@ -700,7 +714,7 @@ mod tests {
         assert_eq!(contact.extra.get().map(|e| e.fields.len()), Some(5));
         assert_eq!(contact.labels(&names), ["Work"]);
         assert_eq!(contact.region(), "广东 深圳");
-        // a row whose columns answer never decodes it
+        // 列中已经有答案的行不会解码它
         let direct =
             json!({ "signature": "s", "labels": "a", "region": "JP", "extra_buffer": "zz" });
         let contact = ContactRow::new(&direct);

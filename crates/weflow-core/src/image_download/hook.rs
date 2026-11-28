@@ -1,8 +1,7 @@
-//! The Windows x64 side of the image auto-download hook: find `Weixin.dll` in the WeChat process, locate the
-//! function that downloads media, and patch it to run the code of the `shellcode` module first.
+//! 原图自动下载的钩子在 Windows x64 上的实现：在微信进程中找到 `Weixin.dll` 和其中下载媒体的函数，
+//! 改写函数开头，让它先运行 `shellcode` 模块的代码。
 //!
-//! This is the Rust replacement for `img_helper.dll`. It uses only system DLLs, so it does not need the Visual C++
-//! runtime.
+//! 这是桌面版 `img_helper.dll` 的 Rust 实现，只用系统的 DLL，所以不需要 Visual C++ 运行库。
 
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod imp {
@@ -23,27 +22,27 @@ mod imp {
 
     use crate::image_download::shellcode;
 
-    /// The bytes the hook replaces at the start of the target function.
+    /// 钩子在目标函数开头替换的字节数。
     const PATCH_LEN: usize = 13;
-    /// How far back from the `lea` the function's `push rbp` may be.
+    /// 函数的 `push rbp` 最多可能在 `lea` 之前多远。
     const PROLOGUE_SEARCH: usize = 0x800;
 
-    /// Whether this build can hook WeChat: on Windows x64 only.
+    /// 这个构建能否挂钩微信：只在 Windows x64 上能。
     pub fn supported() -> bool {
         true
     }
 
-    /// How the target function starts.
+    /// 目标函数开头的样子。
     #[derive(Debug, PartialEq, Eq)]
     enum Start {
-        /// With its own first instruction, `push rbp`: no hook is in it.
+        /// 以函数自己的第一条指令 `push rbp` 开头：没有钩子。
         Plain(u64),
-        /// With the jump of a hook at `at` into `shellcode`: one left by a `weflow` that is still running, or that
-        /// ended without taking it out (#809).
+        /// 以 `at` 处跳到 `shellcode` 的钩子开头：钩子是仍在运行的 `weflow` 装的，
+        /// 或者是结束时没有卸下它的 `weflow` 留下的（#809）。
         Hooked { at: u64, shellcode: u64 },
     }
 
-    /// A hook that is installed in a running WeChat process.
+    /// 装在运行中的微信进程里的钩子。
     pub struct Hook {
         process: usize,
         target: usize,
@@ -52,10 +51,10 @@ mod imp {
     }
 
     impl Hook {
-        /// Hooks the main `Weixin.exe` process `pid`, making it download originals for `whitelist` (NUL-separated,
-        /// double-NUL-terminated; empty for none).
+        /// 挂钩 `Weixin.exe` 的主进程 `pid`，让它为 `whitelist` 中的会话下载原图（以 NUL 分隔、两个 NUL 结尾；
+        /// 为空表示没有）。失败时返回原因。
         pub fn install(pid: u32, whitelist: &[u8]) -> Result<Self, String> {
-            // SAFETY: `OpenProcess` only opens a handle; the handle is closed on every path below.
+            // SAFETY: `OpenProcess` 只打开一个句柄，下面每条路径都会关闭它（成功时由 `uninstall` 关闭）。
             let process = unsafe { OpenProcess(PROCESS_ALL_ACCESS, FALSE, pid) };
             if process.is_null() {
                 return Err("OpenProcess failed".into());
@@ -63,13 +62,14 @@ mod imp {
             match Self::install_with(process, whitelist) {
                 Ok(hook) => Ok(hook),
                 Err(err) => {
-                    // SAFETY: `process` is the handle opened above and is not used again.
+                    // SAFETY: `process` 是上面打开的句柄，之后不再使用。
                     unsafe { CloseHandle(process) };
                     Err(err)
                 }
             }
         }
 
+        /// 用已打开的进程句柄 `process` 安装钩子；失败时返回原因，句柄由调用方关闭。
         fn install_with(process: HANDLE, whitelist: &[u8]) -> Result<Self, String> {
             let (base, size) = find_module(process).ok_or("Weixin.dll not found")?;
             let memory = read_module(process, base, size).ok_or("Memory read failed")?;
@@ -80,9 +80,9 @@ mod imp {
                         read_remote(process, target, &mut original).ok_or("Backup failed")?;
                         (target, original)
                     }
-                    // The function's own bytes are in the shellcode of the earlier hook, or of the first of the
-                    // hooks put one on another: they become ours, and the jump there is overwritten by ours below.
-                    // Their pages stay, as their own `weflow` may still run and free them.
+                    // 函数原来的字节在先前那个钩子的 shellcode 里，钩子一个叠一个时在第一个钩子的 shellcode 里：
+                    // 把它们当作我们的原始字节，下面用我们的跳转覆盖那里的跳转。
+                    // 那些页面保留不动，因为装它们的 `weflow` 可能还在运行，会自己释放。
                     Start::Hooked { at, shellcode } => {
                         let read = |address: u64| {
                             let mut code = vec![0u8; shellcode::LEN];
@@ -95,7 +95,7 @@ mod imp {
                 };
 
             let code = shellcode::build(&original, target);
-            // SAFETY: allocating a page in the target process; freed in `uninstall`.
+            // SAFETY: 在目标进程中分配一页，在 `uninstall` 中释放。
             let remote = unsafe {
                 VirtualAllocEx(
                     process,
@@ -111,7 +111,7 @@ mod imp {
             }
 
             let mut written = 0usize;
-            // SAFETY: `remote` is a page of at least `code.len()` bytes in the target process.
+            // SAFETY: `remote` 是目标进程中至少有 `code.len()` 个字节的一页。
             let ok = unsafe {
                 WriteProcessMemory(
                     process,
@@ -122,18 +122,18 @@ mod imp {
                 )
             };
             if ok == 0 {
-                // SAFETY: `remote` was allocated above and is not used again.
+                // SAFETY: `remote` 是上面分配的，之后不再使用。
                 unsafe { VirtualFreeEx(process, remote, 0, MEM_RELEASE) };
                 return Err("Shellcode write failed".into());
             }
 
-            // The shellcode reads the whitelist at +0x300; an empty whitelist is a single NUL.
+            // shellcode 从 +0x300 处读取白名单；空白名单写成一个 NUL。
             let whitelist = if whitelist.is_empty() {
                 &[0u8][..]
             } else {
                 whitelist
             };
-            // SAFETY: the allocation is large enough for the whitelist at +0x300.
+            // SAFETY: 分配的大小足够在 +0x300 处放下白名单。
             let ok = unsafe {
                 WriteProcessMemory(
                     process,
@@ -144,13 +144,13 @@ mod imp {
                 )
             };
             if ok == 0 {
-                // SAFETY: `remote` was allocated above and is not used again.
+                // SAFETY: `remote` 是上面分配的，之后不再使用。
                 unsafe { VirtualFreeEx(process, remote, 0, MEM_RELEASE) };
                 return Err("Whitelist write failed".into());
             }
 
             let mut old = 0u32;
-            // SAFETY: `target` is the function's first `PATCH_LEN` bytes.
+            // SAFETY: `target` 处是函数开头的 `PATCH_LEN` 个字节。
             let ok = unsafe {
                 VirtualProtectEx(
                     process,
@@ -161,13 +161,13 @@ mod imp {
                 )
             };
             if ok == 0 {
-                // SAFETY: `remote` was allocated above and is not used again.
+                // SAFETY: `remote` 是上面分配的，之后不再使用。
                 unsafe { VirtualFreeEx(process, remote, 0, MEM_RELEASE) };
                 return Err("VirtualProtectEx failed".into());
             }
 
             let jump = shellcode::jump_to(remote as u64);
-            // SAFETY: `target` is writable for `PATCH_LEN` bytes after the call above.
+            // SAFETY: 上面的调用之后，`target` 处的 `PATCH_LEN` 个字节可写。
             let ok = unsafe {
                 WriteProcessMemory(
                     process,
@@ -177,7 +177,7 @@ mod imp {
                     &raw mut written,
                 )
             };
-            // SAFETY: restoring the protection the function had; `old` was filled in above.
+            // SAFETY: 恢复函数原来的保护属性，`old` 已在上面填好。
             unsafe {
                 VirtualProtectEx(
                     process,
@@ -188,11 +188,11 @@ mod imp {
                 )
             };
             if ok == 0 {
-                // SAFETY: `remote` was allocated above and is not used again.
+                // SAFETY: `remote` 是上面分配的，之后不再使用。
                 unsafe { VirtualFreeEx(process, remote, 0, MEM_RELEASE) };
                 return Err("Hook write failed".into());
             }
-            // SAFETY: the patched code is in the target process.
+            // SAFETY: 改写过的代码在目标进程中。
             unsafe { FlushInstructionCache(process, target as *const c_void, PATCH_LEN) };
 
             Ok(Self {
@@ -203,9 +203,9 @@ mod imp {
             })
         }
 
-        /// Restores the original bytes and frees the shellcode page. The bytes are restored only while the function
-        /// still starts with this hook's jump: a hook installed over it since took the original bytes into its own
-        /// shellcode and stays (#809). The page is freed either way, as no jump leads into it any more.
+        /// 恢复原来的字节并释放 shellcode 的页面。只在函数开头仍是这个钩子的跳转时恢复字节：
+        /// 之后叠在它上面的钩子已把原始字节放进自己的 shellcode，保留不动（#809）。
+        /// 页面总是释放，因为已经没有跳转通向它。
         pub fn uninstall(&self) {
             let process = self.process as HANDLE;
             let target = self.target as *const c_void;
@@ -213,7 +213,7 @@ mod imp {
             let ours = read_remote(process, self.target as u64, &mut now).is_some()
                 && now == shellcode::jump_to(self.shellcode as u64);
             let mut written = 0usize;
-            // SAFETY: the handle and addresses are the ones `install` kept; the original bytes are `PATCH_LEN` long.
+            // SAFETY: 句柄和地址是 `install` 保存的；原始字节长 `PATCH_LEN` 个字节。
             unsafe {
                 if ours {
                     WriteProcessMemory(
@@ -231,10 +231,9 @@ mod imp {
         }
     }
 
-    /// Reads `buf.len()` bytes of `process` at `address`.
+    /// 读取 `process` 中 `address` 处的 `buf.len()` 个字节；读不了时为 `None`。
     fn read_remote(process: HANDLE, address: u64, buf: &mut [u8]) -> Option<()> {
-        // SAFETY: `ReadProcessMemory` writes at most `buf.len()` bytes into `buf`, and fails on an address the
-        // process does not have.
+        // SAFETY: `ReadProcessMemory` 最多向 `buf` 写入 `buf.len()` 个字节，地址不属于该进程时失败。
         let read = unsafe {
             ReadProcessMemory(
                 process,
@@ -247,11 +246,11 @@ mod imp {
         (read != 0).then_some(())
     }
 
-    /// The `Weixin.dll` module of `process`: its base address and image size.
+    /// `process` 中的 `Weixin.dll` 模块：基地址和映像大小。
     fn find_module(process: HANDLE) -> Option<(u64, usize)> {
         let mut modules = [std::ptr::null_mut::<c_void>(); 1024];
         let mut needed = 0u32;
-        // SAFETY: `modules` is a buffer of `size_of_val` bytes; `needed` receives the count.
+        // SAFETY: `modules` 是 `size_of_val` 个字节的缓冲区；`needed` 接收需要的字节数。
         let ok = unsafe {
             K32EnumProcessModules(
                 process,
@@ -266,7 +265,7 @@ mod imp {
         let count = (needed as usize / size_of::<HMODULE>()).min(modules.len());
         for &module in &modules[..count] {
             let mut name = [0u16; 260];
-            // SAFETY: `name` is a buffer of 260 wide characters.
+            // SAFETY: `name` 是 260 个宽字符的缓冲区。
             let len = unsafe {
                 K32GetModuleBaseNameW(
                     process,
@@ -283,7 +282,7 @@ mod imp {
                 continue;
             }
             let mut info = MODULEINFO::default();
-            // SAFETY: `info` is a `MODULEINFO` and `module` is one of the process's modules.
+            // SAFETY: `info` 是 `MODULEINFO`，`module` 是该进程的模块之一。
             let ok = unsafe {
                 K32GetModuleInformation(
                     process,
@@ -300,15 +299,14 @@ mod imp {
         None
     }
 
-    /// Reads the module's committed, readable memory into a buffer indexed by offset from `base`; regions that
-    /// cannot be read stay zero.
+    /// 把模块中已提交、可读的内存读进按距 `base` 的偏移编址的缓冲区；读不了的区域保持为 0。
     fn read_module(process: HANDLE, base: u64, size: usize) -> Option<Vec<u8>> {
         let mut buffer = vec![0u8; size];
         let end = base.checked_add(size as u64)?;
         let mut address = base;
         while address < end {
             let mut info = MEMORY_BASIC_INFORMATION::default();
-            // SAFETY: `info` is a `MEMORY_BASIC_INFORMATION` of the right size.
+            // SAFETY: `info` 是大小正确的 `MEMORY_BASIC_INFORMATION`。
             let written = unsafe {
                 VirtualQueryEx(
                     process,
@@ -331,7 +329,7 @@ mod imp {
             {
                 let offset = usize::try_from(read_start - base).unwrap_or(0);
                 let len = usize::try_from(read_end - read_start).unwrap_or(0);
-                // SAFETY: the destination is inside `buffer` and `len` bytes long.
+                // SAFETY: 目标区域在 `buffer` 之内，长 `len` 个字节。
                 unsafe {
                     ReadProcessMemory(
                         process,
@@ -350,14 +348,13 @@ mod imp {
         Some(buffer)
     }
 
-    /// The function that downloads media: the one whose `lea reg, [rip+disp]` points at the
-    /// `_startDownloadMedia` string (or at the `mars::cdn::CdnCore::` prefix in front of it), starting at the
-    /// nearest `push rbp` before it. A hook's jump met on the way back is that start, hooked already: the bytes of
-    /// its address may hold a `0x55`, and the one before it is another function's (#809).
+    /// 下载媒体的函数：其中的 `lea reg, [rip+disp]` 指向字符串 `_startDownloadMedia`（或它前面的
+    /// `mars::cdn::CdnCore::` 前缀），函数从它之前最近的 `push rbp` 开始。往回找时遇到钩子的跳转，
+    /// 那里就是已经挂钩的函数开头：跳转地址的字节中可能有 `0x55`，而再往前的 `0x55` 属于另一个函数（#809）。
     fn find_target(module: &[u8], base: u64) -> Option<Start> {
         let mut string = memchr::memmem::find(module, b"_startDownloadMedia")?;
-        // The string is usually the tail of `mars::cdn::CdnCore::_startDownloadMedia`, and the `lea` points at the
-        // whole string; step back over the prefix when it is there.
+        // 这个字符串通常是 `mars::cdn::CdnCore::_startDownloadMedia` 的结尾，`lea` 指向整个字符串；
+        // 有前缀时退到前缀的开头。
         const PREFIX: &[u8] = b"mars::cdn::CdnCore::";
         if string >= PREFIX.len() && &module[string - PREFIX.len()..string] == PREFIX {
             string -= PREFIX.len();
@@ -367,7 +364,7 @@ mod imp {
             let b0 = module[i];
             let b1 = module[i + 1];
             let b2 = module[i + 2];
-            // `lea r64, [rip+disp32]`: REX.W, 0x8d, and a ModRM with mod=00, rm=101 (not rsp's SIB form).
+            // `lea r64, [rip+disp32]`：REX.W、0x8d，以及 mod=00、rm=101 的 ModRM（不是 rsp 的 SIB 形式）。
             let is_lea = (b0 == 0x48 || b0 == 0x4c)
                 && b1 == 0x8d
                 && (b2 == 0x05 || ((b2.wrapping_sub(0x0d) & 0xe7) == 0 && b2 != 0x25));
@@ -384,7 +381,7 @@ mod imp {
             }
             let start = i.saturating_sub(PROLOGUE_SEARCH);
             for j in (start..=i).rev() {
-                // a jump that covers `j`, starting at most `PATCH_LEN - 1` bytes before it
+                // 覆盖 `j` 的跳转，最多从它之前 `PATCH_LEN - 1` 个字节处开始
                 let jump = (j.saturating_sub(PATCH_LEN - 1)..=j).find_map(|at| {
                     shellcode::jump_target(&module[at..]).map(|shellcode| (at, shellcode))
                 });
@@ -402,10 +399,12 @@ mod imp {
         None
     }
 
+    /// `text` 的 UTF-16 编码。
     fn wide(text: &str) -> Vec<u16> {
         text.encode_utf16().collect()
     }
 
+    /// 两个 UTF-16 字符串按 ASCII 不分大小写比较是否相同；大于 255 的字符都当作 0 比较。
     fn eq_ignore_case(a: &[u16], b: &[u16]) -> bool {
         a.len() == b.len()
             && a.iter().zip(b).all(|(x, y)| {
@@ -421,7 +420,7 @@ mod imp {
 
         #[test]
         fn finds_the_function_through_the_lea_and_push_rbp() {
-            // `push rbp` at 0x10, a `lea rbx, [rip+disp]` at 0x20 pointing at the string at 0x40.
+            // 0x10 处是 `push rbp`，0x20 处是指向 0x40 处字符串的 `lea rbx, [rip+disp]`。
             let mut module = vec![0u8; 0x80];
             module[0x10] = 0x55;
             module[0x20..0x27].copy_from_slice(&[0x48, 0x8d, 0x1d, 0x19, 0x00, 0x00, 0x00]);
@@ -431,7 +430,7 @@ mod imp {
 
         #[test]
         fn finds_the_function_when_the_lea_points_at_the_whole_string() {
-            // the same, but the string is `mars::cdn::CdnCore::_startDownloadMedia` and the `lea` points at its start
+            // 同上，但字符串是 `mars::cdn::CdnCore::_startDownloadMedia`，`lea` 指向它的开头
             let mut module = vec![0u8; 0x80];
             module[0x10] = 0x55;
             module[0x20..0x27].copy_from_slice(&[0x48, 0x8d, 0x1d, 0x19, 0x00, 0x00, 0x00]);
@@ -440,15 +439,15 @@ mod imp {
             assert_eq!(find_target(&module, 0x1000), Some(Start::Plain(0x1010)));
         }
 
-        /// A module laid out as `Weixin.dll` is: the function before at +0x40, the target at +0x100 starting with the
-        /// 13 bytes of WeChat 4.2.0.52, and a `lea` in it of the string at +0x300.
+        /// 按 `Weixin.dll` 的布局构造的模块：前一个函数在 +0x40，目标函数在 +0x100，开头是微信 4.2.0.52 的
+        /// 13 个字节，其中的 `lea` 指向 +0x300 处的字符串。
         fn module_with_target() -> Vec<u8> {
             let mut module = vec![0xccu8; 0x400];
             module[0x40] = 0x55;
             module[0x100..0x10d].copy_from_slice(&[
                 0x55, 0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x81, 0xec, 0x00, 0x03, 0x00, 0x00,
             ]);
-            // lea rdx, [rip+disp] at +0x180: +0x187 + 0x179 = +0x300
+            // +0x180 处的 lea rdx, [rip+disp]：+0x187 + 0x179 = +0x300
             module[0x180..0x187].copy_from_slice(&[0x48, 0x8d, 0x15, 0x79, 0x01, 0x00, 0x00]);
             module[0x300..0x300 + 19].copy_from_slice(b"_startDownloadMedia");
             module
@@ -459,7 +458,7 @@ mod imp {
             let base = 0x7ff8_0000_0000;
             let module = module_with_target();
             assert_eq!(find_target(&module, base), Some(Start::Plain(base + 0x100)));
-            // the jump of a hook, with a 0x55 among the bytes of its address and without
+            // 钩子的跳转：地址的字节中有 0x55 和没有 0x55 的两种
             for shellcode in [0x0000_0255_5500_0000_u64, 0x0000_0123_4567_0000] {
                 let mut hooked = module.clone();
                 hooked[0x100..0x10d].copy_from_slice(&shellcode::jump_to(shellcode));
@@ -484,12 +483,12 @@ mod imp {
 
 #[cfg(not(all(windows, target_arch = "x86_64")))]
 mod imp {
-    /// Whether this build can hook WeChat: on Windows x64 only.
+    /// 这个构建能否挂钩微信：只在 Windows x64 上能。
     pub fn supported() -> bool {
         false
     }
 
-    /// The hook is only implemented for Windows x64; elsewhere it is never installed.
+    /// 钩子只在 Windows x64 上实现，其他平台上从不安装。
     pub struct Hook;
 
     impl Hook {

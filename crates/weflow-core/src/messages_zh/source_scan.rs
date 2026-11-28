@@ -1,13 +1,12 @@
-//! Every English message the code gives an error constructor (`AppError::runtime("…")`, `ImageResult::fail("…", …)`,
-//! or the template of a `format!` given to them) or an error the command API answers itself (`error_response`) has a
-//! Chinese entry in the catalog, so that a run in Chinese does not show it in English.
+//! 代码交给错误构造函数的每个英文报错（`AppError::runtime("…")`、`ImageResult::fail("…", …)`，
+//! 或交给它们的 `format!` 模板），以及命令 API 自己回答的报错（`error_response`），在对照表中都有中文条目，
+//! 这样中文环境下运行时不会显示英文。
 
 use std::path::{Path, PathBuf};
 
 use super::translate;
 
-/// The constructors whose message is shown to a person: the type, the function, and whether the message comes after
-/// an error code.
+/// 报错会显示给人看的构造函数：类型、函数，以及报错是否在错误码之后。
 const CONSTRUCTORS: &[(&str, &str, bool)] = &[
     ("AppError", "runtime", false),
     ("AppError", "not_found", false),
@@ -16,17 +15,16 @@ const CONSTRUCTORS: &[(&str, &str, bool)] = &[
     ("AppError", "native", false),
     ("AppError", "new", true),
     ("ImageResult", "fail", false),
-    // `ImageResult::fail` as its own methods call it
+    // `ImageResult` 自己的方法这样调用 `fail`
     ("Self", "fail", false),
 ];
 
-/// The functions of the command API that answer an error themselves (#1090), and how many arguments come before the
-/// message: `error_response(status, code, message)`, and those that give it a message of their own. Every literal in
-/// the message's argument counts, as `busy_with(if task { "…" } else { "…" }, …)` gives one of two.
+/// 命令 API 中自己回答错误的函数（#1090），以及报错之前有几个参数：`error_response(status, code, message)`，
+/// 以及给它传自己的报错的那些函数。报错参数中的每个字面量都算，
+/// 例如 `busy_with(if task { "…" } else { "…" }, …)` 给出两个中的一个。
 const ANSWERS: &[(&str, usize)] = &[("error_response", 2), ("bad_request", 0), ("busy_with", 0)];
 
-/// Templates whose placeholders hold a phrase the catalog matches on, with a value for each placeholder in order: a
-/// plain sample there would make a message the code never gives.
+/// 占位符中放着对照表要匹配的短语的模板，按顺序给出每个占位符的值：那里填普通的示例，会得到代码从不给出的报错。
 const FILLS: &[(&str, &[&str])] = &[
     ("the WebUI package is refused: {what}", &["`a` is a link"]),
     (
@@ -39,21 +37,21 @@ const FILLS: &[(&str, &[&str])] = &[
     ),
 ];
 
-/// Messages that are not shown to a person, with the reason.
+/// 不会显示给人看的报错，以及原因。
 const NOT_SHOWN: &[(&str, &str)] = &[];
 
-/// A token of Rust source, as far as finding the messages needs.
+/// Rust 源码中的一个词法单元，只区分到找报错所需的程度。
 #[derive(Debug, PartialEq)]
 enum Token {
-    /// A string literal, its escapes decoded.
+    /// 字符串字面量，已解开转义。
     Str(String),
-    /// An identifier, a keyword or a number.
+    /// 标识符、关键字或数字。
     Word(String),
-    /// Any other character but white space.
+    /// 空白以外的其他字符。
     Punct(char),
 }
 
-/// The tokens of `source`, each with the line it starts on; comments and char literals are left out.
+/// `source` 中的词法单元，每个附上它开始的行号；注释和字符字面量不算。
 fn lex(source: &str) -> Vec<(usize, Token)> {
     let chars: Vec<char> = source.chars().filter(|c| *c != '\r').collect();
     let mut tokens = Vec::new();
@@ -87,7 +85,7 @@ fn lex(source: &str) -> Vec<(usize, Token)> {
             tokens.push((line, Token::Str(text)));
             i = end;
         } else if c == '\'' {
-            // a char literal, or the quote of a lifetime
+            // 字符字面量，或者生命周期的引号
             if next == Some('\\') {
                 i += 3;
                 while chars.get(i).is_some_and(|c| *c != '\'') {
@@ -135,7 +133,7 @@ fn lex(source: &str) -> Vec<(usize, Token)> {
     tokens
 }
 
-/// The text of the string literal whose body starts at `i`, and the index after its closing quote.
+/// 内容从 `i` 开始的字符串字面量的文字，以及结束引号之后的位置。
 fn quoted(chars: &[char], mut i: usize) -> (String, usize) {
     let mut text = String::new();
     while let Some(&c) = chars.get(i) {
@@ -167,7 +165,7 @@ fn quoted(chars: &[char], mut i: usize) -> (String, usize) {
                         text.extend(u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32));
                         i = close + 1;
                     }
-                    // a line continued: the line break and the indent after it are not in the text
+                    // 续行：换行和它后面的缩进不算在文字中
                     '\n' => {
                         while chars.get(i).is_some_and(|c| c.is_whitespace()) {
                             i += 1;
@@ -182,7 +180,7 @@ fn quoted(chars: &[char], mut i: usize) -> (String, usize) {
     (text, i)
 }
 
-/// The text of the raw string literal with `hashes` `#`s whose body starts at `i`, and the index after it.
+/// 带 `hashes` 个 `#`、内容从 `start` 开始的原始字符串字面量的文字，以及它之后的位置。
 fn raw(chars: &[char], start: usize, hashes: usize) -> (String, usize) {
     let closes = |at: usize| {
         chars[at] == '"'
@@ -210,7 +208,7 @@ fn is_word(token: Option<&(usize, Token)>, word: &str) -> bool {
     matches!(token, Some((_, Token::Word(w))) if w == word)
 }
 
-/// The index after the item that starts at `i`: after a `;` outside brackets, or after the braces of its body.
+/// 从 `i` 开始的项之后的位置：括号外的 `;` 之后，或者它的花括号之后。
 fn item_end(tokens: &[(usize, Token)], mut i: usize) -> usize {
     let mut depth = 0usize;
     while let Some((_, token)) = tokens.get(i) {
@@ -242,7 +240,7 @@ fn item_end(tokens: &[(usize, Token)], mut i: usize) -> usize {
     i
 }
 
-/// `tokens` without the items marked `#[cfg(test)]`: test modules and test helpers.
+/// 去掉标了 `#[cfg(test)]` 的项（测试模块和测试辅助代码）后的 `tokens`。
 fn without_tests(tokens: Vec<(usize, Token)>) -> Vec<(usize, Token)> {
     let mut test = vec![false; tokens.len()];
     let mut i = 0;
@@ -269,19 +267,19 @@ fn without_tests(tokens: Vec<(usize, Token)>) -> Vec<(usize, Token)> {
         .collect()
 }
 
-/// A message given to one of the [`CONSTRUCTORS`].
+/// 交给某个 [`CONSTRUCTORS`] 的报错。
 #[derive(Debug)]
 struct Message {
-    /// The literal as written: the template of a `format!`, or the message itself.
+    /// 写在源码中的字面量：`format!` 的模板，或者报错本身。
     literal: String,
-    /// The message: the template with its placeholders filled.
+    /// 报错：填好占位符的模板。
     text: String,
-    /// The file and line.
+    /// 所在的文件和行。
     place: String,
 }
 
-/// The message a `format!` template gives with `fills` in its placeholders in order and `X` in the rest; `None` when
-/// the template has no words of its own, only placeholders.
+/// `format!` 模板按顺序在占位符中填入 `fills`、其余填 `X` 后得到的报错；
+/// 模板中只有占位符、没有自己的文字时为 `None`。
 fn render(template: &str, fills: &[&str]) -> Option<String> {
     let mut text = String::new();
     let mut words = false;
@@ -307,15 +305,15 @@ fn render(template: &str, fills: &[&str]) -> Option<String> {
     words.then_some(text)
 }
 
-/// Whether the tokens at `at` begin a `format!(`.
+/// 从 `at` 开始的词法单元是否是 `format!(`。
 fn is_format(tokens: &[(usize, Token)], at: usize) -> bool {
     is_word(tokens.get(at), "format")
         && is_punct(tokens.get(at + 1), '!')
         && is_punct(tokens.get(at + 2), '(')
 }
 
-/// The literal given to one of the [`CONSTRUCTORS`] whose type is the word `ty` at `i`, and whether it is the
-/// template of a `format!`; `None` when there is no such call there, or it is given no literal.
+/// 交给类型为 `i` 处的词 `ty` 的某个 [`CONSTRUCTORS`] 的字面量，以及它是不是 `format!` 的模板；
+/// 那里没有这样的调用、或者没有传字面量时为 `None`。
 fn constructed(tokens: &[(usize, Token)], i: usize, ty: &str) -> Option<(String, bool)> {
     let &(_, _, coded) = CONSTRUCTORS
         .iter()
@@ -345,7 +343,7 @@ fn constructed(tokens: &[(usize, Token)], i: usize, ty: &str) -> Option<(String,
     }
 }
 
-/// The index of the `,` or the closing bracket that ends the argument starting at `at`.
+/// 从 `at` 开始的参数结束处的 `,` 或右括号的位置。
 fn argument_end(tokens: &[(usize, Token)], mut at: usize) -> usize {
     let mut depth = 0usize;
     while let Some((_, token)) = tokens.get(at) {
@@ -360,8 +358,8 @@ fn argument_end(tokens: &[(usize, Token)], mut at: usize) -> usize {
     at
 }
 
-/// The literals given to a call of one of the [`ANSWERS`] whose name is at `i`, as the message after `skip` other
-/// arguments, each with whether it is the template of a `format!`; none for the function's definition.
+/// 调用名称在 `i` 处的某个 [`ANSWERS`] 时，作为跳过 `skip` 个参数之后的报错传入的字面量，
+/// 每个附上它是不是 `format!` 的模板；函数的定义处为空。
 fn answered(tokens: &[(usize, Token)], i: usize, skip: usize) -> Vec<(String, bool)> {
     let defined = i
         .checked_sub(1)
@@ -396,8 +394,8 @@ fn answered(tokens: &[(usize, Token)], i: usize, skip: usize) -> Vec<(String, bo
         .collect()
 }
 
-/// The [`Message`] of `literal` at `place`: the literal itself, or, the template of a `format!`, the template with
-/// its placeholders filled; `None` for a template of placeholders alone.
+/// `place` 处 `literal` 的 [`Message`]：字面量本身；是 `format!` 的模板时为填好占位符的模板；
+/// 只有占位符的模板为 `None`。
 fn message(literal: String, formatted: bool, place: String) -> Option<Message> {
     let text = if formatted {
         let fills = FILLS
@@ -415,7 +413,7 @@ fn message(literal: String, formatted: bool, place: String) -> Option<Message> {
     })
 }
 
-/// The messages `source` (the file at `place`) gives the [`CONSTRUCTORS`] and the [`ANSWERS`] outside its tests.
+/// `source`（`place` 处的文件）在测试以外交给 [`CONSTRUCTORS`] 和 [`ANSWERS`] 的报错。
 fn messages_in(place: &str, source: &str) -> Vec<Message> {
     let tokens = without_tests(lex(source));
     let mut messages = Vec::new();
@@ -434,7 +432,7 @@ fn messages_in(place: &str, source: &str) -> Vec<Message> {
     messages
 }
 
-/// The `.rs` files under `dir`, in order, but test files.
+/// `dir` 下除测试文件以外的 `.rs` 文件，按顺序排列。
 fn rust_files(dir: &Path, files: &mut Vec<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
@@ -454,9 +452,9 @@ fn rust_files(dir: &Path, files: &mut Vec<PathBuf>) {
     }
 }
 
-/// The places in `source` (the file at `place`) outside its tests that name one of the [`CONSTRUCTORS`] without
-/// calling it, as `.map_err(AppError::usage)` does (#1154): the message is made elsewhere, as a `String` the scan
-/// does not see, so nothing checks that the catalog has its Chinese.
+/// `source`（`place` 处的文件）在测试以外只写出 [`CONSTRUCTORS`] 的名字而不调用它的地方，
+/// 例如 `.map_err(AppError::usage)`（#1154）：报错在别处生成为扫描看不到的 `String`，
+/// 就没有检查能确认对照表中有它的中文。
 fn named_without_a_message(place: &str, source: &str) -> Vec<String> {
     let tokens = without_tests(lex(source));
     tokens
@@ -476,7 +474,7 @@ fn named_without_a_message(place: &str, source: &str) -> Vec<String> {
         .collect()
 }
 
-/// Each `.rs` file of the crates of the workspace but test files, as its place (`weflow-core/src/x.rs`) and source.
+/// 工作区各个 crate 中除测试文件以外的每个 `.rs` 文件，写成位置（`weflow-core/src/x.rs`）和源码。
 fn workspace_sources() -> Vec<(String, String)> {
     let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let mut files = Vec::new();
@@ -497,7 +495,7 @@ fn workspace_sources() -> Vec<(String, String)> {
         .collect()
 }
 
-/// The messages the crates of the workspace give the [`CONSTRUCTORS`].
+/// 工作区各个 crate 交给 [`CONSTRUCTORS`] 和 [`ANSWERS`] 的报错。
 fn workspace_messages() -> Vec<Message> {
     workspace_sources()
         .iter()
@@ -505,7 +503,7 @@ fn workspace_messages() -> Vec<Message> {
         .collect()
 }
 
-/// A constructor is given its message where the message is made, so that the scan sees it (#1154).
+/// 报错在哪里生成，就在哪里交给构造函数，这样扫描才能看到它（#1154）。
 #[test]
 fn no_constructor_is_handed_a_message_made_elsewhere() {
     let named: Vec<String> = workspace_sources()
@@ -542,7 +540,7 @@ fn finds_a_constructor_named_without_a_message() {
 #[test]
 fn every_message_given_to_an_error_is_in_the_catalog() {
     let messages = workspace_messages();
-    // a scan that stopped finding the constructors or the answers would pass with nothing to check
+    // 扫描找不到构造函数或回答时，没有可检查的报错也会通过，所以先确认找到了这两个
     for (literal, file) in [
         ("the video has no thumbnail or cover", "reads.rs"),
         ("no such job", "serve_api/job_routes.rs"),
@@ -562,7 +560,7 @@ fn every_message_given_to_an_error_is_in_the_catalog() {
     assert!(untranslated.is_empty(), "no Chinese for {untranslated:#?}");
 }
 
-/// An entry of [`FILLS`] or [`NOT_SHOWN`] whose message the code no longer gives would never be used again.
+/// [`FILLS`] 或 [`NOT_SHOWN`] 中代码已不再给出的报错的条目，再也用不上了。
 #[test]
 fn every_fill_and_exception_names_a_message_in_the_source() {
     let messages = workspace_messages();

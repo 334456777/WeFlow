@@ -42,6 +42,10 @@ describe('annual report', () => {
     expect(months[2].textContent).toBe('3月林沐400 条');
     expect(months[0].textContent).toBe('1月没有聊天');
     expect(screen.getByRole('img', { name: '最常聊天的是周六 21 点，30 条' })).toBeTruthy();
+    // 最常聊天的时段写在标题旁，与其他区块标题旁的数字一样
+    const when = screen.getByLabelText('什么时候聊天');
+    expect(when.querySelector('h2')?.textContent).toBe('什么时候聊天 最常在周六 21 点');
+    expect(when.querySelector('.card-note')).toBeNull();
     const moments = Array.from(screen.getByLabelText('值得记住的').querySelectorAll('.report-label'), l => l.textContent);
     expect(moments).toEqual(['最热闹的一天', '连续聊天最久', '有来有往', '由你开场', '平均回复']);
     expect(screen.getByLabelText('值得记住的').textContent).toContain('回得最快的是陈屿，平均 12 秒。');
@@ -68,7 +72,7 @@ describe('annual report', () => {
     const { rerender, unmount } = render(page(null));
     await act(async () => {});
     await act(async () => {});
-    // generating takes a POST (#336)
+    // 生成报告用 POST（#336）
     expect(urls).toEqual(['GET /api/report/annual/years', 'POST /report/annual/generate {"year":2025}']);
     expect(Array.from(screen.getByRole('group', { name: '报告的年份' }).querySelectorAll('button'), b => b.textContent)).toEqual(['2025 年', '2024 年', '全部年份']);
     expect(screen.getByRole('button', { name: '2025 年' }).getAttribute('aria-pressed')).toBe('true');
@@ -78,7 +82,7 @@ describe('annual report', () => {
     await act(async () => {});
     expect(urls.at(-1)).toBe('POST /report/annual/generate {"year":0}');
     expect(screen.getByRole('article').getAttribute('aria-label')).toBe('全部年份的年度报告');
-    // the report there is told, and none while the next one is read, or once the page is gone (#1077)
+    // 报告显示时告知它的键，读取下一份期间和页面卸载后告知 null（#1077）
     unmount();
     expect(shown.filter((key, i) => key !== shown[i - 1])).toEqual([null, 'annual:2025', null, 'annual:0', null]);
   });

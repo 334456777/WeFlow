@@ -1,19 +1,21 @@
-//! Human-readable rendering of command results (the default output; `--json` prints JSON instead).
+//! 把命令的结果写成给人看的文字，这是默认的输出；带 `--json` 时输出 JSON。
 //!
-//! Objects become aligned `key: value` lines, arrays of flat objects become tables, anything else is indented. Keys
-//! are grey and values keep the terminal's colour, so the values stand out; table headers and the keys of nested
-//! blocks are bold. Without colours the same words and layout remain.
+//! 对象写成对齐的 `key: value` 行，由扁平对象组成的数组写成表格，其他内容缩进。键为灰色，值用终端自己的颜色，
+//! 以突出值；表头和嵌套块的键加粗。没有颜色时文字和排版不变。
 
 use serde_json::Value;
 
 use crate::colour::{Paint, Role};
 use crate::locale::tr;
 
+/// 字符串最多显示的字符数，超出时截断并注明总字符数。
 const MAX_STRING: usize = 300;
+/// 表格中一格最多的字符数，超出时不用表格。
 const MAX_CELL: usize = 40;
+/// 表格最多的列数，超出时不用表格。
 const MAX_COLUMNS: usize = 8;
 
-/// Render a value for people. The result ends with a newline.
+/// 把一个值写成给人看的文字，结果以换行结尾。
 pub fn render(value: &Value, paint: Paint) -> String {
     let mut out = String::new();
     block(value, 0, paint, &mut out);
@@ -23,17 +25,17 @@ pub fn render(value: &Value, paint: Paint) -> String {
     out
 }
 
-/// The word that opens a failure on stderr.
+/// stderr 上失败信息开头的词。
 pub fn error_label() -> &'static str {
     tr("error:", "错误：")
 }
 
-/// The line a reason starts with in a message (see [`render_error`]).
+/// 消息中说明原因的一行开头的标签（见 [`render_error`]）。
 pub fn reason_label() -> &'static str {
     tr("Reason:", "原因：")
 }
 
-/// The space after a label: one after a Latin colon, none after a full-width one, which has its own.
+/// 标签后面的空格：西文冒号后加一个；全角冒号自带间距，不加。
 fn gap_after(label: &str) -> &'static str {
     if label.ends_with('：') {
         ""
@@ -42,13 +44,13 @@ fn gap_after(label: &str) -> &'static str {
     }
 }
 
-/// `Reason: <reason>`, the line of a message that gives the cause underneath (see [`render_error`]).
+/// `Reason: <reason>`，消息中给出底层原因的一行（见 [`render_error`]）。
 pub fn reason_line(reason: &str) -> String {
     let label = reason_label();
     format!("{label}{}{reason}", gap_after(label))
 }
 
-/// `label value` on one line, the label grey; ends with a newline.
+/// 一行 `label value`，标签为灰色，以换行结尾。
 pub fn field(label: &str, value: &str, paint: Paint) -> String {
     format!(
         "{}{}{value}\n",
@@ -57,9 +59,8 @@ pub fn field(label: &str, value: &str, paint: Paint) -> String {
     )
 }
 
-/// Render a failure (`message`, optional details) for stderr. The first line of `message` follows the red `error:`
-/// label; the lines after it say what to do and stay in the terminal's colour, except a line that gives the reason
-/// ([`reason_label`]), which is grey like the details under it.
+/// 把失败（`message` 和可选的 details）写成 stderr 上的文字。`message` 的第一行跟在红色的 `error:` 标签后面；
+/// 之后各行说明怎么处理，用终端自己的颜色，但给出原因的一行（[`reason_label`]）与下面的 details 一样为灰色。
 pub fn render_error(message: &str, details: Option<&Value>, paint: Paint) -> String {
     let mut out = labelled(error_label(), Role::Error, message, paint);
     if let Some(details) = details.filter(|d| !d.is_null()) {
@@ -73,8 +74,8 @@ pub fn render_error(message: &str, details: Option<&Value>, paint: Paint) -> Str
     out
 }
 
-/// `label`, shown as `role`, and the first line of `message` on one line, then the rest of `message` a line each, a
-/// reason grey; ends with a newline.
+/// 按 `role` 显示的 `label` 和 `message` 的第一行写在同一行，`message` 的其余各行各占一行，
+/// 原因的一行为灰色；以换行结尾。
 pub fn labelled(label: &str, role: Role, message: &str, paint: Paint) -> String {
     let mut lines = message.lines();
     let mut out = format!(
@@ -94,8 +95,7 @@ pub fn labelled(label: &str, role: Role, message: &str, paint: Paint) -> String 
     out
 }
 
-/// A scalar as shown: its text, grey when it stands for no value, and a grey note after it (the length of a
-/// string cut short).
+/// 显示出来的一个标量：它的文字（表示没有值时为灰色），以及后面的灰色备注（截断的字符串的长度）。
 struct Cell {
     text: String,
     muted: bool,
@@ -111,6 +111,7 @@ impl Cell {
         }
     }
 
+    /// 表示没有值的格子，灰色的「none」（中文为「无」）。
     fn none() -> Self {
         Self {
             text: tr("none", "无").to_string(),
@@ -119,16 +120,18 @@ impl Cell {
         }
     }
 
-    /// Columns taken by the cell's last line, note included.
+    /// 格子最后一行占的列数，包括备注。
     fn width(&self) -> usize {
         let last = self.text.lines().last().unwrap_or("");
         display_width(last) + self.note.as_ref().map_or(0, |n| 1 + display_width(n))
     }
 
+    /// 能否放进表格的一列：不超过 [`MAX_CELL`] 个字符、没有换行、没有备注。
     fn fits_a_column(&self) -> bool {
         self.text.chars().count() <= MAX_CELL && !self.text.contains('\n') && self.note.is_none()
     }
 
+    /// 加上颜色后显示的文字。
     fn show(&self, paint: Paint) -> String {
         let text = if self.muted {
             paint.paint(Role::Muted, &self.text)
@@ -142,7 +145,7 @@ impl Cell {
     }
 }
 
-/// Scalars and empty collections print on one line.
+/// `value` 是否写在一行上：标量和空的集合是。
 fn is_scalar(value: &Value) -> bool {
     match value {
         Value::Object(map) => map.is_empty(),
@@ -151,6 +154,7 @@ fn is_scalar(value: &Value) -> bool {
     }
 }
 
+/// 标量 `value` 显示的格子；对象和数组按没有值显示。
 fn scalar(value: &Value) -> Cell {
     match value {
         Value::Bool(b) => Cell::plain(b.to_string()),
@@ -160,6 +164,7 @@ fn scalar(value: &Value) -> Cell {
     }
 }
 
+/// 超过 `max` 个字符时截断 `text`，并注明总字符数。
 fn truncate(text: &str, max: usize) -> Cell {
     let count = text.chars().count();
     if count <= max {
@@ -176,17 +181,18 @@ fn truncate(text: &str, max: usize) -> Cell {
     }
 }
 
-/// Terminal columns taken by `text`: CJK and emoji count double, a combining mark, a variation selector or a skin
-/// tone joined to an emoji count nothing (Unicode's East Asian width, as `unicode-width` gives it).
+/// `text` 在终端上占的列数：中日韩文字和 emoji 算两列，
+/// 组合符号、变体选择符和接在 emoji 后的肤色修饰符不占列（按 `unicode-width` 给出的 Unicode 东亚宽度）。
 pub fn display_width(text: &str) -> usize {
     unicode_width::UnicodeWidthStr::width(text)
 }
 
-/// `shown` (already painted) followed by spaces up to `width` columns, `visible` being its width unpainted.
+/// 已加颜色的 `shown` 后面补空格到 `width` 列，`visible` 是它不加颜色时的宽度。
 fn padded(shown: &str, visible: usize, width: usize) -> String {
     format!("{shown}{}", " ".repeat(width.saturating_sub(visible)))
 }
 
+/// 在 `prefix` 后写出格子的第一行，其余各行缩进 `indent + 2`。
 fn push_scalar_lines(prefix: &str, cell: &Cell, indent: usize, paint: Paint, out: &mut String) {
     let shown = cell.show(paint);
     let mut lines = shown.lines();
@@ -200,6 +206,7 @@ fn push_scalar_lines(prefix: &str, cell: &Cell, indent: usize, paint: Paint, out
     }
 }
 
+/// 把 `value` 按 `indent` 缩进写进 `out`：对象写成对齐的键值，数组能用表格时写成表格，否则逐项列出。
 fn block(value: &Value, indent: usize, paint: Paint, out: &mut String) {
     let pad_in = " ".repeat(indent);
     match value {
@@ -250,7 +257,7 @@ fn block(value: &Value, indent: usize, paint: Paint, out: &mut String) {
     }
 }
 
-/// Rows of an aligned table, when every item is a flat object with few, short cells.
+/// 每一项都是列不多、格子不长的扁平对象时，对齐的表格的各行；否则为 `None`。
 fn table(items: &[Value], paint: Paint) -> Option<Vec<String>> {
     let mut columns: Vec<&str> = Vec::new();
     for item in items {

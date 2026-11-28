@@ -1,4 +1,4 @@
-//! `weflow group`: group chats, their members and statistics.
+//! `weflow group`：群聊、群的成员和统计。
 
 use std::path::PathBuf;
 
@@ -120,6 +120,7 @@ pub(crate) enum GroupSubcommand {
     },
 }
 
+/// 运行 `group` 中不是读取的子命令：把一位成员的消息或成员列表导出成文件；其余的由 `read_of` 作为读取运行。
 pub(crate) fn handle_group(command: &GroupCommand, hub: &ServiceHub) -> AppResult<Value> {
     match &command.command {
         GroupSubcommand::List

@@ -1,10 +1,10 @@
-//! How clap's help and parse errors read: its bracketed notes (`[default: 50]`) and the parenthesised wording of its
-//! built-in help become words, and on a terminal the headings are bold and the `error:` label red.
+//! clap 的帮助和解析错误的样子：方括号里的附注（`[default: 50]`）和内置帮助中带括号的措辞写成文字，
+//! 在终端上标题加粗，`error:` 标签显示为红色。
 
 use weflow_core::colour::{Paint, Role};
 use weflow_core::locale::Lang;
 
-/// The text of `lang`: `en` or `zh`.
+/// `lang` 对应的文字：`en` 或 `zh`。
 pub(crate) fn pick(lang: Lang, en: &'static str, zh: &'static str) -> &'static str {
     match lang {
         Lang::En => en,
@@ -12,7 +12,7 @@ pub(crate) fn pick(lang: Lang, en: &'static str, zh: &'static str) -> &'static s
     }
 }
 
-/// Clap's notes after an option's help, which it puts in square brackets, and the words they become.
+/// clap 写在选项帮助后面方括号里的附注，以及它们写成的文字。
 fn note_labels(lang: Lang) -> [(&'static str, &'static str); 4] {
     [
         ("[default: ", pick(lang, "default: ", "默认：")),
@@ -25,7 +25,7 @@ fn note_labels(lang: Lang) -> [(&'static str, &'static str); 4] {
     ]
 }
 
-/// Clap's own help of its built-in options and subcommand, worded without brackets.
+/// clap 内置的选项和子命令自己的帮助，以及不带括号的写法。
 const BUILT_IN: [(&str, &str); 3] = [
     (
         "Print this message or the help of the given subcommand(s)",
@@ -41,8 +41,8 @@ const BUILT_IN: [(&str, &str); 3] = [
     ),
 ];
 
-/// `text` with clap's bracketed notes written as words after a semicolon (`Maximum number of results; default: 50`)
-/// and its built-in help reworded, in `lang`.
+/// 把 `text` 中 clap 方括号里的附注用 `lang` 写成分号后面的文字（`Maximum number of results; default: 50`），
+/// 并改写内置的帮助。
 pub(crate) fn plain_notes(text: &str, lang: Lang) -> String {
     text.split('\n')
         .map(|line| {
@@ -57,7 +57,7 @@ pub(crate) fn plain_notes(text: &str, lang: Lang) -> String {
                     };
                     let content = &line[start + open.len()..start + len];
                     let before = &line[..start];
-                    // a note on a line of its own keeps its indent; after the help it follows a semicolon
+                    // 独占一行的附注保留缩进；跟在帮助后面的附注放在分号之后
                     let lead = if before.trim().is_empty() {
                         before.to_string()
                     } else {
@@ -72,7 +72,7 @@ pub(crate) fn plain_notes(text: &str, lang: Lang) -> String {
         .join("\n")
 }
 
-/// Headings of clap's help that stand on lines of their own, in either language.
+/// clap 帮助中独占一行的标题，两种语言的都在内。
 const HEADINGS: [&str; 6] = [
     "Commands:",
     "Options:",
@@ -82,8 +82,7 @@ const HEADINGS: [&str; 6] = [
     "参数：",
 ];
 
-/// `text`, clap's help or error, in the colours of `paint`: headings bold, the `error:` label red, tips and the
-/// pointer to `--help` grey.
+/// 用 `paint` 的颜色显示 clap 的帮助或报错 `text`：标题加粗，`error:` 标签为红色，提示和指向 `--help` 的那一行为灰色。
 pub(crate) fn painted(text: &str, paint: Paint) -> String {
     if paint.is_plain() {
         return text.to_string();
@@ -134,7 +133,7 @@ mod tests {
                 ),
                 format!("      --limit <LIMIT>    Maximum number of results{sep}{default}50")
             );
-            // a note on a line of its own, as in a parse error
+            // 独占一行的附注，如解析错误中的附注
             assert_eq!(
                 plain_notes("  [possible values: en, zh]", lang),
                 format!("  {values}en, zh")

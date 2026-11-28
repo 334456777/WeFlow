@@ -1,4 +1,4 @@
-//! `weflow cache`: what WeFlow's cache takes, and clearing it (after a confirmation, or `--dry-run`).
+//! `weflow cache`：WeFlow 的缓存占了多少空间，以及清理缓存（先确认，或用 `--dry-run` 只列出不删除）。
 
 use std::path::PathBuf;
 
@@ -85,8 +85,9 @@ pub(crate) struct CacheClearArgs {
 }
 
 impl CacheClearArgs {
+    /// 选中的缓存部分，按 `CachePart::ALL` 的顺序排列；`--all` 选中全部。
     fn parts(&self) -> Vec<CachePart> {
-        // in the order of `CachePart::ALL`
+        // 顺序与 `CachePart::ALL` 一致
         let chosen = [
             self.images,
             self.voices,
@@ -107,7 +108,7 @@ impl CacheClearArgs {
     }
 }
 
-/// `weflow cache …`; `clear-account` also changes the profile, so this runs before the shared hub is built.
+/// `weflow cache …`；`clear-account` 还会修改档案，所以在建立共用的 `ServiceHub` 之前运行。
 pub(crate) fn handle_cache(
     command: &CacheCommand,
     ctx: &AppContext,
@@ -186,7 +187,7 @@ pub(crate) fn handle_cache(
                 return Ok(json!(Cancelled { cancelled: true }));
             }
             let result = hub.clear_current_account_data(exports_dir)?;
-            // like WeFlow's desktop app: the account is signed out of this profile
+            // 与桌面版一样，把账号移出这个档案
             ConfigStore::update(&ctx.config_path, |config| {
                 for key in ACCOUNT_KEYS {
                     config.unset_key(None, key)?;
@@ -198,7 +199,7 @@ pub(crate) fn handle_cache(
     }
 }
 
-/// The keys `cache clear-account` takes out of the profile.
+/// `cache clear-account` 从档案中去掉的键。
 const ACCOUNT_KEYS: [&str; 5] = [
     "db_path",
     "wxid",
@@ -207,8 +208,8 @@ const ACCOUNT_KEYS: [&str; 5] = [
     "image_aes_key",
 ];
 
-/// `--dry-run` (#215): what `cache clear` / `cache clear-account` would remove, and the profile keys it would unset,
-/// for a page that asks before it removes anything.
+/// `--dry-run`（#215）：`cache clear` / `cache clear-account` 将会删除的内容和将会去掉的档案键，
+/// 供网页在删除之前先询问用户。
 fn removal_plan(targets: Vec<RemovalTarget>, keys: &[&str]) -> RemovalPlan {
     RemovalPlan {
         dry_run: true,
@@ -224,13 +225,15 @@ fn removal_plan(targets: Vec<RemovalTarget>, keys: &[&str]) -> RemovalPlan {
     }
 }
 
-/// A file or folder `cache clear` / `cache clear-account` is about to remove.
+/// `cache clear` / `cache clear-account` 将要删除的一个文件或文件夹。
 struct RemovalTarget {
+    /// 所属缓存部分的名字；`clear-account` 的为空。
     label: &'static str,
     bytes: u64,
     path: PathBuf,
 }
 
+/// 缓存部分在终端上显示的名字。
 fn cache_part_label(part: CachePart) -> &'static str {
     use weflow_core::locale::tr;
     match part {
@@ -246,8 +249,8 @@ fn cache_part_label(part: CachePart) -> &'static str {
     }
 }
 
-/// Lists `targets` on stderr under `heading` and asks for `y`; only `y` or `yes` goes ahead, anything else, Enter
-/// included, is a no. `yes` skips the question; without a terminal to ask on, it is required.
+/// 在 stderr 上的 `heading` 下面列出 `targets` 并要求输入 `y`：只有 `y` 或 `yes` 才继续，
+/// 其他回答（包括直接按 Enter）都算不同意。`yes` 跳过提问；没有可以提问的终端时必须给出 `yes`，否则返回用法错误。
 fn confirm_removal(heading: &str, targets: &[RemovalTarget], yes: bool) -> AppResult<bool> {
     use weflow_core::locale::tr;
 
@@ -285,8 +288,7 @@ fn confirm_removal(heading: &str, targets: &[RemovalTarget], yes: bool) -> AppRe
     ask_yes(&text)
 }
 
-/// `cache list` as a table under a bold header; `cache clear` / `clear-account`: what was removed, in green, the
-/// paths grey.
+/// `cache list` 显示为加粗表头下的表格；`cache clear` / `clear-account` 用绿色写出清理的结果，路径为灰色。
 pub(super) fn cache_summary(shown: CacheShown, data: &Value, paint: Paint) -> Option<String> {
     use weflow_core::locale::tr;
     let success = |text: &str| paint.paint(Role::Success, text);
@@ -310,7 +312,7 @@ pub(super) fn cache_summary(shown: CacheShown, data: &Value, paint: Paint) -> Op
                     cache_part_label(*part).to_string(),
                     format!("--{}", part.name()),
                     format_bytes(item["bytes"].as_u64().unwrap_or(0)),
-                    // one path a line, under the header
+                    // 每个路径一行，都在表头下方对齐
                     paths.join("\n"),
                 ]);
             }

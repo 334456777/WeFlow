@@ -1,4 +1,4 @@
-//! Official accounts: the accounts followed, the articles they send, and the notices of WeChat Pay.
+//! 公众号：关注的公众号、它们推送的文章，以及微信支付的通知。
 
 use serde_json::Value;
 
@@ -6,6 +6,7 @@ use crate::contract::{BizArticle, BizMessage, PayRecord};
 use crate::message::xml::extract_xml_value;
 use weflow_native::msg_row::MsgRow;
 
+/// `primary` 不为空时为它，否则为 `extract_fn` 的结果。
 fn fallback_or_empty(primary: &str, extract_fn: impl FnOnce() -> String) -> String {
     if primary.is_empty() {
         extract_fn()
@@ -14,6 +15,7 @@ fn fallback_or_empty(primary: &str, extract_fn: impl FnOnce() -> String) -> Stri
     }
 }
 
+/// `content_list` 中各个 `<item>` 的文章：没有标题的跳过，没有封面时用 `thumburl`，没有摘要时用 `digest`。
 fn parse_biz_content_list(xml_str: &str) -> Vec<BizArticle> {
     if xml_str.is_empty() {
         return Vec::new();
@@ -47,8 +49,8 @@ fn parse_biz_content_list(xml_str: &str) -> Vec<BizArticle> {
     items
 }
 
-/// How a WeChat Pay card was paid: the method in its top line's key, 「零钱」 of 「使用零钱支付」. Other keys name
-/// something else (the amount, a refund), so they give none.
+/// 微信支付卡片的支付方式：顶行的 key 中写的方式，如「使用零钱支付」中的「零钱」。
+/// 其他 key 写的是别的内容（金额、退款），不给出方式。
 fn pay_method(xml: &str) -> Option<String> {
     let topline = crate::xml::tag_inner(xml, "topline")?;
     let key = crate::xml::tag_inner(topline, "key")?;
@@ -57,14 +59,14 @@ fn pay_method(xml: &str) -> Option<String> {
     (!method.is_empty()).then(|| method.to_string())
 }
 
-/// The state a WeChat Pay title gives before its amount: 「已支付」 of 「已支付¥9.99」.
+/// 微信支付卡片的标题中金额之前的状态，如「已支付¥9.99」中的「已支付」。
 fn pay_status(title: &str) -> Option<String> {
     let (state, _) = title.split_once(['¥', '￥'])?;
     let state = state.trim();
     (!state.is_empty()).then(|| state.to_string())
 }
 
-/// A notice, without the message's ids.
+/// 从 XML 中读出一条支付通知，不含消息的 ID；既没有标题也没有描述时为 `None`。
 fn parse_pay_xml(xml_str: &str) -> Option<PayRecord> {
     if xml_str.is_empty() {
         return None;
@@ -97,8 +99,8 @@ fn parse_pay_xml(xml_str: &str) -> Option<PayRecord> {
     })
 }
 
-/// The official accounts among the contact rows `contacts` (type 3 or 99, or a `gh_` username), each with the
-/// `lastTime` of its conversation in `sessions`, `null` without one.
+/// 联系人的行 `contacts` 中的公众号（类型为 3 或 99，或用户名以 `gh_` 开头），
+/// 每个加上它在 `sessions` 中的会话的 `lastTime`，没有会话时为 `null`。
 pub fn filter_official_contacts(contacts: &Value, sessions: &Value) -> Vec<Value> {
     let session_map = build_session_map(sessions);
     let Some(items) = contacts.as_array() else {
@@ -112,8 +114,7 @@ pub fn filter_official_contacts(contacts: &Value, sessions: &Value) -> Vec<Value
                 .or_else(|| c.get("contactType"))
                 .and_then(Value::as_i64)
                 .unwrap_or(0);
-            // Raw contact rows from the native layer carry no `type`; like WeFlow's desktop app, an official account
-            // is recognised by its `gh_` user name.
+            // 只读数据库层的联系人行没有 `type`；与桌面版一样，按用户名以 `gh_` 开头识别公众号。
             contact_type == 3 || contact_type == 99 || contact_username(c).starts_with("gh_")
         })
         .map(|c| {
@@ -151,6 +152,7 @@ fn contact_username(contact: &Value) -> &str {
         .unwrap_or("")
 }
 
+/// 以用户名（或会话 ID）为键的会话。
 fn build_session_map(sessions: &Value) -> std::collections::HashMap<String, Value> {
     let mut map = std::collections::HashMap::new();
     let Some(items) = sessions.as_array() else {
@@ -172,7 +174,7 @@ fn build_session_map(sessions: &Value) -> std::collections::HashMap<String, Valu
     map
 }
 
-/// `xml` without its `<tag>…</tag>` section.
+/// 去掉 `<tag>…</tag>` 一段后的 `xml`。
 fn without_section(xml: &str, tag: &str) -> String {
     let (open, close) = (format!("<{tag}>"), format!("</{tag}>"));
     match (xml.find(&open), xml.find(&close)) {
@@ -183,8 +185,7 @@ fn without_section(xml: &str, tag: &str) -> String {
     }
 }
 
-/// The pushes of an official account's `messages`, each its lead article and the others sent with it, or its text;
-/// a message without content is left out.
+/// 公众号的消息 `messages` 中的推送，每条是头条文章和随它发送的其他文章；没有内容的消息跳过。
 pub fn parse_biz_messages(messages: &[MsgRow]) -> Vec<BizMessage> {
     let mut result = Vec::new();
     for msg in messages {
@@ -206,7 +207,7 @@ pub fn parse_biz_messages(messages: &[MsgRow]) -> Vec<BizMessage> {
             });
             continue;
         }
-        // the lead article's own fields, not the first of the other articles listed after it
+        // 取头条文章自己的字段，而不是后面列出的其他文章中的第一篇
         let lead = without_section(content, "content_list");
         let title = extract_xml_value(&lead, "title");
         let des = extract_xml_value(&lead, "des");
@@ -231,8 +232,7 @@ pub fn parse_biz_messages(messages: &[MsgRow]) -> Vec<BizMessage> {
     result
 }
 
-/// The WeChat Pay notices of the WeChat Pay account's `messages`; a message with neither a title nor a description is
-/// left out.
+/// 微信支付账号的消息 `messages` 中的支付通知；既没有标题也没有描述的消息跳过。
 pub fn parse_pay_records(messages: &[MsgRow]) -> Vec<PayRecord> {
     messages
         .iter()
@@ -261,7 +261,7 @@ mod tests {
         assert_eq!(result["timestamp"], 1700000000);
     }
 
-    /// A WeChat Pay receipt card as WeChat writes it in the service notices, its values made up.
+    /// 微信在服务通知中写的微信支付凭证卡片，其中的值是编造的。
     const RECEIPT: &str = "<msg><appmsg><title><![CDATA[已支付¥9.99]]></title>\
         <des><![CDATA[使用零钱支付¥9.99]]></des><type>5</type><mmreader>\
         <template_header><title><![CDATA[微信支付凭证]]></title><pub_time>1700000000</pub_time>\
@@ -284,11 +284,11 @@ mod tests {
 
     #[test]
     fn gives_no_method_or_state_a_notice_does_not_name() {
-        // labelled lines, no top line, a title without an amount
+        // 带标签的几行，没有顶行，标题中没有金额
         let lines = "<msg><appmsg><title>微信支付凭证</title><des>付款金额¥28.00\n支付方式零钱</des></appmsg></msg>";
         let record = parse_pay_xml(lines).expect("a notice");
         assert_eq!((record.method, record.status), (None, None));
-        // a top line whose key names no method
+        // 顶行的 key 中没有写支付方式
         let amount =
             "<topline><key><word>退款金额</word></key><value><word>¥5.00</word></value></topline>";
         assert_eq!(pay_method(amount), None);
@@ -380,7 +380,7 @@ mod tests {
 
     #[test]
     fn recognises_official_accounts_in_native_contact_rows() {
-        // native rows have no `type`; session rows carry `last_timestamp`
+        // 只读数据库层的行没有 `type`；会话的行带 `last_timestamp`
         let contacts = json!([
             {"username": "gh_abc", "local_type": 1, "nick_name": "Official"},
             {"username": "gh_def", "local_type": 1, "nick_name": "Other"},

@@ -1,4 +1,5 @@
-//! `weflow key`: the database and image keys, saved to the profile with `--save`, and their summaries.
+//! `weflow key`：数据库密钥和图片密钥，带 `--save` 时保存到档案；
+//! 以及终端用自己的措辞显示回答的几个命令（`key_summary`，除了 `key` 还有 `cache`、`config`、`db`）。
 
 use std::path::{Path, PathBuf};
 
@@ -64,9 +65,8 @@ pub(crate) enum KeySubcommand {
     Processes,
 }
 
-/// `--save` (#216): writes the keys a `key` command found to the active profile, and answers their names for the
-/// result's `saved`. The caller leaves the keys out of the result, so they go from WeChat to the config file without
-/// being printed, nor reaching a WebUI through `serve`.
+/// `--save`（#216）：把 `key` 命令找到的密钥写进当前档案，返回它们的名字，作为结果的 `saved`。
+/// 调用者把密钥从结果中去掉，密钥从微信直接到配置文件，不打印出来，也不会经 `serve` 到达 WebUI。
 fn save_keys(config_path: &Path, keys: &[(&str, Value)]) -> AppResult<Vec<String>> {
     ConfigStore::update(config_path, |config| {
         keys.iter()
@@ -75,12 +75,12 @@ fn save_keys(config_path: &Path, keys: &[(&str, Value)]) -> AppResult<Vec<String
     Ok(keys.iter().map(|(name, _)| name.to_string()).collect())
 }
 
-/// `key db` run by `weflow serve`, which cannot send it Ctrl+C: the end of stdin (the job cancelled, the request or
-/// the server gone) interrupts it as Ctrl+C would, so a hook it set is taken out of WeChat before it ends (#287).
+/// 由 `weflow serve` 运行的 `key db` 收不到 Ctrl+C：stdin 结束（作业被取消、请求或服务已经不在）时，
+/// 像 Ctrl+C 一样中断它，它在结束之前把设下的钩子从微信中撤出（#287）。
 fn interrupt_when_stdin_ends() {
     std::thread::spawn(|| {
         let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
-        // a hook may be about to be set: interrupt it too, until the command has ended
+        // 钩子可能正要设下：一直重复中断，直到命令结束
         loop {
             weflow_core::services::interrupt_key_db();
             std::thread::sleep(std::time::Duration::from_millis(100));
@@ -88,6 +88,7 @@ fn interrupt_when_stdin_ends() {
     });
 }
 
+/// 运行 `key` 的子命令；带 `--save` 时把找到的密钥写进档案，不放在回答里。
 pub(crate) fn handle_key(
     command: &KeyCommand,
     hub: &ServiceHub,
@@ -175,14 +176,14 @@ pub(crate) fn handle_key(
     }
 }
 
-/// The answer of `summary`'s command in words, or `None` to show it as it is.
+/// 用文字写出 `summary` 对应的命令的回答；照原样显示时为 `None`。
 pub(crate) fn key_summary(summary: Summary, data: &Value, paint: Paint) -> Option<String> {
     use weflow_core::locale::tr;
     let field = |name: &str, value: &str| field(name, value, paint);
     match summary {
         Summary::AlreadySaid => Some(String::new()),
         Summary::Cache(shown) => cache_summary(shown, data, paint),
-        // silent unless the key is spelt almost as one WeFlow reads (#813), or `remove-profile` was not confirmed
+        // 不输出，除非键的拼写与 WeFlow 读取的某个键相近（#813），或者 `remove-profile` 没有确认
         Summary::ConfigSaved if data["cancelled"] == true => Some(format!(
             "{}\n",
             tr(
@@ -204,7 +205,7 @@ pub(crate) fn key_summary(summary: Summary, data: &Value, paint: Paint) -> Optio
             None => String::new(),
         }),
         Summary::DbDetect => {
-            // only the directories that exist, named like the setting that takes them
+            // 只列出存在的目录，标签写成保存它的设置的名字（`db_path:`）
             let found: Vec<&str> = data["candidates"]
                 .as_array()?
                 .iter()
@@ -243,8 +244,8 @@ pub(crate) fn key_summary(summary: Summary, data: &Value, paint: Paint) -> Optio
     }
 }
 
-/// `key db`, `image` and `image-mem`: the keys under the names `config set` expects, so they can be copied over,
-/// or that they were saved. What was obtained is green; what was not checked is a yellow line of its own.
+/// `key db`、`image` 和 `image-mem`：用 `config set` 要的键名写出密钥，可以直接复制过去，或者说明已经保存；
+/// 取得的内容为绿色，没有验证的部分单独占一行，为黄色。`key processes`：每个微信进程一行。
 fn keys_summary(shown: KeyShown, data: &Value, paint: Paint) -> Option<String> {
     use weflow_core::locale::tr;
     let field = |name: &str, value: &str| field(name, value, paint);
@@ -363,10 +364,12 @@ mod tests {
     use crate::cli::{Cli, Commands};
     use clap::Parser;
 
+    /// 不带颜色的 [`super::keys_summary`]。
     fn keys_summary(shown: KeyShown, data: &Value) -> Option<String> {
         super::keys_summary(shown, data, Paint::plain())
     }
 
+    /// 不带颜色的 [`super::key_summary`]。
     fn key_summary(summary: Summary, data: &Value) -> Option<String> {
         super::key_summary(summary, data, Paint::plain())
     }
@@ -462,7 +465,7 @@ mod tests {
             Some("00112233445566778899aabbccddeeff")
         );
         assert!(!save);
-        // both may be left out: the running WeChat and a thumbnail of the account
+        // 两者都可以不给：这时用正在运行的微信和账号的缩略图
         let Commands::Key(KeyCommand {
             command:
                 KeySubcommand::ImageMem {
@@ -477,7 +480,7 @@ mod tests {
         assert_eq!((pid, ciphertext), (None, None));
         assert!(save);
         assert!(parse(&["--pid", "not-a-pid"]).is_err());
-        // both are options: a bare value is refused
+        // 两者都是选项：不带选项名的值被拒绝
         assert!(parse(&["1234"]).is_err());
     }
 
