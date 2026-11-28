@@ -79,9 +79,8 @@ export function AnnualReportView({ report }: { report: AnnualReport }) {
     </section>}
 
     <section className="analytics-block" aria-label={t('什么时候聊天')}>
-      <h2>{t('什么时候聊天')}</h2>
+      <h2>{t('什么时候聊天')}{best && <> <small className="muted-num num">{t('最常在{day} {hour} 点', { day: weekdays()[best.weekday].short, hour: best.hour })}</small></>}</h2>
       <Heatmap data={r.activityHeatmap.data} />
-      {best && <p className="card-note">{t('最常在{day} {hour} 点聊天。', { day: weekdays()[best.weekday].short, hour: best.hour })}</p>}
     </section>
 
     <section className="analytics-block" aria-label={t('值得记住的')}>

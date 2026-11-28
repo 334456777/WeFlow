@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from '#test';
 import type { InsightPage } from '../api/insights';
-import { InsightClear, InsightContacts, InsightList, InsightTrigger } from './InsightViews';
+import { InsightClear, InsightContacts, InsightList, InsightsSummary, InsightTrigger } from './InsightViews';
 import type { InsightsState } from './useInsights';
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
@@ -57,6 +57,25 @@ describe('insights', () => {
     expect(cards[0].querySelector('.insight-log')?.textContent).toContain('m1');
     expect(cards[0].querySelector('.insight-log')?.textContent).toContain('2.3 秒');
     expect(screen.getByText('共 2 条')).toBeTruthy();
+  });
+
+  it('says how insights are written while there are none, but not when a search finds none', () => {
+    const empty: InsightsState = { status: 'ready', page: { ...PAGE, records: [], total: 0, todayCount: 0, unreadCount: 0, contacts: [] }, more: false, loadingMore: false };
+    const list = (narrowed: boolean) => <InsightList state={empty} narrowed={narrowed} canChat={() => true} onRead={() => {}} onChat={() => {}} onMore={() => {}} />;
+    const said = () => Array.from(document.querySelectorAll('.pane-message p'), p => p.textContent);
+    const { rerender } = render(list(false));
+    expect(said()).toEqual(['还没有 AI 见解。', '开启 AI 见解后，weflow serve --insight 会在聊天活跃或久未联系时写下见解。']);
+    rerender(list(true));
+    expect(said()).toEqual(['没有符合条件的见解。']);
+  });
+
+  it('counts the insights, and says whether the insight engine writes them by itself', () => {
+    const { rerender } = render(<InsightsSummary state={READY} engine aiReady />);
+    expect(Array.from(document.querySelectorAll('.info-grid dd'), dd => dd.textContent)).toEqual(['2 条', '1 条', '1 条']);
+    expect(document.querySelector('.card-note')?.textContent).toBe('weflow serve 正在运行灵感引擎，会自动写下新的见解。');
+    rerender(<InsightsSummary state={READY} engine={false} aiReady={false} />);
+    expect(document.querySelector('.card-note')?.textContent)
+      .toBe('灵感引擎没有运行：用 weflow serve --insight 启动后，才会自动写见解。 还没有配置 AI 的 API Key，在设置里填写。');
   });
 
   it('writes an insight for the conversation chosen, and says why when it cannot', async () => {

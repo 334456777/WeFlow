@@ -42,6 +42,10 @@ describe('annual report', () => {
     expect(months[2].textContent).toBe('3月林沐400 条');
     expect(months[0].textContent).toBe('1月没有聊天');
     expect(screen.getByRole('img', { name: '最常聊天的是周六 21 点，30 条' })).toBeTruthy();
+    // 最常聊天的时段写在标题旁，与其他区块标题旁的数字一样
+    const when = screen.getByLabelText('什么时候聊天');
+    expect(when.querySelector('h2')?.textContent).toBe('什么时候聊天 最常在周六 21 点');
+    expect(when.querySelector('.card-note')).toBeNull();
     const moments = Array.from(screen.getByLabelText('值得记住的').querySelectorAll('.report-label'), l => l.textContent);
     expect(moments).toEqual(['最热闹的一天', '连续聊天最久', '有来有往', '由你开场', '平均回复']);
     expect(screen.getByLabelText('值得记住的').textContent).toContain('回得最快的是陈屿，平均 12 秒。');

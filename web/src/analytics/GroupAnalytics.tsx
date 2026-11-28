@@ -44,7 +44,7 @@ export function GroupPicker({ state, selected, onSelect, onRetry }: { state: Gro
     <button ref={anchor} type="button" className={'group-picker as-control' + (open ? ' on' : '')} aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen(!open)}>
       <span className="avatar avatar-initial" aria-hidden="true"><UsersThree size={20} /></span>
       <span className="rank-copy"><strong className="clamp-1">{selected?.displayName ?? t('选择群聊')}</strong>
-        <span className="cache-text">{selected ? t('{n} 位成员 · 点这里换一个群', { n: n(selected.memberCount) }) : t('共 {n} 个群聊', { n: n(groups.length) })}</span></span>
+        <span className="cache-text">{selected ? t('{memberCount} 位成员', { memberCount: n(selected.memberCount) }) : t('共 {n} 个群聊', { n: n(groups.length) })}</span></span>
       <CaretDown size={14} aria-hidden="true" />
     </button>
     <Popover anchor={anchor} open={open} onClose={reason => close(reason === 'escape')} label={t('选择群聊')} className="group-popover">
@@ -131,7 +131,7 @@ export function MemberView({ group, member, range, onBack }: { group: Group; mem
   const head = <div className="member-head">
     <button type="button" className="icon-button" aria-label={t('返回「{name}」的统计', { name: group.displayName })} onClick={onBack}><ArrowLeft size={18} /></button>
     <Avatar name={member.displayName} url={member.avatarUrl} />
-    <span className="rank-copy"><strong className="clamp-1">{member.displayName}</strong><span className="cache-text clamp-1">{t('在「{displayName}」里', { displayName: group.displayName })}</span></span>
+    <span className="rank-copy"><strong className="clamp-1">{member.displayName}</strong></span>
   </div>;
   if (state.status === 'error') return <>{head}<Failed message={state.message} onRetry={retry} /></>;
   if (state.status === 'loading') return <div className="analytics-page" aria-busy="true">{head}<GridSkeleton label={t('正在统计{name}的消息', { name: member.displayName })} cells={4} /></div>;
@@ -191,9 +191,11 @@ export function GroupExport({ group, member, range }: { group: Group | null; mem
   return <div className="excluded-people">
     <button type="button" className="secondary-button" disabled={busy !== null} onClick={() => start('members')}>
       {busy === 'members' ? <CircleNotch size={12} className="spin" /> : <DownloadSimple size={12} />}{t('导出成员列表')}</button>
-    {member && <button type="button" className="secondary-button" disabled={busy !== null} onClick={() => start('messages')}>
-      {busy === 'messages' ? <CircleNotch size={12} className="spin" /> : <DownloadSimple size={12} />}{t('导出{name}的消息', { name: member.displayName })}</button>}
-    <p className="card-note">{member ? t('消息按「时间范围」导出。') : t('在「最活跃的成员」里点「查看」，可以导出这个成员的消息。')}</p>
+    {/* 成员的消息按「时间范围」卡片选的日期导出，与页面上这个成员的统计和消息是同一段时间 */}
+    {member
+      ? <button type="button" className="secondary-button" disabled={busy !== null} onClick={() => start('messages')}>
+        {busy === 'messages' ? <CircleNotch size={12} className="spin" /> : <DownloadSimple size={12} />}{t('导出{name}的消息', { name: member.displayName })}</button>
+      : <p className="card-note">{t('在「最活跃的成员」里点「查看」，可以导出这个成员的消息。')}</p>}
     {note && <p className={'card-note' + (note.error ? ' setting-warning' : '')} role={note.error ? 'alert' : undefined} aria-live="polite">{note.text}</p>}
   </div>;
 }

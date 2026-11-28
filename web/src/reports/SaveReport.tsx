@@ -43,7 +43,6 @@ export function SaveReport({ report, find }: { report: string | null; find(): HT
       {busy === 'png' ? <CircleNotch size={12} className="spin" /> : <ImageIcon size={12} />}{t('保存为图片')}</button>
     <button type="button" className="secondary-button" disabled={disabled} onClick={() => save('html')}>
       {busy === 'html' ? <CircleNotch size={12} className="spin" /> : <FileHtml size={12} />}{t('保存为网页')}</button>
-    <p className="card-note">{t('保存的是正在显示的报告，颜色跟随当前主题。')}</p>
     {said && <p className={'card-note' + (said.error ? ' setting-warning' : '')} role={said.error ? 'alert' : undefined} aria-live="polite">{said.text}</p>}
   </div>;
 }
