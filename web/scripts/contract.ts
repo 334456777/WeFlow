@@ -1,7 +1,6 @@
-// The WebUI's types of the command API's answers (#399), generated from the contract `weflow-cli` keeps in
-// contract/openapi.json: `bun run contract` writes src/api/contract.gen.ts, `bun run contract --check` fails when it
-// is not what the contract says (CI runs it). The schemas are those schemars writes for the Rust types, a small part of
-// JSON Schema; anything else is refused rather than guessed.
+// WebUI 里命令 API 回答的类型（#399），由 `weflow-cli` 保存在 contract/openapi.json 里的契约生成：
+// `bun run contract` 写出 src/api/contract.gen.ts，`bun run contract --check` 在它与契约不符时失败（CI 运行它）。
+// schema 是 schemars 为 Rust 类型写出的那些，只用到 JSON Schema 的一小部分；遇到别的写法时报错，不猜它的意思。
 import { readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
@@ -10,7 +9,7 @@ type Schema = { [key: string]: unknown };
 const SOURCE = fileURLToPath(new URL('../contract/openapi.json', import.meta.url));
 const TARGET = fileURLToPath(new URL('../src/api/contract.gen.ts', import.meta.url));
 const REF = '#/components/schemas/';
-/** What a schema may say that does not change its type. */
+/** schema 里不影响类型的键。 */
 const NOTES = new Set(['description', 'format', 'minimum', 'maximum', 'examples', 'default', 'title']);
 
 const doc = JSON.parse(readFileSync(SOURCE, 'utf8')) as {
@@ -36,14 +35,14 @@ const key = (k: string) => (/^[A-Za-z_$][\w$]*$/.test(k) ? k : literal(k));
 function comment(text: unknown, indent: string): string {
   if (typeof text !== 'string' || !text.trim()) return '';
   const lines = text.trim().replace(/\*\//g, '* /').split('\n');
-  // a blank line between paragraphs gets no trailing space
+  // 段落之间的空行末尾不留空格
   const line = (l: string) => (l ? `${indent} * ${l}` : `${indent} *`);
   return lines.length === 1 ? `${indent}/** ${lines[0]} */\n` : `${indent}/**\n${lines.map(line).join('\n')}\n${indent} */\n`;
 }
 
-/** The TypeScript of a schema, `indent` being that of the line it is on. */
+/** 一个 schema 对应的 TypeScript 类型，`indent` 是它所在那一行的缩进。 */
 function type(s: Schema | boolean, where: string, indent = ''): string {
-  // `true` takes any value (a row, a progress event), `false` none
+  // `true` 接受任何值（一行数据、一个进度事件），`false` 什么值都不接受
   if (typeof s === 'boolean') return s ? 'unknown' : 'never';
   const known = new Set([...NOTES, 'type', '$ref', 'enum', 'const', 'items', 'properties', 'required', 'anyOf', 'oneOf', 'additionalProperties']);
   for (const k of Object.keys(s)) if (!known.has(k)) fail(where, 'cannot read `' + k + '`');
@@ -74,14 +73,14 @@ function type(s: Schema | boolean, where: string, indent = ''): string {
 
 function object(s: Schema, where: string, indent: string): string {
   const properties = (s.properties ?? {}) as Record<string, Schema>;
-  // a map (`BTreeMap<String, T>`) says the type of its values here (#430)
+  // 映射（`BTreeMap<String, T>`）在这里给出值的类型（#430）
   if (typeof s.additionalProperties === 'object') {
     if (Object.keys(properties).length) fail(where, '`additionalProperties` with a schema beside `properties`');
     return `Record<string, ${type(s.additionalProperties as Schema, where + '.additionalProperties', indent)}>`;
   }
   if (!Object.keys(properties).length) {
     if (s.additionalProperties === false) return 'Record<string, never>';
-    // a row of WeChat's table: its columns are WeChat's
+    // 微信的表里的一行：有哪些列由微信决定
     return 'Record<string, unknown>';
   }
   const required = new Set((s.required ?? []) as string[]);
@@ -105,7 +104,7 @@ function generate(): string {
     out.push('', comment(s.description, '').trimEnd());
     out.push(body.startsWith('{') ? `export interface ${n} ${body}` : `export type ${n} = ${body};`);
   }
-  // the `data` of each command the contract describes, by its name
+  // 契约描述的每条命令的回答中的 `data`，以命令名为键
   const answers: string[] = [];
   for (const [path, item] of Object.entries(doc.paths)) {
     const command = item.get['x-weflow-command'];

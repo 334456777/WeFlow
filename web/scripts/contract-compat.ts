@@ -1,7 +1,6 @@
-// Whether a client written against an earlier contract reads the current one's answers right (#400):
-// `bun scripts/contract-compat.ts <earlier openapi.json>` lists what it could read wrong, and fails when there is
-// something and `info.version` (the API version) is the same; CI compares a change with the contract of the latest release.
-// It reads the schemas schemars writes, as scripts/contract.ts does.
+// 按之前的契约写的客户端能否正确读取现在的契约下的回答（#400）：`bun scripts/contract-compat.ts <earlier openapi.json>`
+// 列出它可能读错的地方，有这样的地方而 `info.version`（API 版本）没变时失败；CI 拿改动与最新发布版的契约比较。
+// 与 scripts/contract.ts 一样，读的是 schemars 写出的 schema。
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
@@ -16,7 +15,7 @@ const REF = '#/components/schemas/';
 
 const answerOf = (doc: Doc, path: string) => doc.paths[path]?.get.responses['200']?.content?.['application/json']?.schema;
 
-/** The schema itself, through its `$ref`, and the name it was reached by. */
+/** 顺着 `$ref` 找到的 schema 本身，以及经由的名字；`s` 不是 `$ref` 时名字为空字符串。 */
 function resolve(doc: Doc, s: Schema): [Schema, string] {
   if (typeof s === 'object' && typeof s.$ref === 'string' && s.$ref.startsWith(REF)) {
     const name = s.$ref.slice(REF.length);
@@ -40,8 +39,8 @@ const kindOfValue = (v: unknown) =>
 const accepts = (kinds: string[], kind: string) => kinds.includes(kind) || (kind === 'integer' && kinds.includes('number'));
 
 /**
- * What `now` (of the current contract) may answer that `old` (of the earlier one) did not allow, as `where: what`.
- * Pairs of named schemas already being compared count as fitting, so that a recursive type ends.
+ * `now`（现在的契约）可能回答而 `old`（之前的契约）不允许的东西，每条写成 `where: what`。
+ * 已经在比较中的一对具名 schema 算作相符，递归的类型因此能比较完。
  */
 function misfits(docs: { now: Doc; old: Doc }, now: Schema, old: Schema, where: string, seen: Set<string>): string[] {
   const [n, nName] = resolve(docs.now, now);
@@ -58,8 +57,8 @@ function misfits(docs: { now: Doc; old: Doc }, now: Schema, old: Schema, where: 
 
   const nb = branches(n);
   const ob = branches(o);
-  // the same alternatives, in the order the code writes them: each against its own, as a parsed answer would fit
-  // the alternative of raw rows too, which takes any object
+  // 两边分支的个数相同时，按代码写出的顺序一一对应比较：否则解析过的回答也能套进原始行那一支（它接受任何对象），
+  // 看不出变化
   if (nb && ob && nb.length === ob.length) return nb.flatMap((b, i) => misfits(docs, b, ob[i], `${where}|${i}`, seen));
   if (nb) return nb.flatMap((b, i) => misfits(docs, b, o, `${where}|${i}`, seen));
   if (ob) {
@@ -105,7 +104,7 @@ function misfits(docs: { now: Doc; old: Doc }, now: Schema, old: Schema, where: 
   return problems;
 }
 
-/** What a client of `old` could read wrong in the answers of `now`. */
+/** 按 `old` 写的客户端在 `now` 的回答中可能读错的地方。 */
 export function breaks(old: Doc, now: Doc): string[] {
   const problems: string[] = [];
   for (const path of Object.keys(old.paths)) {

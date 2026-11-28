@@ -1,14 +1,12 @@
-// `bun run dev` (#333): the page Vite serves from these sources, the same as `bun run build` makes it. By itself it
-// starts Vite alone, with no server behind it: the page answers itself from the sample server (src/mock, #879).
-// With WEFLOW_SERVE_URL set (in the shell or web/.env.local) the proxy goes to that server, with WEFLOW_HTTP_TOKEN, and
-// nothing else is started.
-// WEFLOW_DEV_ACCOUNT (likewise) starts a `weflow serve` of a synthetic account on a free port with a token of its own,
-// which the proxy adds: `dev` (crates/weflow-cli/examples/dev_account.rs) or `bench`, the benchmark account
-// (crates/weflow-cli/examples/bench_account.rs, #488), as big and as varied as a real one, but its JPEGs are not
-// pictures; its first build takes a minute or two and about 2.5 GB in target/bench-account. Nothing of a real WeChat
-// account is read. The account's AI settings point at the fake model API (crates/weflow-fake-model), started beside
-// it, unless they name another service.
-// Arguments go on to Vite: `bun run dev --host`. Runs on Bun only (#360), and Vite with it.
+// `bun run dev`（#333）：Vite 从这些源码提供的网页，与 `bun run build` 构建出的相同。
+// 不设下面两个环境变量时只启动 Vite，后面没有服务端：网页由示例服务端（src/mock，#879）自己回答。
+// 设了 WEFLOW_SERVE_URL（在 shell 或 web/.env.local 里）时，代理转给那个服务端并带上 WEFLOW_HTTP_TOKEN，不再启动别的。
+// 设了 WEFLOW_DEV_ACCOUNT（同样写在这两处之一）时，在空闲端口上启动读合成账号的 `weflow serve`，它有自己的令牌，
+// 由代理加到请求上：`dev`（crates/weflow-cli/examples/dev_account.rs）或基准账号 `bench`
+// （crates/weflow-cli/examples/bench_account.rs，#488），规模和多样性与真实账号相当，但其中的 JPEG 不是真正的图片；
+// 第一次构建要一两分钟，在 target/bench-account 下占约 2.5 GB。不读取真实微信账号的任何内容。
+// 账号的 AI 设置指向一起启动的假模型服务（crates/weflow-fake-model），除非设置里写的是别的服务。
+// 参数传给 Vite：`bun run dev --host`。只在 Bun 上运行（#360），Vite 也由 Bun 运行。
 import { join } from 'node:path';
 import { loadEnv } from 'vite';
 import { accounts, buildAccount, startFakeModel, startServe, useFakeModel } from './account.ts';
@@ -31,7 +29,7 @@ if (env.WEFLOW_DEV_ACCOUNT && !chosen) {
 if (env.WEFLOW_SERVE_URL || !chosen) {
   if (!env.WEFLOW_SERVE_URL) console.log('no weflow serve: the page shows the sample records (WEFLOW_DEV_ACCOUNT=dev serves the synthetic account)');
   const page = vite({});
-  // a kill of this script alone (not Ctrl-C, which reaches both) stops Vite too
+  // 只结束这个脚本时（不是 Ctrl-C，它会同时到达两个进程）也停掉 Vite
   for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => page.kill(signal));
   process.exit(await page.exited);
 } else {

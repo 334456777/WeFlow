@@ -1,15 +1,14 @@
-// Vite wraps each import() in a helper that first preloads what the imported chunk needs, its own imports and CSS
-// (#783). The page's import()s load chunks with neither: the English (src/i18n), the sample server (src/mock, which
-// imports only types of the page's code) and the style sheets of the skins (src/skin.ts, as text), so the helper would
-// only call the import, for about 0.6 kB of the first screen's gzip. The build puts in a helper that only calls it,
-// and fails when a chunk loaded with import() has something to preload, or when Vite's helper is no longer the module
-// replaced here.
+// Vite 把每个 import() 包在一个辅助函数里，先预加载被导入的 chunk 需要的东西，即它自己的导入和 CSS（#783）。
+// 网页的 import() 加载的 chunk 两者都没有：英文翻译（src/i18n）、示例服务端（src/mock，只从网页的代码导入类型）
+// 和皮肤的样式表（src/skin.ts，以文字形式），所以这个辅助函数只会调用导入，却在首屏 gzip 后占约 0.6 kB。
+// 构建换上只调用导入的辅助函数；用 import() 加载的 chunk 有东西要预加载，或者 Vite 的辅助函数不再来自这里替换的模块时，
+// 构建失败。
 import type { Plugin, Rolldown } from 'vite';
 
-/** The module Vite takes the helper from. */
+/** Vite 取得这个辅助函数的模块。 */
 export const PRELOAD_HELPER = '\0vite/preload-helper.js';
 
-/** Chunks loaded with import() that import other chunks or CSS: what the plain helper would not preload. */
+/** 用 import() 加载、又导入了其他 chunk 或 CSS 的 chunk：只调用导入的辅助函数不会预加载它们需要的东西。 */
 export function needsPreload(bundle: Rolldown.OutputBundle): string[] {
   const chunks = Object.values(bundle).flatMap(file => (file.type === 'chunk' ? [file] : []));
   const loaded = new Set(chunks.flatMap(chunk => chunk.dynamicImports));
