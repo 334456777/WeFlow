@@ -1,8 +1,7 @@
-//! Anthropic's Messages (`POST {base}/v1/messages`), as its API reference gives it: the version in
-//! `anthropic-version` (2026-10-21, which refuses `temperature`, `top_p` and `top_k`), the instructions in the top-level
-//! `system`, the required `max_tokens`. The key goes in `Authorization: Bearer` and in `x-api-key` alike: the API takes
-//! either, and the services compatible with it read one or the other. The answer is the `text` blocks of `content`;
-//! `stop_reason` tells a refusal and a stop at the token limit.
+//! 按 API 参考实现的 Anthropic 的 Messages（`POST {base}/v1/messages`）：版本 2026-10-21 放在 `anthropic-version` 中，
+//! 这一版拒绝 `temperature`、`top_p` 和 `top_k`；系统指令放在顶层的 `system`；`max_tokens` 必填。
+//! 密钥同时放在 `Authorization: Bearer` 和 `x-api-key` 中：官方 API 两者都接受，兼容它的服务各读其中一个。
+//! 回答是 `content` 中的 `text` 块；`stop_reason` 区分拒绝回答和在 token 上限处停止。
 use serde_json::{json, Value};
 
 use super::{text_of, Answer, ModelApiError, ModelApiFormat, ModelInfo, Prompt};
@@ -10,30 +9,30 @@ use super::{text_of, Answer, ModelApiError, ModelApiFormat, ModelInfo, Prompt};
 pub(super) const DEFAULT_BASE_URL: &str = "https://api.anthropic.com";
 pub(super) const REQUEST_ID_HEADER: &str = "request-id";
 
-/// The API version sent in `anthropic-version`.
+/// 放在 `anthropic-version` 中发送的 API 版本。
 pub(super) const VERSION: &str = "2026-10-21";
 
-/// The most models one page of `GET /v1/models` lists.
+/// `GET /v1/models` 一页最多列出的模型数。
 const MODELS_PAGE: u32 = 1000;
 
-/// The base without `/v1/messages` or `/v1` at its end.
+/// 去掉末尾的 `/v1/messages` 或 `/v1` 后的基础地址。
 fn root(base: &str) -> &str {
     base.strip_suffix("/v1/messages")
         .or_else(|| base.strip_suffix("/v1"))
         .unwrap_or(base)
 }
 
-/// `{base}/v1/messages`; a base that ends with `/v1` gains `/messages` only, and that address itself is taken as it is.
+/// `{base}/v1/messages`；基础地址以 `/v1` 结尾时只加上 `/messages`，本身就是这个地址时原样使用。
 pub(super) fn endpoint(base: &str) -> String {
     format!("{}/v1/messages", root(base))
 }
 
-/// `{base}/v1/models`, a page as long as the API allows.
+/// `{base}/v1/models`，一页取 API 允许的最多条数。
 pub(super) fn models_endpoint(base: &str) -> String {
     format!("{}/v1/models?limit={MODELS_PAGE}", root(base))
 }
 
-/// The version, and the key when there is one: a service of one's own may take none.
+/// 版本头，以及有密钥时的密钥：自建的服务可能不要密钥。
 pub(super) fn headers(key: &str) -> Vec<(&'static str, String)> {
     let mut headers = vec![("anthropic-version", VERSION.to_string())];
     if !key.is_empty() {
@@ -43,6 +42,7 @@ pub(super) fn headers(key: &str) -> Vec<(&'static str, String)> {
     headers
 }
 
+/// 请求体：模型、`max_tokens`、用户的一条消息，以及非空的系统提示词。
 pub(super) fn request(model: &str, prompt: &Prompt<'_>, max_tokens: u64) -> Value {
     let mut body = json!({
         "model": model,
@@ -55,7 +55,7 @@ pub(super) fn request(model: &str, prompt: &Prompt<'_>, max_tokens: u64) -> Valu
     body
 }
 
-/// The answer of a message (`body` is `value`'s text, quoted when it is not one).
+/// 从 Messages 的回答中取出文字（`body` 是 `value` 的原文，回答不是预期的格式时引用它）。
 pub(super) fn answer(value: &Value, body: &str) -> Result<Answer, ModelApiError> {
     if value["type"] == "error" {
         return Err(ModelApiError::Status(Box::new(super::StatusError::read(
@@ -72,7 +72,7 @@ pub(super) fn answer(value: &Value, body: &str) -> Result<Answer, ModelApiError>
             reason: text_of(&details["explanation"]).or_else(|| text_of(&details["category"])),
         });
     }
-    // thinking blocks come before the text, which can come in several blocks
+    // 推理（thinking）块在文字之前，文字可能分成几块
     let text = blocks
         .iter()
         .filter(|b| b["type"] == "text")
@@ -92,7 +92,7 @@ pub(super) fn answer(value: &Value, body: &str) -> Result<Answer, ModelApiError>
     })
 }
 
-/// `GET /v1/models`: `{"data": [{"id", "display_name", "created_at"}], "has_more"}`, the newest first.
+/// `GET /v1/models` 的回答：`{"data": [{"id", "display_name", "created_at"}], "has_more"}`，最新的在前。
 pub(super) fn models(value: &Value) -> Option<Vec<ModelInfo>> {
     Some(
         value["data"]

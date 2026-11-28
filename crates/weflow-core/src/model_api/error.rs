@@ -1,5 +1,4 @@
-//! How a request to the model API fails, in words for the person who set it up: what the service said and what to
-//! check.
+//! 请求模型接口失败的原因，写给配置它的人看：服务说了什么、该检查什么。
 use std::fmt;
 
 use serde_json::Value;
@@ -7,86 +6,87 @@ use serde_json::Value;
 use super::{text_of, ModelApiFormat};
 use crate::locale::{self, tr, Lang};
 
-/// The longest piece of an answer quoted in an error.
+/// 报错中引用回答原文的最大字符数。
 const QUOTED_CHARS: usize = 200;
 
-/// Why asking the model API failed.
+/// 请求模型接口失败的原因。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ModelApiError {
-    /// The address cannot be requested.
+    /// 地址无效，无法发出请求。
     InvalidUrl {
-        /// The address.
+        /// 这个地址。
         endpoint: String,
     },
-    /// No answer within the time given to one request.
+    /// 单个请求在限定的时间内没有回答。
     Timeout {
-        /// That time.
+        /// 限定的时间，单位秒。
         seconds: u64,
     },
-    /// The service could not be reached, or the connection broke.
+    /// 连不上服务，或者连接中断。
     Network {
-        /// What the HTTP client said.
+        /// HTTP 客户端给出的原因。
         cause: String,
-        /// The requests tried again before the last one failed.
+        /// 最后一次失败之前重试的次数。
         retries: u32,
     },
-    /// The service answered with an error status, or with an error in a successful one.
+    /// 服务回答了错误状态码，或者在成功的回答中给出了错误。
     Status(Box<StatusError>),
-    /// The answer is not what the format answers.
+    /// 回答不是所选格式的回答。
     UnexpectedBody {
-        /// The format asked in.
+        /// 请求用的接口格式。
         format: ModelApiFormat,
-        /// The start of the answer.
+        /// 回答的开头。
         head: String,
     },
-    /// The model declined to answer.
+    /// 模型拒绝回答。
     Refused {
-        /// What the service gave as the reason, if anything.
+        /// 服务给出的原因；没有时为 `None`。
         reason: Option<String>,
     },
-    /// The model stopped at the token limit before it wrote any answer (a reasoning model spends tokens on reasoning).
+    /// 模型在写出回答之前就到了 token 上限（推理模型的推理也消耗 token）。
     Truncated,
-    /// The answer holds no text.
+    /// 回答中没有文字。
     Empty,
 }
 
-/// What the failed request asked for, which decides what to check.
+/// 失败的请求要的是什么，决定提示检查什么。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Request {
-    /// A question to the model.
+    /// 向模型提问。
     #[default]
     Answer,
-    /// The list of models, which some services do not offer.
+    /// 模型列表，有的服务不提供。
     Models,
 }
 
-/// An error status of the model API and what its body says.
+/// 模型接口回答的错误状态码，以及回答的正文中写了什么。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct StatusError {
-    /// The HTTP status; 200 for an error in a successful answer.
+    /// HTTP 状态码；成功的回答中带有错误时为 200。
     pub status: u16,
-    /// What the request asked for.
+    /// 请求要的是什么。
     pub request: Request,
-    /// The error's type: `error.type` of both formats (`rate_limit_error`, `invalid_request_error`, …).
+    /// 错误类型：两种格式的 `error.type`（`rate_limit_error`、`invalid_request_error` 等）。
     pub kind: Option<String>,
-    /// OpenAI's `error.code` (`invalid_api_key`, `insufficient_quota`, …).
+    /// OpenAI 的 `error.code`（`invalid_api_key`、`insufficient_quota` 等）。
     pub code: Option<String>,
-    /// The error's message: `error.message` of both formats.
+    /// 错误内容：两种格式的 `error.message`；兼容服务的 `{"error": "…"}`，以及顶层的 `message` 或 `detail`
+    /// 也读作错误内容。
     pub message: Option<String>,
-    /// The start of a body that is not an error of either format.
+    /// 读不出错误内容时，引用的正文开头。
     pub body: Option<String>,
-    /// `x-request-id` (OpenAI) or `request-id` (Anthropic), or `request_id` in the body.
+    /// `x-request-id`（OpenAI）或 `request-id`（Anthropic）回答头，没有时为正文中的 `request_id`。
     pub request_id: Option<String>,
-    /// The requests tried again before the last one failed.
+    /// 最后一次失败之前重试的次数。
     pub retries: u32,
-    /// A 429 for a quota, a credit or a spend limit used up, which waiting does not restore.
+    /// 是否是额度、余额或消费上限用完的 429，等待不会恢复。
     pub used_up: bool,
 }
 
 impl StatusError {
-    /// The error of an answer with `status` and `body`: `{"error": {"type", "message", "code"}}` of OpenAI and
-    /// `{"type": "error", "error": {"type", "message"}, "request_id"}` of Anthropic are read alike; any other body is
-    /// quoted.
+    /// 从状态码为 `status`、正文为 `body` 的回答中读出错误：OpenAI 的 `{"error": {"type", "message", "code"}}`
+    /// 和 Anthropic 的 `{"type": "error", "error": {"type", "message"}, "request_id"}` 按同样的方式读取；
+    /// 读不出错误内容时引用正文。
     pub(super) fn read(status: u16, body: &str, request_id: Option<String>) -> Self {
         let value: Value = serde_json::from_str(body).unwrap_or(Value::Null);
         let (kind, code, message) = match value.get("error") {
@@ -95,7 +95,7 @@ impl StatusError {
                 text_of(&error["code"]).or_else(|| error["code"].as_i64().map(|c| c.to_string())),
                 text_of(&error["message"]),
             ),
-            // `{"error": "…"}` of some compatible services
+            // 有的兼容服务回答 `{"error": "…"}`
             Some(message @ Value::String(_)) => (None, None, text_of(message)),
             _ => (
                 None,
@@ -120,7 +120,8 @@ impl StatusError {
         }
     }
 
-    /// Whether the account is out of quota or credit, which waiting does not fix.
+    /// 账户的额度或余额是否已用完（等待不会恢复）：错误类型或代码中含 `quota`、`credit`、`billing`、
+    /// `spend_limit` 或 `usage_limit`。
     pub(super) fn out_of_quota(&self) -> bool {
         [&self.kind, &self.code].into_iter().flatten().any(|name| {
             let name = name.to_ascii_lowercase();
@@ -130,7 +131,7 @@ impl StatusError {
         })
     }
 
-    /// What to check for this status.
+    /// 按状态码给出的检查方向。
     fn hint(&self) -> Option<&'static str> {
         Some(match self.status {
             401 => tr("Check the API key.", "请检查 API Key。"),
@@ -139,7 +140,7 @@ impl StatusError {
                 "The key may not use this model or address.",
                 "这个 Key 无权使用该模型或地址。",
             ),
-            // the request names no model: the address has no list, which is what some services offer
+            // 列模型的请求不带模型名，404、405 只能是这个地址没有模型列表：有的服务不提供
             404 | 405 if self.request == Request::Models => tr(
                 "This address has no list of models: some services offer none, so enter the model name yourself. If testing the connection fails too, check the API address and the API format.",
                 "这个地址没有模型列表：有的服务不提供模型列表，请直接填写模型名称。如果「测试连接」也失败，再检查接口地址和接口格式。",
@@ -178,7 +179,7 @@ impl fmt::Display for StatusError {
         if !names.is_empty() {
             write!(f, " {}", names.join(tr(", ", "、")))?;
         }
-        // a sentence of the service's that ends in Latin punctuation takes a space before the hint in either language
+        // 服务给的句子以西文标点结尾时，不论哪种语言，提示之前都加一个空格
         let said = self.message.as_ref().or(self.body.as_ref());
         if let Some(said) = said {
             f.write_str(tr(": ", "："))?;
@@ -198,7 +199,7 @@ impl fmt::Display for StatusError {
             }
             f.write_str(hint)?;
         }
-        // what helps to look into it, on a line of its own
+        // 有助于排查的信息另起一行
         let mut notes = Vec::new();
         if let Some(id) = &self.request_id {
             notes.push(format!("{}{id}", tr("Request id ", "请求 ID：")));
@@ -219,7 +220,7 @@ impl fmt::Display for StatusError {
 }
 
 impl ModelApiError {
-    /// An answer of `format` that is not what it should be, quoting its start.
+    /// `format` 格式的回答不符合预期时的错误，引用回答的开头。
     pub(super) fn unexpected(format: ModelApiFormat, body: &str) -> Self {
         ModelApiError::UnexpectedBody {
             format,
@@ -227,7 +228,7 @@ impl ModelApiError {
         }
     }
 
-    /// The HTTP status the service answered with, for an error status.
+    /// 错误状态码的错误中服务回答的 HTTP 状态码；其他错误为 `None`。
     pub fn status(&self) -> Option<u16> {
         match self {
             ModelApiError::Status(error) => Some(error.status),
@@ -296,7 +297,7 @@ impl fmt::Display for ModelApiError {
 
 impl std::error::Error for ModelApiError {}
 
-/// The start of `body` on one line, for an error.
+/// 报错中引用的 `body` 开头：合成一行，最多 [`QUOTED_CHARS`] 个字符，超出时加 `…`。
 fn quote(body: &str) -> String {
     let line = body.split_whitespace().collect::<Vec<_>>().join(" ");
     let mut head: String = line.chars().take(QUOTED_CHARS).collect();

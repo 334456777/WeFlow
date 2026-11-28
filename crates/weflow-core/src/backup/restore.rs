@@ -1,4 +1,4 @@
-//! `backup restore`: an archive checked whole against its manifest, then written into a folder.
+//! `backup restore`：先按清单检查整个压缩包，再写进文件夹。
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -11,12 +11,16 @@ use zip::ZipArchive;
 
 use super::{hex_digest, BackupEntry, BackupManifest, EMOJI_FOLDER, MANIFEST_NAME};
 
-/// Restore every manifest entry under `target_dir`, except WeFlow's stickers (`emojis/…`), which go back into
-/// `emoji_dir`, the sticker cache, when one is given. Returns whether any sticker went there.
+/// 把清单中的每个条目恢复到 `target_dir` 下，但给了表情缓存 `emoji_dir` 时，WeFlow 的表情（`emojis/…`）
+/// 放回那里。返回是否有表情放回了表情缓存。
 ///
-/// The whole archive is checked before anything is written: each entry must be a plain relative path, every file in
-/// the archive must be listed in the manifest (and the other way round), and sizes and SHA-256 must match. Files are
-/// then written through a temporary file, never through a symbolic link or junction inside the folder they go to.
+/// 写入任何文件之前先检查整个压缩包：每个条目都必须是普通的相对路径，
+/// 压缩包中的每个文件都必须列在清单中（反过来也一样），大小和 SHA-256 必须一致。之后每个文件先写到临时文件再替换目标，
+/// 不会穿过目标文件夹中的符号链接或 junction。
+///
+/// # Errors
+/// 压缩包无法打开、不是 zip 或没有能解析的清单，清单与压缩包不符（路径不安全、条目重复、多出或缺少文件、
+/// 大小或 SHA-256 不一致），要穿过符号链接写入，或者写入失败时。
 pub fn restore_backup(
     archive_path: &Path,
     target_dir: &Path,
@@ -48,7 +52,7 @@ pub fn restore_backup(
     let total = manifest.entries.len() * 2;
     let mut done = 0;
 
-    // Pass 1: check the archive against the manifest without touching the target folder.
+    // 第一遍：按清单检查压缩包，不碰目标文件夹。
     let mut seen = HashSet::new();
     for idx in 0..zip.len() {
         let mut entry = zip.by_index(idx).context("zip by_index")?;
@@ -73,7 +77,7 @@ pub fn restore_backup(
         );
     }
 
-    // Pass 2: write each file to a temporary name next to its target, then move it into place.
+    // 第二遍：每个文件先写到目标旁边的临时文件，再改名替换目标。
     let mut stickers = false;
     for entry in &manifest.entries {
         progress_cb(done, total);
@@ -98,7 +102,7 @@ pub fn restore_backup(
                 .by_name(&entry.path)
                 .with_context(|| format!("read {}", entry.path))?;
             let mut out = create_fresh(&tmp)?;
-            // checked again: the archive could have changed since pass 1
+            // 再检查一次：第一遍之后压缩包可能被改过
             verify_copy(&mut zipped, &mut out, entry)?;
             out.sync_all()
                 .with_context(|| format!("write {}", tmp.display()))?;
@@ -114,8 +118,8 @@ pub fn restore_backup(
     Ok(stickers)
 }
 
-/// Turn a manifest path (`/`-separated, as `create_backup` writes it) into a relative path that cannot leave the
-/// restore folder: no `..`, `.`, empty parts, root, drive letter or `\` separators.
+/// 把清单中的路径（与 `create_backup` 写的一样以 `/` 分隔）转换成不可能离开恢复目录的相对路径：
+/// 拒绝 `..`、`.`、空的路径段、根路径、盘符和 `\` 分隔符。
 fn safe_relative_path(name: &str) -> Result<PathBuf> {
     let mut out = PathBuf::new();
     for part in name.split('/') {
@@ -128,8 +132,8 @@ fn safe_relative_path(name: &str) -> Result<PathBuf> {
     Ok(out)
 }
 
-/// Create the folders between `target_dir` and the restored file one level at a time, failing on a symbolic link
-/// (or, on Windows, a junction), which would make the write land outside `target_dir`.
+/// 逐层创建 `target_dir` 与恢复的文件之间的文件夹，遇到符号链接（Windows 上还有 junction）就失败：
+/// 穿过它写入可能落到 `target_dir` 之外。
 fn create_parent_dirs(target_dir: &Path, relative: &Path) -> Result<()> {
     fs::create_dir_all(target_dir).with_context(|| format!("create {}", target_dir.display()))?;
     let mut path = target_dir.to_path_buf();
@@ -154,9 +158,8 @@ fn create_parent_dirs(target_dir: &Path, relative: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Create `path` as a new file. Whatever already has that name, including a symbolic link, is removed first, and the
-/// file is opened with `create_new`, which fails on anything still in the way instead of following it, so the write
-/// cannot land where a link points.
+/// 把 `path` 创建为新文件。先删掉已经占用这个名字的东西（包括符号链接），再用 `create_new` 打开：
+/// 路径上仍有东西时失败而不是跟随它，所以写入不会落到链接所指的地方。
 fn create_fresh(path: &Path) -> Result<fs::File> {
     match fs::remove_file(path) {
         Err(err) if err.kind() != io::ErrorKind::NotFound => {
@@ -171,7 +174,7 @@ fn create_fresh(path: &Path) -> Result<fs::File> {
         .with_context(|| format!("create {}", path.display()))
 }
 
-/// Copy `reader` into `out`, failing unless its size and SHA-256 match `expected`.
+/// 把 `reader` 复制到 `out`；大小或 SHA-256 与 `expected` 不一致时失败。
 fn verify_copy(reader: &mut impl Read, out: &mut impl Write, expected: &BackupEntry) -> Result<()> {
     let mut hasher = Sha256::new();
     let mut size = 0u64;
@@ -252,7 +255,7 @@ mod tests {
         );
     }
 
-    /// Write an archive holding `files` and a manifest listing `listed` as (path, content the hash is taken from).
+    /// 写一个含 `files` 的压缩包，其清单列出 `listed`；两者都是（路径，内容）对，清单中的哈希按内容计算。
     fn hand_made_archive(dir: &Path, files: &[(&str, &[u8])], listed: &[(&str, &[u8])]) -> PathBuf {
         let path = dir.join("hand-made.zip");
         let mut zip = ZipWriter::new(fs::File::create(&path).unwrap());
@@ -306,7 +309,7 @@ mod tests {
             "a\\..\\..\\outside.txt",
         ] {
             let archive = hand_made_archive(&dir, &[(name, b"x")], &[(name, b"x")]);
-            // a backslash is an ordinary file-name character on Unix: there the name is one file inside the target
+            // 反斜杠在 Unix 上是普通的文件名字符：那里这个名字是目标文件夹中的一个文件
             if cfg!(windows) || !name.contains('\\') {
                 let err = restore_err(&archive, &target);
                 assert!(err.contains("unsafe path"), "{name}: {err}");

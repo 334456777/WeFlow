@@ -1,4 +1,4 @@
-//! Stickers: their addresses in the messages, and downloading them into the cache.
+//! 表情：消息中表情的地址，以及把它们下载到缓存。
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -7,20 +7,20 @@ use anyhow::{Context, Result};
 
 use crate::message::emoji::{extract_emoji_md5, extract_emoji_url};
 
-/// Extensions a downloaded sticker is saved under: the image formats, then `.bin` for any other response.
+/// 下载的表情保存时用的扩展名：各种图片格式，其他回答为 `.bin`。
 const CACHED_EXTENSIONS: [&str; 6] = [".gif", ".png", ".webp", ".jpg", ".jpeg", ".bin"];
 
-/// A sticker to download: its address and the name its file is saved under.
+/// 要下载的表情：它的地址和保存的文件名。
 #[derive(Debug, Clone)]
 pub struct EmojiMeta {
-    /// The sticker's address on WeChat's CDN.
+    /// 表情在微信 CDN 上的地址。
     pub cdn_url: String,
-    /// The sticker's md5 (32 lowercase hex digits), or a 16-hex-digit hash of `cdn_url` when the message has none;
-    /// only hex digits, so it is safe as a file name.
+    /// 表情的 md5（32 位小写十六进制），消息中没有时为 `cdn_url` 的 16 位十六进制哈希；
+    /// 只含十六进制数字，用作文件名是安全的。
     pub md5: String,
 }
 
-/// The stickers (type 47) among `messages` that have an address, parsed as the chat export parses them.
+/// `messages` 中有地址的表情消息（类型 47），解析方法与聊天记录导出相同。
 pub fn extract_emoji_urls(messages: &[weflow_native::msg_row::MsgRow]) -> Vec<EmojiMeta> {
     messages
         .iter()
@@ -29,6 +29,7 @@ pub fn extract_emoji_urls(messages: &[weflow_native::msg_row::MsgRow]) -> Vec<Em
         .collect()
 }
 
+/// 从表情消息的 XML 中取出地址和 md5；没有地址时为 `None`。
 fn emoji_meta(content: &str) -> Option<EmojiMeta> {
     let cdn_url = extract_emoji_url(content)
         .map(|url| url.trim().to_string())
@@ -37,22 +38,21 @@ fn emoji_meta(content: &str) -> Option<EmojiMeta> {
     Some(EmojiMeta { cdn_url, md5 })
 }
 
-/// What [`download_emojis`] left on disk, and how many stickers it could not download.
+/// [`download_emojis`] 留在磁盘上的表情，以及没能下载的表情数。
 #[derive(Debug, Default)]
 pub struct EmojiDownloads {
-    /// The stickers on disk: the ones already there and the ones downloaded now, in message order.
+    /// 磁盘上的表情：已经有的和这次下载的，按消息的顺序。
     pub files: Vec<crate::contract::EmojiFile>,
-    /// The stickers whose request or write failed; they are not in `files`.
+    /// 请求或写入失败的表情数，它们不在 `files` 中。
     pub failed: usize,
 }
 
-/// Downloads each of `metas` into `cache_dir` as `<md5><ext>`, skipping the ones already there; a sticker whose
-/// request or write fails is left out of `files` and counted in `failed`. `progress_cb` gets `(done, total)` before
-/// each sticker and once at the end.
+/// 把 `metas` 中的每个表情下载到 `cache_dir`，保存为 `<md5><ext>`，已经有的跳过；请求或写入失败的表情不在
+/// `files` 中，计入 `failed`。每个表情之前和最后各调用一次 `progress_cb`，参数为（已完成数，总数）。
 ///
 /// # Errors
 ///
-/// When `cache_dir` cannot be created or the HTTP client cannot be built.
+/// 无法创建 `cache_dir` 或 HTTP 客户端时。
 pub async fn download_emojis(
     metas: &[EmojiMeta],
     cache_dir: &Path,
@@ -70,7 +70,7 @@ pub async fn download_emojis(
     let mut downloads = EmojiDownloads::default();
     for (idx, meta) in metas.iter().enumerate() {
         progress_cb(idx, total);
-        // skip a sticker cached already, under any picture extension
+        // 跳过已经缓存的表情，不论扩展名是哪一种
         let file = match find_cached_emoji(cache_dir, &meta.md5) {
             Some(p) => Some(crate::contract::EmojiFile {
                 md5: meta.md5.clone(),
@@ -89,8 +89,7 @@ pub async fn download_emojis(
     Ok(downloads)
 }
 
-/// Downloads `meta` into `cache_dir`, named after its format; `None` when the request fails, the server answers with
-/// an error status, or the file cannot be written.
+/// 把 `meta` 下载到 `cache_dir`，扩展名按图片格式取；请求失败、服务器回答错误状态码或写不了文件时为 `None`。
 async fn fetch_emoji(
     client: &reqwest::Client,
     meta: &EmojiMeta,
@@ -113,6 +112,7 @@ async fn fetch_emoji(
     })
 }
 
+/// `cache_dir` 中已缓存的 md5 为 `md5` 的表情，扩展名可以是 [`CACHED_EXTENSIONS`] 中的任何一种。
 fn find_cached_emoji(cache_dir: &Path, md5: &str) -> Option<PathBuf> {
     CACHED_EXTENSIONS
         .iter()
@@ -120,6 +120,7 @@ fn find_cached_emoji(cache_dir: &Path, md5: &str) -> Option<PathBuf> {
         .find(|p| p.exists())
 }
 
+/// `s` 的 64 位 FNV-1 哈希，写成 16 位十六进制。
 fn simple_hash(s: &str) -> String {
     let mut h: u64 = 14695981039346656037;
     for b in s.bytes() {

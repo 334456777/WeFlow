@@ -1,45 +1,43 @@
-//! `weflow` run with `sudo` (#855): the config and the cache stay those of the user who ran `sudo`.
+//! 用 `sudo` 运行 `weflow`（#855）：配置和缓存仍属于运行 `sudo` 的用户。
 //!
-//! Reading WeChat's memory needs root on Linux and macOS, but the config and the cache belong to the user who ran
-//! `sudo`, not to root. With an effective user of root and a non-zero `SUDO_UID`,
-//! the home folder and the default config folder are that user's, as the password database names them (`sudo`
-//! points `HOME` at root's). What root makes or replaces in WeFlow's home folder is handed back to that user when the
-//! command ends, so that the user can still read and write it without `sudo`.
+//! 在 Linux 和 macOS 上读微信的内存需要 root，但配置和缓存属于运行 `sudo` 的用户，而不是 root。
+//! 有效用户为 root 且 `SUDO_UID` 不为 0 时，主文件夹和默认的配置文件夹取那个用户的，
+//! 以用户数据库（passwd）中写的为准（`sudo` 把 `HOME` 指向 root 的主目录）。
+//! root 在 WeFlow 主文件夹中新建或替换的内容在命令结束时交还那个用户，让他不用 `sudo` 也能读写。
 
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
 use crate::sync::MutexExt;
 
-/// The user who ran `sudo weflow …`.
+/// 运行 `sudo weflow …` 的用户。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Caller {
-    /// Their user id (`SUDO_UID`).
+    /// 用户 ID（`SUDO_UID`）。
     pub uid: u32,
-    /// Their group id (`SUDO_GID`).
+    /// 组 ID（`SUDO_GID`）。
     pub gid: u32,
-    /// Their home directory.
+    /// 用户的主目录。
     pub home: PathBuf,
 }
 
-/// The user who ran this process with `sudo`, or `None` when it does not run as root under `sudo` (and always on
-/// Windows).
+/// 用 `sudo` 运行本进程的用户；不是在 `sudo` 下以 root 运行时为 `None`（Windows 上总是 `None`）。
 pub fn caller() -> Option<&'static Caller> {
     static CALLER: OnceLock<Option<Caller>> = OnceLock::new();
     CALLER.get_or_init(find_caller).as_ref()
 }
 
-/// The home folder of the user this runs for: the caller's under `sudo`, else the current user's.
+/// 本进程为之运行的用户的主目录：在 `sudo` 下为调用者的，否则为当前用户的。
 pub fn home_dir() -> Option<PathBuf> {
     caller()
         .map(|caller| caller.home.clone())
         .or_else(dirs::home_dir)
 }
 
-/// The folder of per-user config files of the user this runs for, as [`dirs::config_dir`] gives it for that user.
+/// 本进程为之运行的用户存放配置文件的文件夹，与 [`dirs::config_dir`] 为那个用户给出的相同。
 ///
-/// Under `sudo` it is `Library/Application Support` in the caller's home folder on macOS and `.config` elsewhere (the
-/// caller's `XDG_CONFIG_HOME` is not known under `sudo`, which clears it).
+/// 在 `sudo` 下，macOS 上为调用者主目录中的 `Library/Application Support`，
+/// 其他平台为 `.config`；`sudo` 会清除 `XDG_CONFIG_HOME`，所以不知道调用者的这项设置。
 pub fn config_dir() -> Option<PathBuf> {
     match caller() {
         Some(caller) if cfg!(target_os = "macos") => {
@@ -50,15 +48,15 @@ pub fn config_dir() -> Option<PathBuf> {
     }
 }
 
-/// The folders [`adopt`] was asked about, each with the folder whose root-owned entries [`hand_back`] gives to the
-/// caller (`None` for one that is not the caller's).
+/// [`adopt`] 处理过的文件夹，每个附上一个文件夹：[`hand_back`] 把其中属于 root 的条目交给调用者；
+/// 不属于调用者的为 `None`。
 static ADOPTED: Mutex<Vec<(PathBuf, Option<PathBuf>)>> = Mutex::new(Vec::new());
 
-/// Marks `dir`, one of WeFlow's folders (the home folder, the cache folder), to be handed back to the `sudo` caller.
+/// 标记 WeFlow 的文件夹 `dir`（主文件夹、缓存文件夹），以便交还 `sudo` 的调用者。
 ///
-/// Called before WeFlow makes `dir`. Under `sudo`, when the nearest part of `dir` that exists belongs to the caller,
-/// what root makes in `dir` from then on (and the folders made to reach it) goes back to the caller at
-/// [`hand_back`]. A folder of root's, or of anyone else, is left as it is.
+/// 在 WeFlow 创建 `dir` 之前调用。
+/// 在 `sudo` 下，`dir` 已存在的最近一级属于调用者时，root 此后在 `dir` 中创建的内容（以及为创建它而新建的上级文件夹）
+/// 在 [`hand_back`] 时交还调用者。属于 root 或其他人的文件夹保持不变。
 pub fn adopt(dir: &Path) {
     let Some(caller) = caller() else {
         return;
@@ -76,10 +74,9 @@ pub fn adopt(dir: &Path) {
     ADOPTED.lock_or_panic().push((dir.to_path_buf(), top));
 }
 
-/// Gives what root owns in the folders [`adopt`] took to the caller of `sudo`, user and group.
+/// 把 [`adopt`] 标记的文件夹中属于 root 的内容交给 `sudo` 的调用者（用户和组）。
 ///
-/// Symbolic links are neither followed nor changed, and entries of other owners keep theirs. Failures are logged and
-/// skipped: the command has done its work by then.
+/// 符号链接既不跟随也不修改，其他人的条目保持原来的所有者。失败时记入日志并跳过：这时命令已经完成了它的工作。
 pub fn hand_back() {
     let mut tops: Vec<PathBuf> = std::mem::take(&mut *ADOPTED.lock_or_panic())
         .into_iter()
@@ -88,7 +85,7 @@ pub fn hand_back() {
     let Some(caller) = caller() else {
         return;
     };
-    // a folder inside another is walked with it
+    // 位于另一个文件夹中的文件夹随它一起遍历
     tops.sort();
     tops.dedup_by(|inner, outer| inner.starts_with(outer));
     for path in tops.iter().flat_map(|top| entries_owned_by(top, 0)) {
@@ -102,7 +99,7 @@ pub fn hand_back() {
     }
 }
 
-/// The nearest of `dir` and its parents that exists, and the outermost one before it that does not.
+/// `dir` 及其上级中存在的最近一级，以及在它之前不存在的最外一级。
 fn nearest_existing(dir: &Path) -> (Option<&Path>, Option<&Path>) {
     let mut missing = None;
     for path in dir.ancestors() {
@@ -114,7 +111,7 @@ fn nearest_existing(dir: &Path) -> (Option<&Path>, Option<&Path>) {
     (None, missing)
 }
 
-/// The paths in `top` (`top` included) owned by `uid`, symbolic links left out and not followed.
+/// `top`（含 `top` 本身）中属于 `uid` 的路径，不含也不跟随符号链接。
 #[cfg(unix)]
 fn entries_owned_by(top: &Path, uid: u32) -> Vec<PathBuf> {
     use std::os::unix::fs::MetadataExt;
@@ -128,11 +125,13 @@ fn entries_owned_by(top: &Path, uid: u32) -> Vec<PathBuf> {
         .collect()
 }
 
+/// 其他平台不交还所有权，为空。
 #[cfg(not(unix))]
 fn entries_owned_by(_top: &Path, _uid: u32) -> Vec<PathBuf> {
     Vec::new()
 }
 
+/// `path` 的所有者的用户 ID；读不到时为 `None`。
 #[cfg(unix)]
 fn owner(path: &Path) -> Option<u32> {
     use std::os::unix::fs::MetadataExt;
@@ -144,6 +143,7 @@ fn owner(_path: &Path) -> Option<u32> {
     None
 }
 
+/// 把 `path` 的所有者改为调用者，不跟随符号链接。
 #[cfg(unix)]
 fn change_owner(path: &Path, caller: &Caller) -> std::io::Result<()> {
     std::os::unix::fs::lchown(path, Some(caller.uid), Some(caller.gid))
@@ -154,15 +154,16 @@ fn change_owner(_path: &Path, _caller: &Caller) -> std::io::Result<()> {
     Ok(())
 }
 
-/// A `SUDO_UID` value; `sudo` run by root itself sets 0, which needs nothing handed back.
+/// `SUDO_UID` 的值；root 自己运行 `sudo` 时为 0，不需要交还任何东西，按 `None` 处理。
 #[cfg(any(test, unix))]
 fn caller_id(value: &str) -> Option<u32> {
     value.trim().parse().ok().filter(|id| *id != 0)
 }
 
+/// 在 `sudo` 下以 root 运行时，由 `SUDO_UID`、`SUDO_GID` 和用户数据库得出调用者。
 #[cfg(unix)]
 fn find_caller() -> Option<Caller> {
-    // SAFETY: `geteuid` has no preconditions and cannot fail.
+    // SAFETY: `geteuid` 没有前提条件，也不会失败。
     if unsafe { libc::geteuid() } != 0 {
         return None;
     }
@@ -180,16 +181,16 @@ fn find_caller() -> Option<Caller> {
     None
 }
 
-/// The home folder and primary group of `uid` in the password database.
+/// 用户数据库中 `uid` 的主目录和主组。
 #[cfg(unix)]
 fn passwd_entry(uid: u32) -> Option<(PathBuf, u32)> {
     use std::os::unix::ffi::OsStrExt;
     let mut buffer = vec![0 as libc::c_char; 16 * 1024];
-    // SAFETY: `passwd` is plain C data, for which all zero bytes are a valid value.
+    // SAFETY: `passwd` 是普通的 C 数据，全零字节是它的有效值。
     let mut entry: libc::passwd = unsafe { std::mem::zeroed() };
     let mut result = std::ptr::null_mut();
-    // SAFETY: `entry`, `buffer` and `result` are live locals and `buffer.len()` is the buffer's size; on success the
-    // strings of `entry` point into `buffer`.
+    // SAFETY: `entry`、`buffer` 和 `result` 是存活的局部变量，`buffer.len()` 是缓冲区的大小；
+    // 成功时 `entry` 中的字符串指向 `buffer`。
     let status = unsafe {
         libc::getpwuid_r(
             uid,
@@ -202,7 +203,7 @@ fn passwd_entry(uid: u32) -> Option<(PathBuf, u32)> {
     if status != 0 || result.is_null() || entry.pw_dir.is_null() {
         return None;
     }
-    // SAFETY: `pw_dir` is a NUL-terminated string in `buffer`, which outlives this borrow.
+    // SAFETY: `pw_dir` 是 `buffer` 中以 NUL 结尾的字符串，`buffer` 比这次借用活得长。
     let dir = unsafe { std::ffi::CStr::from_ptr(entry.pw_dir) };
     let home = PathBuf::from(std::ffi::OsStr::from_bytes(dir.to_bytes()));
     (!home.as_os_str().is_empty()).then_some((home, entry.pw_gid))
@@ -233,7 +234,7 @@ mod tests {
         assert_eq!(nearest_existing(&home), (Some(&*home), None));
     }
 
-    /// What is handed back: the entries of an owner, never through or including a symbolic link.
+    /// 交还的内容：某个所有者的条目，从不穿过也不包括符号链接。
     #[cfg(unix)]
     #[test]
     fn entries_of_an_owner_leave_out_symbolic_links() {

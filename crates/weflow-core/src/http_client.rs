@@ -1,20 +1,19 @@
-//! Where every HTTP client of weflow is made (#371), with ring as the TLS provider.
+//! weflow 的所有 HTTP 客户端都在这里创建（#371），TLS 的加密后端（provider）用 ring。
 //!
-//! reqwest 0.13's own TLS provider for rustls is aws-lc-rs, which needs a C toolchain (and NASM on x86-64 Windows) on
-//! every target weflow ships for; weflow uses ring instead and installs it as rustls' process-wide provider before the
-//! first client. A client made without this panics on its first build. Certificates are checked against the system's
-//! store (rustls-platform-verifier).
+//! reqwest 0.13 为 rustls 自带的后端是 aws-lc-rs，它在 weflow 发布的每个目标平台上都需要 C 工具链（x86-64 Windows
+//! 上还要 NASM）；weflow 用 ring 代替它，在创建第一个客户端之前把 ring 安装为 rustls 的进程级后端。
+//! 没有先安装后端就创建客户端时，build 会 panic。证书按系统的证书库校验（rustls-platform-verifier）。
 
 use std::sync::Once;
 
-/// Hosts of WeChat's sticker CDN whose `https:` certificate is not made out to their name: a request to them over
-/// `https:` fails the check every time (`NotValidForName`), while their `http:` addresses, which nearly every sticker
-/// has, and an unchecked `https:` request work (#814, measured on a real account). On a real account these two hosts
-/// served six in ten stickers; the others (`wxapp.tc.qq.com`, `mmbiz.qpic.cn`, `snsvideo.hk.wechat.com`) pass.
+/// 微信表情 CDN 中 `https:` 证书不是签给自己域名的主机：通过 `https:` 请求它们每次都校验失败（`NotValidForName`），
+/// 而它们的 `http:` 地址（几乎每个表情都有）和不校验证书的 `https:` 请求都能成功（#814，在真实账号上实测）。
+/// 在真实账号上，这两个主机提供了六成的表情；其他主机（`wxapp.tc.qq.com`、`mmbiz.qpic.cn`、
+/// `snsvideo.hk.wechat.com`）能通过校验。
 const STICKER_HOSTS_WITH_A_WRONG_NAME: &[&str] = &["vweixinf.tc.qq.com", "snsvideo.c2c.wechat.com"];
 
-/// Whether a sticker at `url` is fetched without checking the certificate: only from the hosts whose certificate
-/// names another host (`STICKER_HOSTS_WITH_A_WRONG_NAME`). Every other address is checked.
+/// 下载 `url` 处的表情时是否不校验证书：只有证书写的是别的主机名的那几个主机（`STICKER_HOSTS_WITH_A_WRONG_NAME`）
+/// 不校验，其他地址都校验。
 pub fn sticker_certificate_unchecked(url: &str) -> bool {
     reqwest::Url::parse(url)
         .ok()
@@ -22,21 +21,20 @@ pub fn sticker_certificate_unchecked(url: &str) -> bool {
         .is_some_and(|host| STICKER_HOSTS_WITH_A_WRONG_NAME.contains(&host.as_str()))
 }
 
-/// `reqwest::Client::builder()`, with ring installed as the TLS provider.
+/// 已把 ring 安装为 TLS 后端的 `reqwest::Client::builder()`。
 pub fn builder() -> reqwest::ClientBuilder {
     static PROVIDER: Once = Once::new();
     PROVIDER.call_once(|| {
-        // Err: a provider is installed already (by a host of this library), which reqwest takes as it is
+        // 返回 Err 表示已经装过后端（由使用这个库的程序安装），reqwest 照用它
         let _ = rustls::crypto::ring::default_provider().install_default();
     });
     reqwest::Client::builder()
 }
 
-/// What went wrong with a request, in words that leave out its address (#811).
+/// 请求失败的原因，文字中不含请求的地址（#811）。
 ///
-/// reqwest names the whole address in its error, and an address can carry a secret, such as the bot token in
-/// Telegram's or the signature of a Moments image. What is left is the kind of failure and its causes, as
-/// `error sending request: client error (Connect): tcp connect error: …`.
+/// reqwest 的错误中带有完整的地址，而地址里可能有机密，例如 Telegram 地址中的机器人令牌、朋友圈图片地址中的签名。
+/// 剩下的是失败的种类和原因，如 `error sending request: client error (Connect): tcp connect error: …`。
 pub fn failure(err: reqwest::Error) -> String {
     format!("{:#}", anyhow::Error::from(err.without_url()))
 }
@@ -45,7 +43,7 @@ pub fn failure(err: reqwest::Error) -> String {
 mod tests {
     use super::*;
 
-    /// A request that cannot be sent is reported without the token in its address, and with why it failed.
+    /// 发不出去的请求，报错中不含地址里的令牌，并写明失败的原因。
     #[tokio::test]
     async fn a_failure_leaves_the_address_out() {
         let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
