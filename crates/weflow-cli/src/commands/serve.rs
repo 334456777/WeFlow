@@ -34,7 +34,7 @@ pub(crate) struct ServeCommand {
     /// Other commands the command API runs at once; default: the number of CPUs
     #[arg(long, value_parser = clap::value_parser!(u16).range(keys::SERVE_MAX_READS.min..=keys::SERVE_MAX_READS.max))]
     max_reads: Option<u16>,
-    /// Images and voices the command API's /api/ media routes decode at once; more wait in line. Default: the number of CPUs
+    /// Requests the command API's /api/ media routes (images, voices, videos and Moments media) serve at once; more wait in line. Default: the number of CPUs
     #[arg(long, value_parser = clap::value_parser!(u16).range(keys::SERVE_MAX_MEDIA.min..=keys::SERVE_MAX_MEDIA.max))]
     max_media: Option<u16>,
     /// Print a line on stderr for each request of the command API: method, path without the query, status and time

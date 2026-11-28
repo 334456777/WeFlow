@@ -349,7 +349,7 @@ pub const SERVE_MAX_READS: Bounds = Bounds {
     max: u16::MAX as i64,
 };
 
-/// `serve_max_media`：`serve` 同时解码的图片和语音数。
+/// `serve_max_media`：`serve` 的命令 API 的 `/api/` 媒体路由（图片、语音、视频和朋友圈的媒体）同时处理的请求数。
 pub const SERVE_MAX_MEDIA: Bounds = Bounds {
     name: "serve_max_media",
     min: 1,

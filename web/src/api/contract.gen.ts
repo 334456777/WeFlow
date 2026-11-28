@@ -1622,7 +1622,7 @@ export interface ServeSettings {
   max_tasks: number | null;
   /** 同时运行的其他命令数（`--max-reads`）。 */
   max_reads: number | null;
-  /** 同时解码的图片和语音数（`--max-media`）。 */
+  /** 命令 API 的 `/api/` 媒体路由（图片、语音、视频和朋友圈的媒体）同时处理的请求数（`--max-media`）。 */
   max_media: number | null;
   /** 为命令 API 的每个请求在 stderr 输出一行（`--log-requests`）。 */
   log_requests: boolean | null;

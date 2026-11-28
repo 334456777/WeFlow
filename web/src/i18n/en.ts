@@ -1109,7 +1109,7 @@ export const en: Record<string, string> = {
   "启动与日志": "Start and log",
   "功能": "Features",
   "有未保存的修改，重启 weflow serve 后生效。": "Unsaved changes; they apply once weflow serve restarts.",
-  "同时解码的图片和语音": "Images and voices decoded at once",
+  "同时处理的媒体请求": "Media requests served at once",
   "同时运行的任务": "Tasks run at once",
   "同时运行的其他命令": "Other commands run at once",
   "启动时在浏览器中打开网页": "Open the page in the browser at the start",

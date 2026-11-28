@@ -18,7 +18,7 @@ const NUMBERS = [
   { key: 'serve_port', label: msg('端口'), fallback: '18108', min: 0 },
   { key: 'serve_max_tasks', label: msg('同时运行的任务'), fallback: '1', min: 1 },
   { key: 'serve_max_reads', label: msg('同时运行的其他命令'), fallback: msg('CPU 核数'), min: 1 },
-  { key: 'serve_max_media', label: msg('同时解码的图片和语音'), fallback: msg('CPU 核数'), min: 1 },
+  { key: 'serve_max_media', label: msg('同时处理的媒体请求'), fallback: msg('CPU 核数'), min: 1 },
 ] as const;
 
 /** 每个整数选项的上限，与 `config set` 接受的一致（`crates/weflow-core/src/config/keys.rs`）。 */

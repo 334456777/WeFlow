@@ -129,7 +129,7 @@ pub struct ServeSettings {
     pub max_tasks: Option<u16>,
     /// 同时运行的其他命令数（`--max-reads`）。
     pub max_reads: Option<u16>,
-    /// 同时解码的图片和语音数（`--max-media`）。
+    /// 命令 API 的 `/api/` 媒体路由（图片、语音、视频和朋友圈的媒体）同时处理的请求数（`--max-media`）。
     pub max_media: Option<u16>,
     /// 为命令 API 的每个请求在 stderr 输出一行（`--log-requests`）。
     pub log_requests: Option<bool>,
