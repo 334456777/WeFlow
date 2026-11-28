@@ -8387,7 +8387,7 @@
         "properties": {
           "current_profile": {
             "type": "string",
-            "description": "The profile the commands read; `default` in a new file.",
+            "description": "命令读取的档案；新的配置文件中为 `default`。",
             "default": "default"
           },
           "lang": {
@@ -8395,12 +8395,12 @@
               "string",
               "null"
             ],
-            "description": "Output language chosen with `weflow lang en|zh` (`None` = follow the system).",
+            "description": "用 `weflow lang en|zh` 选择的输出语言；为 `None` 时跟随系统。",
             "default": null
           },
           "serve": {
             "$ref": "#/components/schemas/ServeSettings",
-            "description": "Options of `weflow serve` saved here (`serve_*` keys), used where its command line gives none.",
+            "description": "保存在这里的 `weflow serve` 选项（`serve_*` 键），命令行没有给出时使用。",
             "default": {
               "host": null,
               "port": null,
@@ -8418,7 +8418,7 @@
             "additionalProperties": {
               "$ref": "#/components/schemas/ProfileConfig"
             },
-            "description": "The profiles, by name.",
+            "description": "各个档案，以名称为键。",
             "default": {
               "default": {
                 "db_path": null,
@@ -8441,7 +8441,7 @@
           "extra": {
             "type": "object",
             "additionalProperties": true,
-            "description": "The file's other top-level keys, kept as they are.",
+            "description": "文件顶层的 `extra` 对象中的键，原样保留；顶层其他不认识的键在读取时丢掉。",
             "default": {}
           }
         },
@@ -8452,7 +8452,7 @@
           "profiles",
           "extra"
         ],
-        "description": "WeFlow's config file (`config list`): the profiles and the settings shared by all of them."
+        "description": "WeFlow 的配置文件（`config list`）：各个档案，以及所有档案共用的设置。"
       },
       "ServeSettings": {
         "type": "object",
@@ -8462,7 +8462,7 @@
               "string",
               "null"
             ],
-            "description": "Listen address (`--host`).",
+            "description": "监听地址（`--host`）。",
             "default": null
           },
           "port": {
@@ -8473,7 +8473,7 @@
             "format": "uint16",
             "minimum": 0,
             "maximum": 65535,
-            "description": "Listen port (`--port`).",
+            "description": "监听端口（`--port`）。",
             "default": null
           },
           "max_tasks": {
@@ -8484,7 +8484,7 @@
             "format": "uint16",
             "minimum": 0,
             "maximum": 65535,
-            "description": "Tasks run at once (`--max-tasks`).",
+            "description": "同时运行的任务数（`--max-tasks`）。",
             "default": null
           },
           "max_reads": {
@@ -8495,7 +8495,7 @@
             "format": "uint16",
             "minimum": 0,
             "maximum": 65535,
-            "description": "Other commands run at once (`--max-reads`).",
+            "description": "同时运行的其他命令数（`--max-reads`）。",
             "default": null
           },
           "max_media": {
@@ -8506,7 +8506,7 @@
             "format": "uint16",
             "minimum": 0,
             "maximum": 65535,
-            "description": "Images and voices decoded at once (`--max-media`).",
+            "description": "同时解码的图片和语音数（`--max-media`）。",
             "default": null
           },
           "log_requests": {
@@ -8514,7 +8514,7 @@
               "boolean",
               "null"
             ],
-            "description": "`--log-requests`.",
+            "description": "为命令 API 的每个请求在 stderr 输出一行（`--log-requests`）。",
             "default": null
           },
           "insight": {
@@ -8522,7 +8522,7 @@
               "boolean",
               "null"
             ],
-            "description": "`--insight`.",
+            "description": "运行 AI 见解（`--insight`）。",
             "default": null
           },
           "image_auto_download": {
@@ -8530,7 +8530,7 @@
               "boolean",
               "null"
             ],
-            "description": "Whether to run the image auto-download hook; `None` is on.",
+            "description": "是否开启原图自动下载；`None` 表示开启。",
             "default": null
           },
           "open_browser": {
@@ -8538,7 +8538,7 @@
               "boolean",
               "null"
             ],
-            "description": "Whether to open the WebUI in the browser at the start; `false` is `--no-browser`.",
+            "description": "启动时是否在浏览器中打开 WebUI；`false` 等于 `--no-browser`。",
             "default": null
           }
         },
@@ -8553,7 +8553,7 @@
           "image_auto_download",
           "open_browser"
         ],
-        "description": "Options of `weflow serve` saved in the config file (#406), each used when the command line does not give it; the\nswitches turn on what their flag turns on, and `None` leaves the default."
+        "description": "保存在配置文件中的 `weflow serve` 选项（#406），命令行没有给出某个选项时使用保存的值；\n开关与对应的命令行选项作用相同，`None` 表示使用默认值。"
       },
       "ProfileConfig": {
         "type": "object",
@@ -8563,7 +8563,7 @@
               "string",
               "null"
             ],
-            "description": "WeChat's data directory (`db_path`).",
+            "description": "微信的数据目录或账号目录（`db_path`）。",
             "default": null
           },
           "decrypt_key": {
@@ -8571,7 +8571,7 @@
               "string",
               "null"
             ],
-            "description": "The database key, in hex (`decrypt_key`).",
+            "description": "十六进制的数据库密钥（`decrypt_key`）。",
             "default": null
           },
           "wxid": {
@@ -8579,7 +8579,7 @@
               "string",
               "null"
             ],
-            "description": "The account's wxid (`wxid`).",
+            "description": "账号的 wxid（`wxid`）。",
             "default": null
           },
           "image_xor_key": {
@@ -8588,7 +8588,7 @@
               "null"
             ],
             "format": "int64",
-            "description": "The image XOR key, 0 to 255 (`image_xor_key`).",
+            "description": "图片 XOR 密钥，0～255（`image_xor_key`）。",
             "default": null
           },
           "image_aes_key": {
@@ -8596,7 +8596,7 @@
               "string",
               "null"
             ],
-            "description": "The image AES key (`image_aes_key`).",
+            "description": "图片 AES 密钥（`image_aes_key`）。",
             "default": null
           },
           "cache_path": {
@@ -8604,7 +8604,7 @@
               "string",
               "null"
             ],
-            "description": "The folder of the cached images, voices, stickers and Moments (`cache_path`); `cache` beside the config file\nwhen unset.",
+            "description": "缓存文件夹（`cache_path`），存放缓存的图片、语音、表情、朋友圈等；没有设置时为配置文件旁的 `cache`。",
             "default": null
           },
           "http_api_token": {
@@ -8612,7 +8612,7 @@
               "string",
               "null"
             ],
-            "description": "The access token of `weflow serve`'s HTTP API (`http_api_token`).",
+            "description": "`weflow serve` 的命令 API 的访问令牌（`http_api_token`）。",
             "default": null
           },
           "ai_model_api_format": {
@@ -8620,7 +8620,7 @@
               "string",
               "null"
             ],
-            "description": "The API format of the model API, `openai` or `anthropic`. Kept as text, so that a file edited by hand still\nloads; read as `openai` when it is neither.",
+            "description": "模型 API 的接口格式，`openai` 或 `anthropic`。保存为文字，手改过的配置文件因此仍能读取；\n两者都不是时按 `openai` 读取。",
             "default": null
           },
           "ai_model_api_base_url": {
@@ -8628,7 +8628,7 @@
               "string",
               "null"
             ],
-            "description": "The model API's base URL; the service of the format when unset.",
+            "description": "模型 API 的基础地址；没有设置时使用该接口格式的官方服务的地址。",
             "default": null
           },
           "ai_model_api_key": {
@@ -8636,7 +8636,7 @@
               "string",
               "null"
             ],
-            "description": "The model API's key.",
+            "description": "模型 API 的 Key。",
             "default": null
           },
           "ai_model_api_model": {
@@ -8644,7 +8644,7 @@
               "string",
               "null"
             ],
-            "description": "The model asked for.",
+            "description": "请求的模型名称。",
             "default": null
           },
           "ai_model_api_max_tokens": {
@@ -8654,7 +8654,7 @@
             ],
             "format": "uint32",
             "minimum": 0,
-            "description": "The most tokens of one answer.",
+            "description": "单次回复的 token 上限。",
             "default": null
           },
           "ai_insight_enabled": {
@@ -8662,13 +8662,13 @@
               "boolean",
               "null"
             ],
-            "description": "Whether the AI insights run.",
+            "description": "是否开启 AI 见解。",
             "default": null
           },
           "extra": {
             "type": "object",
             "additionalProperties": true,
-            "description": "The profile's other keys (those the WebUI keeps, such as `auto_download_whitelist`), kept as they are.",
+            "description": "档案的其他键，在文件中写在档案的 `extra` 下：`config set` 按类型检查的键（如 `auto_download_whitelist`），\n以及原样保留的其余的键（如网页保存的设置）。",
             "default": {}
           }
         },
@@ -8688,7 +8688,7 @@
           "ai_insight_enabled",
           "extra"
         ],
-        "description": "One profile of the config file: an account and its settings."
+        "description": "配置文件中的一个档案：一个账号及其设置。"
       },
       "LangSaved": {
         "type": "object",
@@ -9113,25 +9113,25 @@
         "properties": {
           "videoUrl": {
             "type": "string",
-            "description": "The video file's path."
+            "description": "视频文件的路径。"
           },
           "coverUrl": {
             "type": "string",
-            "description": "A `data:` URL, or a `file://` one with `no-data-url`."
+            "description": "封面：`data:` URL；带 `--no-data-url` 时为 `file://` URL。"
           },
           "thumbUrl": {
             "type": "string",
-            "description": "The small thumbnail, as `coverUrl`."
+            "description": "小缩略图，形式与 `coverUrl` 相同。"
           },
           "exists": {
             "type": "boolean",
-            "description": "Whether the video is on this computer."
+            "description": "视频是否在这台电脑上。"
           }
         },
         "required": [
           "exists"
         ],
-        "description": "Where a message's video and its poster are (`video info`); the fields left out, as WeFlow's desktop app's\n`VideoInfo`, when there is nothing."
+        "description": "消息的视频及其封面所在的位置（`video info`）；与桌面版的 `VideoInfo` 一样，没有内容的字段省略。"
       },
       "VideoMd5": {
         "type": "object",
@@ -9524,18 +9524,18 @@
         "properties": {
           "path": {
             "type": "string",
-            "description": "The file."
+            "description": "文件的路径。"
           },
           "parsing": {
             "type": "string",
-            "description": "How its name was read: `loose_decimal_tokens`, each number between underscores taken as a code."
+            "description": "读取文件名的方式：`loose_decimal_tokens`，即下划线之间的每个数字都当作一个 code。"
           }
         },
         "required": [
           "path",
           "parsing"
         ],
-        "description": "A `kvcomm` file a code was read from, and how its name was read."
+        "description": "读出 code 的 `kvcomm` 文件，以及读取文件名的方式。"
       },
       "ImageMemKey": {
         "type": "object",
