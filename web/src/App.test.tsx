@@ -163,7 +163,7 @@ describe('App', () => {
     fireEvent.click(screen.getByRole('button', { name: '灵感信箱' }));
     await waitFor(() => expect(screen.getByRole('article', { name: '林沐的见解' }).textContent).toContain('bun run shots'));
     fireEvent.click(screen.getByRole('button', { name: '聊天分析' }));
-    await waitFor(() => expect(document.querySelector('.analytics-page')?.textContent).toContain('只统计私聊'));
+    await waitFor(() => expect(document.querySelector('.analytics-page')?.textContent).toContain('聊得最多的人'));
     expect(screen.getByText('示例数据 · 连接 weflow serve 后显示真实记录')).toBeTruthy();
   });
 

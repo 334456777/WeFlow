@@ -44,8 +44,7 @@ export function FriendPicker({ selected, onSelect }: { selected: Friend | null; 
   return <>
     <button ref={anchor} type="button" className={'group-picker as-control' + (open ? ' on' : '')} aria-haspopup="dialog" aria-expanded={open} onClick={() => { setAsked(true); setOpen(!open); }}>
       {selected ? <Avatar name={selected.displayName} url={selected.avatarUrl} /> : <span className="avatar avatar-initial" aria-hidden="true"><UserCircle size={20} /></span>}
-      <span className="rank-copy"><strong className="clamp-1">{selected?.displayName ?? t('选择一位好友')}</strong>
-        <span className="cache-text">{selected ? t('点这里换一位') : t('和 TA 的聊天会生成一份双人报告')}</span></span>
+      <span className="rank-copy"><strong className="clamp-1">{selected?.displayName ?? t('选择一位好友')}</strong></span>
       <CaretDown size={14} aria-hidden="true" />
     </button>
     <Popover anchor={anchor} open={open} onClose={reason => close(reason === 'escape')} label={t('选择好友')} className="group-popover">
@@ -62,7 +61,7 @@ export function FriendPicker({ selected, onSelect }: { selected: Friend | null; 
             </button>)}
             {!found.length && <p className="card-note">{t('没有找到。')}</p>}
           </div>}
-      {found.length > LISTED && <p className="card-note">{t('还有 {n} 位，搜索名字找到 TA。', { n: n(found.length - LISTED) })}</p>}
+      {found.length > LISTED && <p className="card-note">{t('还有 {n} 位，搜索名字或微信号找到 TA。', { n: n(found.length - LISTED) })}</p>}
     </Popover>
   </>;
 }

@@ -68,8 +68,10 @@ describe('dual report', () => {
         : [{ username: 'wxid_a', displayName: '林沐', wechatId: 'linmu' }, { username: 'wxid_b', displayName: '陈屿' }] });
     }));
     const onSelect = vi.fn();
-    render(<FriendPicker selected={null} onSelect={onSelect} />);
+    const { rerender } = render(<FriendPicker selected={null} onSelect={onSelect} />);
     expect(urls).toEqual([]);
+    // 选择器只有一行：选好友之前是「选择一位好友」，之后是好友的名字
+    expect(screen.getByRole('button', { name: /选择一位好友/ }).textContent).toBe('选择一位好友');
     fireEvent.click(screen.getByRole('button', { name: /选择一位好友/ }));
     await act(async () => {});
     expect(urls).toEqual(['/api/analytics/rankings?limit=20', '/api/analytics/exclude-candidates']);
@@ -77,6 +79,8 @@ describe('dual report', () => {
     fireEvent.change(screen.getByRole('searchbox', { name: '搜索好友' }), { target: { value: 'LINMU' } });
     fireEvent.click(screen.getByRole('option'));
     expect(onSelect).toHaveBeenCalledWith({ username: 'wxid_a', displayName: '林沐', wechatId: 'linmu' });
+    rerender(<FriendPicker selected={{ username: 'wxid_a', displayName: '林沐' }} onSelect={onSelect} />);
+    expect(screen.getByRole('button', { name: '林沐' }).textContent).toBe('林林沐');
   });
 
   it('reads the dual report of the year with the friend picked', async () => {

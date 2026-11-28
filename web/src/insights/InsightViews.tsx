@@ -118,7 +118,9 @@ export function InsightList({ state, narrowed, canChat, onRead, onChat, onMore }
   if (state.status !== 'ready') return state.status === 'error' ? null : <MomentsSkeleton label={t('正在读取见解')} />;
   const { records, total } = state.page;
   if (!records.length) {
-    return <div className="pane-message"><p>{narrowed ? t('没有符合条件的见解。') : t('还没有 AI 见解。')}</p><p className="muted">{t('开启 AI 见解后，weflow serve --insight 会在聊天活跃或久未联系时写下见解；也可以在右侧手动生成一条。')}</p></div>;
+    // 还没有见解时只说自动写见解的条件：手动生成的卡片就在操作控制台里（桌面上在右侧，窄屏上在列表下面）
+    return <div className="pane-message">{narrowed ? <p>{t('没有符合条件的见解。')}</p>
+      : <><p>{t('还没有 AI 见解。')}</p><p className="muted">{t('开启 AI 见解后，weflow serve --insight 会在聊天活跃或久未联系时写下见解。')}</p></>}</div>;
   }
   return <div className="insights" aria-label={t('见解')}>
     {records.map(r => <InsightCard key={r.id} record={r} canChat={canChat(r.sessionId)} onRead={() => onRead(r.id)} onChat={() => onChat(r.sessionId)} />)}
@@ -142,8 +144,8 @@ export function InsightsSummary({ state, engine, aiReady }: { state: InsightsSta
       <div><dt>{t('未读')}</dt><dd className="num">{t('{n} 条', { n: page.unreadCount.toLocaleString(locale()) })}</dd></div>
     </dl>
     <p className="card-note">{engine
-      ? t('weflow serve 正在运行见解引擎，会自动写下新的见解。')
-      : t('见解引擎没有运行：用 weflow serve --insight 启动后，才会自动写见解。')}
+      ? t('weflow serve 正在运行灵感引擎，会自动写下新的见解。')
+      : t('灵感引擎没有运行：用 weflow serve --insight 启动后，才会自动写见解。')}
       {aiReady === false && ' ' + t('还没有配置 AI 的 API Key，在设置里填写。')}</p>
   </>;
 }

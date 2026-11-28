@@ -57,7 +57,8 @@ export function PrivateAnalytics({ state, onReload, canChat, onChat }: {
   return <div className="analytics-page">
     <section className="analytics-block" aria-label={t('总览')}>
       <div className="analytics-heading"><h2>{t('总览')}</h2>
-        <button type="button" className="secondary-button" title={t('重新读取所有私聊，算上新收到的消息')} onClick={onReload}><ArrowClockwise size={12} />{t('重新统计')}</button></div>
+        <button type="button" className="secondary-button" onClick={onReload}><ArrowClockwise size={12} />{t('重新统计')}</button></div>
+      {/* 服务端只统计私聊：不含群聊和公众号，也不含「不统计的好友」 */}
       <dl className="info-grid analytics-numbers">
         <div><dt>{t('消息')}</dt><dd className="num">{t('{totalMessages} 条', { totalMessages: n(overall.totalMessages) })}</dd></div>
         <div><dt>{t('我发出的')}</dt><dd className="num">{t('{sentMessages} 条 · {totalMessages}', { sentMessages: n(overall.sentMessages), totalMessages: share(overall.sentMessages, overall.totalMessages) })}</dd></div>
@@ -66,7 +67,6 @@ export function PrivateAnalytics({ state, onReload, canChat, onChat }: {
         <div><dt>{t('第一条')}</dt><dd className="num">{day(overall.firstMessageTime)}</dd></div>
         <div><dt>{t('最近一条')}</dt><dd className="num">{day(overall.lastMessageTime)}</dd></div>
       </dl>
-      <p className="card-note">{t('只统计私聊，不含群聊、公众号和「不统计的好友」。')}</p>
     </section>
     <section className="analytics-block" aria-label={t('消息类型')}>
       <h2>{t('消息类型')}</h2>

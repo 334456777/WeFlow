@@ -160,7 +160,7 @@ export function FootprintAi({ range, data, aiReady }: { range: FootprintRange; d
     try { await setSetting('ai_footprint_enabled', 'true'); setNote({ text: t('已开启，可以生成了。') }); } catch (problem) { setNote({ text: (problem instanceof Error && problem.message) || t('没有开启，请重试。'), error: true }); }
   };
   return <div className="excluded-people">
-    {aiReady === false && <p className="card-note">{t('还没有填写 AI 的 API Key，先到「设置 › 常规 › AI 见解」里填写。')}</p>}
+    {aiReady === false && <p className="card-note">{t('还没有填写 AI 的 API Key，先到「设置 → AI 见解」里填写。')}</p>}
     <button type="button" className="secondary-button" disabled={!data || busy} onClick={write}>{busy ? <CircleNotch size={12} className="spin" /> : <Sparkle size={12} />}{t('总结「{range}」', { range: range.label })}</button>
     {text && <blockquote className="footprint-ai" aria-label={t('AI 足迹总结')}><span className="report-label">{text.range}</span>{text.text}</blockquote>}
     {note && <p className={'card-note' + (note.error ? ' setting-warning' : '')} role={note.error ? 'alert' : undefined} aria-live="polite">{note.text}</p>}

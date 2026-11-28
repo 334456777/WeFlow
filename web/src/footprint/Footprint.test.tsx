@@ -160,6 +160,13 @@ describe('my footprint', () => {
     expect(screen.getByLabelText('AI 足迹总结').textContent).toBe('本周这周和林沐聊得最多。');
   });
 
+  it('says where in the settings to fill in the API key while there is none', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => json({ success: true, data: [] })));
+    render(<FootprintAi range={{ label: '本周', from: '2026-10-19', to: '2026-10-21' }} data={DATA} aiReady={false} />);
+    await act(async () => {});
+    expect(screen.getByText('还没有填写 AI 的 API Key，先到「设置 → AI 见解」里填写。')).toBeTruthy();
+  });
+
   it('exports the range as JSON, kept by the server', async () => {
     const calls: { url: string; body: unknown }[] = [];
     vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
