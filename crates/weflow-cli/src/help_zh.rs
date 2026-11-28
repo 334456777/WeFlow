@@ -1,5 +1,5 @@
-// Chinese help text: (English doc comment, Chinese). Keep in sync with the doc comments of the command tree (`cli.rs`
-// and `commands/`); tests fail on gaps and on entries no help text uses.
+// 中文帮助：每项是命令树（`cli.rs` 和 `commands/`）中的一段英文文档注释和它的中文，随文档注释一起修改；
+// 有缺项或有用不上的条目时测试失败（`all_help_text_is_translated`、`every_translation_is_used`）。
 const HELP: &[(&str, &str)] = &[
     ("kvcomm directories; repeat for net, net_1 and the like. Default on Windows, Linux x64 and macOS: WeChat's existing net*/kvcomm directories", "kvcomm 目录；可重复传入 net、net_1 等目录。Windows、Linux x64 和 macOS 默认使用微信已存在的 net*/kvcomm 目录"),
     ("Maximum filesystem entries scanned for templates in the selected account; default: 10000", "在选定账号中查找模板时扫描的文件系统条目上限；默认：10000"),
@@ -292,7 +292,7 @@ const HELP: &[(&str, &str)] = &[
     ("JSON array of image payloads with sessionId, imageMd5, imageDatName, createTime and so on", "图片载荷的 JSON 数组，含 sessionId、imageMd5、imageDatName、createTime 等"),
     ("Message XML", "消息 XML"),
     ("Folder to restore into; default: the current directory", "要恢复到的文件夹；默认：当前目录"),
-    // weflow cache
+    // `weflow cache` 和其他删除命令的帮助
     ("Show each part of the cache: the option of `cache clear` that removes it, its size and where it is", "显示缓存的各个部分：`cache clear` 清理它所用的选项、大小和位置"),
     ("Remove the chosen parts of the cache; shows what goes and asks for y first", "清理选中的缓存部分；先列出将要删除的内容并要求输入 y 确认"),
     ("Remove WeFlow's data of the current account and take the account out of this profile", "删除 WeFlow 中当前账号的数据，并把该账号移出当前配置档案"),

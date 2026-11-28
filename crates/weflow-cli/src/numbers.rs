@@ -1,27 +1,25 @@
-//! Value parsers of the arguments that are counts or times in Unix seconds, which cannot be negative: `--limit`,
-//! `--offset`, `--since`, `--start`, `--end` and the like.
+//! 不能为负的参数的取值解析器：计数和 Unix 秒的时间，如 `--limit`、`--offset`、`--since`、`--start`、`--end`。
 //!
-//! Each refuses a negative number with clap's own wording, `-1 is not in 0..=<the largest>`, which the terminal and
-//! the command API both answer as a usage error. An argument that uses one also sets `allow_negative_numbers`, so
-//! that `--limit -1` reaches the parser rather than being read as an option of its own. A count with a smallest and a
-//! largest takes [`usize_in`], which words its refusal the same way with those two.
+//! 每个解析器都用 clap 自己的措辞 `-1 is not in 0..=<the largest>` 拒绝负数，
+//! 终端和命令 API 都把它当作用法错误回答。用了这些解析器的参数同时设置 `allow_negative_numbers`，
+//! `--limit -1` 才会交给解析器，而不是被当成一个选项。
+//! 有上下限的计数用 [`usize_in`]，它以同样的措辞拒绝，写出的是这两个界限。
 
 use std::ops::RangeInclusive;
 
 use clap::builder::RangedI64ValueParser;
 
-/// A whole number of 0 or more that fits an `i32`.
+/// 0 或更大、在 `i32` 范围内的整数。
 pub(crate) fn non_negative_i32() -> RangedI64ValueParser<i32> {
     clap::value_parser!(i32).range(0..)
 }
 
-/// A whole number of 0 or more that fits an `i64`. Its largest is written out so that the range is worded `0..=<the
-/// largest>`, as the other widths' are.
+/// 0 或更大、在 `i64` 范围内的整数。写明最大值，范围才会像其他宽度那样写成 `0..=<the largest>`。
 pub(crate) fn non_negative_i64() -> RangedI64ValueParser<i64> {
     clap::value_parser!(i64).range(0..=i64::MAX)
 }
 
-/// A whole number of 0 or more that fits a `usize`, worded as [`non_negative_i32`] words it.
+/// 0 或更大、在 `usize` 范围内的整数，拒绝时的措辞与 [`non_negative_i32`] 相同。
 pub(crate) fn non_negative_usize(text: &str) -> Result<usize, String> {
     text.parse::<usize>()
         .map_err(|err| match text.parse::<i64>() {
@@ -30,9 +28,8 @@ pub(crate) fn non_negative_usize(text: &str) -> Result<usize, String> {
         })
 }
 
-/// A parser of a whole number in `range`, for a count with a smallest and a largest. A whole number outside the
-/// range, whatever its size or sign, is refused as `<number> is not in <first>..=<last>`, as clap words the range of
-/// its own integer parsers.
+/// 有上下限的计数的解析器，接受 `range` 中的整数。范围之外的整数不论大小和正负，
+/// 都以 `<number> is not in <first>..=<last>` 拒绝，与 clap 自己的整数解析器写范围的措辞相同。
 pub(crate) fn usize_in(
     range: RangeInclusive<usize>,
 ) -> impl Fn(&str) -> Result<usize, String> + Clone + Send + Sync + 'static {
@@ -43,7 +40,7 @@ pub(crate) fn usize_in(
             Ok(number) if range.contains(&number) => Ok(number),
             Ok(number) => Err(refusal(&number.to_string())),
             Err(err) => {
-                // a number too large for a `usize` or below 0 is still a number, which the range says it is not in
+                // 超出 `usize` 或小于 0 的数仍然是数，报告它不在范围内
                 let digits = text.strip_prefix(['+', '-']).unwrap_or(text);
                 if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
                     Err(refusal(text.strip_prefix('+').unwrap_or(text)))
@@ -61,7 +58,7 @@ mod tests {
     use clap::builder::ValueParser;
     use clap::{Arg, Command};
 
-    /// The message clap answers `value` with for an argument that takes `parser`; `None` when it takes it.
+    /// 参数用 `parser` 解析时，clap 对 `value` 给出的报错；接受 `value` 时为 `None`。
     fn refusal(parser: impl Into<ValueParser>, value: &str) -> Option<String> {
         let command = Command::new("t").arg(
             Arg::new("n")
@@ -133,7 +130,7 @@ mod tests {
                 "{value}: {said}"
             );
         }
-        // text that is no whole number is refused as the other counts refuse it
+        // 不是整数的文字，与其他计数一样拒绝
         for value in ["abc", "", "1.5", "-", "+", "1e2"] {
             let said = refusal(in_page(), value).unwrap_or_else(|| panic!("{value:?} was taken"));
             assert!(!said.contains("is not in"), "{value:?}: {said}");

@@ -1,19 +1,20 @@
-//! The terminal: sizes in words, columns and yes/no answers. Colours are `weflow_core::colour`'s.
+//! 终端：便于阅读的大小、对齐的列和是否的回答。颜色由 `weflow_core::colour` 处理。
 
 use weflow_core::error::{AppError, AppResult};
 
+/// `answer` 是否表示同意：只有 `y` 或 `yes`，不分大小写，前后的空白不算。
 fn is_yes(answer: &str) -> bool {
     matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")
 }
 
-/// Whether a question can be put to the user: stdin and stderr are both a terminal.
+/// 能否向用户提问：stdin 和 stderr 都是终端时才能。
 pub(crate) fn can_ask() -> bool {
     use std::io::IsTerminal;
     std::io::stdin().is_terminal() && std::io::stderr().is_terminal()
 }
 
-/// Writes `question` on stderr and reads the answer from stdin: only `y` or `yes` is a yes, anything else, Enter
-/// included, is a no.
+/// 在 stderr 上写出 `question`，从 stdin 读取回答：只有 `y` 或 `yes` 算同意，其他回答（包括直接按 Enter）都算不同意。
+/// 读不到回答时返回运行时错误。
 pub(crate) fn ask_yes(question: &str) -> AppResult<bool> {
     use std::io::Write;
     let mut err = std::io::stderr();
@@ -26,12 +27,12 @@ pub(crate) fn ask_yes(question: &str) -> AppResult<bool> {
     Ok(is_yes(&answer))
 }
 
-/// `1536` → `1.5 KB`: binary units, one decimal below 10.
+/// `1536` → `1.5 KB`：按 1024 进位，小于 10 时保留一位小数。
 pub(crate) fn format_bytes(bytes: u64) -> String {
     const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
     #[expect(
         clippy::cast_precision_loss,
-        reason = "shown to a tenth of its unit at most, where the nearest `f64` makes no difference"
+        reason = "最多显示到单位的十分之一，取最接近的 `f64` 不影响结果"
     )]
     let mut value = bytes as f64;
     let mut unit = 0;
@@ -48,9 +49,8 @@ pub(crate) fn format_bytes(bytes: u64) -> String {
     }
 }
 
-/// Pads the cells of `rows` into columns two spaces apart (CJK counts double); empty columns are left out. A cell
-/// of several values (one per line, `\n` between them) takes as many lines, each starting under its column's
-/// header (issue #258).
+/// 把 `rows` 的单元格补齐成相隔两个空格的列（汉字等全角字符算两列宽），省去空的列。
+/// 有几个值的单元格（每行一个，以 `\n` 分隔）占同样多的行，每行都从这一列的表头下方开始（#258）。
 pub(crate) fn align_columns(rows: &[Vec<String>]) -> Vec<String> {
     use weflow_core::render::display_width;
     let columns = rows.iter().map(Vec::len).max().unwrap_or(0);
