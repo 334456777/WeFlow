@@ -45,6 +45,14 @@ describe('the icon weights (#159)', () => {
     expect(drawn(`import { Key } from '@phosphor-icons/react';\nexport const x = <span>API Key</span>;\nexport const y = <Key size={16} />;`).get('Key')).toEqual(['regular']);
     const passed = drawn(`import { Archive } from '@phosphor-icons/react';\nexport const view = host(Archive);`);
     expect(passed.get('Archive')).toEqual(['regular', 'fill', 'bold']);
+    // `//` 注释里单个的引号不开始字符串，下一行的代码照样算数；字符串里的 `//` 也不开始注释（#1354）
+    expect(drawn(`import { Archive } from '@phosphor-icons/react';
+      // don't draw it here
+      export const view = host(Archive);
+      // it's passed on
+    `).get('Archive')).toEqual(['regular', 'fill', 'bold']);
+    expect(drawn(`import { Archive } from '@phosphor-icons/react';\nexport const view = host('https://x', Archive);`).get('Archive'))
+      .toEqual(['regular', 'fill', 'bold']);
     // 属性里的箭头不是标签的结束，它后面的粗细仍然算数
     expect(drawn(`import { Play } from '@phosphor-icons/react';
       export const x = <Play onClick={() => start()} weight="fill" />;

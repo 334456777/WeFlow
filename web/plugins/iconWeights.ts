@@ -171,12 +171,11 @@ function phosphorImports(text: string): Map<string, string> {
 
 /** 去掉注释、引号里的文字和 JSX 文字后的源码，界面文字里的词就不会被当成用到了图标。 */
 function codeOnly(text: string): string {
+  // 注释和字符串按源码的顺序一次匹配，谁先出现先算谁：`//` 注释里的引号不开始字符串，字符串里的 `//` 也不开始注释。
+  // 单引号和双引号的字符串不跨行，没有配对的引号最多只影响它所在的一行（#1354）
   return text
-    .replace(/\/\*[\s\S]*?\*\//g, ' ')
-    .replace(/'(?:\\.|[^'\\])*'/g, "''")
-    .replace(/"(?:\\.|[^"\\])*"/g, '""')
-    .replace(/`(?:\\[\s\S]|[^`\\])*`/g, '``')
-    .replace(/\/\/[^\n]*/g, ' ')
+    .replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*|'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*"|`(?:\\[\s\S]|[^`\\])*`/g, found =>
+      found.startsWith('/') ? ' ' : found[0] + found[0])
     .replace(/>([^<{]*)</g, '><');
 }
 
