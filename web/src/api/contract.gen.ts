@@ -2291,48 +2291,42 @@ export interface BackupCreated {
   unsettled?: string[];
 }
 
-/** A file left out of a backup because it could not be read. */
+/** 因为读不了而没有写入备份的文件。 */
 export interface SkippedFile {
-  /** Its path in the backup, as it would have been. */
+  /** 它本来在备份中的路径。 */
   path: string;
-  /** What the system said. */
+  /** 系统给出的原因。 */
   reason: string;
 }
 
-/** What a backup holds (`backup inspect`): the manifest stored in the archive. */
+/** 备份的内容（`backup inspect`）：压缩包中保存的清单。 */
 export interface BackupManifest {
-  /** The manifest's own format. */
+  /** 清单自身的格式版本。 */
   version: string;
-  /** Unix seconds. */
+  /** 创建时间，Unix 秒。 */
   created_at: number;
-  /** The account backed up. */
+  /** 被备份的账号，即账号目录的名字（带后缀）。 */
   wxid: string;
-  /** The WeFlow that wrote it. */
+  /** 写入备份的 WeFlow 的版本。 */
   weflow_version: string;
-  /** The files in it. */
+  /** 备份中的文件。 */
   entries: BackupEntry[];
-  /**
-   * Files of the media and stickers that could not be read and are not in the backup. Left out when there are
-   * none, and in a backup of an older WeFlow.
-   */
+  /** 媒体和表情中读不了、因而没有写入备份的文件。没有时省略，旧版 WeFlow 写的备份也没有这一项。 */
   skipped?: SkippedFile[];
-  /**
-   * Databases (their path in the backup) WeChat kept writing to while they were copied: their main file and WAL
-   * in the backup may be of two moments. Left out when there are none.
-   */
+  /** 复制期间微信一直在写入的数据库（在备份中的路径）：备份中它们的主文件和 WAL 可能属于两个时刻。没有时省略。 */
   unsettled?: string[];
 }
 
-/** A file in a backup. */
+/** 备份中的一个文件。 */
 export interface BackupEntry {
   /**
-   * Its path in the backup: `db_storage/…`, `msg/attach/…`, `msg/video/…`, `msg/file/…` or `emojis/…`; a backup
-   * of an older WeFlow can also hold `FileStorage/…`.
+   * 在备份中的路径：`db_storage/…`、`msg/attach/…`、`msg/video/…`、`msg/file/…` 或 `emojis/…`；
+   * 旧版 WeFlow 写的备份还可能有 `FileStorage/…`。
    */
   path: string;
-  /** The SHA-256 of its content, in lowercase hex. */
+  /** 内容的 SHA-256，小写十六进制。 */
   sha256: string;
-  /** Bytes. */
+  /** 大小（字节）。 */
   size: number;
 }
 
@@ -2571,61 +2565,64 @@ export interface InsightLookup {
   record: InsightRecord;
 }
 
-/** An insight the engine wrote about a conversation. */
+/** 引擎为一个会话写下的一条见解。 */
 export interface InsightRecord {
-  /** A UUID. */
+  /** 记录的 UUID。 */
   id: string;
-  /** The account it belongs to: `wxid:<wxid>`, else `db:` and a hash of the data directory. */
+  /**
+   * 所属的账号：`wxid:<wxid>`；没有 wxid 时为 `db:<hash>`（数据目录路径的 SHA-1 的前 16 位十六进制）；
+   * 都没有时为 `default`。
+   */
   accountScope: string;
-  /** Unix milliseconds. */
+  /** 写下的时间，Unix 毫秒。 */
   createdAt: number;
-  /** The conversation it is about. */
+  /** 见解所关于的会话的 ID。 */
   sessionId: string;
-  /** The conversation's name. */
+  /** 会话的名称。 */
   displayName: string;
-  /** The address of the conversation's avatar; left out when there is none. */
+  /** 会话头像的地址；没有时省略。 */
   avatarUrl?: string;
-  /** Why it was written: `activity`, `silence`, `test`, … */
+  /** 写下的原因：`activity`、`silence`、`test` 等。 */
   triggerReason: string;
-  /** What the model wrote. */
+  /** 模型写的见解。 */
   insight: string;
-  /** Whether it was marked read. */
+  /** 是否已标为已读。 */
   read: boolean;
-  /** What was asked of the model, and what it answered. */
+  /** 向模型提的问题和模型的回答。 */
   log: InsightRecordLog;
 }
 
-/** What was asked of the AI model for a record, and what it answered. */
+/** 为一条记录向 AI 模型提的问题，以及模型的回答。 */
 export interface InsightRecordLog {
-  /** The format of the model API asked; records written before there was a choice asked an OpenAI one. */
+  /** 请求的接口格式；没有这一项的记录写于只有 OpenAI 格式的时候，读作 `openai`。 */
   format: ModelApiFormat;
-  /** The address asked. */
+  /** 请求的地址。 */
   endpoint: string;
-  /** The model that answered, as the service names it, else the one asked for. */
+  /** 回答的模型，用服务给出的名称；服务没有给出时为请求的模型。 */
   model: string;
-  /** The most tokens the answer could have. */
+  /** 回答的 token 上限。 */
   maxTokens: number;
-  /** Why it was asked: `activity`, `silence`, `test`, … */
+  /** 提问的原因：`activity`、`silence`、`test` 等。 */
   triggerReason: string;
-  /** Whether the conversation's latest messages went with the question. */
+  /** 提问时是否带上了会话的最近消息。 */
   allowContext: boolean;
-  /** How many of them, at most. */
+  /** 最多带上几条最近消息。 */
   contextCount: number;
-  /** The system prompt sent. */
+  /** 发送的系统提示词。 */
   systemPrompt: string;
-  /** The user prompt sent. */
+  /** 发送的用户提示词。 */
   userPrompt: string;
-  /** The model's answer as it came. */
+  /** 模型的原始回答。 */
   rawOutput: string;
-  /** The insight kept from it. */
+  /** 从回答中得到的最终见解。 */
   finalInsight: string;
-  /** From the question to the answer. */
+  /** 从提问到收到回答的用时，单位毫秒。 */
   durationMs: number;
-  /** When the answer came, in Unix milliseconds. */
+  /** 收到回答的时间，Unix 毫秒。 */
   createdAt: number;
 }
 
-/** The wire format a model API speaks. */
+/** 模型接口的接口格式，即请求和回答的格式。 */
 export type ModelApiFormat = "openai" | "anthropic";
 
 /** 账号见解记录中的一页（`insight records`），最新的在前，并带上全部记录的计数。 */
@@ -2726,11 +2723,11 @@ export interface ModelList {
   models: ModelInfo[];
 }
 
-/** A model the service offers (`GET /v1/models`). */
+/** 服务提供的一个模型（`GET /v1/models`）。 */
 export interface ModelInfo {
-  /** What `ai_model_api_model` takes. */
+  /** 填进 `ai_model_api_model` 的值。 */
   id: string;
-  /** The name the service shows, where it gives one. */
+  /** 服务显示的名称，服务给出时才有。 */
   displayName?: string;
 }
 
@@ -2799,15 +2796,15 @@ export interface JobFile {
 }
 
 /**
- * What went wrong (`error` of a failed answer): `code` names the kind of failure, `message` says it for a person,
- * `details` adds what some codes have to say.
+ * 出了什么错（失败的回答中的 `error`）：`code` 是失败的种类，`message` 是给人看的说明，
+ * `details` 是某些错误码附带的信息。
  */
 export interface Error {
-  /** The kind of failure, for a program to tell them apart. */
+  /** 失败的种类，供程序区分。 */
   code: string;
-  /** What went wrong, for a person, in the language of the run. */
+  /** 给人看的错误说明，语言与这次运行的相同。 */
   message: string;
-  /** What some codes add to the message; left out when there is nothing. */
+  /** 某些错误码在说明之外附带的信息；没有时省略。 */
   details?: unknown;
 }
 
