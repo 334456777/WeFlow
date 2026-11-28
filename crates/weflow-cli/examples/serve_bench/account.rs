@@ -216,7 +216,7 @@ pub(crate) fn weflow_command(weflow: &Path, home: &Path) -> Command {
     cmd
 }
 
-/// 合成账号的 WeFlow home；不存在、规模不同或者留着推送检查加上的消息库时重新生成。
+/// 合成账号的 WeFlow home；不存在、规模或配置不同，或者留着推送检查加上的消息库时重新生成。
 pub(crate) fn synthetic_home(weflow: &Path, args: &Args) -> Result<PathBuf> {
     let data = args.work.join("data");
     let home = args.work.join("home");
@@ -225,6 +225,8 @@ pub(crate) fn synthetic_home(weflow: &Path, args: &Args) -> Result<PathBuf> {
         "sessions": args.sessions,
         "contacts": args.contacts,
         "layout": 3,
+        // 写进 home 的配置键变了时加一，旧的 home 跟着重新生成
+        "config": 1,
     });
     let stamp = args.work.join("data.json");
     let built = std::fs::read(&stamp)
@@ -241,6 +243,8 @@ pub(crate) fn synthetic_home(weflow: &Path, args: &Args) -> Result<PathBuf> {
             ("wxid", OWNER.to_string()),
             ("decrypt_key", f.key_hex()),
             ("image_xor_key", XOR_KEY.to_string()),
+            // 基准测试的服务不能挂钩本机上真正的微信（原图自动下载）
+            ("serve_image_auto_download", "false".to_string()),
         ] {
             let out = weflow_command(weflow, &home)
                 .args(["config", "set", key, &value])
