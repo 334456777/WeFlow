@@ -1,5 +1,5 @@
-//! What finding and decrypting message images needs besides the files: `.dat` / cache file naming,
-//! quality tiers, WXGF (HEVC) unwrapping and JPEG sanity checks.
+//! 查找和解密消息图片时文件以外的部分：`.dat` 和缓存文件的命名、清晰度的等级、拆开 WXGF（HEVC），
+//! 以及 JPEG 的完整性检查。
 use std::path::{Path, PathBuf};
 
 use chrono::{Datelike, Local, TimeZone};
@@ -9,13 +9,14 @@ use crate::num::count_f64;
 
 pub mod ending;
 
-// ───────────────────────── naming ─────────────────────────
+// ───────────────────────── 命名 ─────────────────────────
 
-/// Whether `s` is 32 hex digits.
+/// `s` 是否为 32 位十六进制数字。
 pub fn looks_like_md5(s: &str) -> bool {
     s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
+/// `path` 的文件名，转成小写；没有文件名时为空。
 fn file_name_lower(path: &str) -> String {
     Path::new(path)
         .file_name()
@@ -23,6 +24,8 @@ fn file_name_lower(path: &str) -> String {
         .unwrap_or_default()
 }
 
+/// 转成小写的 `base` 去掉末尾的一个版本后缀：`_thumb`、`_hd`、`_t` 这些已知的后缀，
+/// 或者 `_`、`.` 加一个小写字母。
 fn strip_dat_variant_suffix(base: &str) -> String {
     let lower = base.to_lowercase();
     for suffix in [
@@ -43,7 +46,7 @@ fn strip_dat_variant_suffix(base: &str) -> String {
     lower
 }
 
-/// The base name of an image file: lower-cased, without `.dat` / `.jpg` and every variant suffix.
+/// 图片文件的基名：转成小写，去掉 `.dat` 或 `.jpg` 以及所有的版本后缀。
 pub fn normalize_dat_base(name: &str) -> String {
     let mut base = name.to_lowercase();
     if base.ends_with(".dat") || base.ends_with(".jpg") {
@@ -58,12 +61,13 @@ pub fn normalize_dat_base(name: &str) -> String {
     }
 }
 
+/// 文件名 `name` 是否含缩略图的标记（`_t.dat`、`.t.dat` 或 `_thumb.dat`）。
 fn is_thumbnail_dat(name: &str) -> bool {
     let l = name.to_lowercase();
     l.contains("_t.dat") || l.contains(".t.dat") || l.contains("_thumb.dat")
 }
 
-/// Whether the `.dat` file is an original WeChat downloaded: its name ends in `_h`, `.h`, `_hd` or `.hd`.
+/// `.dat` 文件是否为微信下载的原图：文件名去掉 `.dat` 后以 `_h`、`.h`、`_hd` 或 `.hd` 结尾。
 pub fn is_hd_dat_path(dat_path: &str) -> bool {
     let name = file_name_lower(dat_path);
     let Some(stem) = name.strip_suffix(".dat") else {
@@ -72,17 +76,18 @@ pub fn is_hd_dat_path(dat_path: &str) -> bool {
     stem.ends_with("_h") || stem.ends_with(".h") || stem.ends_with("_hd") || stem.ends_with(".hd")
 }
 
-/// Whether the `.dat` file is a thumbnail: `_t.dat`, `.t.dat` or `_thumb.dat`.
+/// `.dat` 文件是否为缩略图：文件名含 `_t.dat`、`.t.dat` 或 `_thumb.dat`。
 pub fn is_t_variant_dat(dat_path: &str) -> bool {
     is_thumbnail_dat(&file_name_lower(dat_path))
 }
 
-/// Whether the `.dat` file is the image of `base_md5` itself, `<md5>.dat`.
+/// `.dat` 文件是否就是 `base_md5` 本身的图片，即 `<md5>.dat`。
 pub fn is_base_dat_path(dat_path: &str, base_md5: &str) -> bool {
     let base = base_md5.trim().to_lowercase();
     !base.is_empty() && file_name_lower(dat_path) == format!("{base}.dat")
 }
 
+/// `path`（`?` 之前的部分）的文件名主干和扩展名，都转成小写；扩展名带 `.`，没有时为空。
 fn stem_and_ext(path: &str) -> (String, String) {
     let raw = path.split('?').next().unwrap_or("");
     let name = Path::new(raw)
@@ -95,20 +100,22 @@ fn stem_and_ext(path: &str) -> (String, String) {
     }
 }
 
-/// Whether a decrypted cache file is the HD rendition (`…_hd.jpg`).
+/// 解密缓存的文件是否为高清版本（`…_hd.jpg`）。
 pub fn is_hd_path(path: &str) -> bool {
     stem_and_ext(path).0.ends_with("_hd")
 }
 
-/// Whether `path` names a thumbnail, by a substring test of the file name.
+/// `path` 是否为缩略图，按文件名中的子串判断。
 ///
-/// The test is the one of WeFlow's desktop app. The folders are not looked at: a conversation or a folder named like
-/// `wxid_t…` or `my_temp` does not make every image in it a thumbnail.
+/// 判断方法与桌面版相同。只看文件名，不看文件夹：会话或文件夹的名字形如 `wxid_t…` 或 `my_temp` 时，
+/// 其中的图片不会因此都算缩略图。
 pub fn is_thumbnail_path(path: &str) -> bool {
     let l = file_name_lower(path);
     l.contains("_thumb") || l.contains("_t") || l.contains(".t.")
 }
 
+/// 只保留 `raw_suffix` 中的小写字母、数字和 `.`、`_`、`-`；不以 `_` 或 `.` 开头时在前面加上 `_`，
+/// 什么都不剩时为空。
 fn safe_suffix(raw_suffix: &str) -> String {
     let safe: String = raw_suffix
         .chars()
@@ -123,6 +130,7 @@ fn safe_suffix(raw_suffix: &str) -> String {
     }
 }
 
+/// 缓存文件名中表示 `.dat` 版本的后缀：原图为 `_hd`，其他为 `.dat` 文件名中基名之后的部分（[`safe_suffix`]）。
 fn cache_variant_suffix_from_dat(dat_path: &str) -> String {
     if is_hd_dat_path(dat_path) {
         return "_hd".into();
@@ -133,6 +141,8 @@ fn cache_variant_suffix_from_dat(dat_path: &str) -> String {
     safe_suffix(&stem[base.len().min(stem.len())..])
 }
 
+/// 在缓存中查找时依次尝试的版本后缀：先是 `primary` 和 `_hd`（`prefer_hd` 时 `_hd` 在前），
+/// 然后是其余的后缀，最后是不带后缀；每个后缀只出现一次。
 fn suffix_search_order(primary: &str, prefer_hd: bool) -> Vec<&str> {
     const FALLBACK: [&str; 11] = [
         "_hd", "_thumb", "_t", ".t", "_b", ".b", "_w", ".w", "_c", ".c", "",
@@ -151,6 +161,7 @@ fn suffix_search_order(primary: &str, prefer_hd: bool) -> Vec<&str> {
     ordered
 }
 
+/// 用作文件夹名的 `s`：文件名不允许的字符换成 `_`，去掉首尾空白；什么都不剩时为 `unknown`。
 fn sanitize_dir_name(s: &str) -> String {
     let cleaned: String = s
         .chars()
@@ -164,7 +175,7 @@ fn sanitize_dir_name(s: &str) -> String {
     }
 }
 
-/// The cache folder of a `.dat` file modified at `modified`: `YYYY-MM` of that time in local time, else of now.
+/// 修改时间为 `modified` 的 `.dat` 文件的缓存文件夹：这个时间在本地时区的 `YYYY-MM`；没有时用现在的时间。
 pub fn month_folder(modified: Option<std::time::SystemTime>) -> String {
     let dt = modified
         .map(chrono::DateTime::<Local>::from)
@@ -172,7 +183,7 @@ pub fn month_folder(modified: Option<std::time::SystemTime>) -> String {
     format!("{}-{:02}", dt.year(), dt.month())
 }
 
-/// `YYYY-MM` of a message's create time in local time, else of now.
+/// 消息的创建时间（秒或毫秒）在本地时区的 `YYYY-MM`；没有、不是正数或无效时为空。
 pub fn year_month_from_create_time(create_time: Option<i64>) -> String {
     let Some(raw) = create_time.filter(|t| *t > 0) else {
         return String::new();
@@ -188,8 +199,8 @@ pub fn year_month_from_create_time(create_time: Option<i64>) -> String {
     }
 }
 
-/// The attachment folder of a conversation: WeChat stores chat attachments under `md5(username)`, the username lower-cased.
-/// The first of [`session_dirs_for_storage`]; empty for an empty username.
+/// 会话的附件文件夹：微信把聊天附件放在 `md5(用户名)` 下，用户名先转成小写。
+/// 即 [`session_dirs_for_storage`] 的第一个；用户名为空时为空。
 pub fn session_dir_for_storage(session_id: &str) -> String {
     session_dirs_for_storage(session_id)
         .into_iter()
@@ -197,11 +208,10 @@ pub fn session_dir_for_storage(session_id: &str) -> String {
         .unwrap_or_default()
 }
 
-/// The folders under `msg/attach` a conversation's attachments may be in, the likelier first (#657).
+/// 会话的附件可能所在的 `msg/attach` 下的文件夹，可能性大的在前（#657）。
 ///
-/// The first is the `md5` of the whole username, then, when an account folder's suffix (`clean_account_dir_name`)
-/// can be cut off it, the `md5` of what is left, the folder the desktop app looked in. A username that is already an
-/// md5 is its own folder.
+/// 第一个是完整用户名的 `md5`；用户名能像账号目录名那样去掉后缀（`clean_account_dir_name`）时，
+/// 再加上去掉后缀后的 `md5`，这是桌面版查找的文件夹。本身就是 md5 的用户名就是它自己的文件夹。
 pub fn session_dirs_for_storage(session_id: &str) -> Vec<String> {
     let normalized = session_id.trim().to_lowercase();
     if normalized.is_empty() {
@@ -222,6 +232,7 @@ pub fn session_dirs_for_storage(session_id: &str) -> Vec<String> {
     dirs
 }
 
+/// `text` 的 MD5，写成小写的十六进制。
 fn md5_hex(text: &str) -> String {
     use md5::{Digest, Md5};
     Md5::digest(text.as_bytes())
@@ -230,8 +241,8 @@ fn md5_hex(text: &str) -> String {
         .collect()
 }
 
-/// Whether a `.dat` file named `file_name` may be a file of the image `base_md5` (lowercase): `<md5>.dat`, a variant
-/// such as `<md5>_t.dat`, or a name that normalizes to the MD5.
+/// 名为 `file_name` 的 `.dat` 文件是否可能属于图片 `base_md5`（小写）：`<md5>.dat`、`<md5>_t.dat` 这样的版本，
+/// 或者规范化后就是这个 MD5 的名称。
 pub fn is_hardlink_candidate_name(file_name: &str, base_md5: &str) -> bool {
     let lower = file_name.trim().to_lowercase();
     let Some(base) = lower.strip_suffix(".dat") else {
@@ -249,17 +260,18 @@ pub fn is_hardlink_candidate_name(file_name: &str, base_md5: &str) -> bool {
     normalize_dat_base(base) == base_md5
 }
 
-/// Whether `path` lies in a folder of images (`img`, `image` or `msgimg`).
+/// `path` 是否在图片文件夹（`img`、`image` 或 `msgimg`，不分大小写）中。
 pub fn is_img_scoped_dat_path(path: &str) -> bool {
     rx(r"[\\/](img|image|msgimg)[\\/]").is_match(&path.to_lowercase())
 }
 
-// ───────────────────────── cache layout ─────────────────────────
+// ───────────────────────── 缓存的布局 ─────────────────────────
 
+/// 解密缓存中图片文件的扩展名。
 const CACHE_EXTENSIONS: [&str; 5] = [".jpg", ".jpeg", ".png", ".gif", ".webp"];
 
-/// Where the image decrypted from `dat_path` is kept in the cache `root`:
-/// `<conversation>/<month>/<md5><variant suffix><ext>`, `month` being the `.dat` file's [`month_folder`].
+/// 从 `dat_path` 解密出的图片在缓存 `root` 中的位置：`<会话>/<月份>/<md5><版本后缀><扩展名>`，
+/// 月份是 `.dat` 文件的 [`month_folder`]。
 pub fn cache_output_path(
     root: &Path,
     dat_path: &str,
@@ -276,8 +288,8 @@ pub fn cache_output_path(
         .join(format!("{normalized}{suffix}{ext}"))
 }
 
-/// Every place in the cache `root` the image decrypted from `dat_path` may be kept, the most likely first: the
-/// layout of [`cache_output_path`] (with `prefer_hd`, the original's suffix first), then the older layouts.
+/// 从 `dat_path` 解密出的图片在缓存 `root` 中所有可能的位置，可能性最大的在前：
+/// 先是 [`cache_output_path`] 的布局（`prefer_hd` 时原图的后缀在前），然后是旧的布局。
 pub fn cache_output_candidates(
     root: &Path,
     dat_path: &str,
@@ -293,30 +305,30 @@ pub fn cache_output_candidates(
     out
 }
 
-/// [`cache_output_candidates`] as its three folders and the names tried in each, so that a lookup checks a name
-/// against its folder's listing before it makes a path of it: an image tries some 135 names, and few of them exist.
+/// 按三个文件夹及每个文件夹中尝试的名称表示的 [`cache_output_candidates`]：查找时先用文件夹的列表核对名称，
+/// 再拼成路径。一张图片要尝试 125 到 135 个名称，其中存在的很少。
 #[derive(Debug)]
 pub struct CacheCandidates {
-    /// The base name every candidate starts with.
+    /// 每个候选名称开头的基名。
     normalized: String,
-    /// The variant suffix of the `.dat` file.
+    /// `.dat` 文件的版本后缀。
     primary: String,
     prefer_hd: bool,
-    /// The conversation's month folder, the image's own folder (an older layout) and the root (the oldest).
+    /// 会话的月份文件夹、图片自己的文件夹（旧的布局）和根文件夹（最旧的布局）。
     paths: [PathBuf; 3],
 }
 
-/// A folder of [`CacheCandidates`].
+/// [`CacheCandidates`] 中的一个文件夹。
 #[derive(Clone, Copy, Debug)]
 pub struct CacheFolder<'a> {
     of: &'a CacheCandidates,
     path: &'a Path,
-    /// Whether the names carry every variant suffix in the order searched, rather than the three of the root.
+    /// 名称是否按查找顺序带上每个版本后缀；为 `false` 时只用根文件夹的三种后缀。
     variants: bool,
 }
 
 impl CacheCandidates {
-    /// The candidates of the image decrypted from `dat_path`, like [`cache_output_candidates`].
+    /// 从 `dat_path` 解密出的图片的候选位置，与 [`cache_output_candidates`] 相同。
     pub fn new(
         root: &Path,
         dat_path: &str,
@@ -339,7 +351,7 @@ impl CacheCandidates {
         }
     }
 
-    /// The folders, in the order they are tried.
+    /// 各个文件夹，按尝试的顺序排列。
     pub fn folders(&self) -> [CacheFolder<'_>; 3] {
         let [current, legacy, root] = &self.paths;
         [(current, true), (legacy, true), (root, false)].map(|(path, variants)| CacheFolder {
@@ -351,13 +363,13 @@ impl CacheCandidates {
 }
 
 impl CacheFolder<'_> {
-    /// The folder.
+    /// 文件夹的路径。
     pub fn path(&self) -> &Path {
         self.path
     }
 
-    /// Calls `found` with each file name tried in the folder, in order; the candidates are these names joined to
-    /// [`Self::path`]. The names are lower-case, as the cache writes them.
+    /// 按顺序用这个文件夹中尝试的每个文件名调用 `found`；候选路径就是 [`Self::path`] 加上这些名称。
+    /// 名称都是小写，与缓存写入时相同。
     pub fn each_name(&self, mut found: impl FnMut(&str)) {
         let normalized = &self.of.normalized;
         let mut name = String::with_capacity(normalized.len() + 12);
@@ -384,7 +396,7 @@ impl CacheFolder<'_> {
     }
 }
 
-/// Whether `path` has the extension of an image the cache keeps (GIF, PNG, JPEG or WebP).
+/// `path` 的扩展名是否为缓存保存的图片格式（GIF、PNG、JPEG 或 WebP）。
 pub fn is_image_file(path: &str) -> bool {
     matches!(
         stem_and_ext(path).1.as_str(),
@@ -392,7 +404,7 @@ pub fn is_image_file(path: &str) -> bool {
     )
 }
 
-/// The MIME type of an image extension, with its dot and in any case; `None` for one it does not know.
+/// 图片扩展名（带 `.`，不分大小写）对应的 MIME 类型；不认识的扩展名为 `None`。
 pub fn mime_from_extension(ext: &str) -> Option<&'static str> {
     match ext.to_lowercase().as_str() {
         ".gif" => Some("image/gif"),
@@ -403,24 +415,24 @@ pub fn mime_from_extension(ext: &str) -> Option<&'static str> {
     }
 }
 
-/// The four picture formats WeChat's files, its servers and WeFlow's caches hold, told by a file's first bytes.
+/// 微信的文件、微信的服务器和 WeFlow 的缓存中的四种图片格式，按文件开头的字节判断。
 ///
-/// Every place that names or serves a picture by its content asks here, then adds what only it knows (WXGF, BMP,
-/// HEIF, the extension it falls back on).
+/// 按内容给图片命名或提供图片的地方都在这里判断，再补上只有它自己知道的部分
+/// （WXGF、BMP、HEIF，以及判断不出时用的扩展名）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ImageFormat {
-    /// GIF.
+    /// GIF 图片。
     Gif,
-    /// PNG.
+    /// PNG 图片。
     Png,
-    /// JPEG.
+    /// JPEG 图片。
     Jpeg,
-    /// WebP.
+    /// WebP 图片。
     Webp,
 }
 
 impl ImageFormat {
-    /// The format `bytes` start as: `GIF`, `\x89PNG`, `FF D8 FF`, or `RIFF` with `WEBP` at byte 8.
+    /// `bytes` 开头表明的格式：`GIF`、`\x89PNG`、`FF D8 FF`，或者 `RIFF` 且从第 8 个字节起为 `WEBP`。
     pub fn of(bytes: &[u8]) -> Option<Self> {
         if bytes.starts_with(b"GIF") {
             Some(Self::Gif)
@@ -435,7 +447,7 @@ impl ImageFormat {
         }
     }
 
-    /// The file extension, with its dot.
+    /// 带 `.` 的文件扩展名。
     pub fn extension(self) -> &'static str {
         match self {
             Self::Gif => ".gif",
@@ -445,7 +457,7 @@ impl ImageFormat {
         }
     }
 
-    /// The content type.
+    /// MIME 类型。
     pub fn mime(self) -> &'static str {
         match self {
             Self::Gif => "image/gif",
@@ -456,7 +468,7 @@ impl ImageFormat {
     }
 }
 
-/// The extension of an image by its first bytes (needs 12 bytes, knows four formats).
+/// 按开头的字节判断的图片扩展名（至少要 12 个字节，只认四种格式）。
 pub fn detect_image_extension(b: &[u8]) -> Option<&'static str> {
     if b.len() < 12 {
         return None;
@@ -464,17 +476,20 @@ pub fn detect_image_extension(b: &[u8]) -> Option<&'static str> {
     ImageFormat::of(b).map(ImageFormat::extension)
 }
 
-// ───────────────────────── JPEG sanity ─────────────────────────
+// ───────────────────────── JPEG 的完整性 ─────────────────────────
 
-/// How many bytes of `data` are zero, counted 255 at a time in a `u8`: the compiler turns that into vector compares
-/// and adds, where a count of the whole a byte at a time stays one byte a step. Cached images are read whole for it.
+/// `data` 中为 0 的字节数，每 255 个字节用一个 `u8` 计数一次：编译器会把这样的计数变成向量比较和加法，
+/// 而对整段逐字节计数时每步只处理一个字节。缓存的图片要整个读入后用它计数。
 fn count_zeros(data: &[u8]) -> usize {
     data.chunks(255)
         .map(|chunk| usize::from(chunk.iter().fold(0u8, |n, &b| n + u8::from(b == 0))))
         .sum()
 }
 
-/// Whether a JPEG is likely corrupt: an encoder that was fed garbage emits an almost all-zero scan.
+/// JPEG 是否可能损坏：编码器被送入无效数据时，写出的扫描数据几乎全是 0。
+///
+/// 不到 4096 字节的不算。整个文件 98.5% 以上是 0 时算损坏；文件头中有 ffmpeg 编码器的标记 `Lavc` 时，
+/// 扫描数据 98.5% 以上是 0 也算损坏，找不到完整的扫描数据或扫描数据不到 1024 字节时，整个文件 95% 以上是 0 就算。
 pub fn is_likely_corrupted_jpeg(data: &[u8]) -> bool {
     if data.len() < 4096 {
         return false;
@@ -514,10 +529,12 @@ pub fn is_likely_corrupted_jpeg(data: &[u8]) -> bool {
     count_f64(count_zeros(scan)) / count_f64(scan.len()) >= 0.985
 }
 
-// ───────────────────────── WXGF ─────────────────────────
+// ───────────────────────── WXGF 容器 ─────────────────────────
 
+/// WXGF 数据中（跳过开头 4 个字节）以 3 或 4 字节起始码分隔的 HEVC NAL 单元，不含起始码；
+/// 去掉不到 2 个字节和禁止位不为 0 的单元。
 fn extract_hevc_nalus(buf: &[u8]) -> Vec<&[u8]> {
-    let mut starts: Vec<(usize, usize)> = Vec::new(); // (start, prefix length)
+    let mut starts: Vec<(usize, usize)> = Vec::new(); // （起始位置，起始码长度）
     let mut i = 4usize;
     while i + 3 < buf.len() {
         let p4 = buf[i] == 0 && buf[i + 1] == 0 && buf[i + 2] == 0 && buf[i + 3] == 1;
@@ -546,6 +563,7 @@ fn extract_hevc_nalus(buf: &[u8]) -> Vec<&[u8]> {
     units
 }
 
+/// 把 NAL 单元拼回 Annex B 码流，每个单元前加 4 字节起始码；跳过不到 2 个字节的单元。
 fn merge_nalus(units: &[&[u8]]) -> Vec<u8> {
     let mut out = Vec::new();
     for u in units {
@@ -558,7 +576,8 @@ fn merge_nalus(units: &[&[u8]]) -> Vec<u8> {
     out
 }
 
-/// The HEVC streams to try for a WXGF blob: VPS-delimited groups (largest first), all NAL units, raw payload.
+/// 为 WXGF 数据依次尝试的 HEVC 码流及其名称：以 VPS 分隔、含类型 1、19 或 20 条带的各组（最大的在前），
+/// 全部 NAL 单元，跳过 4 个字节后的原始负载；去掉重复的和不到 100 字节的码流。
 pub fn wxgf_hevc_candidates(buf: &[u8]) -> Vec<(String, Vec<u8>)> {
     let units = extract_hevc_nalus(buf);
     let mut out: Vec<(String, Vec<u8>)> = Vec::new();
@@ -596,7 +615,7 @@ pub fn wxgf_hevc_candidates(buf: &[u8]) -> Vec<(String, Vec<u8>)> {
     out
 }
 
-/// Embedded JPEG/PNG inside the first 4 KiB of a WXGF blob.
+/// WXGF 数据的前 4 KiB 内嵌的 JPEG 或 PNG：从签名处直到数据末尾。
 pub fn wxgf_embedded_image(buf: &[u8]) -> Option<&[u8]> {
     if buf.len() < 20 || &buf[0..4] != b"wxgf" {
         return None;
@@ -613,20 +632,19 @@ pub fn wxgf_embedded_image(buf: &[u8]) -> Option<&[u8]> {
     None
 }
 
-/// Whether `buf` is a WXGF image, WeChat's HEVC container: it starts with `wxgf`.
+/// `buf` 是否为 WXGF 图片（微信的 HEVC 容器）：以 `wxgf` 开头，且至少有 20 个字节。
 pub fn is_wxgf(buf: &[u8]) -> bool {
     buf.len() >= 20 && &buf[0..4] == b"wxgf"
 }
 
-/// The image bytes of `buf`, converted from WXGF when it is a WXGF blob.
+/// `buf` 中的图片字节；`buf` 是 WXGF 数据时先转换。
 ///
-/// When the data is still an undecoded WXGF blob, the second value says why the built-in decoder ([`crate::hevc`])
-/// could not convert it (`None`: it is an image, or was not WXGF). The candidates are tried in order; the reason
-/// given is the first one's, the stream the others are cut from.
+/// 返回的数据仍是未解码的 WXGF 时，第二个值是内置解码器（[`crate::hevc`]）无法转换它的原因；
+/// 返回的是图片，或者原本就不是 WXGF 时为 `None`。候选码流依次尝试，给出的原因是第一个候选（最大的一组）的，
+/// 其余候选都由同一段数据切分而来。
 ///
-/// An embedded JPEG or PNG ([`wxgf_embedded_image`]) is used only when it holds a whole picture: its signature
-/// bytes also turn up by chance in the HEVC data (3 of some 6,000 WXGF images of a real account, #1112), and what
-/// follows them is no picture.
+/// 内嵌的 JPEG 或 PNG（[`wxgf_embedded_image`]）只在含有完整的图片时使用：它的签名字节也会碰巧出现在
+/// HEVC 数据中，其后并不是图片（一个真实账号约 6,000 张 WXGF 中有 3 张，#1112）。
 pub fn unwrap_wxgf(buf: Vec<u8>) -> (Vec<u8>, Option<crate::hevc::Unsupported>) {
     if !is_wxgf(&buf) {
         return (buf, None);
@@ -771,7 +789,7 @@ mod tests {
         assert!(out.ends_with(&format!("{MD5}_t.png")));
     }
 
-    /// The candidates made one path at a time, every suffix list deduplicated through a set.
+    /// 一次拼一条路径得到的候选位置，每个后缀列表都用集合去重。
     fn cache_output_candidates_each(
         root: &Path,
         dat_path: &str,
@@ -816,8 +834,7 @@ mod tests {
         out
     }
 
-    /// `.dat` file names as WeChat writes them and as they may be: an MD5 in any case, a variant suffix or a junk
-    /// one, or none.
+    /// 微信写的以及可能出现的 `.dat` 文件名：大小写任意的 MD5，加上版本后缀、无意义的后缀或者不加后缀。
     fn dat_names() -> impl proptest::strategy::Strategy<Value = String> {
         use proptest::prelude::*;
         let stem = prop_oneof![
@@ -842,8 +859,8 @@ mod tests {
     proptest::proptest! {
         #![proptest_config(crate::property_cases(256))]
 
-        /// For any `.dat` file and conversation, the candidates made from the folders and their names are those made
-        /// one path at a time, in the same order, and each name is the lower-case file name of its path.
+        /// 对任意 `.dat` 文件和会话，由文件夹和其中的名称得到的候选位置与一次拼一条路径得到的相同，顺序也相同，
+        /// 并且每个名称都是它的路径的小写文件名。
         #[test]
         fn any_dat_file_has_the_candidates_made_one_path_at_a_time(
             name in dat_names(),
@@ -881,7 +898,7 @@ mod tests {
         );
         assert_eq!(session_dir_for_storage(MD5), MD5);
         assert_eq!(session_dir_for_storage(""), "");
-        // a username ending like an account folder is looked for whole first, then cut as the desktop app did (#657)
+        // 结尾像账号目录名的用户名先按完整的名称找，再像桌面版那样去掉后缀找（#657）
         assert_eq!(
             session_dirs_for_storage("name_1998"),
             [md5_hex("name_1998"), md5_hex("name")]
@@ -927,7 +944,7 @@ mod tests {
         assert_eq!(told(b"\x89PNG\r\n\x1a\n"), Some((".png", "image/png")));
         assert_eq!(told(&[0xff, 0xd8, 0xff]), Some((".jpg", "image/jpeg")));
         assert_eq!(told(b"RIFF\0\0\0\0WEBPVP8 "), Some((".webp", "image/webp")));
-        // a RIFF file that is no WebP, a start cut short, and no picture at all
+        // 不是 WebP 的 RIFF 文件、被截短的开头，以及根本不是图片的数据
         for other in [
             b"RIFF\0\0\0\0WAVEfmt ".as_slice(),
             b"RIFF\0\0\0\0WEB",
@@ -957,8 +974,8 @@ mod tests {
     proptest::proptest! {
         #![proptest_config(crate::property_cases(256))]
 
-        /// For any bytes, mostly zero or hardly any, of any length around the 255 of a step, the zeros counted a step
-        /// at a time are those counted one by one.
+        /// 对任意字节，不论大多为 0 还是几乎没有 0，也不论长度在每步 255 个的前后哪里，
+        /// 按步计数的 0 都与逐个计数的相同。
         #[test]
         fn any_bytes_have_the_zeros_counted_one_by_one(
             data in proptest::collection::vec(
@@ -979,7 +996,7 @@ mod tests {
     fn wxgf_with_an_embedded_jpeg_is_unwrapped_as_it_is() {
         let mut blob = b"wxgf".to_vec();
         blob.extend([1u8; 20]);
-        // SOI, an APP0 segment of two bytes, EOI
+        // SOI、数据为两个字节的 APP0 段、EOI
         blob.extend([0xff, 0xd8, 0xff, 0xe0, 0, 4, 9, 9, 0xff, 0xd9]);
         blob.extend([7u8; 32]);
         let (out, failure) = unwrap_wxgf(blob);
@@ -994,7 +1011,7 @@ mod tests {
     fn a_jpeg_signature_in_the_hevc_data_is_not_an_embedded_picture() {
         let mut blob = b"wxgf".to_vec();
         blob.extend([0x24u8, 0x01, 0x00, 0x46, 0x00, 0x2e]);
-        // `FF D8 FF` by chance before the stream, with no picture after it
+        // 码流之前碰巧出现的 `FF D8 FF`，其后并没有图片
         blob.extend([0xff, 0xd8, 0xff, 0x11, 0x22, 0x33]);
         blob.extend(include_bytes!("../testdata/wxgf/full_range.hevc"));
         let (jpg, failure) = unwrap_wxgf(blob);
@@ -1031,9 +1048,9 @@ mod tests {
 
     #[test]
     fn hevc_candidates_group_by_vps() {
-        // wxgf header, then two VPS-delimited groups; the second is larger.
+        // wxgf 文件头，然后是以 VPS 分隔的两组；第二组更大。
         let mut blob = b"wxgf".to_vec();
-        blob.extend([0xAAu8; 8]); // container bytes before the first start code
+        blob.extend([0xAAu8; 8]); // 第一个起始码之前的容器字节
         let nal = |t: u8, len: usize| -> Vec<u8> {
             let mut v = vec![0, 0, 0, 1, t << 1, 1];
             v.extend(vec![0x11; len]);

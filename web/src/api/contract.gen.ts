@@ -1595,80 +1595,80 @@ export interface ConfigWritten {
   didYouMean?: string;
 }
 
-/** WeFlow's config file (`config list`): the profiles and the settings shared by all of them. */
+/** WeFlow 的配置文件（`config list`）：各个档案，以及所有档案共用的设置。 */
 export interface ConfigStore {
-  /** The profile the commands read; `default` in a new file. */
+  /** 命令读取的档案；新的配置文件中为 `default`。 */
   current_profile: string;
-  /** Output language chosen with `weflow lang en|zh` (`None` = follow the system). */
+  /** 用 `weflow lang en|zh` 选择的输出语言；为 `None` 时跟随系统。 */
   lang: string | null;
-  /** Options of `weflow serve` saved here (`serve_*` keys), used where its command line gives none. */
+  /** 保存在这里的 `weflow serve` 选项（`serve_*` 键），命令行没有给出时使用。 */
   serve: ServeSettings;
-  /** The profiles, by name. */
+  /** 各个档案，以名称为键。 */
   profiles: Record<string, ProfileConfig>;
-  /** The file's other top-level keys, kept as they are. */
+  /** 文件顶层的 `extra` 对象中的键，原样保留；顶层其他不认识的键在读取时丢掉。 */
   extra: Record<string, unknown>;
 }
 
 /**
- * Options of `weflow serve` saved in the config file (#406), each used when the command line does not give it; the
- * switches turn on what their flag turns on, and `None` leaves the default.
+ * 保存在配置文件中的 `weflow serve` 选项（#406），命令行没有给出某个选项时使用保存的值；
+ * 开关与对应的命令行选项作用相同，`None` 表示使用默认值。
  */
 export interface ServeSettings {
-  /** Listen address (`--host`). */
+  /** 监听地址（`--host`）。 */
   host: string | null;
-  /** Listen port (`--port`). */
+  /** 监听端口（`--port`）。 */
   port: number | null;
-  /** Tasks run at once (`--max-tasks`). */
+  /** 同时运行的任务数（`--max-tasks`）。 */
   max_tasks: number | null;
-  /** Other commands run at once (`--max-reads`). */
+  /** 同时运行的其他命令数（`--max-reads`）。 */
   max_reads: number | null;
-  /** Images and voices decoded at once (`--max-media`). */
+  /** 同时解码的图片和语音数（`--max-media`）。 */
   max_media: number | null;
-  /** `--log-requests`. */
+  /** 为命令 API 的每个请求在 stderr 输出一行（`--log-requests`）。 */
   log_requests: boolean | null;
-  /** `--insight`. */
+  /** 运行 AI 见解（`--insight`）。 */
   insight: boolean | null;
-  /** Whether to run the image auto-download hook; `None` is on. */
+  /** 是否开启原图自动下载；`None` 表示开启。 */
   image_auto_download: boolean | null;
-  /** Whether to open the WebUI in the browser at the start; `false` is `--no-browser`. */
+  /** 启动时是否在浏览器中打开 WebUI；`false` 等于 `--no-browser`。 */
   open_browser: boolean | null;
 }
 
-/** One profile of the config file: an account and its settings. */
+/** 配置文件中的一个档案：一个账号及其设置。 */
 export interface ProfileConfig {
-  /** WeChat's data directory (`db_path`). */
+  /** 微信的数据目录或账号目录（`db_path`）。 */
   db_path: string | null;
-  /** The database key, in hex (`decrypt_key`). */
+  /** 十六进制的数据库密钥（`decrypt_key`）。 */
   decrypt_key: string | null;
-  /** The account's wxid (`wxid`). */
+  /** 账号的 wxid（`wxid`）。 */
   wxid: string | null;
-  /** The image XOR key, 0 to 255 (`image_xor_key`). */
+  /** 图片 XOR 密钥，0～255（`image_xor_key`）。 */
   image_xor_key: number | null;
-  /** The image AES key (`image_aes_key`). */
+  /** 图片 AES 密钥（`image_aes_key`）。 */
   image_aes_key: string | null;
-  /**
-   * The folder of the cached images, voices, stickers and Moments (`cache_path`); `cache` beside the config file
-   * when unset.
-   */
+  /** 缓存文件夹（`cache_path`），存放缓存的图片、语音、表情、朋友圈等；没有设置时为配置文件旁的 `cache`。 */
   cache_path: string | null;
-  /** The access token of `weflow serve`'s HTTP API (`http_api_token`). */
+  /** `weflow serve` 的命令 API 的访问令牌（`http_api_token`）。 */
   http_api_token: string | null;
   /**
-   * The API format of the model API, `openai` or `anthropic`. Kept as text, so that a file edited by hand still
-   * loads; read as `openai` when it is neither.
+   * 模型 API 的接口格式，`openai` 或 `anthropic`。保存为文字，手改过的配置文件因此仍能读取；
+   * 两者都不是时按 `openai` 读取。
    */
   ai_model_api_format: string | null;
-  /** The model API's base URL; the service of the format when unset. */
+  /** 模型 API 的基础地址；没有设置时使用该接口格式的官方服务的地址。 */
   ai_model_api_base_url: string | null;
-  /** The model API's key. */
+  /** 模型 API 的 Key。 */
   ai_model_api_key: string | null;
-  /** The model asked for. */
+  /** 请求的模型名称。 */
   ai_model_api_model: string | null;
-  /** The most tokens of one answer. */
+  /** 单次回复的 token 上限。 */
   ai_model_api_max_tokens: number | null;
-  /** Whether the AI insights run. */
+  /** 是否开启 AI 见解。 */
   ai_insight_enabled: boolean | null;
-  /** The profile's other keys (those the WebUI keeps, such as `auto_download_whitelist`), kept as they are. */
+  /**
+   * 档案的其他键，在文件中写在档案的 `extra` 下：`config set` 按类型检查的键（如 `auto_download_whitelist`），
+   * 以及原样保留的其余的键（如网页保存的设置）。
+   */
   extra: Record<string, unknown>;
 }
 
@@ -1838,18 +1838,15 @@ export interface AutoDownloadStatus {
   supported: boolean;
 }
 
-/**
- * Where a message's video and its poster are (`video info`); the fields left out, as WeFlow's desktop app's
- * `VideoInfo`, when there is nothing.
- */
+/** 消息的视频及其封面所在的位置（`video info`）；与桌面版的 `VideoInfo` 一样，没有内容的字段省略。 */
 export interface VideoInfo {
-  /** The video file's path. */
+  /** 视频文件的路径。 */
   videoUrl?: string;
-  /** A `data:` URL, or a `file://` one with `no-data-url`. */
+  /** 封面：`data:` URL；带 `--no-data-url` 时为 `file://` URL。 */
   coverUrl?: string;
-  /** The small thumbnail, as `coverUrl`. */
+  /** 小缩略图，形式与 `coverUrl` 相同。 */
   thumbUrl?: string;
-  /** Whether the video is on this computer. */
+  /** 视频是否在这台电脑上。 */
   exists: boolean;
 }
 
@@ -2001,11 +1998,11 @@ export interface ImageKeys {
   saved?: string[];
 }
 
-/** A `kvcomm` file a code was read from, and how its name was read. */
+/** 读出 code 的 `kvcomm` 文件，以及读取文件名的方式。 */
 export interface CandidateSource {
-  /** The file. */
+  /** 文件的路径。 */
   path: string;
-  /** How its name was read: `loose_decimal_tokens`, each number between underscores taken as a code. */
+  /** 读取文件名的方式：`loose_decimal_tokens`，即下划线之间的每个数字都当作一个 code。 */
   parsing: string;
 }
 

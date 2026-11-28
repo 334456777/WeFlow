@@ -1,8 +1,7 @@
-//! Decrypting the `.dat` files WeChat keeps images in.
+//! 解密微信保存图片的 `.dat` 文件。
 //!
-//! A file without a header is an image as it is, or one XOR-ed with a single byte. A V1 or V2 file (by its six-byte
-//! header) has an AES-128-ECB part, a raw middle and an XOR-ed tail; V1 files use a fixed AES key, V2 files the
-//! account's image key.
+//! 没有文件头的文件本身就是图片，或者是与单字节异或过的图片。V1 或 V2 文件（按开头 6 字节的文件头区分）
+//! 由 AES-128-ECB 部分、未加密的中间部分和异或过的尾部组成；V1 文件用固定的 AES 密钥，V2 文件用账号的图片密钥。
 
 use std::path::Path;
 
@@ -14,17 +13,17 @@ type Aes128EcbDec = ecb::Decryptor<aes::Aes128>;
 const V1_MAGIC: [u8; 6] = [0x07, 0x08, 0x56, 0x31, 0x08, 0x07];
 const V2_MAGIC: [u8; 6] = [0x07, 0x08, 0x56, 0x32, 0x08, 0x07];
 
-/// A decrypted `.dat` file.
+/// 解密后的 `.dat` 文件。
 pub struct DecryptResult {
-    /// The decrypted bytes.
+    /// 解密后的字节。
     pub data: Vec<u8>,
-    /// Their extension, as [`detect_image_extension`] gives it.
+    /// 这些字节的扩展名，按 [`detect_image_extension`] 判断。
     pub ext: String,
-    /// Whether they are WeChat's own WXGF container rather than a picture.
+    /// 是否为微信自己的 WXGF 容器，而不是图片。
     pub is_wxgf: bool,
 }
 
-/// The size of the bytes rather than the bytes.
+/// 只显示字节数，不显示字节本身。
 impl std::fmt::Debug for DecryptResult {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("DecryptResult")
@@ -35,13 +34,12 @@ impl std::fmt::Debug for DecryptResult {
     }
 }
 
-/// A V1 or V2 `.dat` file holds less than its header declares (the AES part or the XOR-ed tail is not all there), as a
-/// file WeChat is still writing does (#1112). [`decrypt_dat`] and [`decrypt_file`] fail with it, which
-/// `anyhow::Error::is` tells apart from a wrong key.
+/// V1 或 V2 的 `.dat` 文件比文件头声明的短（AES 部分或异或过的尾部不全），微信还在写入的文件就是这样（#1112）。
+/// [`decrypt_dat`] 和 [`decrypt_file`] 以它失败，用 `anyhow::Error::is` 可以把它与密钥不对区分开。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CutShort(&'static str);
 
-/// What the header declares that is not there.
+/// 文件头声明了、文件里却没有的部分。
 impl std::fmt::Display for CutShort {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(self.0)
@@ -50,7 +48,7 @@ impl std::fmt::Display for CutShort {
 
 impl std::error::Error for CutShort {}
 
-/// The format version of a `.dat` file by its header: 1 or 2, or 0 for a file without one.
+/// 按文件头判断的 `.dat` 文件格式版本：1 或 2；没有文件头时为 0。
 pub fn detect_dat_version(data: &[u8]) -> u8 {
     if data.len() < 6 {
         return 0;
@@ -64,8 +62,7 @@ pub fn detect_dat_version(data: &[u8]) -> u8 {
     0
 }
 
-/// The extension of a decrypted `.dat`: a picture's, `.wxgf` for WeChat's own container, `.bin` for anything else
-/// (or fewer than four bytes).
+/// 解密后的 `.dat` 的扩展名：图片的扩展名，微信自己的容器为 `.wxgf`，其他内容（或不到 4 个字节）为 `.bin`。
 pub fn detect_image_extension(data: &[u8]) -> &'static str {
     if data.len() < 4 {
         return ".bin";
@@ -77,11 +74,11 @@ pub fn detect_image_extension(data: &[u8]) -> &'static str {
     }
 }
 
-/// Default key of V1 (`07 08 56 31 08 07`) `.dat` files.
+/// V1（`07 08 56 31 08 07`）`.dat` 文件的固定密钥。
 const V1_AES_KEY: [u8; 16] = *b"cfcd208495d565ef";
 
-/// Turns the configured image AES key into the 16 key bytes: the 16-character ASCII form the
-/// desktop app stores (first 16 bytes), or a 32-digit hex string.
+/// 把配置的图片 AES 密钥换成 16 个字节的密钥：去掉首尾空白后开头是 32 位十六进制数字时按十六进制解析；
+/// 否则按桌面版保存的 ASCII 形式取前 16 个字节。不到 16 个字符或含非 ASCII 字符时为 `None`。
 pub fn parse_aes_key(text: &str) -> Option<[u8; 16]> {
     let t = text.trim();
     if t.len() >= 32 && t.is_ascii() && t[..32].bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -99,14 +96,13 @@ pub fn parse_aes_key(text: &str) -> Option<[u8; 16]> {
     None
 }
 
-/// Decrypts the bytes of a `.dat` file with the account's XOR key and, for a V2 file, its AES key.
+/// 用账号的 XOR 密钥（V2 文件还要 AES 密钥）解密 `.dat` 文件的字节。
 ///
-/// A file without a header that is neither an image nor one when XOR-ed comes back as it is, with `.bin`.
+/// 没有文件头、本身不是图片、异或后也不是图片的文件原样返回，扩展名为 `.bin`。
 ///
 /// # Errors
 ///
-/// A V2 file without `aes_key`, a header of an unknown version, padding that is not PKCS #7 (a wrong key), or
-/// [`CutShort`]: sizes the file does not hold.
+/// V2 文件没有给出 `aes_key`，填充不是 PKCS #7（密钥不对），或者文件不够文件头声明的大小（[`CutShort`]）。
 pub fn decrypt_dat(data: &[u8], xor_key: u8, aes_key: Option<&[u8; 16]>) -> Result<DecryptResult> {
     let version = detect_dat_version(data);
     match version {
@@ -120,7 +116,7 @@ pub fn decrypt_dat(data: &[u8], xor_key: u8, aes_key: Option<&[u8; 16]>) -> Resu
                     is_wxgf,
                 });
             }
-            // legacy V3: the whole file is XOR-ed with a single byte
+            // 旧的 V3 格式：整个文件与单字节异或
             let xored: Vec<u8> = data.iter().map(|b| b ^ xor_key).collect();
             let ext = detect_image_extension(&xored).to_string();
             if ext != ".bin" {
@@ -146,8 +142,8 @@ pub fn decrypt_dat(data: &[u8], xor_key: u8, aes_key: Option<&[u8; 16]>) -> Resu
     }
 }
 
-/// `[15-byte header][AES-128-ECB part (PKCS7)][raw middle][XOR-ed tail]`; header holds the
-/// plaintext size of the AES part at offset 6 and the tail size at offset 10.
+/// 按 V1、V2 的布局解密：`[15 字节文件头][AES-128-ECB 部分（PKCS7）][未加密的中间部分][XOR 尾部]`；
+/// 文件头偏移 6 处是 AES 部分的明文大小，偏移 10 处是尾部的大小。
 fn decrypt_dat_v4(data: &[u8], xor_key: u8, aes_key: &[u8; 16]) -> Result<DecryptResult> {
     if data.len() < 0x0f {
         return Err(CutShort("dat file too small").into());
@@ -166,7 +162,7 @@ fn decrypt_dat_v4(data: &[u8], xor_key: u8, aes_key: &[u8; 16]) -> Result<Decryp
     } else {
         let mut cipher = Aes128EcbDec::new(aes_key.into());
         let mut decrypted = Vec::with_capacity(aes_data.len());
-        // `aligned` is a multiple of 16, so there is no remainder to drop
+        // `aligned` 是 16 的倍数，没有余下的字节要丢掉
         let (blocks, _) = aes_data.as_chunks::<16>();
         for chunk in blocks {
             let mut block = aes::cipher::Array::from(*chunk);
@@ -194,6 +190,7 @@ fn decrypt_dat_v4(data: &[u8], xor_key: u8, aes_key: &[u8; 16]) -> Result<Decryp
     })
 }
 
+/// 严格检查并去掉 PKCS7 填充：最后一个字节为 1 到 16，且填充的每个字节都等于它；否则返回错误（通常是密钥不对）。
 fn strict_remove_pkcs7(mut data: Vec<u8>) -> Result<Vec<u8>> {
     let pad = *data.last().ok_or_else(|| anyhow!("empty decrypted data"))? as usize;
     if pad == 0
@@ -207,6 +204,7 @@ fn strict_remove_pkcs7(mut data: Vec<u8>) -> Result<Vec<u8>> {
     Ok(data)
 }
 
+/// `data` 中偏移 `offset` 处的小端 `i32`；`data` 至少要有 `offset + 4` 个字节，否则 panic。
 fn read_i32_le(data: &[u8], offset: usize) -> i32 {
     let bytes = [
         data[offset],
@@ -217,11 +215,11 @@ fn read_i32_le(data: &[u8], offset: usize) -> i32 {
     i32::from_le_bytes(bytes)
 }
 
-/// [`decrypt_dat`] of the file at `path`.
+/// 读取 `path` 处的文件并用 [`decrypt_dat`] 解密。
 ///
 /// # Errors
 ///
-/// The file cannot be read, or [`decrypt_dat`]'s errors.
+/// 文件读不了，或者 [`decrypt_dat`] 的各种错误。
 pub fn decrypt_file(path: &Path, xor_key: u8, aes_key: Option<&[u8; 16]>) -> Result<DecryptResult> {
     let data = std::fs::read(path).with_context(|| format!("failed to read {}", path.display()))?;
     decrypt_dat(&data, xor_key, aes_key)
@@ -230,7 +228,7 @@ pub fn decrypt_file(path: &Path, xor_key: u8, aes_key: Option<&[u8; 16]>) -> Res
 #[cfg(test)]
 #[expect(
     clippy::cast_possible_truncation,
-    reason = "test values are known to fit, or are meant to wrap"
+    reason = "测试中的值确定放得下，或者本来就要回绕"
 )]
 mod tests {
     use super::*;
@@ -278,7 +276,7 @@ mod tests {
         assert_eq!(detect_image_extension(&[0x47, 0x49, 0x46, 0x38]), ".gif");
     }
 
-    /// Builds a V4-layout `.dat` the way WeChat writes it.
+    /// 按微信的写法构造 V1、V2 布局的 `.dat`。
     fn encrypt_v4(
         sig: [u8; 6],
         plain: &[u8],
@@ -343,7 +341,7 @@ mod tests {
     fn a_file_shorter_than_its_header_says_is_cut_short() {
         let key = *b"0123456789abcdef";
         let file = encrypt_v4(V2_MAGIC, &sample_jpeg(3000), 1024, 200, &key, 0x5a);
-        // inside the header, the AES part and the XOR-ed tail
+        // 分别截断在文件头、AES 部分和异或过的尾部中
         for keep in [10, 15 + 512, 15 + 1040 + 100] {
             let err = decrypt_dat(&file[..keep], 0x5a, Some(&key)).unwrap_err();
             assert!(err.is::<CutShort>(), "kept {keep}: {err:#}");
@@ -360,7 +358,7 @@ mod tests {
         let plain = sample_jpeg(2048);
         let file = encrypt_v4(V1_MAGIC, &plain, 1024, 64, &V1_AES_KEY, 0x11);
         assert_eq!(decrypt_dat(&file, 0x11, None).unwrap().data, plain);
-        // no signature: already an image, or a whole-file XOR
+        // 没有签名：本身就是图片，或者整个文件经过异或
         assert_eq!(decrypt_dat(&plain, 0x11, None).unwrap().data, plain);
         let xored: Vec<u8> = plain.iter().map(|b| b ^ 0x11).collect();
         let got = decrypt_dat(&xored, 0x11, None).unwrap();

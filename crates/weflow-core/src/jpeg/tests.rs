@@ -2,7 +2,7 @@ use proptest::prelude::*;
 
 use super::*;
 
-/// A plane of 8-bit samples, row by row.
+/// 逐行排列的 8 位采样平面。
 struct Samples8 {
     width: usize,
     height: usize,
@@ -10,6 +10,7 @@ struct Samples8 {
 }
 
 impl Samples8 {
+    /// 第 `x` 列、第 `y` 行的采样；超出平面时取最后一列、一行。
     fn at(&self, x: usize, y: usize) -> u8 {
         self.data[y.min(self.height - 1) * self.width + x.min(self.width - 1)]
     }
@@ -27,8 +28,7 @@ impl Plane for Samples8 {
     }
 }
 
-/// A picture as `jpeg-encoder` takes it: rows at the luma's width, each chroma sample repeated over the luma samples
-/// it covers.
+/// 按 `jpeg-encoder` 接受的形式给出的图片：各行都是亮度的宽度，每个色度采样在它覆盖的亮度采样上重复。
 struct Widened<'a> {
     luma: &'a Samples8,
     chroma: Option<(&'a Samples8, &'a Samples8, (usize, usize))>,
@@ -61,7 +61,7 @@ impl jpeg_encoder::ImageBuffer for Widened<'_> {
     }
 }
 
-/// `jpeg-encoder`'s file for the picture, as WXGF images were converted before this module.
+/// `jpeg-encoder` 对这幅图片写出的文件，作为对照。
 fn reference(picture: Widened<'_>, quality: u8) -> Vec<u8> {
     let mut out = Vec::new();
     let mut encoder = jpeg_encoder::Encoder::new(&mut out, quality);
@@ -75,11 +75,12 @@ fn reference(picture: Widened<'_>, quality: u8) -> Vec<u8> {
     out
 }
 
+/// `width` × `height` 的平面，采样由 `seed` 生成。
 fn plane(width: usize, height: usize, seed: u64) -> Samples8 {
     let mut x = seed | 1;
     let data = (0..width * height)
         .map(|_| {
-            // xorshift: noise, with runs of one value now and then so that blocks of zeros turn up too
+            // xorshift：噪声，偶尔有一串相同的值，这样也会出现系数全为 0 的块
             x ^= x << 13;
             x ^= x >> 7;
             x ^= x << 17;
@@ -93,8 +94,7 @@ fn plane(width: usize, height: usize, seed: u64) -> Samples8 {
     }
 }
 
-/// Our file and `jpeg-encoder`'s for a picture of `width` × `height` with chroma sampled by `factors` (gray
-/// without).
+/// `width` × `height`、色度按 `factors` 采样（没有时为灰度）的图片，由这里写出的文件和 `jpeg-encoder` 写出的文件。
 fn both(
     width: usize,
     height: usize,
@@ -199,7 +199,7 @@ fn the_written_out_zigzag_is_the_table() {
 proptest! {
     #![proptest_config(crate::property_cases(64))]
 
-    /// Any size around the MCU's, any sampling of the chroma, any quality.
+    /// MCU 大小附近的任意尺寸、任意色度采样方式、任意质量。
     #[test]
     fn any_picture_is_the_file_jpeg_encoder_writes(
         width in 1usize..40,
@@ -212,7 +212,7 @@ proptest! {
         prop_assert!(ours == theirs, "{} bytes against {}", ours.len(), theirs.len());
     }
 
-    /// Any block: the DCT and the quantization give the same coefficients however they run.
+    /// 任意块：不论走哪条实现，DCT 和量化都得到相同的系数。
     #[test]
     fn any_block_quantizes_alike_on_every_path(
         samples in proptest::collection::vec(-128i16..=127, 64),
@@ -228,7 +228,7 @@ proptest! {
         prop_assert_eq!(dct_quantize(&block, &quant), scalar);
     }
 
-    /// Any coefficients, mostly 0 as quantized ones are, and the extremes: the same bits however they are found.
+    /// 任意系数（与量化后的系数一样大多为 0，也有极端值）：不论怎样查找，得到的位都相同。
     #[test]
     fn any_coefficients_have_the_same_nonzero_bits_on_every_path(
         coefficients in proptest::collection::vec(
