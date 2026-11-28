@@ -133,7 +133,6 @@ a.card-bubble:hover .card-bubble-title { text-decoration: underline; text-underl
 .search-results { margin-top: var(--space-3); }
 
 .results-count { margin-bottom: var(--space-1); color: var(--fg-muted); font-size: var(--text-xs); }
-.results-count span { margin-left: var(--space-3); color: var(--fg-subtle); }
 
 .search-result-copy { display: flex; flex: 1; align-items: baseline; gap: var(--space-3); min-width: 0; }
 /* 手机上结果会换行（app.css），文字占满图标旁的一行 */

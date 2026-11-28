@@ -43,7 +43,7 @@ export function contactsExportSummary(options: ContactsExportOptions): string {
 
 /**
  * `export contacts --parsed` 的参数：种类按页面上的顺序排列，选了全部种类时不传；
- * 附带头像时把页面和头像打包成 zip，任务中心一次下载两者。
+ * 附带头像时头像放进 media 文件夹，和页面一起打包成 zip，任务中心一次下载两者。
  */
 export function contactsExportParams(options: ContactsExportOptions) {
   const kind = CONTACT_KINDS.filter(k => options.kinds.includes(k));
@@ -54,7 +54,7 @@ export function contactsExportParams(options: ContactsExportOptions) {
   };
 }
 
-const AVATAR_NOTE = msg('头像放进 media 文件夹，和页面一起打包成 zip；本机没有的联网下载，联系人多时要等一会儿');
+const AVATAR_NOTE = msg('本机没有的头像会联网下载，联系人多时要等一会儿');
 
 /** 通讯录的导出卡片：运行 `export contacts --parsed`，导出的文件保存在服务端，从任务中心下载。 */
 export function ContactsExport({ options, onChange, ready }: { options: ContactsExportOptions; onChange(options: ContactsExportOptions): void; ready: boolean }) {
@@ -92,6 +92,5 @@ export function ContactsExport({ options, onChange, ready }: { options: Contacts
     </div>}
     <button type="button" className="primary-button large export-pending" disabled={!ready || busy || !kinds.length} onClick={start}><DownloadSimple size={18} />{kinds.length ? t('导出通讯录') : t('至少选一类')}</button>
     {note && <p className="card-note" role={note.error ? 'alert' : 'status'}>{note.text}</p>}
-    <p className="card-note">{t('在服务端导出，完成后在任务中心下载。')}</p>
   </>;
 }

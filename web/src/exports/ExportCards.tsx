@@ -145,7 +145,6 @@ export function BatchExport({ picked, options, onChange }: {
     {options.formats.includes('excel') && <label className="checkbox"><input type="checkbox" aria-label={t('Excel 精简列')} checked={options.compact} onChange={event => set({ compact: event.target.checked })} /><span className="checkbox-box" aria-hidden="true"><Check size={12} weight="bold" /></span><span>{t('精简列')} <small>{t('时间、发送者、类型、内容')}</small></span></label>}
     <button type="button" className="primary-button large export-pending" disabled={!options.formats.length || !picked.length || busy} onClick={start}><DownloadSimple size={18} />{!options.formats.length ? t('选择导出格式') : picked.length ? t('导出 {n} 个会话', { n: picked.length }) : t('先在左侧选择会话')}</button>
     {note && <p className="card-note" role={note.error ? 'alert' : 'status'}>{note.text}</p>}
-    <p className="card-note">{t('每个会话一个任务，在服务端依次运行；完成后在任务中心下载。')}</p>
   </>;
 }
 
@@ -158,7 +157,8 @@ export function SessionsExport({ picked }: { picked: ChatSession[] }) {
       .then(() => setNote({ text: t('已加入任务中心。') }), problem => setNote({ text: problem instanceof Error && problem.message ? problem.message : t('导出没有开始，请重试。'), error: true }));
   };
   return <>
-    <p className="card-lead">{picked.length ? t('把已选的 {n} 个会话的列表（会话表的每一行）导出为 JSON。', { n: picked.length }) : t('把全部会话的列表（会话表的每一行）导出为 JSON。')}</p>
+    {/* 列表的每一项是会话表的一行，加上会话的显示名（服务端的 `sessions_with_names`） */}
+    <p className="card-lead">{picked.length ? t('把已选的 {n} 个会话的列表导出为 JSON。', { n: picked.length }) : t('把全部会话的列表导出为 JSON。')}</p>
     <button type="button" className="secondary-button" onClick={start}><DownloadSimple size={14} />{t('导出会话列表')}</button>
     {note && <p className="card-note" role={note.error ? 'alert' : 'status'}>{note.text}</p>}
   </>;

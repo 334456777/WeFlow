@@ -176,8 +176,7 @@ function SessionPicker({ sessions, selected, onSelect }: { sessions: readonly Ch
   return <>
     <button ref={anchor} type="button" className={'group-picker as-control' + (open ? ' on' : '')} aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen(!open)}>
       {chosen ? <Avatar name={chosen.displayName || chosen.username} url={chosen.avatarUrl} /> : <span className="avatar avatar-initial" aria-hidden="true"><ChatsCircle size={20} /></span>}
-      <span className="rank-copy"><strong className="clamp-1">{chosen ? chosen.displayName || chosen.username : selected ?? t('全部会话')}</strong>
-        <span className="cache-text">{selected ? t('只看这个会话') : t('所有会话的资源')}</span></span>
+      <span className="rank-copy"><strong className="clamp-1">{chosen ? chosen.displayName || chosen.username : selected ?? t('全部会话')}</strong></span>
       <CaretDown size={14} aria-hidden="true" />
     </button>
     <Popover anchor={anchor} open={open} onClose={reason => close(reason === 'escape')} label={t('选择会话')} className="group-popover">

@@ -407,6 +407,8 @@ export const checks: Check[] = [
       await page.click('.conversation-row', '山野户外用品');
       await payments('the two of 山野户外用品', labels => labels.length === 2 && labels.every(l => l.startsWith('山野户外用品')));
       await page.untilTexts('the total of two', '#card-pay-summary .card-summary', texts => same(texts, ['2 笔']));
+      // 筛选卡片里与时间范围并列的一行显示选中的商户
+      await page.untilTexts('the merchant in the filter card', '#card-body-pay-filter .pay-filter-merchant', texts => same(texts, ['山野户外用品']));
     },
   },
   {
