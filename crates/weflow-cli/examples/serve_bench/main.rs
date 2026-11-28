@@ -1,50 +1,43 @@
-//! Benchmark of the command API (`weflow serve`) on two accounts, both required: a synthetic one, whose content is
-//! known, checks that the answers are right; a real one measures how fast they come.
+//! 在两个账号上测量命令 API（`weflow serve`），两个都必须有：内容已知的合成账号检查回答是否正确，
+//! 真实账号测量回答有多快。
 //!
-//! Usage: `serve_bench <work dir> --home <WEFLOW_HOME> [--weflow PATH] [--runs N] [--messages N] [--sessions N]`
+//! 用法：`serve_bench <work dir> --home <WEFLOW_HOME> [--weflow PATH] [--runs N] [--messages N] [--sessions N]`
 //!                    [--contacts N] [--keyword K] [--save FILE] [--compare FILE] [--tolerance X]
 //!                    [-- <more `weflow serve` arguments>]
 //!
-//! Build both programs in the same profile, then run the example:
-//! `cargo build --release -p weflow-cli --bin weflow --example serve_bench`, then
-//! `target/release/examples/serve_bench <work dir> --home <WEFLOW_HOME>`. The `weflow` one folder above the example
-//! is started unless `--weflow` names another. It runs with `--api-only`: the WebUI is neither served nor downloaded,
-//! so the arguments after `--` cannot include `--ui-dir` or `--web-version`.
+//! 先用同样的编译配置编译这两个程序，再运行这个示例：
+//! `cargo build --release -p weflow-cli --bin weflow --example serve_bench`，然后
+//! `target/release/examples/serve_bench <work dir> --home <WEFLOW_HOME>`。默认启动示例所在文件夹上一级的 `weflow`，
+//! 可以用 `--weflow` 另外指定。服务以 `--api-only` 运行：不提供也不下载网页，所以 `--` 之后的参数不能有
+//! `--ui-dir` 或 `--web-version`。
 //!
-//! The synthetic account: `<work dir>/data` (rebuilt only when a size option changes) holds one group with
-//! `--messages` messages (default 200000) over 4 message databases, every 20th an image whose `.dat` files exist for
-//! the latest 1000 messages and all but the newest 50 in WeChat's own search index, `--sessions` private conversations
-//! (default 500) of 30 messages each, `--contacts` contacts in all (default 3000) and 2000 Moments posts;
-//! `<work dir>/home` is the WeFlow home pointing at it. Each read is made through both
-//! routes, the child process one (`/chat/...`) and the in-process one (`/api/chat/...`), and its answer checked: the
-//! same from both routes, and the conversations, counts, pages, search hits, group members and image bytes the
-//! account holds. Last, a message is added to a private chat while `/api/push/messages` is listened to: it must
-//! arrive once (the time it took is printed); it is taken out again when the server has stopped. Any failed check
-//! makes the run fail.
+//! 合成账号：`<work dir>/data` 只在规模的选项变了、账号不在或者留着推送检查的消息库时重新生成。
+//! 其中有一个 `--messages` 条消息（默认 200000）的群，分布在 4 个消息库中，每 20 条有一张图片，
+//! 最新的 1000 条消息里的图片有 `.dat` 文件，除最新的 50 条外，群消息都在微信自己的搜索索引中；
+//! `--sessions` 个私聊（默认 500），每个 30 条消息；共 `--contacts` 个联系人（默认 3000），以及 2000 条朋友圈动态。
+//! `<work dir>/home` 是指向它的 WeFlow home。
+//! 每项读取都经两种路由（子进程路由 `/chat/...` 和进程内路由 `/api/chat/...`）请求并检查回答：
+//! 两种路由的回答相同，并且与账号里的会话、计数、分页、搜索结果、群成员和图片的字节一致。
+//! 最后在订阅 `/api/push/messages` 时给一个私聊加一条消息：它必须恰好送到一次（打印所用的时间），
+//! 服务停止后再删掉。任何一项检查失败，这次运行就失败。
 //!
-//! The real account is the one of `--home`, used as it is: point it at a copy of a real account's configuration. Its
-//! conversations are picked by message count (the biggest of the 60 latest, a group, a private chat) and only
-//! aggregate numbers are printed, never a conversation id, a name or a message. Each read is timed `--runs` times
-//! (default 10) through both routes; the table shows the median, the 95th percentile, the fastest and the slowest in
-//! milliseconds as the client sees them (connection included), how many were timed, and the size of the answer. A
-//! last row gives the server's CPU time per second while `/api/push/messages` is listened to (the engine looks for
-//! new messages every second), next to the idle one; below the table, the CPU time and the peak memory of the server
-//! process over all of these reads (the commands it runs as child processes are not counted). Both accounts also time
-//! the reads the in-process routes were chosen by (`chat dates`, `chat date-counts`, `chat statuses`,
-//! `chat detail --fast` and others; issues #175, #413) through both routes, in a table of their own on the synthetic
-//! one. `--save` writes the numbers to a JSON file; `--compare` reads such a file, adds a column with the ratio to it
-//! and fails when a median is more than `--tolerance` times (default 2) and more than 20 ms slower.
-#![expect(
-    clippy::unwrap_used,
-    reason = "probe code reports failure by panicking"
-)]
+//! 真实账号是 `--home` 的那个，原样使用：让它指向真实账号配置的副本。
+//! 按消息数选会话（最新的 60 个会话中消息最多的一个，以及消息最多的群聊和私聊），
+//! 只打印汇总的数字，从不打印会话 ID、名字或消息。服务启动、启动后第一次读会话列表和打开最上面的会话各测一次；
+//! 其余每项读取经两种路由各计时 `--runs` 次（默认 10），表格给出客户端看到的毫秒数（含建立连接）的中位数、
+//! 95 分位数、最快和最慢的一次、计时的次数和回答的大小。
+//! 最后一行是订阅 `/api/push/messages` 时服务每秒用掉的 CPU 时间（推送引擎每秒查一次新消息），旁边是没有订阅者时的；
+//! 表格下面是服务进程在所有这些读取期间的 CPU 时间和峰值内存（它在子进程里运行的命令不计入）。
+//! 两个账号还都经两种路由测量选定进程内路由时依据的那组读取（`chat dates`、`chat date-counts`、`chat statuses`、
+//! `chat detail --fast` 等，#175、#413），合成账号的结果单独列成一张表。`--save` 把这些数字写进 JSON 文件；
+//! `--compare` 读这样的文件，加一列与它的比值，某项的中位数慢了 `--tolerance` 倍（默认 2）以上且超过 20 ms 时失败。
+#![expect(clippy::unwrap_used, reason = "工具代码用 panic 报告失败")]
 #![expect(
     clippy::cast_possible_truncation,
     clippy::cast_possible_wrap,
     clippy::cast_precision_loss,
     clippy::cast_sign_loss,
-    reason = "probe and benchmark data are small values that fit (an `f64` holds them exactly), and none is \
-              negative"
+    reason = "基准的数据都是放得下的小值（`f64` 能精确表示），而且都不是负数"
 )]
 
 use std::path::Path;
@@ -70,7 +63,7 @@ const TOKEN: &str = "serve-bench";
 const OWNER: &str = "wxid_me_ab12";
 const ROOM: &str = "room_bench@chatroom";
 const SHARDS: i64 = 4;
-/// Seconds between two messages of the group.
+/// 群里相邻两条消息相隔的秒数。
 const STEP: i64 = 7;
 const IMAGE_EVERY: i64 = 20;
 const IMAGE_FILES_FOR_LATEST: i64 = 1000;
@@ -80,26 +73,28 @@ const XOR_KEY: u8 = 0x5a;
 const PAGE: i64 = 50;
 const AT_ONCE: i64 = 16;
 const SCREEN_OF_IMAGES: usize = 20;
-/// Video messages tried for the video reads, and the part of a video a player asks for first.
+/// 视频读取试用的视频消息数。
 const VIDEOS: usize = 10;
+/// 播放器最先请求的那一段视频的大小。
 const VIDEO_PART: usize = 1 << 20;
-/// A slower median is only a regression when it is also slower by this much.
+/// 中位数变慢时，还要慢出这么多毫秒才算退化。
 const NOISE_MS: f64 = 20.0;
-/// The pushed message is this many seconds older than the group's latest one, so the group stays first.
+/// 推送的消息比群里最新的一条早这么多秒，群仍是最新的会话。
 const PUSHED_AT: i64 = 1;
-/// A keyword no message holds, so a search reads every message of the conversation.
+/// 哪条消息里都没有的关键词，搜索时要读遍会话的每条消息。
 const ABSENT: &str = "qzxwvk";
-/// The newest messages of the group that WeChat's index does not hold yet, so a search scans them.
+/// 群里还没有进微信搜索索引的最新消息的条数，搜索时要逐条扫描它们。
 const UNINDEXED: i64 = 50;
-/// Moments of the synthetic account, from its friends in turn.
+/// 合成账号的朋友圈动态数，由好友轮流发出。
 const SNS_POSTS: i64 = 2000;
-/// How long the push engine's CPU time is measured on the real account, idle and with a listener.
-/// The columns a chat window shows of a message, and a list of a contact (`?fields=`). A message's are named both
-/// ways: as WeChat's columns and as `MessageRow`'s (#492), so a server answering either keeps them.
+/// 聊天窗口显示一条消息时用到的列（`?fields=`）。两种名字都写：微信的列名和 `MessageRow` 的字段名（#492），
+/// 服务按哪一种回答都能保留它们。
 const MESSAGE_FIELDS: &str =
     "local_id,server_id,local_type,sort_seq,create_time,sender_username,is_send,message_content,\
      localId,serverId,localType,sortSeq,createTime,sender,isSend,content,_cursor";
+/// 联系人列表用到的列（`?fields=`）。
 const CONTACT_FIELDS: &str = "username,alias,remark,nick_name,small_head_url,local_type";
+/// 在真实账号上测量推送引擎的 CPU 时间的时长，没有订阅者时和有订阅者时各测这么久。
 const PUSH_WINDOW: Duration = Duration::from_secs(10);
 
 fn main() -> Result<()> {
@@ -126,7 +121,7 @@ fn main() -> Result<()> {
     let data = args.work.join("data");
     let checks = check_answers(&server.addr, &data, &args);
     let (passed, failed, pushed_ms) = (checks.passed, checks.failed, checks.pushed_ms);
-    // the reads without an `/api/` route, on an account whose size is known
+    // 在规模已知的账号上测量选定进程内路由时依据的那组读取
     let mut synthetic_candidates = Bench {
         addr: &server.addr,
         runs: args.runs,
@@ -135,8 +130,7 @@ fn main() -> Result<()> {
     synthetic_candidates.candidates(&targets(&server.addr)?)?;
     let synthetic_candidates = synthetic_candidates.rows;
     drop(server);
-    // take the pushed message out again (the server had its database open); left behind, it makes the next
-    // run build the account again
+    // 服务停止后再删掉推送的那条消息（服务运行时开着它的数据库）；留下它的话，下次运行会重新生成账号
     if pushed_shard(&data).exists() && std::fs::remove_file(pushed_shard(&data)).is_ok() {
         Fixture::open(&data, OWNER).session_db(&session_specs(&args, None));
     }
@@ -155,7 +149,7 @@ fn main() -> Result<()> {
         "the first read failed with status {}: is the account configured?",
         first.status
     );
-    // then the page opens the conversation on top: its first page, before anything else read its databases
+    // 然后网页打开最上面的会话：读它的第一页，此前没有别的读取打开过它的数据库
     let top = rows(&first.data()?)
         .first()
         .and_then(|s| field(s, &["username", "userName"])?.as_str().map(encode))
@@ -249,7 +243,7 @@ fn main() -> Result<()> {
         )?;
     }
     bench.both("contacts, all", "/chat/contacts")?;
-    // the size of an answer (issue #155): compressed, or only the columns a page uses
+    // 回答的大小（#155）：压缩，或者只要页面用到的列
     let contacts = "/chat/contacts";
     bench.read_encoded("contacts, all, gzip", "api", contacts, "gzip")?;
     bench.read_encoded("contacts, all, br", "api", contacts, "br")?;
@@ -277,7 +271,7 @@ fn main() -> Result<()> {
             encode(&args.keyword)
         ),
     )?;
-    // the worst case: every message of the conversation is read
+    // 最坏的情况：读遍会话的每条消息
     bench.both(
         "search in the conversation, a word found nowhere",
         &format!(
@@ -294,8 +288,8 @@ fn main() -> Result<()> {
     bench.candidates(&t)?;
     bench.pages_at_once("sub", &t.big)?;
     bench.pages_at_once("api", &t.big)?;
-    // the same read asked for by many at once, around the limit of reads (one per CPU by default): a browser
-    // sends at most 6 at once to one server
+    // 同一项读取同时请求多次，次数在读取的并发上限（默认每个 CPU 一个）上下：
+    // 浏览器对同一个服务最多同时发 6 个请求
     let first_page = format!("/chat/messages?session-id={big}&limit={PAGE}");
     for n in [1, 6, 16, 32, 64] {
         bench.at_once("first page", "api", &first_page, n)?;

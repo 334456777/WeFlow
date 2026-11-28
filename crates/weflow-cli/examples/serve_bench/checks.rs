@@ -1,5 +1,5 @@
-//! The checks on the synthetic account: the answers of each read through both routes, the push of a new message,
-//! and the resources the server takes.
+//! 合成账号上的检查：每项读取经两种路由的回答，以及新消息的推送；
+//! 另有测量也要用的事件流（`EventStream`）和服务进程占用的资源（`Resources`、`cpu_ms`）。
 
 use std::io::{Read, Write};
 use std::net::TcpStream;
@@ -19,18 +19,18 @@ use super::{
     STEP, TOKEN, XOR_KEY,
 };
 
-/// The keyword of the checked search: a word of [`text`].
+/// 检查搜索时用的关键词：[`text`] 用到的一个字。
 const CHECKED_KEYWORD: &str = "好";
 
 pub(crate) struct Checks<'a> {
     addr: &'a str,
     pub(crate) passed: usize,
     pub(crate) failed: Vec<String>,
-    /// How long a new message took to reach a listener of `/api/push/messages`.
+    /// 一条新消息过了多久才送到 `/api/push/messages` 的订阅者。
     pub(crate) pushed_ms: Option<f64>,
 }
 
-/// An open `GET /api/push/messages` and what it sent so far.
+/// 打开着的 `GET /api/push/messages`，以及它到目前为止发来的内容。
 pub(crate) struct EventStream {
     stream: TcpStream,
     pub(crate) text: String,
@@ -52,7 +52,7 @@ impl EventStream {
         })
     }
 
-    /// Reads until `needle` arrives (true) or `wait` passes (false).
+    /// 一直读到 `needle` 出现（返回 true）；过了 `wait` 或连接关闭时还没有出现则返回 false。
     pub(crate) fn wait_for(&mut self, needle: &str, wait: Duration) -> bool {
         let deadline = Instant::now() + wait;
         let mut buf = [0u8; 4096];
@@ -67,14 +67,14 @@ impl EventStream {
     }
 }
 
-/// Adds a message to the last private chat while a listener waits for it; the time it took to arrive.
+/// 在订阅者等着的时候给最后一个私聊加一条消息，返回它送到所用的毫秒数。
 fn check_push(addr: &str, data: &Path, args: &Args) -> Result<f64> {
     let mut events = EventStream::open(addr)?;
     ensure!(
         events.wait_for("event: ready", Duration::from_secs(10)),
         "no `ready` event"
     );
-    // the engine takes its baseline when the first listener comes
+    // 第一个订阅者连上时推送引擎记下基线
     std::thread::sleep(Duration::from_secs(2));
     let k = args.sessions - 1;
     let friend = leak(format!("wxid_f{k}"));
@@ -104,7 +104,7 @@ fn check_push(addr: &str, data: &Path, args: &Args) -> Result<f64> {
         events.text.contains("event: message.new") && events.text.contains("pushed now"),
         "the event is not a `message.new` with the message"
     );
-    // two more seconds: nothing else comes
+    // 再等两秒：没有别的事件
     events.wait_for("\u{0}", Duration::from_secs(2));
     ensure!(
         events.text.matches("event: message.new").count() == 1,
@@ -113,8 +113,8 @@ fn check_push(addr: &str, data: &Path, args: &Args) -> Result<f64> {
     Ok(ms)
 }
 
-/// The most memory the process has held so far (its peak resident set, or peak working set on Windows), in MiB; `None`
-/// where that cannot be read (macOS gives only the current size).
+/// 进程到目前为止占用内存的峰值（峰值常驻集，Windows 上是峰值工作集），单位 MiB；
+/// 读不到时为 `None`（macOS 只给出当前的大小）。
 fn peak_memory_mib(pid: u32) -> Option<f64> {
     if cfg!(target_os = "linux") {
         let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
@@ -143,8 +143,7 @@ fn peak_memory_mib(pid: u32) -> Option<f64> {
     }
 }
 
-/// What the server process itself used over the timed reads of the real account: the commands it ran as child
-/// processes are not counted.
+/// 服务进程自己在真实账号的计时读取期间用掉的资源：它在子进程里运行的命令不计入。
 pub(crate) struct Resources {
     pub(crate) cpu_ms: Option<f64>,
     pub(crate) peak_memory_mib: Option<f64>,
@@ -163,12 +162,12 @@ impl Resources {
     }
 }
 
-/// CPU time the process has used so far, in milliseconds.
+/// 进程到目前为止用掉的 CPU 时间，单位毫秒。
 pub(crate) fn cpu_ms(pid: u32) -> Option<f64> {
     if cfg!(target_os = "linux") {
         let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
         let fields: Vec<&str> = stat.rsplit_once(')')?.1.split_whitespace().collect();
-        // utime and stime, in clock ticks (100 a second)
+        // `utime` 和 `stime`，单位是时钟滴答（每秒 100 个）
         let ticks = fields.get(11)?.parse::<f64>().ok()? + fields.get(12)?.parse::<f64>().ok()?;
         Some(ticks * 10.0)
     } else if cfg!(windows) {
@@ -182,7 +181,7 @@ pub(crate) fn cpu_ms(pid: u32) -> Option<f64> {
             .ok()?;
         String::from_utf8_lossy(&out.stdout).trim().parse().ok()
     } else {
-        // macOS: [[dd-]hh:]mm:ss.ss
+        // macOS 的格式：`[[dd-]hh:]mm:ss.ss`
         let out = Command::new("ps")
             .args(["-o", "time=", "-p", &pid.to_string()])
             .output()
@@ -204,8 +203,7 @@ impl Checks<'_> {
         }
     }
 
-    /// `target` through both routes: both answer 200 and the same document (but for the `volatile` fields of its
-    /// `data`); returns that `data`.
+    /// 经两种路由请求 `target`：两边都回答 200，文档相同（`data` 中 `volatile` 列出的字段除外）；返回这个 `data`。
     fn both(&self, target: &str, volatile: &[&str]) -> Result<Value> {
         let sub = request(self.addr, "GET", target, "")?;
         let api = request(self.addr, "GET", &format!("/api{target}"), "")?;
@@ -241,7 +239,7 @@ fn ids(data: &Value) -> Vec<i64> {
         .collect()
 }
 
-/// The ids of a page, newest first: `count` of them from `from` down, as far as 1.
+/// 一页的本地 ID，最新的在前：从 `from` 往下数 `count` 个，最小到 1。
 fn down(from: i64, count: i64) -> Vec<i64> {
     (0..count).map(|k| from - k).filter(|i| *i > 0).collect()
 }
@@ -261,7 +259,7 @@ fn page_is(data: Value, expected: Vec<i64>) -> Result<()> {
     Ok(())
 }
 
-/// Reads through both routes and checks their answers against what the synthetic account holds.
+/// 经两种路由读取，按合成账号的实际内容检查回答。
 pub(crate) fn check_answers<'a>(addr: &'a str, data: &Path, args: &Args) -> Checks<'a> {
     let n = args.messages;
     let room = encode(ROOM);
@@ -333,7 +331,7 @@ pub(crate) fn check_answers<'a>(addr: &'a str, data: &Path, args: &Args) -> Chec
         .and_then(|d| page_is(d, down(n, 20)));
     c.check("latest 20", r);
 
-    // the cursor of message i: its sort key and its database
+    // 消息 i 的游标：它的排序键和所在的数据库
     let per = n / SHARDS;
     let cursor = |i: i64| {
         let at = T0 + i * STEP;
@@ -398,7 +396,7 @@ pub(crate) fn check_answers<'a>(addr: &'a str, data: &Path, args: &Args) -> Chec
     });
     c.check("one contact", r);
     let r = c.both("/chat/contacts", &[]).and_then(|d| {
-        // the friends and the other contacts, `wxid_me` and the group
+        // 好友和其他联系人，加上 `wxid_me` 和群
         let expected = args.contacts.max(args.sessions) + 2;
         ensure!(
             rows(&d).len() == expected,
@@ -433,7 +431,7 @@ pub(crate) fn check_answers<'a>(addr: &'a str, data: &Path, args: &Args) -> Chec
                     "a hit of another conversation"
                 );
             }
-            // the newest messages with the keyword, none skipped
+            // 含有关键词的最新几条消息，一条不漏
             let expected: Vec<i64> = (1..=n)
                 .rev()
                 .filter(|i| i % IMAGE_EVERY != 0 && text(*i).contains(CHECKED_KEYWORD))
@@ -478,8 +476,8 @@ pub(crate) fn check_answers<'a>(addr: &'a str, data: &Path, args: &Args) -> Chec
                     .map(|k| {
                         let target = format!("{prefix}{}", page(k * PAGE));
                         s.spawn(move || loop {
-                            // the child-process route answers `429` at once over `--max-reads` (one per CPU), as
-                            // documented: on a machine with fewer CPUs than pages, the client tries again later
+                            // 超过 `--max-reads`（默认每个 CPU 一个）时，子进程路由按文档所写立即回答 `429`：
+                            // CPU 比页数少的机器上，客户端稍后再试
                             let reply = request(addr, "GET", &target, "")?;
                             if reply.status == 429 && prefix.is_empty() {
                                 std::thread::sleep(Duration::from_millis(200));
@@ -530,7 +528,7 @@ pub(crate) fn check_answers<'a>(addr: &'a str, data: &Path, args: &Args) -> Chec
                 child.body.windows(plain.len()).any(|w| w == plain),
                 "image {i}: the decrypted bytes are not in the answer"
             );
-            // the /api/ route answers the file itself
+            // `/api/` 路由回答的就是文件本身
             let own = image_request(addr, "api", &img, false)?;
             ensure!(
                 own.status == 200 && own.body == plain,
@@ -543,14 +541,14 @@ pub(crate) fn check_answers<'a>(addr: &'a str, data: &Path, args: &Args) -> Chec
     })();
     c.check("images, decrypted, through both routes", r);
 
-    // last: it adds a message, removed again once the server has stopped
+    // 放在最后：它加了一条消息，服务停止后再删掉
     let r = check_push(addr, data, args).map(|ms| c.pushed_ms = Some(ms));
     c.check("a new message is pushed once", r);
     c
 }
 
-/// The image of a message (`{"session-id", "local-id", "create-time"}`), or its thumbnail, through one route: `POST`
-/// with the file in the answer for the child process, `GET` answering the file itself for `/api/`.
+/// 经一种路由读一条消息（`{"session-id", "local-id", "create-time"}`）的图片或缩略图：
+/// 子进程路由用 `POST`，文件放在回答里；`/api/` 用 `GET`，回答的就是文件本身。
 pub(crate) fn image_request(addr: &str, route: &str, img: &Value, thumb: bool) -> Result<Reply> {
     if route == "api" {
         let mut query = Vec::new();

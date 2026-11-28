@@ -1,4 +1,4 @@
-//! The server process and the requests the benchmark makes of it.
+//! 服务进程，以及基准测试向它发的请求。
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
@@ -24,9 +24,8 @@ impl Drop for Server {
     }
 }
 
-/// Starts `weflow serve` on a free port, with the command API alone (`--api-only`: the WebUI is neither served nor
-/// downloaded, so no download runs in the server while it is measured); returns it with the milliseconds it took to
-/// listen.
+/// 在系统分配的空闲端口上启动只有命令 API 的 `weflow serve`（`--api-only`：不提供也不下载网页，
+/// 测量期间服务里不会有下载在进行）；返回服务和它开始监听所用的毫秒数。
 pub(crate) fn start(weflow: &Path, home: &Path, extra: &[String]) -> Result<(Server, f64)> {
     let begin = Instant::now();
     let mut child = weflow_command(weflow, home)
@@ -49,7 +48,7 @@ pub(crate) fn start(weflow: &Path, home: &Path, extra: &[String]) -> Result<(Ser
         }
     };
     let ms = begin.elapsed().as_secs_f64() * 1000.0;
-    // keep reading stderr so the server never blocks on a full pipe; nothing of it is printed
+    // 一直读走 stderr，服务就不会因为管道写满而阻塞；读到的内容不打印
     std::thread::spawn(move || for _ in lines {});
     let addr = started["url"]
         .as_str()
@@ -64,7 +63,7 @@ pub(crate) struct Reply {
     pub(crate) status: u16,
     pub(crate) body: Vec<u8>,
     pub(crate) ms: f64,
-    /// The size of the whole file, of a `206` answer.
+    /// `206` 回答中整个文件的大小。
     pub(crate) content_range_total: Option<usize>,
 }
 
@@ -96,7 +95,7 @@ pub(crate) fn request(addr: &str, method: &str, target: &str, body: &str) -> Res
     request_with(addr, method, target, body, "")
 }
 
-/// [`request`] with more header lines, each ending in CRLF; the body comes back as sent (compressed or not).
+/// 同 [`request`]，另加几行请求头，每行以 CRLF 结尾；正文按发来的样子返回，压缩的不解压。
 pub(crate) fn request_with(
     addr: &str,
     method: &str,
@@ -157,7 +156,7 @@ pub(crate) fn encode(s: &str) -> String {
         .collect()
 }
 
-/// The list in a command's `data`: the value itself or its first array field.
+/// 命令的 `data` 中的列表：`data` 本身，或者它的第一个数组字段。
 pub(crate) fn rows(data: &Value) -> Vec<Value> {
     match data {
         Value::Array(a) => a.clone(),

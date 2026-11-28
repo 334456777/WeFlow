@@ -1,4 +1,5 @@
-//! Measuring: the timed reads, their spread, the table, `--save` and `--compare`.
+//! 测量：选出要读的会话，给各项读取计时，汇总耗时的分布；表格里一行的写法，
+//! 以及 `--save` 和 `--compare` 用来对应各行的键（表格由 `main` 打印）。
 
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
@@ -18,8 +19,7 @@ pub(crate) struct Row {
     pub(crate) note: String,
 }
 
-/// How the times of one read spread (#16, #257): the median and 95th percentile, the fastest and slowest, and how
-/// many were timed.
+/// 一项读取的耗时分布（#16、#257）：中位数和 95 分位数，最快和最慢的一次，以及计时的次数。
 #[derive(Clone, Copy)]
 pub(crate) struct Spread {
     pub(crate) median: f64,
@@ -48,25 +48,25 @@ impl Spread {
         }
     }
 
-    /// A number measured once.
+    /// 只测了一次的数。
     pub(crate) fn once(ms: f64) -> Self {
         Self::of(vec![ms])
     }
 }
 
-/// The conversations the reads are about.
+/// 各项读取用到的会话、消息、图片和视频。
 pub(crate) struct Targets {
     pub(crate) sessions: Vec<String>,
     pub(crate) big: String,
     pub(crate) big_messages: i64,
     pub(crate) group: Option<String>,
     pub(crate) private: Option<String>,
-    /// (local id, create time): local ids repeat across message databases.
+    /// （本地 ID，发送时间）：本地 ID 在不同的消息库之间会重复，所以带上时间。
     pub(crate) one_message: Option<(i64, i64)>,
-    /// The `_cursor` of the message above the page in the middle of the biggest conversation.
+    /// 最大的会话里，中间那一页上方紧挨着的那条消息的 `_cursor`。
     pub(crate) middle_cursor: Option<String>,
     pub(crate) images: Vec<Value>,
-    /// Video messages, whose files may or may not be on the computer.
+    /// 视频消息，它们的文件不一定在这台电脑上。
     pub(crate) videos: Vec<Value>,
 }
 
@@ -141,7 +141,7 @@ pub(crate) fn targets(addr: &str) -> Result<Targets> {
     }
     images.truncate(SCREEN_OF_IMAGES);
     videos.truncate(VIDEOS);
-    // the cursor of the message just above the middle page, to ask for that page from it
+    // 中间那一页上方紧挨着的消息的游标，用来从它读那一页
     let middle_cursor = request(
         addr,
         "GET",
@@ -175,7 +175,7 @@ pub(crate) struct Bench<'a> {
 }
 
 impl Bench<'_> {
-    /// Keeps a measured row and shows it on stderr while the others run.
+    /// 记下测好的一行，并在其余各项还在测时把它打印到 stderr。
     fn push(&mut self, row: Row) {
         eprintln!(
             "{:<45} {:<3} median {:>8.1} ms  {}",
@@ -184,12 +184,12 @@ impl Bench<'_> {
         self.rows.push(row);
     }
 
-    /// Times `runs` requests of one read through the given route.
+    /// 经给定的路由把一项读取请求 `runs` 次，并给每次计时。
     pub(crate) fn read(&mut self, op: &str, route: &'static str, target: &str) -> Result<()> {
         self.read_n(op, route, target, self.runs, "")
     }
 
-    /// [`read`](Self::read) asking for a compressed answer: its size is the compressed one.
+    /// 同 [`read`](Self::read)，但要求压缩的回答：记下的大小是压缩后的。
     pub(crate) fn read_encoded(
         &mut self,
         op: &str,
@@ -201,7 +201,7 @@ impl Bench<'_> {
         self.read_n(op, route, target, self.runs, &header)
     }
 
-    /// [`read`](Self::read) `runs` times, with more header lines.
+    /// 同 [`read`](Self::read)，请求 `runs` 次，另加几行请求头。
     fn read_n(
         &mut self,
         op: &str,
@@ -248,7 +248,7 @@ impl Bench<'_> {
         self.read(op, "api", target)
     }
 
-    /// The reads the in-process routes were chosen by (issues #175, #413), through both routes.
+    /// 选定进程内路由时依据的那组读取（#175、#413），两种路由各测一遍。
     pub(crate) fn candidates(&mut self, t: &Targets) -> Result<()> {
         let big = encode(&t.big);
         let statuses: Vec<String> = t
@@ -309,7 +309,7 @@ impl Bench<'_> {
                 format!("/chat/resources?type={kind}"),
             ));
         }
-        // the page after the first 3,000, from the cursor the pages before it end with
+        // 前 3000 项之后的那一页，从前面几页最后的游标读取
         let mut far = None;
         for limit in [2000, 1000] {
             let from = far
@@ -337,7 +337,7 @@ impl Bench<'_> {
         for (op, target) in &reads {
             self.both(op, target)?;
         }
-        // the statistics count every chat on each read: slow, so read once each
+        // 统计每次都要清点所有聊天，很慢，所以各读一次
         for route in ["sub", "api"] {
             for (op, target) in [
                 ("analytics overall", "/analytics/overall"),
@@ -350,7 +350,7 @@ impl Bench<'_> {
         Ok(())
     }
 
-    /// `AT_ONCE` pages of the big conversation requested at the same time: the wall time of all of them.
+    /// 同时请求最大的会话的 `AT_ONCE` 页：全部回答所用的墙钟时间。
     pub(crate) fn pages_at_once(&mut self, route: &'static str, big: &str) -> Result<()> {
         let prefix = if route == "api" { "/api" } else { "" };
         let mut walls = Vec::with_capacity(self.runs);
@@ -389,8 +389,7 @@ impl Bench<'_> {
         Ok(())
     }
 
-    /// `n` requests of one read at the same time (issue #157): the wall time of all of them, and how many were
-    /// refused (`429`) or failed otherwise.
+    /// 同一项读取同时请求 `n` 次（#157）：全部回答所用的墙钟时间，以及有多少被拒绝（`429`）或以别的方式失败。
     pub(crate) fn at_once(
         &mut self,
         op: &str,
@@ -437,8 +436,8 @@ impl Bench<'_> {
         Ok(())
     }
 
-    /// What the push engine costs: the server's CPU time per second, idle and then with a listener of
-    /// `/api/push/messages` (from its second second on, after the baseline), and the events that came meanwhile.
+    /// 推送引擎的开销：服务每秒用掉的 CPU 时间，先测没有订阅者时，
+    /// 再测有一个 `/api/push/messages` 订阅者时（订阅两秒后、引擎记下基线之后才开始计），以及这期间收到的事件。
     pub(crate) fn push_cost(&mut self, pid: u32) -> Result<()> {
         let rate = |begin: f64, end: f64| (end - begin) / PUSH_WINDOW.as_secs_f64();
         let cpu = || cpu_ms(pid).ok_or_else(|| anyhow!("cannot read the server's CPU time"));
@@ -468,8 +467,7 @@ impl Bench<'_> {
         Ok(())
     }
 
-    /// The images of one screen through one route: each alone (first time and again), then all of them at the same
-    /// time.
+    /// 经一种路由读一屏的图片：先逐张读（第一次、再读一次、缩略图），再同时读全部。
     pub(crate) fn images(&mut self, route: &'static str, images: &[Value]) -> Result<()> {
         let each = |op: &str, thumb: bool, this: &mut Self| -> Result<()> {
             let mut ms = Vec::new();
@@ -483,7 +481,7 @@ impl Bench<'_> {
                     bytes += r.body.len();
                 }
             }
-            // the mean size of one
+            // 一张的平均大小
             let bytes = bytes / ok.max(1);
             let spread = Spread::of(ms);
             this.push(Row {
@@ -530,8 +528,8 @@ impl Bench<'_> {
 }
 
 impl Bench<'_> {
-    /// Videos as a player reads them through `/api/`: the start of each, then a part from its middle, as when the
-    /// viewer skips ahead. Only the videos whose file is on the computer count.
+    /// 像播放器那样经 `/api/` 读视频：先读每个视频的开头，再读中间的一段（就像观看的人往后拖），以及缩略图。
+    /// 只计入文件在这台电脑上的视频。
     pub(crate) fn videos(&mut self, videos: &[Value]) -> Result<()> {
         let query = |v: &Value| {
             ["session-id", "local-id", "create-time"]
@@ -599,7 +597,7 @@ impl Bench<'_> {
     }
 }
 
-/// The median, p95, min, max and n columns of a table row.
+/// 表格一行中的中位数、p95、最小值、最大值和次数这几列。
 pub(crate) fn spread_cells(s: &Spread) -> String {
     format!(
         "{:.1} | {:.1} | {:.1} | {:.1} | {}",
@@ -607,6 +605,7 @@ pub(crate) fn spread_cells(s: &Spread) -> String {
     )
 }
 
+/// 一行在 `--save` 文件里的键（读取的名字加路由），`--compare` 按它找到之前的结果。
 pub(crate) fn key(row: &Row) -> String {
     format!("{} [{}]", row.op, row.route)
 }

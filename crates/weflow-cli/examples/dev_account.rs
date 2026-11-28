@@ -1,28 +1,28 @@
-//! The synthetic account `WEFLOW_DEV_ACCOUNT=dev bun run dev` in `web/` serves (#333): made-up people, chats and
-//! pictures in real encrypted databases, so the page can be worked on and tried by hand without a WeChat account.
+//! 生成 `web/` 下 `WEFLOW_DEV_ACCOUNT=dev bun run dev` 读的合成账号（#333），网页的冒烟测试和截图也读它：
+//! 真正加密的数据库里放着虚构的人、聊天和图片，没有微信账号也能开发网页、手动试用。
 //!
-//! Usage: `dev_account <work dir> --weflow <weflow binary>`
+//! 用法：`dev_account <work dir> --weflow <weflow binary>`
 //!
-//! `<work dir>/data` holds the account and `<work dir>/home` the WeFlow home pointing at it; both are built again only
-//! when [`VERSION`] changes. The home is printed on stdout.
+//! `<work dir>/data` 放账号，`<work dir>/home` 是指向它的 WeFlow home；
+//! 只在 [`VERSION`] 变了或者它们不在时才重新生成。标准输出打印 home 的路径。
 //!
-//! What is in it: private chats with a few friends (50 to 100 messages each, 周舟's ending with two link cards), a
-//! group whose pictures are on this computer, some Moments,
-//! the notices of the WeChat Pay account (a few payments and a refund), and
-//! 「图片测试」, a chat of one picture per case of the files WeChat keeps of it (#194): the thumbnail a chat shows
-//! (`<md5>_t.dat`), the image opened (`<md5>.dat`) and the original downloaded on View original (`<md5>_h.dat`), each
-//! there or not. Every picture is a JPEG with its file and size written on it, so which one a page shows is plain.
-#![expect(
-    clippy::expect_used,
-    reason = "probe code reports failure by panicking"
-)]
+//! 账号里有：
+//! - 与几位好友的私聊，每位 50 到 100 条消息，周舟的最后是两张链接卡片；
+//! - 一个群聊，其中的图片都在这台电脑上；
+//! - 几条朋友圈；
+//! - 「微信支付」公众号的通知（几笔付款和一笔退款）；
+//! - 「图片测试」会话：微信为一张图片保存的文件（#194）各自在或不在，每种情况一张图片。
+//!   这些文件是聊天里显示的缩略图（`<md5>_t.dat`）、点开的普通图（`<md5>.dat`）
+//!   和点「查看原图」后下载的原图（`<md5>_h.dat`）。
+//!
+//! 每张图片都是写着自己的文件名和尺寸的 JPEG，页面显示的是哪个文件一看便知。
+#![expect(clippy::expect_used, reason = "工具代码用 panic 报告失败")]
 #![expect(
     clippy::cast_possible_truncation,
     clippy::cast_possible_wrap,
     clippy::cast_precision_loss,
     clippy::cast_sign_loss,
-    reason = "probe and benchmark data are small values that fit (an `f64` holds them exactly), and none is \
-              negative"
+    reason = "生成的计数、尺寸和时间都是放得下的小值（`f64` 能精确表示），而且都不是负数"
 )]
 
 use std::path::{Path, PathBuf};
@@ -31,16 +31,16 @@ use std::process::{Command, Stdio};
 use anyhow::{anyhow, ensure, Context, Result};
 use weflow_native::fixture::{ContactSpec, Fixture, MsgSpec, RoomSpec, SessionSpec, SnsPostSpec};
 
-/// Bump on any change to what is built, so the account is built again.
+/// 生成的内容有任何变化时加 1，账号就会重新生成。
 const VERSION: u32 = 4;
-/// The account's own wxid, and its folder as WeChat names it (the wxid and a suffix of four).
+/// 账号所有者的 wxid，以及微信给账号目录起的名字（wxid 加上 4 个字符的后缀）。
 const OWNER: &str = "wxid_devme";
 const ACCOUNT_DIR: &str = "wxid_devme_d3v0";
 const PICTURES: &str = "wxid_devpictures";
 const ROOM: &str = "dev_hiking@chatroom";
-/// The WeChat Pay account, whose notices `biz pay-records` reads.
+/// 「微信支付」公众号，`biz pay-records` 读的就是它的通知。
 const PAY: &str = "gh_3dfda90e39d6";
-/// The friend whose chat ends with two link cards (`link_cards`).
+/// 会话最后是两张链接卡片（`link_cards`）的好友。
 const LINK_CARDS_FROM: &str = "wxid_devzhou";
 const XOR_KEY: u8 = 0x5a;
 const MINUTE: i64 = 60;
@@ -103,7 +103,7 @@ const LINES: &[&str] = &[
     "晚安",
 ];
 
-/// The WeChat Pay notices, newest first: days before the newest, the title and the lines WeChat writes in them.
+/// 「微信支付」的通知，最新的在前：（比最新一条早几天，标题，微信在通知里写的各行）。
 const PAYMENTS: &[(i64, &str, &str)] = &[
     (
         0,
@@ -137,7 +137,7 @@ const PAYMENTS: &[(i64, &str, &str)] = &[
     ),
 ];
 
-/// Which files of a picture are on this computer.
+/// 一张图片的哪些文件在这台电脑上。
 #[derive(Clone, Copy, PartialEq)]
 enum File {
     Thumb,
@@ -147,12 +147,12 @@ enum File {
 
 struct Case {
     note: &'static str,
-    /// Width over height.
+    /// 宽高比（宽除以高）。
     aspect: f64,
     files: &'static [File],
-    /// The original's size as the message gives it when the original is not here; `None`: the picture has none.
+    /// 原图不在时消息里写的原图大小；为 `None` 表示这张图片没有原图。
     hd_length: Option<u64>,
-    /// Longest side of the original, in pixels.
+    /// 原图的长边，单位为像素。
     hd_side: u32,
     hue: f64,
 }
@@ -236,9 +236,9 @@ fn leak(s: String) -> &'static str {
     Box::leak(s.into_boxed_str())
 }
 
-// ---- pictures ----
+// ---- 图片 ----
 
-/// 5×7 glyphs of what the labels say, a row per byte (the low five bits, the leftmost the highest).
+/// 标签里用到的字符的 5×7 点阵，每个字节一行（用低 5 位，最左边的点是最高位）。
 fn glyph(c: char) -> [u8; 7] {
     match c {
         '0' => [0x0e, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0e],
@@ -285,7 +285,7 @@ impl Canvas {
         }
     }
 
-    /// `text` centred on `cy`, white on a dark outline, `scale` pixels a dot.
+    /// 以 `cy` 为中线居中写 `text`：白字加深色描边，每个点 `scale` 像素。
     fn text(&mut self, text: &str, cy: i64, scale: i64) {
         let width = text.chars().count() as i64 * 6 * scale - scale;
         let x0 = (i64::from(self.w) - width) / 2;
@@ -328,7 +328,7 @@ fn hsl(h: f64, s: f64, l: f64) -> [u8; 3] {
     [r, g, b].map(|v| ((v + m) * 255.0).round().clamp(0.0, 255.0) as u8)
 }
 
-/// A landscape `w`×`h` in `hue`, with `label` and its size written across it, as a JPEG.
+/// 一幅 `w`×`h`、色调为 `hue` 的风景画，上面写着 `label` 和尺寸，编码成 JPEG。
 fn picture(w: u32, h: u32, hue: f64, label: &str) -> Vec<u8> {
     let mut c = Canvas {
         w,
@@ -341,7 +341,7 @@ fn picture(w: u32, h: u32, hue: f64, label: &str) -> Vec<u8> {
         f64::from(h) * 0.4,
         f64::from(w.min(h)) * 0.09,
     );
-    // each hill's ridge per column and its colour, worked out once: the loop below runs for every pixel
+    // 每座山在各列的山脊高度和它的颜色先算好：下面的循环对每个像素都要跑一遍
     let hills: Vec<(Vec<u32>, [u8; 3])> = [(0.62, 0.40), (0.74, 0.27), (0.86, 0.15)]
         .iter()
         .enumerate()
@@ -393,7 +393,7 @@ fn picture(w: u32, h: u32, hue: f64, label: &str) -> Vec<u8> {
     out
 }
 
-/// `w`×`h` with the longest side `side`.
+/// 宽高比为 `aspect`、长边为 `side` 时的（宽，高）。
 fn size(aspect: f64, side: u32) -> (u32, u32) {
     if aspect >= 1.0 {
         (side, ((f64::from(side) / aspect).round() as u32).max(1))
@@ -402,15 +402,15 @@ fn size(aspect: f64, side: u32) -> (u32, u32) {
     }
 }
 
-/// An old-style `.dat`: the image XOR-ed with the image key.
+/// 旧格式的 `.dat`：图片的每个字节与图片的异或密钥做异或。
 fn dat(image: &[u8]) -> Vec<u8> {
     image.iter().map(|b| b ^ XOR_KEY).collect()
 }
 
-/// Writes the files of one picture where WeChat keeps them, and gives the message's XML.
+/// 把一张图片的文件写到微信存放它们的位置，返回消息的 XML。
 #[expect(
     clippy::too_many_arguments,
-    reason = "where the picture goes, its renditions and its look: each a fact of its own"
+    reason = "图片放在哪里、有哪些文件、长什么样，每个参数各管一件事"
 )]
 fn write_picture(
     account: &Path,
@@ -446,7 +446,7 @@ fn write_picture(
     };
     let thumb = file("_t", 240)?;
     let normal = file("", 1280)?;
-    // the original's size: of its file when it is here, else as given (none: the picture has no original)
+    // 原图的大小：文件在时取文件的大小，否则用给定的值（为 `None` 表示没有原图）
     let hd = if files.contains(&File::Hd) {
         Some(file("_h", hd_side)?)
     } else {
@@ -458,7 +458,7 @@ fn write_picture(
     ))
 }
 
-// ---- the account ----
+// ---- 账号 ----
 
 fn build(data: &Path, now: i64) -> Result<Fixture> {
     let f = Fixture::new(data, ACCOUNT_DIR);
@@ -484,7 +484,7 @@ fn build(data: &Path, now: i64) -> Result<Fixture> {
     let mut chats: Vec<(&str, Vec<MsgSpec>)> = Vec::new();
     let mut sessions = Vec::new();
 
-    // the picture cases, a note before each, the newest conversation
+    // 图片的各种情况，每张前面有一条说明；这个会话是最新的
     let mut msgs = Vec::new();
     let start = now - CASES.len() as i64 * 2 * MINUTE;
     for (k, case) in CASES.iter().enumerate() {
@@ -516,7 +516,7 @@ fn build(data: &Path, now: i64) -> Result<Fixture> {
     });
     chats.push((PICTURES, msgs));
 
-    // the group: a day of talk every few days over two months, a picture now and then
+    // 群聊：两个月里每隔几天聊一天，不时有图片
     let mut msgs = Vec::new();
     let mut id = 1;
     for day in (0..20i64).rev().map(|k| k * 3) {
@@ -566,14 +566,14 @@ fn build(data: &Path, now: i64) -> Result<Fixture> {
     });
     chats.push((ROOM, msgs));
 
-    // the friends: 50 to 100 messages each, a few talks over the weeks before the latest, a day further back each
+    // 好友：每人 50 到 100 条消息，在最新一条之前的几周里分成几次聊天；每位好友的最新消息比前一位早一天
     for (k, (user, _)) in FRIENDS.iter().enumerate() {
         let newest = now - (k as i64 + 1) * DAY;
         let count = 50 + (k as i64 * 37) % 51;
         let mut msgs: Vec<MsgSpec> = (0..count)
             .map(|j| {
                 let back = count - 1 - j;
-                // a talk of up to 12 messages a few minutes apart, then three days back to the one before
+                // 一次聊天最多 12 条，相隔几分钟；再往前三天是上一次聊天
                 let at = newest - (back / 12) * 3 * DAY - (back % 12) * 4 * MINUTE;
                 let sender = if (j + k as i64) % 3 == 0 {
                     OWNER
@@ -606,7 +606,7 @@ fn build(data: &Path, now: i64) -> Result<Fixture> {
         chats.push((user, msgs));
     }
 
-    // the WeChat Pay account, in the database WeChat keeps official accounts in: oldest first, as the others
+    // 「微信支付」的消息放在微信存公众号消息的数据库里：与其他会话一样，最旧的在前
     let notices: Vec<MsgSpec> = PAYMENTS
         .iter()
         .rev()
@@ -665,8 +665,8 @@ fn build(data: &Path, now: i64) -> Result<Fixture> {
     Ok(f)
 }
 
-/// Two link cards from `user`, the latest of the chat: a web page's, which opens in a new tab, and one whose address
-/// is `javascript:`, which the page shows without a link (#818).
+/// `user` 发的两张链接卡片，是会话里最新的消息：一张是网页，在新标签页中打开；另一张的地址是 `javascript:`，
+/// 页面显示它但不做成链接（#818）。
 fn link_cards(user: &'static str, first_id: i64, at: i64) -> Vec<MsgSpec> {
     [
         ("周末的路线", "https://example.com/route"),
@@ -706,7 +706,7 @@ fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
     let work = PathBuf::from(args.next().ok_or_else(|| anyhow!(USAGE))?);
     std::fs::create_dir_all(&work)?;
-    // the home keeps the account's path: from anywhere
+    // home 里记下账号的路径：用绝对路径，从哪里运行都能找到
     let work = std::path::absolute(&work)?;
     let mut exe = None;
     while let Some(arg) = args.next() {
@@ -731,7 +731,7 @@ fn main() -> Result<()> {
             ("wxid", ACCOUNT_DIR.to_string()),
             ("decrypt_key", f.key_hex()),
             ("image_xor_key", XOR_KEY.to_string()),
-            // the dev server must not hook a real WeChat on this machine
+            // 开发用的服务不能挂钩本机上真正的微信（原图自动下载）
             ("serve_image_auto_download", "false".to_string()),
         ] {
             let out = weflow(&exe, &home)

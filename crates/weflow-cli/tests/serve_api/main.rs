@@ -1,15 +1,15 @@
-//! End-to-end tests of the command API (`weflow serve`): a real server process, real HTTP requests, and the
-//! same commands run directly for comparison, over a synthetic encrypted account.
+//! 命令 API（`weflow serve`）的服务测试：在合成的加密账号上起真正的服务进程、发真正的 HTTP 请求，
+//! 并直接运行同样的命令作对照。
 #![expect(
     clippy::unwrap_used,
     clippy::expect_used,
-    reason = "test helpers fail the test by panicking"
+    reason = "测试辅助函数用 panic 让测试失败"
 )]
 #![expect(
     clippy::cast_possible_truncation,
     clippy::cast_possible_wrap,
     clippy::cast_sign_loss,
-    reason = "test values are known to fit, or are meant to wrap"
+    reason = "测试的数值确定放得下，或者本来就要回绕"
 )]
 
 mod biz;

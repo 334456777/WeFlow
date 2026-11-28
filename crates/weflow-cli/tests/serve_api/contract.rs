@@ -1,4 +1,4 @@
-//! The answers of each kind of command held against the contract (`web/contract/openapi.json`).
+//! 用契约（`web/contract/openapi.json`）检查各类命令的回答。
 
 use std::io::{BufRead, BufReader, Write};
 
@@ -14,7 +14,7 @@ fn reports_fit_the_contract() {
     let home = account_home(&root);
     let server = start(&home, &["--api-token", TOKEN]);
     let contract = contract();
-    // the year of the account's messages, and all the years
+    // 账号的消息所在的年份，以及全部年份（`year` 为 0）
     for (route, body, schema) in [
         (
             "/report/annual/generate",
@@ -109,12 +109,12 @@ fn file_exports_fit_the_contract() {
 fn chat_media_answers_fit_the_contract() {
     use weflow_native::fixture::{DAY, T0};
     let root = temp_root("chat-media-contract");
-    // a stand-in JPEG: SOI, bytes, EOI (without its end it would be taken for one cut short)
+    // 代替真正 JPEG 的数据：SOI、若干字节、EOI（没有结尾标记时会被当成截短的图片）
     let mut jpeg = vec![0xFF, 0xD8, 0xFF, 0xE0];
     jpeg.extend((0..3000u32).map(|i| (i as u8).wrapping_mul(7) | 1));
     jpeg.extend([0xFF, 0xD9]);
     let home = account_home_with(&root, |f| {
-        // the image of `wxid_bob`'s message 3, an old-style .dat: the whole file XOR-ed
+        // `wxid_bob` 的消息 3 的图片，旧格式的 `.dat`：整个文件做了异或
         let img = f
             .account_dir
             .join("msg/attach")
@@ -199,7 +199,7 @@ fn chat_media_answers_fit_the_contract() {
     }
 }
 
-/// A media server that answers every request with `body` as a PNG, with the headers WeChat's servers send.
+/// 对每个请求都以 `body` 作为 PNG 回答的媒体服务器，带着微信的服务器发的头（`x-enc`）。
 fn png_server(body: Vec<u8>) -> String {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
@@ -276,7 +276,7 @@ fn db_scan_and_open_fit_the_contract() {
     let home = account_home(&root);
     let server = start(&home, &["--api-token", TOKEN]);
     let contract = contract();
-    // the folder the fixture account is in; `key db` and `key image` need WeChat itself, and are left out
+    // 合成账号所在的文件夹；`key db` 和 `key image` 需要微信本身，不在这里检查
     let scan = server.call(
         "GET",
         &format!(
@@ -310,7 +310,7 @@ fn tool_answers_fit_the_contract() {
     let home = account_home(&root);
     let server = start(&home, &["--api-token", TOKEN]);
     let contract = contract();
-    // what needs no network: the downloads (`web install`, `use`, `update`, `list --remote`) are left out
+    // 只检查不用联网的：下载（`web install`、`use`、`update`、`list --remote`）不在这里检查
     for (verb, route, body, schema) in [
         ("GET", "/web/info", "", "WebInfo"),
         ("DELETE", "/web/prune", "", "WebPruned"),
@@ -339,12 +339,12 @@ fn tool_answers_fit_the_contract() {
 fn image_and_video_answers_fit_the_contract() {
     use weflow_native::fixture::{DAY, T0};
     let root = temp_root("image-contract");
-    // a stand-in JPEG: SOI, bytes, EOI (without its end it would be taken for one cut short)
+    // 代替真正 JPEG 的数据：SOI、若干字节、EOI（没有结尾标记时会被当成截短的图片）
     let mut jpeg = vec![0xFF, 0xD8, 0xFF, 0xE0];
     jpeg.extend((0..3000u32).map(|i| (i as u8).wrapping_mul(7) | 1));
     jpeg.extend([0xFF, 0xD9]);
     let home = account_home_with(&root, |f| {
-        // the image of `wxid_bob`'s message 3, an old-style .dat: the whole file XOR-ed
+        // `wxid_bob` 的消息 3 的图片，旧格式的 `.dat`：整个文件做了异或
         let img = f
             .account_dir
             .join("msg/attach")
@@ -477,7 +477,7 @@ fn backup_answers_fit_the_contract() {
         std::fs::create_dir_all(&video).unwrap();
         std::fs::write(video.join("v.mp4"), b"video").unwrap();
     });
-    // a sticker WeFlow downloaded, in its sticker cache
+    // WeFlow 下载到表情缓存里的一个表情
     let cache = root.join("cache");
     std::fs::create_dir_all(cache.join("Emojis")).unwrap();
     std::fs::write(cache.join("Emojis/e.gif"), b"sticker").unwrap();
@@ -518,7 +518,7 @@ fn backup_answers_fit_the_contract() {
         created["entries"].as_i64().unwrap(),
         "{manifest}"
     );
-    // the databases only, unless more is asked for (#643)
+    // 没有要求备份别的时只备份数据库（#643）
     let paths = |manifest: &Value| -> Vec<String> {
         manifest["entries"]
             .as_array()
@@ -569,13 +569,13 @@ fn backup_answers_fit_the_contract() {
         std::fs::read(root.join("restored-more/msg/video/2023-11/v.mp4")).unwrap(),
         b"video"
     );
-    // the sticker went back into the sticker cache
+    // 表情恢复到了表情缓存里
     assert!(restored["stickersRestoredTo"].is_string(), "{restored}");
     assert_eq!(
         std::fs::read(cache.join("Emojis/e.gif")).unwrap(),
         b"sticker"
     );
-    // the options of older WeFlows are gone
+    // 较早版本的选项（`no-images`）不被接受
     let r = server.call(
         "POST",
         "/backup/create",
@@ -631,7 +631,7 @@ fn settings_changes_fit_the_contract() {
         component("ConfigWritten"),
     );
     fits("GET", "/config/list", "", component("ConfigStore"));
-    // a profile is made, left for another and removed again
+    // 建一个档案，切换到另一个档案，再把它删除
     fits(
         "PUT",
         "/config/set",
@@ -652,7 +652,7 @@ fn settings_changes_fit_the_contract() {
     );
     fits("GET", "/config/path", "", json!({ "type": "string" }));
     fits("PUT", "/lang", r#"{"lang": "en"}"#, component("LangSaved"));
-    // last: the account goes with the rest of the config
+    // 放在最后：账号的设置随配置的其余部分一起清除
     fits("DELETE", "/config/clear", "", component("ConfigWritten"));
 }
 
@@ -678,7 +678,7 @@ fn chat_stats_fit_the_contract() {
         "/chat/export-stats?sessions=wxid_bob&sessions=room1%40chatroom",
         "ExportStats",
     );
-    // a private chat's relations and a group's, in the order asked for
+    // 私聊和群聊各自的关系统计，按请求的顺序排列
     let ids: Vec<&String> = stats["data"].as_object().unwrap().keys().collect();
     assert_eq!(ids, ["wxid_bob", "room1@chatroom"]);
     assert!(
@@ -705,7 +705,7 @@ fn insight_answers_fit_the_contract() {
     let home = account_home(&root);
     let server = start(&home, &["--api-token", TOKEN]);
     let contract = contract();
-    // without an AI set up: no records, and a scan that writes none
+    // 没有设置 AI：没有记录，扫描也不写出记录
     for (verb, route, schema) in [
         (
             "GET",
@@ -739,14 +739,13 @@ fn insight_answers_fit_the_contract() {
         let fits = misfits(&contract, &schema, data);
         assert!(fits.is_empty(), "{route}: {fits:#?}\n{data}");
     }
-    // a record that is not there is the command's failure, as the contract leaves it
+    // 标记不存在的记录时命令失败，契约把这种情况留给 `Failure`
     let r = server.call("PUT", "/insight/mark-read", r#"{"id": "nothing-here"}"#);
     assert_ne!(r.status, 200, "{}", r.body);
 }
 
-/// The answers of the routes the contract describes fit it as the server sends them, from its own process and from a
-/// child, over an account whose messages lie in three databases with keys that tie; pages walked from their cursors
-/// list each message once; failures fit `Failure` and jobs `Job` (#400).
+/// 契约描述的路由，服务实际发出的回答（进程内的和子进程的）都符合契约：账号的消息分布在三个数据库中，
+/// 有排序键相同的消息；从游标翻页时每条消息只列出一次；失败的回答符合 `Failure`，作业符合 `Job`（#400）。
 #[test]
 fn answers_fit_the_contract() {
     use weflow_native::fixture::{MsgSpec, DAY, T0};
@@ -757,7 +756,7 @@ fn answers_fit_the_contract() {
             &[(
                 "wxid_bob",
                 vec![
-                    // the very time of the second database's message 5
+                    // 时间与第二个数据库的消息 5 完全相同
                     MsgSpec::text(6, "wxid_bob", T0 + 4 * DAY, "same time"),
                     MsgSpec::text(
                         7,
@@ -767,7 +766,7 @@ fn answers_fit_the_contract() {
                          <fileext>pdf</fileext></appattach></appmsg></msg>",
                     )
                     .of_type(49),
-                    // a row that does not say who sent it
+                    // 没有写发送者的一行
                     MsgSpec::text(8, "", T0 + 5 * DAY + 1, "\"Bob\" recalled a message")
                         .of_type(10000),
                 ],
@@ -792,8 +791,8 @@ fn answers_fit_the_contract() {
         let errors = misfits(&contract, schema, value);
         assert!(errors.is_empty(), "{what}: {errors:#?}\n{value}");
     };
-    // the `data` of `target`, in the process and from a child, both fitting the route's answer and, where the route
-    // answers one of several shapes, `shape`: a parsed message fits `Row` too
+    // `target` 的 `data`：进程内和子进程的回答都要符合路由的回答，路由回答几种形状之一时还要符合 `shape`：
+    // 解析过的消息也符合 `Row`，只看路由的回答分不出是哪一种
     let read = |target: &str, shape: Option<Value>| -> Value {
         let route = target.split('?').next().unwrap();
         let ok = answer_schema(route, "200");
@@ -811,7 +810,7 @@ fn answers_fit_the_contract() {
 
     let sessions = read("/api/chat/sessions", None);
     assert!(sessions.as_array().unwrap().len() >= 3, "{sessions}");
-    // the typed reads (#430), each answering the shape its route says
+    // 类型化读取（#430），每个都回答它的路由所说的形状
     for target in [
         "/api/chat/statuses?sessions=wxid_bob&sessions=room1%40chatroom",
         "/api/chat/counts?sessions=wxid_bob&sessions=room1%40chatroom",
@@ -884,7 +883,7 @@ fn answers_fit_the_contract() {
     ] {
         let messages = read(target, Some(list_of("ParsedMessage")));
         assert!(!messages.as_array().unwrap().is_empty(), "{target}");
-        // a key names the database, not where it is on this machine (#443)
+        // 键只写数据库的名字，不写它在这台机器上的位置（#443）
         for m in messages.as_array().unwrap() {
             let key = m["messageKey"].as_str().unwrap();
             assert!(
@@ -894,7 +893,7 @@ fn answers_fit_the_contract() {
         }
     }
     let contacts = read("/api/chat/contacts?parsed=true", Some(list_of("Contact")));
-    // bob, carol, the group and the official account: the account's own row is no contact (#1079)
+    // bob、carol、群和公众号：账号自己的那一行不算联系人（#1079）
     assert_eq!(contacts.as_array().unwrap().len(), 4, "{contacts}");
     read(
         "/api/chat/message?session-id=wxid_bob&local-id=2",
@@ -906,8 +905,8 @@ fn answers_fit_the_contract() {
     );
     assert_eq!(message["senderUsername"], Value::Null, "{message}");
 
-    // pages of 2, older and older from the cursor of each page's last message, list every message once and in the
-    // order of the whole list; so do pages of newer ones from the first message of each
+    // 每页 2 条，从每页最后一条消息的游标往旧翻，每条消息只列出一次，顺序与整个列表相同；
+    // 从每页第一条消息往新翻也一样
     let parsed = Some(list_of("ParsedMessage"));
     let page = |from: &str| {
         read(
@@ -954,7 +953,7 @@ fn answers_fit_the_contract() {
     }
     assert_eq!(forward, all);
 
-    // the resources of every conversation, a page of one at a time, until a page says no more follow
+    // 所有会话的资源，每页一条，一直翻到某一页说后面没有了
     let resources = Some(component("ResourcePage"));
     let whole = read("/api/chat/resources?limit=100", resources.clone());
     let keys = |page: &Value| -> Vec<String> {
@@ -967,7 +966,7 @@ fn answers_fit_the_contract() {
     };
     assert!(keys(&whole).len() >= 2, "{whole}");
     assert_eq!(whole["nextCursor"], Value::Null);
-    // a file is an app message and has its kind; an image, a voice message or a video has none
+    // 文件是 app 消息，带着它的种类（`appMsgKind`）；图片、语音和视频没有
     let items = whole["items"].as_array().unwrap();
     assert!(items.iter().any(|i| i["resourceType"] != "file"), "{whole}");
     for item in items {
@@ -997,8 +996,7 @@ fn answers_fit_the_contract() {
     }
     assert_eq!(listed, keys(&whole));
 
-    // failures: a missing argument, a cursor of nothing, an image not on this computer (whose route without `/api/`
-    // writes a file, by POST)
+    // 失败的回答：缺少参数，游标不指向任何消息，图片不在这台电脑上（它不带 `/api/` 的路由用 POST 写出文件）
     let failure = answer_schema("/api/chat/messages", "default");
     let image = format!(
         "/api/chat/image-data?session-id=wxid_bob&local-id=3&create-time={}",
@@ -1018,7 +1016,7 @@ fn answers_fit_the_contract() {
     let r = server.call("GET", &image, "");
     assert_eq!(r.json()["error"]["details"]["failureKind"], "not_found");
 
-    // a job, while it runs and once it has ended, and the list of jobs
+    // 作业运行中和结束后的回答，以及作业列表
     let auth = format!("Bearer {TOKEN}");
     let r = server.request(
         "GET",

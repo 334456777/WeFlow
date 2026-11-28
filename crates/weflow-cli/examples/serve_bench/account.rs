@@ -1,4 +1,4 @@
-//! The synthetic account: its conversations, messages, images and Moments, and the WeFlow home pointing at it.
+//! 合成账号：它的会话、消息、图片和朋友圈，以及指向它的 WeFlow home。
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -16,7 +16,7 @@ use super::{
     SNS_POSTS, STEP, UNINDEXED, XOR_KEY,
 };
 
-/// Text of the `i`-th message: 8 to 117 characters of a small vocabulary.
+/// 第 `i` 条消息的文字：从一小组字词里取 8 到 117 个字符。
 pub(crate) fn text(i: i64) -> String {
     let r = ((i.wrapping_mul(2_654_435_761) >> 7) & 0xffff) as usize;
     let words: Vec<char> =
@@ -32,7 +32,7 @@ fn image_md5(i: i64) -> String {
     format!("{i:032x}")
 }
 
-/// A JPEG-looking file of `len` bytes, XOR-ed with the image key as an old `.dat` is.
+/// `len` 字节、开头像 JPEG 的文件，像旧格式的 `.dat` 那样与图片的异或密钥做了异或。
 pub(crate) fn image_dat(len: usize, seed: i64) -> Vec<u8> {
     let mut plain = vec![0xFF, 0xD8, 0xFF, 0xE0];
     plain.extend((0..len - 4).map(|k| (k as u8).wrapping_mul(7).wrapping_add(seed as u8) | 1));
@@ -56,8 +56,7 @@ fn group_message(i: i64, members: &[&'static str]) -> MsgSpec {
     MsgSpec::text(i, sender, at, &text(i))
 }
 
-/// The conversation list: the group, then the private chats ten minutes apart. With `pushed`, that private chat
-/// has a new message ([`PUSHED_AT`]).
+/// 会话列表：先是群，然后是相隔十分钟的各个私聊。给了 `pushed` 时，那个私聊有一条新消息（[`PUSHED_AT`]）。
 pub(crate) fn session_specs(args: &Args, pushed: Option<usize>) -> Vec<SessionSpec<'static>> {
     let last = T0 + args.messages * STEP;
     let mut sessions = vec![SessionSpec {
@@ -84,7 +83,7 @@ pub(crate) fn session_specs(args: &Args, pushed: Option<usize>) -> Vec<SessionSp
     sessions
 }
 
-/// The message database the push check adds, and removes once the server has stopped.
+/// 推送检查加上的消息库，服务停止后再删掉。
 pub(crate) fn pushed_shard(data: &Path) -> PathBuf {
     data.join(OWNER)
         .join(format!("db_storage/message/message_{SHARDS}.db"))
@@ -160,7 +159,7 @@ fn build(data: &Path, args: &Args) -> Result<Fixture> {
         }
         f.message_shard(shard as u32, &convs);
     }
-    // WeChat's own index of the group, which has not caught up with its newest messages
+    // 微信自己的群消息搜索索引，还没有收录最新的几条消息
     let indexed: Vec<FtsSpec<'_>> = (1..=args.messages - UNINDEXED)
         .filter(|i| i % IMAGE_EVERY != 0)
         .map(|i| {
@@ -176,7 +175,7 @@ fn build(data: &Path, args: &Args) -> Result<Fixture> {
         })
         .collect();
     f.message_fts_db(&[indexed]);
-    // the friends' moments, newest first by tid as WeChat keeps them
+    // 好友的朋友圈，与微信存放的一样，按 tid 最新的在前
     let posts: Vec<SnsPostSpec<'_>> = (0..SNS_POSTS)
         .map(|k| SnsPostSpec {
             tid: SNS_POSTS - k,
@@ -207,6 +206,7 @@ fn build(data: &Path, args: &Args) -> Result<Fixture> {
     Ok(f)
 }
 
+/// 以 `home` 为 `WEFLOW_HOME`、输出英文、不读环境里的访问令牌的 `weflow` 命令。
 pub(crate) fn weflow_command(weflow: &Path, home: &Path) -> Command {
     let mut cmd = Command::new(weflow);
     cmd.env("WEFLOW_HOME", home)
@@ -216,7 +216,7 @@ pub(crate) fn weflow_command(weflow: &Path, home: &Path) -> Command {
     cmd
 }
 
-/// The WeFlow home of the synthetic account, built when missing or of another size.
+/// 合成账号的 WeFlow home；不存在、规模不同或者留着推送检查加上的消息库时重新生成。
 pub(crate) fn synthetic_home(weflow: &Path, args: &Args) -> Result<PathBuf> {
     let data = args.work.join("data");
     let home = args.work.join("home");
@@ -230,7 +230,7 @@ pub(crate) fn synthetic_home(weflow: &Path, args: &Args) -> Result<PathBuf> {
     let built = std::fs::read(&stamp)
         .ok()
         .and_then(|b| serde_json::from_slice::<Value>(&b).ok());
-    // a pushed message left by a run that stopped early changes the answers: build again
+    // 提前中断的运行留下的推送消息会改变回答：重新生成
     if built.as_ref() != Some(&size) || !data.exists() || pushed_shard(&data).exists() {
         let start = Instant::now();
         let _ = std::fs::remove_file(&stamp);

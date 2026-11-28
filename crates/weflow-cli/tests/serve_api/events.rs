@@ -1,10 +1,11 @@
-//! Event streams: `/health/events` and the push of new messages.
+//! 事件流：`/health/events`、作业的事件、服务停止时的 `bye`，以及新消息的推送。
 
 use std::io::{Read, Write};
 use std::net::TcpStream;
 
 use super::common::{account, start, start_env, temp_root, Server, TOKEN};
 
+/// 打开着的事件流连接，以及到目前为止收到的内容。
 struct EventStream {
     stream: TcpStream,
     text: String,
@@ -37,7 +38,7 @@ impl EventStream {
         }
     }
 
-    /// Reads until `needle` arrives (true) or `secs` pass (false).
+    /// 一直读到 `needle` 出现（返回 true）；过了 `secs` 秒或连接关闭时还没有出现则返回 false。
     fn wait_for(&mut self, needle: &str, secs: u64) -> bool {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(secs);
         let mut buf = [0u8; 4096];
@@ -65,7 +66,7 @@ fn health_events_say_hello_then_beat_without_a_token() {
     assert!(events.wait_for("event: heartbeat", 10), "{}", events.text);
     assert!(events.text.starts_with("HTTP/1.1 200"), "{}", events.text);
     assert!(events.text.contains("text/event-stream"), "{}", events.text);
-    // hello first, with what /health says; then heartbeats with the data
+    // 先是 hello，内容与 `/health` 的回答相同；之后是带着 `data` 的心跳
     let hello = events.text.find("event: hello").unwrap();
     assert!(hello < events.text.find("event: heartbeat").unwrap());
     for key in ["apiVersion", "version", "data"] {
@@ -84,7 +85,7 @@ fn health_events_say_hello_then_beat_without_a_token() {
         server.request("POST", "/health/events", &[], "").status,
         405
     );
-    // the Host check holds here too
+    // 这里同样检查 `Host` 头
     let mut stream = TcpStream::connect(&server.addr).unwrap();
     stream
         .write_all(
@@ -96,11 +97,10 @@ fn health_events_say_hello_then_beat_without_a_token() {
     assert!(reply.starts_with("HTTP/1.1 403"), "{reply}");
 }
 
-/// The events of a quiet job carry the same `heartbeat` event as the other streams, as often: `EventSource` reports no
-/// comment line.
+/// 作业没有动静时，它的事件流与其他事件流一样，以同样的间隔发送 `heartbeat` 事件：`EventSource` 不报告注释行。
 #[test]
 fn job_events_beat_while_the_job_is_quiet() {
-    // a registry that takes the connection and never answers: `web install` waits on it
+    // 接受连接却从不回答的仓库：`web install` 一直等着它
     let registry = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let registry_url = format!("http://{}", registry.local_addr().unwrap());
     let root = temp_root("job-heartbeat");
@@ -146,15 +146,15 @@ fn job_events_beat_while_the_job_is_quiet() {
     drop(registry);
 }
 
-/// Ctrl+C, and the signals `systemctl stop` or a closed terminal send, stop the server the same way (#810): the event
-/// streams end with `bye` and the processes of its jobs end with it. Ctrl+C is an interruption (130); the others
-/// ask it to end, which it does well (0). Windows has no way to send them to another process alone.
+/// Ctrl+C，以及 `systemctl stop` 和关闭终端时发出的信号，以同样的方式停止服务（#810）：
+/// 事件流以 `bye` 结束，作业的进程也随服务结束。Ctrl+C 是中断（退出码 130）；其他信号是请服务结束，
+/// 服务正常结束（退出码 0）。Windows 无法只给另一个进程发送这些信号，所以只在 Unix 上测试。
 #[cfg(unix)]
 #[test]
 fn every_request_to_stop_says_bye_and_ends_the_jobs() {
     use std::process::Command;
 
-    // a registry that takes the connection and never answers: `web install` waits on it for a minute
+    // 接受连接却从不回答的仓库：`web install` 要等它一分钟
     let registry = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let registry_url = format!("http://{}", registry.local_addr().unwrap());
     let alive = |pid: &str| {
@@ -239,7 +239,7 @@ fn new_messages_are_pushed_as_events() {
     let (home, fixture) = account(&root);
     let server = start(&home, &["--api-token", TOKEN]);
 
-    // as a browser asks: the events stream as they come, not compressed
+    // 像浏览器那样带着 `Accept-Encoding` 请求：事件随到随发，不压缩
     let mut first = EventStream::open(&server, &[("Accept-Encoding", "gzip, deflate, br")]);
     assert!(first.wait_for("event: ready", 10), "{}", first.text);
     assert!(
@@ -249,10 +249,10 @@ fn new_messages_are_pushed_as_events() {
     );
     assert!(first.text.starts_with("HTTP/1.1 200"), "{}", first.text);
     assert!(first.text.contains("text/event-stream"), "{}", first.text);
-    // the engine takes its baseline within a second of the first listener
+    // 第一个订阅者连上后，推送引擎在一秒内记下基线
     std::thread::sleep(std::time::Duration::from_secs(2));
 
-    // Bob writes again: a newer conversation time and a new message in the second message database
+    // Bob 又发了消息：会话的时间更新了，第二个消息库里多了一条新消息
     fixture.message_shard(
         1,
         &[(
@@ -303,19 +303,19 @@ fn new_messages_are_pushed_as_events() {
         .parse()
         .unwrap();
 
-    // a page that comes later gets the kept events; one that reconnects after them does not get them again
+    // 之后才连上的页面收到保留着的事件；在这些事件之后重新连上的页面不会再收到一次
     let mut later = EventStream::open(&server, &[]);
     assert!(later.wait_for("brand new", 5), "{}", later.text);
     let last = id.to_string();
     let mut again = EventStream::open(&server, &[("Last-Event-ID", &last)]);
     assert!(again.wait_for("event: ready", 5), "{}", again.text);
     assert!(!again.wait_for("brand new", 2), "{}", again.text);
-    // one that comes back with the id of a run before (from 1 on, say) misses none of this run's: they start at
-    // the time the server started
+    // 带着上一次运行的 ID（比如从 1 开始的）重新连上的页面，不会漏掉这次运行的事件：
+    // 这次运行的 ID 从服务启动时的毫秒时间开始
     assert!(id > 1_700_000_000_000, "{id}");
     let mut restarted = EventStream::open(&server, &[("Last-Event-ID", "57")]);
     assert!(restarted.wait_for("brand new", 5), "{}", restarted.text);
-    // nothing new: each message is pushed once
+    // 没有新消息：每条消息只推送一次
     assert!(
         !first.wait_for(&format!("id: {}", id + 1), 2),
         "{}",
