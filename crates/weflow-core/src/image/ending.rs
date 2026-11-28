@@ -1,24 +1,23 @@
-//! Where a picture's own bytes end, read from its structure: whether a decrypted `.dat` holds the whole picture or
-//! stops inside it, as a file WeChat is still writing does (#1112).
+//! 按图片的结构读出图片本身的字节在哪里结束，判断解密后的 `.dat` 是含有完整的图片，
+//! 还是像微信还在写入的文件那样在图片中间断开（#1112）。
 //!
-//! Only the structure is walked: JPEG markers and segment lengths, PNG chunks, GIF blocks, the RIFF size of a WebP.
-//! Nothing is decoded and no checksum is checked. Bytes after the end (a motion photo's video, padding) are not part of
-//! the picture and do not make it incomplete.
+//! 只沿着结构走：JPEG 的标记和段长度、PNG 的块、GIF 的块、WebP 的 RIFF 大小。不解码，也不核对校验和。
+//! 结尾之后的字节（动态照片附带的视频、填充）不属于图片，不会让图片算作不完整。
 
 use super::ImageFormat;
 
-/// Whether bytes hold a whole picture.
+/// 字节中是否有完整的图片。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Ending {
-    /// The picture ends at this offset.
+    /// 图片在这个偏移处结束。
     At(usize),
-    /// The bytes stop inside the picture, or break its structure before its end.
+    /// 字节在图片中间断开，或者在图片结束之前破坏了它的结构。
     CutShort,
-    /// Not one of the [`ImageFormat`]s (a WXGF container, say), whose end is not read here.
+    /// 不是 [`ImageFormat`] 中的格式（例如 WXGF 容器），这里不读它的结尾。
     Unknown,
 }
 
-/// Where the picture in `data` ends.
+/// `data` 中的图片在哪里结束。
 pub fn of(data: &[u8]) -> Ending {
     let end = match ImageFormat::of(data) {
         Some(ImageFormat::Jpeg) => jpeg_end(data),
@@ -30,9 +29,8 @@ pub fn of(data: &[u8]) -> Ending {
     end.map_or(Ending::CutShort, Ending::At)
 }
 
-/// Whether `data` stops inside its picture: [`of`] is [`Ending::CutShort`]. A JPEG ending in its EOI marker or a PNG
-/// in its IEND chunk is taken as whole without walking it (a cut that ends there by chance is one in tens of
-/// thousands).
+/// `data` 是否在图片中间断开，即 [`of`] 为 [`Ending::CutShort`]。以 EOI 标记结尾的 JPEG 和以 IEND 块结尾的 PNG
+/// 不再沿结构走，直接视为完整（断开处碰巧落在这里的情况只有几万分之一）。
 pub fn is_cut_short(data: &[u8]) -> bool {
     let closed = match ImageFormat::of(data) {
         Some(ImageFormat::Jpeg) => data.ends_with(&[0xFF, 0xD9]),
@@ -42,20 +40,18 @@ pub fn is_cut_short(data: &[u8]) -> bool {
     !closed && of(data) == Ending::CutShort
 }
 
-/// The end of a JPEG's EOI marker. Segments are skipped by their length; entropy-coded data runs to the next marker
-/// that is not a stuffed zero or a restart. Bytes where a marker should start are skipped up to the next `FF`, as
-/// libjpeg does ("extraneous bytes before marker").
+/// JPEG 的 EOI 标记结束的位置。各段按长度跳过；熵编码数据一直到下一个不是填充零或重启标记的标记为止。
+/// 应当是标记开头的位置上的字节一直跳到下一个 `FF`，与 libjpeg 的做法相同（`extraneous bytes before marker`）。
 ///
-/// After the first scan only the markers that may come between scans or end the picture are taken: in noise (the
-/// tail of a `.dat` decrypted before WeChat finished it) any other one breaks the structure, where skipping it by a
-/// made-up length would go on until an `FF D9` turns up by chance.
+/// 第一段扫描之后只接受扫描之间可能出现的标记和结束图片的标记：在乱码中（微信写完之前就被解密的 `.dat` 的尾部），
+/// 其他标记都视为结构被破坏；如果按乱码中的长度跳过它，会一直走到碰巧出现的 `FF D9`。
 fn jpeg_end(d: &[u8]) -> Option<usize> {
-    // past SOI
+    // 跳过 SOI
     let mut i = 2;
     let mut scanned = false;
     loop {
         i += memchr::memchr(0xFF, d.get(i..)?)?;
-        // fill bytes before the marker's code
+        // 标记代码之前的填充字节
         while *d.get(i)? == 0xFF {
             i += 1;
         }
@@ -63,9 +59,9 @@ fn jpeg_end(d: &[u8]) -> Option<usize> {
         i += 1;
         match code {
             0xD9 => return Some(i),
-            // a stuffed zero outside entropy-coded data, TEM or a restart: no length follows
+            // 熵编码数据之外的填充零、TEM 或重启标记：后面没有长度
             0x00 | 0x01 | 0xD0..=0xD7 if !scanned => continue,
-            // what may come between scans: DHT, SOS, DQT, DNL, DRI, APPn, COM
+            // 扫描之间可能出现的标记：DHT、SOS、DQT、DNL、DRI、APPn、COM
             0xC4 | 0xDA..=0xDD | 0xE0..=0xEF | 0xFE => {}
             _ if scanned => return None,
             _ => {}
@@ -81,7 +77,7 @@ fn jpeg_end(d: &[u8]) -> Option<usize> {
     }
 }
 
-/// The `FF` of the marker that ends the entropy-coded data starting at `i`.
+/// 从 `i` 开始的熵编码数据结束处的标记的 `FF` 所在的位置。
 fn scan_end(d: &[u8], mut i: usize) -> Option<usize> {
     loop {
         let ff = i + memchr::memchr(0xFF, d.get(i..)?)?;
@@ -92,9 +88,9 @@ fn scan_end(d: &[u8], mut i: usize) -> Option<usize> {
     }
 }
 
-/// The end of a PNG's IEND chunk: chunks are a length, a type, the data and a CRC.
+/// PNG 的 IEND 块结束的位置：每个块依次是长度、类型、数据和 CRC。
 fn png_end(d: &[u8]) -> Option<usize> {
-    // past the signature
+    // 跳过签名
     let mut i = 8;
     loop {
         let len = u32::from_be_bytes(d.get(i..i + 4)?.try_into().ok()?);
@@ -109,23 +105,23 @@ fn png_end(d: &[u8]) -> Option<usize> {
     }
 }
 
-/// The end of a GIF's trailer (`3B`): after the header and the global colour table come extensions and images, each
-/// a run of sub-blocks closed by an empty one.
+/// GIF 的结尾标记（`3B`）结束的位置：文件头和全局颜色表之后是扩展和图像，
+/// 每个都是一串以空的子块结束的子块。
 fn gif_end(d: &[u8]) -> Option<usize> {
     let mut i = 13 + colour_table_len(*d.get(10)?);
     loop {
         match *d.get(i)? {
             0x3B => return Some(i + 1),
-            // introducer, label
+            // 扩展引入符和标签
             0x21 => i = sub_blocks_end(d, i + 2)?,
-            // the 10-byte descriptor, the local colour table, the LZW minimum code size
+            // 10 字节的图像描述符、局部颜色表、LZW 最小码长
             0x2C => i = sub_blocks_end(d, i + 10 + colour_table_len(*d.get(i + 9)?) + 1)?,
             _ => return None,
         }
     }
 }
 
-/// The bytes of the colour table a GIF's packed field describes.
+/// GIF 的打包字段描述的颜色表的字节数。
 fn colour_table_len(flags: u8) -> usize {
     if flags & 0x80 == 0 {
         0
@@ -134,7 +130,7 @@ fn colour_table_len(flags: u8) -> usize {
     }
 }
 
-/// The end of the run of GIF sub-blocks starting at `i`.
+/// 从 `i` 开始的一串 GIF 子块结束的位置。
 fn sub_blocks_end(d: &[u8], mut i: usize) -> Option<usize> {
     loop {
         let len = usize::from(*d.get(i)?);
@@ -145,7 +141,7 @@ fn sub_blocks_end(d: &[u8], mut i: usize) -> Option<usize> {
     }
 }
 
-/// The end of a WebP's RIFF chunk, by the size its header gives.
+/// WebP 的 RIFF 块按文件头给出的大小结束的位置。
 fn webp_end(d: &[u8]) -> Option<usize> {
     let size = u32::from_le_bytes(d.get(4..8)?.try_into().ok()?);
     usize::try_from(size)
@@ -159,7 +155,7 @@ mod tests {
     use super::*;
     use proptest::prelude::*;
 
-    /// A JPEG of `width` × `height` grey-ish pixels from `seed`, written by `jpeg-encoder`.
+    /// 由 `jpeg-encoder` 写出的 `width` × `height` 的 JPEG，像素由 `seed` 生成。
     fn jpeg(width: u16, height: u16, seed: u8, progressive: bool, restart: u16) -> Vec<u8> {
         let pixels: Vec<u8> = (0..usize::from(width) * usize::from(height) * 3)
             .map(|i| {
@@ -177,8 +173,7 @@ mod tests {
         out
     }
 
-    /// A PNG of one row of `width` pixels in `chunks` IDAT chunks (the data is not a valid deflate stream: only the
-    /// chunks are walked).
+    /// 一行 `width` 个像素、分成 `chunks` 个 IDAT 块的 PNG（数据不是有效的 deflate 流：这里只沿着块走）。
     fn png(width: u32, chunks: usize) -> Vec<u8> {
         let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
         let mut chunk = |kind: &[u8], data: &[u8]| {
@@ -200,10 +195,10 @@ mod tests {
         out
     }
 
-    /// A GIF with a global colour table, a comment extension and `frames` images.
+    /// 有全局颜色表、一个注释扩展和 `frames` 幅图像的 GIF。
     fn gif(frames: usize) -> Vec<u8> {
         let mut out = b"GIF89a".to_vec();
-        // 4 × 4, a global table of 4 colours
+        // 4 × 4，有 4 种颜色的全局颜色表
         out.extend_from_slice(&[4, 0, 4, 0, 0x81, 0, 0]);
         out.extend_from_slice(&[0; 12]);
         out.extend_from_slice(&[0x21, 0xFE, 3, b'a', b'b', b'c', 0]);
@@ -252,7 +247,7 @@ mod tests {
     #[test]
     fn stray_bytes_between_jpeg_segments_are_skipped() {
         let picture = jpeg(16, 16, 11, false, 0);
-        // after the APP0 segment, which `jpeg-encoder` writes first
+        // 插在 `jpeg-encoder` 最先写出的 APP0 段之后
         let app0_end = 4 + usize::from(u16::from_be_bytes([picture[4], picture[5]]));
         let mut stray = picture[..app0_end].to_vec();
         stray.extend_from_slice(&[0, 0, 0x20]);
@@ -260,8 +255,8 @@ mod tests {
         assert_eq!(of(&stray), Ending::At(stray.len()));
     }
 
-    /// A `.dat` WeChat was still writing, decrypted: the last bytes the header calls the XOR-ed tail are taken from
-    /// the middle and XOR-ed, so the picture's real tail is missing and noise stands in its place.
+    /// 解密微信还在写入的 `.dat` 得到的数据：文件头称为 XOR 尾部的最后几个字节其实取自中间部分并经过异或，
+    /// 所以图片真正的尾部缺失，由乱码代替。
     fn with_noise_tail(picture: &[u8], cut: usize, tail: usize, key: u8) -> Vec<u8> {
         let mut out = picture[..cut].to_vec();
         let start = out.len().saturating_sub(tail);
@@ -302,7 +297,7 @@ mod tests {
                 webp(usize::from(width)),
             ] {
                 prop_assert_eq!(of(&picture), Ending::At(picture.len()));
-                // at least the bytes that tell the format apart
+                // 至少保留能区分格式的字节
                 let cut = 12 + cut.index(picture.len() - 12);
                 prop_assert_eq!(of(&picture[..cut]), Ending::CutShort, "cut at {} of {}", cut, picture.len());
             }

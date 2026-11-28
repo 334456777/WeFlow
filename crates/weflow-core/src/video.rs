@@ -1,7 +1,6 @@
-//! The videos WeChat keeps on disk.
+//! 微信保存在磁盘上的视频。
 //!
-//! It locates the videos (`<account>/msg/video/<yyyy-mm>/<md5>.mp4`) and their cover and thumbnail images, and
-//! extracts a video's md5 from its message's XML.
+//! 查找视频（`<账号>/msg/video/<yyyy-mm>/<md5>.mp4`）及其封面和缩略图，并从消息的 XML 中取出视频的 md5。
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -12,15 +11,16 @@ use base64::Engine;
 use crate::chat_msg::normalize_video_file_token;
 use crate::message::xml::rx;
 
-/// How a video's cover and thumbnail are given.
+/// 视频的封面和缩略图以什么形式给出。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PosterFormat {
-    /// As a `data:` URL holding the image.
+    /// 含图片内容的 `data:` URL。
     DataUrl,
-    /// As a `file://` URL of the image.
+    /// 指向图片的 `file://` URL。
     FileUrl,
 }
 
+/// 所有月份文件夹的列表中一个视频的文件：视频、封面和缩略图。
 #[derive(Debug, Clone, Default)]
 struct IndexEntry {
     video: Option<PathBuf>,
@@ -28,25 +28,24 @@ struct IndexEntry {
     thumb: Option<PathBuf>,
 }
 
-/// Where a message's video and its poster are (`video info`); the fields left out, as WeFlow's desktop app's
-/// `VideoInfo`, when there is nothing.
+/// 消息的视频及其封面所在的位置（`video info`）；与桌面版的 `VideoInfo` 一样，没有内容的字段省略。
 #[derive(Debug, Clone, Default, serde::Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct VideoInfo {
-    /// The video file's path.
+    /// 视频文件的路径。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub video_url: Option<String>,
-    /// A `data:` URL, or a `file://` one with `no-data-url`.
+    /// 封面：`data:` URL；带 `--no-data-url` 时为 `file://` URL。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cover_url: Option<String>,
-    /// The small thumbnail, as `coverUrl`.
+    /// 小缩略图，形式与 `coverUrl` 相同。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub thumb_url: Option<String>,
-    /// Whether the video is on this computer.
+    /// 视频是否在这台电脑上。
     pub exists: bool,
 }
 
-/// Year-month directories, newest first (`b.localeCompare(a)` on ASCII names).
+/// `base` 下的年月目录，最新的在前（相当于对 ASCII 名称做 `b.localeCompare(a)`）。
 fn year_month_dirs(base: &Path) -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = std::fs::read_dir(base)
         .map(|rd| {
@@ -60,6 +59,8 @@ fn year_month_dirs(base: &Path) -> Vec<PathBuf> {
     dirs
 }
 
+/// 列出所有月份文件夹，按 md5 建立视频、封面和缩略图的索引：新的月份在前，同一个名称取先找到的；
+/// `<md5>_raw.mp4` 也记在 `<md5>` 下，`_raw` 的条目没有封面或缩略图时用 `<md5>` 的。
 fn build_index(base: &Path) -> HashMap<String, IndexEntry> {
     let mut index: HashMap<String, IndexEntry> = HashMap::new();
     for dir in year_month_dirs(base) {
@@ -124,7 +125,8 @@ fn build_index(base: &Path) -> HashMap<String, IndexEntry> {
     index
 }
 
-/// `pathToFileURL(path).toString()`
+/// `path` 的 `file://` URL，与 Node.js 的 `pathToFileURL(path).toString()` 相同：相对路径先接在当前目录后面，
+/// URL 中不允许直接出现的字节按百分号编码。
 pub fn path_to_file_url(path: &Path) -> String {
     let abs = if path.is_absolute() {
         path.to_path_buf()
@@ -165,6 +167,7 @@ pub fn path_to_file_url(path: &Path) -> String {
     out
 }
 
+/// `path` 处的图片按 `format` 给出的 URL；没有路径或文件不存在时为 `None`。
 fn poster_url(path: Option<&Path>, mime: &str, format: PosterFormat) -> Option<String> {
     let path = path.filter(|p| p.exists())?;
     match format {
@@ -179,6 +182,7 @@ fn poster_url(path: Option<&Path>, mime: &str, format: PosterFormat) -> Option<S
     }
 }
 
+/// 已经找到的视频的 [`VideoInfo`]；`include_poster` 为 `false` 时不给封面和缩略图。
 fn info_for(
     video: &Path,
     cover: Option<&Path>,
@@ -198,7 +202,7 @@ fn info_for(
     info
 }
 
-/// The video found in a listing of every month folder (md5, then the `_raw` twin).
+/// 在所有月份文件夹的列表中找到的视频的信息（先按 md5，再按对应的 `_raw`）；找不到时 `exists` 为 `false`。
 pub fn video_info(
     video_base_dir: &Path,
     md5: &str,
@@ -210,19 +214,18 @@ pub fn video_info(
         .map_or_else(VideoInfo::default, |f| info_of(&f, include_poster, format))
 }
 
-/// The files WeChat keeps of a video: the video itself, and where its cover and its small thumbnail are (they
-/// may not exist).
+/// 微信为一个视频保存的文件：视频本身，以及封面和小缩略图的位置（它们可能不存在）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VideoFiles {
-    /// The video, `<md5>.mp4`.
+    /// 视频，`<md5>.mp4`。
     pub video: PathBuf,
-    /// Its cover, `<md5>.jpg`.
+    /// 封面，`<md5>.jpg`。
     pub cover: Option<PathBuf>,
-    /// Its small thumbnail, `<md5>_thumb.jpg`.
+    /// 小缩略图，`<md5>_thumb.jpg`。
     pub thumb: Option<PathBuf>,
 }
 
-/// The md5 and its `_raw` twin, the names a video may have.
+/// 视频可能用的两个名称：md5 本身和对应的 `_raw`；md5 为空时为 `None`。
 fn names_of(md5: &str) -> Option<Vec<String>> {
     let normalized = md5.trim().to_lowercase();
     if normalized.is_empty() {
@@ -236,7 +239,7 @@ fn names_of(md5: &str) -> Option<Vec<String>> {
     Some(vec![real, twin])
 }
 
-/// The files of the video file `video`: its cover and its thumbnail are beside it, named after it.
+/// 视频文件 `video` 的各个文件：封面和缩略图在它旁边，按它的名称（去掉 `_raw`）命名。
 pub fn files_beside(video: PathBuf) -> VideoFiles {
     let stem = video
         .file_stem()
@@ -251,7 +254,7 @@ pub fn files_beside(video: PathBuf) -> VideoFiles {
     }
 }
 
-/// [`video_info`]'s answer for files already found.
+/// 对已经找到的文件给出 [`video_info`] 的结果。
 pub fn info_of(files: &VideoFiles, include_poster: bool, format: PosterFormat) -> VideoInfo {
     info_for(
         &files.video,
@@ -262,7 +265,7 @@ pub fn info_of(files: &VideoFiles, include_poster: bool, format: PosterFormat) -
     )
 }
 
-/// The files of the video `md5` in one month folder.
+/// 在一个月份文件夹 `dir` 中按 `names`（md5 和对应的 `_raw`）找到的视频文件。
 fn in_folder(dir: &Path, names: &[String]) -> Option<VideoFiles> {
     names.iter().find_map(|name| {
         let video = dir.join(format!("{name}.mp4"));
@@ -277,9 +280,8 @@ fn in_folder(dir: &Path, names: &[String]) -> Option<VideoFiles> {
     })
 }
 
-/// WeChat's video folder (`msg/video`), for finding the videos of messages. A video in the folder of the month its
-/// message was sent is found without listing anything; the others are looked up in a listing of every month folder,
-/// made when the first of them is looked for and kept for the next ones, so an export lists the folder at most once.
+/// 微信的视频文件夹（`msg/video`），用来查找消息的视频。在消息发送月份的文件夹中的视频不用列出任何文件夹就能找到；
+/// 其余的在所有月份文件夹的列表中查找，列表在第一次需要时生成，之后一直保留，所以一次导出最多列出一次。
 #[derive(Debug)]
 pub struct VideoFolder {
     base: PathBuf,
@@ -287,7 +289,7 @@ pub struct VideoFolder {
 }
 
 impl VideoFolder {
-    /// The folder `base`, not listed yet.
+    /// 文件夹 `base`，还没有列出。
     pub fn new(base: PathBuf) -> Self {
         Self {
             base,
@@ -295,9 +297,8 @@ impl VideoFolder {
         }
     }
 
-    /// The files of the video `md5` sent in `month` (`yyyy-mm`, where WeChat puts it; empty when unknown): first in
-    /// that month's folder, else in the listing of every month folder (`md5`, then its `_raw` twin; the newest month
-    /// first).
+    /// 在 `month`（`yyyy-mm`，即微信存放它的月份；不知道时为空）发送的视频 `md5` 的文件：
+    /// 先在这个月份的文件夹中找，找不到时在所有月份文件夹的列表中找（先 `md5` 后对应的 `_raw`，新的月份优先）。
     pub fn find(&self, md5: &str, month: &str) -> Option<VideoFiles> {
         let names = names_of(md5)?;
         if !month.is_empty() {
@@ -318,12 +319,13 @@ impl VideoFolder {
     }
 }
 
-/// The files of a message's video sent in `month` (see [`VideoFolder::find`]).
+/// 在 `month` 发送的消息的视频文件（见 [`VideoFolder::find`]）。
 pub fn video_files(video_base_dir: &Path, md5: &str, month: &str) -> Option<VideoFiles> {
     VideoFolder::new(video_base_dir.to_path_buf()).find(md5, month)
 }
 
-/// `parseVideoMd5`: five strategies, in WeFlow's desktop app's order.
+/// 从消息内容中取出视频的 md5，转成小写（桌面版的 `parseVideoMd5`）。按桌面版的顺序尝试五种写法：
+/// `<videomsg>` 的 `md5`、`rawmd5` 属性，前面不是字母的任意 `md5` 属性，`<md5>` 元素，任意的 `rawmd5` 属性。
 pub fn parse_video_md5(content: &str) -> Option<String> {
     if content.is_empty() {
         return None;
@@ -338,7 +340,7 @@ pub fn parse_video_md5(content: &str) -> Option<String> {
     {
         return Some(lower(&c));
     }
-    // `(?<![a-z])md5\s*=` without lookbehind: require a non-letter (or start) before it
+    // 不用后顾断言实现 `(?<![a-z])md5\s*=`：要求前面是非字母字符或开头
     if let Some(c) = rx(r#"(?i)(?:^|[^a-z])md5\s*=\s*['"]([a-fA-F0-9]+)['"]"#).captures(content) {
         return Some(lower(&c));
     }
@@ -419,7 +421,7 @@ mod tests {
         assert!(json.get("coverUrl").is_none());
         assert_eq!(json["exists"], true);
 
-        // `_raw` lookups resolve to the base file and vice versa
+        // 按 `_raw` 查找时找到不带 `_raw` 的文件，反过来也一样
         let raw = format!("{md5}_raw");
         assert!(video_info(&base, &raw, true, PosterFormat::FileUrl).exists);
         let fu = video_info(&base, md5, true, PosterFormat::FileUrl);
@@ -451,7 +453,7 @@ mod tests {
         }
         let folder = VideoFolder::new(base.to_path_buf());
 
-        // in the folder of its month: found without the listing
+        // 在它的月份文件夹中：不列出文件夹就能找到
         let found = folder.find(in_month, "2024-01").unwrap();
         assert!(found.video.ends_with(format!("2024-01/{in_month}.mp4")));
         assert!(
@@ -459,7 +461,7 @@ mod tests {
             "listed for a video in its month"
         );
 
-        // in another month (or the month unknown): found in the listing
+        // 在别的月份中（或不知道月份）：在列表中找到
         let found = folder.find(elsewhere, "2024-01").unwrap();
         assert!(found.video.ends_with(format!("2023-06/{elsewhere}.mp4")));
         assert!(folder.find(&format!("{elsewhere}_raw"), "").is_some());
@@ -467,7 +469,7 @@ mod tests {
             .find("ffffffffffffffffffffffffffffffff", "2024-01")
             .is_none());
 
-        // the listing is kept: a video that appears later is found in its month folder only
+        // 列表一直保留：之后才出现的视频只能在它的月份文件夹中找到
         std::fs::write(base.join("2023-06").join(format!("{later}.mp4")), b"video").unwrap();
         assert!(folder.find(later, "").is_none());
         assert!(folder.find(later, "2023-06").is_some());
@@ -478,7 +480,7 @@ mod tests {
 
     #[test]
     fn file_urls_percent_encode_like_node() {
-        // On Windows a rooted path gets the current drive ("file:///D:/a%20b/...").
+        // 在 Windows 上，以根开头的路径会加上当前驱动器（`file:///D:/a%20b/...`）。
         let url = path_to_file_url(Path::new("/a b/c#d/é.mp4"));
         assert!(url.starts_with("file:///"), "{url}");
         assert!(url.ends_with("/a%20b/c%23d/%C3%A9.mp4"), "{url}");

@@ -1,14 +1,14 @@
-//! Image-key derivation: the keys of a code, their check against a thumbnail, the thumbnail templates and the
-//! candidate wxids. The `kvcomm` cache yields *codes*; the AES key depends on the account's wxid, so candidate wxids
-//! are verified against a `_t.dat` template.
+//! 图片密钥的推导：由 code 推导密钥、用缩略图核对密钥、扫描样本缩略图，以及清洗候选的 wxid。
+//! `kvcomm` 缓存给出的是 code，AES 密钥还取决于账号的 wxid，所以候选的 wxid 要用 `_t.dat` 样本核对。
 
 use std::path::{Path, PathBuf};
 
 use aes::cipher::{Array, BlockCipherDecrypt, KeyInit};
 
+/// V2 `.dat` 文件开头的 6 个字节。
 const V2_MAGIC: [u8; 6] = [0x07, 0x08, 0x56, 0x32, 0x08, 0x07];
 
-/// The wxid the image key is derived from: everything before the second underscore.
+/// 推导图片密钥用的 wxid：第二个下划线之前的部分；没有第二个下划线时为整个 wxid。
 pub fn clean_wxid(wxid: &str) -> String {
     let Some(first) = wxid.find('_') else {
         return wxid.to_string();
@@ -19,7 +19,7 @@ pub fn clean_wxid(wxid: &str) -> String {
     }
 }
 
-/// The image keys of a code: xor = code & 0xFF, aes = first 16 hex chars of md5(code + [`clean_wxid`]).
+/// code 对应的图片密钥：xor = code & 0xFF，aes = md5(code + [`clean_wxid`]) 的前 16 个十六进制字符。
 pub fn derive_image_keys(code: u64, wxid: &str) -> (u8, String) {
     use md5::{Digest, Md5};
     let hash: String = Md5::digest(format!("{code}{}", clean_wxid(wxid)).as_bytes())
@@ -29,7 +29,7 @@ pub fn derive_image_keys(code: u64, wxid: &str) -> (u8, String) {
     ((code & 0xff) as u8, hash[..16].to_string())
 }
 
-/// Whether an AES key is right: the key must decrypt the template block into an image header.
+/// AES 密钥是否正确：用它解密样本的首块，要能得到图片头（也接受以 `RIFF` 或 `wxgf` 开头的块）。
 pub fn verify_derived_aes_key(aes_key: &str, ciphertext: &[u8]) -> bool {
     if !aes_key.is_ascii() {
         return false;
@@ -44,48 +44,49 @@ pub fn verify_derived_aes_key(aes_key: &str, ciphertext: &[u8]) -> bool {
     let mut block = Array::from(*ciphertext);
     cipher.decrypt_block(&mut block);
     let d = block.as_slice();
-    // one block shows a RIFF file's start, not the `WEBP` at byte 8
+    // 以 `RIFF` 开头的块都接受，不要求第 8 个字节起是 `WEBP`
     crate::image::ImageFormat::of(d).is_some() || d.starts_with(b"RIFF") || d.starts_with(b"wxgf")
 }
 
-/// Bounded template search: examine at most `budget` entries, then select the newest
-/// structurally valid V2 thumbnails in that search, rather than stopping at `limit` files.
+/// 有预算的样本扫描：最多检查 `budget` 个条目，再从中选出最新的、结构有效的 V2 缩略图；
+/// 不是找到 `limit` 个文件就停止，所以留下的是预算内最新的样本。
 #[derive(Debug, Default, serde::Serialize)]
 pub struct TemplateScan {
-    /// The thumbnails kept, the newest first, at most `limit`.
+    /// 留下的缩略图，最新的在前，最多 `limit` 个。
     #[serde(skip)]
     pub templates: Vec<ImageTemplate>,
-    /// The entries of the folder looked at.
+    /// 检查过的条目数。
     pub entries_scanned: usize,
-    /// The `_t.dat` files in the V2 format with lengths that fit.
+    /// V2 格式、长度相符的 `_t.dat` 文件数。
     pub valid_templates: usize,
-    /// The `_t.dat` files of another format.
+    /// 其他格式的 `_t.dat` 文件数。
     pub invalid_format: usize,
-    /// The V2 `_t.dat` files cut short or with lengths that do not fit.
+    /// 被截断或长度不符的 V2 `_t.dat` 文件数。
     pub damaged_templates: usize,
-    /// The entries that could not be read.
+    /// 读不了的条目数。
     pub read_errors: usize,
-    /// Whether the folder has entries past the budget.
+    /// 预算之外是否还有条目。
     pub truncated: bool,
-    /// Whether more thumbnails were found than kept.
+    /// 找到的缩略图是否比留下的多。
     pub templates_truncated: bool,
 }
 
-/// A V2 thumbnail to check image keys against.
+/// 用来核对图片密钥的 V2 缩略图。
 #[derive(Debug)]
 pub struct ImageTemplate {
-    /// The `_t.dat` file.
+    /// `_t.dat` 文件的路径。
     pub path: PathBuf,
-    /// Its first AES block.
+    /// AES 部分的第一个块。
     pub cipher: [u8; 16],
-    /// The XOR key its last two bytes give when they are a JPEG's end (`FF D9`); none when the XOR part is shorter.
+    /// 最后两个字节是 JPEG 的结尾（`FF D9`）时由它们得出的 XOR 密钥；
+    /// XOR 部分不到两个字节，或两个字节得出的密钥不一致时为 `None`。
     pub tail_xor: Option<u8>,
-    /// When the file was last written.
+    /// 文件最后修改的时间。
     pub modified: Option<std::time::SystemTime>,
 }
 
-/// The V2 thumbnails (`_t.dat`) among the first `budget` entries of the account's folder `user_dir`, in name order,
-/// the newest `limit` of them kept.
+/// 按名称顺序遍历账号目录 `user_dir` 的前 `budget` 个条目，找出其中的 V2 缩略图（`_t.dat`），留下最新的 `limit` 个。
+/// 不跟随符号链接（`user_dir` 本身除外）。
 pub fn scan_templates(user_dir: &Path, budget: usize, limit: usize) -> TemplateScan {
     use std::io::{Read, Seek, SeekFrom};
     let mut scan = TemplateScan::default();
@@ -169,6 +170,7 @@ pub fn scan_templates(user_dir: &Path, budget: usize, limit: usize) -> TemplateS
     finish_scan(scan, limit)
 }
 
+/// 把找到的缩略图按修改时间从新到旧（相同时按路径）排序，只留下 `limit` 个。
 fn finish_scan(mut scan: TemplateScan, limit: usize) -> TemplateScan {
     scan.templates.sort_by(|a, b| {
         b.modified
@@ -230,7 +232,7 @@ mod tests {
         data.extend((0u8..16).collect::<Vec<_>>());
         data.extend_from_slice(&[0; 16]);
         data.extend_from_slice(&[0, 0]);
-        // tail (x, y) with x ^ 0xFF == y ^ 0xD9
+        // 尾部 (x, y)，满足 x ^ 0xFF == y ^ 0xD9
         let x = 0xa5u8;
         let y = (x ^ 0xff) ^ 0xd9;
         let n = data.len();

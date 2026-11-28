@@ -1,9 +1,8 @@
-//! The keys of a profile that WeFlow reads beside its fields, kept in the profile's `extra`: the settings of the AI
-//! insights, the message push, the statistics, the image auto-download and the progress bar (#1042, #1149).
+//! 档案的字段以外 WeFlow 读取的键（#1042、#1149），保存在档案的 `extra` 中：
+//! AI 见解、消息推送、统计、原图自动下载和进度条的设置。
 //!
-//! Each key takes one kind of value. [`Kind::settle`] refuses a value of another kind and gives one it takes the form
-//! the readers look for: a switch is a JSON boolean, a count a whole number, a mode its name in lower case. The bounds,
-//! names and defaults of the switches, counts, numbers and modes are their descriptions in [`super::keys`].
+//! 每个键只接受一种值。[`Kind::settle`] 拒绝其他种类的值，并把接受的值换成读取方查找的形式：开关为 JSON 布尔值，
+//! 计数为整数，模式为小写的名称。开关、计数、数字和模式的范围、名称和默认值见 [`super::keys`] 中它们的定义。
 
 use serde_json::{Number, Value};
 
@@ -11,28 +10,28 @@ use super::keys::{self, Choice, Count};
 use super::{as_bool, as_seconds, as_string};
 use crate::error::{AppError, AppResult};
 
-/// What a key takes, and the form it is kept in.
+/// 一个键接受的值，以及保存的形式。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) enum Kind {
-    /// `true` or `false`, or a word [`as_bool`] takes for them; kept as a JSON boolean.
+    /// `true` 或 `false`，或者 [`as_bool`] 接受的同义的词；保存为 JSON 布尔值。
     Switch,
-    /// A whole number of seconds, 0 or more ([`as_seconds`]).
+    /// 秒数，0 或更大的整数（[`as_seconds`]）。
     Seconds,
-    /// A whole number in the bounds of the count.
+    /// 计数范围内的整数。
     Count(Count),
-    /// A number in the bounds of the number, a fraction or a whole one.
+    /// 数字范围内的数，可以是小数或整数。
     Number(keys::Number),
-    /// One of the names of the choice, in any case; kept in lower case.
+    /// 模式的名称之一，不分大小写；保存为小写。
     Choice(Choice),
-    /// A JSON array of conversation ids.
+    /// 会话 ID 组成的 JSON 数组。
     Ids,
-    /// A JSON object whose keys are conversation ids.
+    /// 以会话 ID 为键的 JSON 对象。
     ById,
-    /// Text, kept as it is typed.
+    /// 文字，按输入原样保存。
     Text,
 }
 
-/// Each key and what it takes, in the order `config set --help` lists them.
+/// 各个键及其接受的值，按 `config set --help` 列出的顺序。
 pub(super) const KEYS: &[(&str, Kind)] = &[
     ("auto_download_whitelist", Kind::Ids),
     (keys::NO_PROGRESS.name, Kind::Switch),
@@ -87,26 +86,26 @@ pub(super) const KEYS: &[(&str, Kind)] = &[
     ("analytics_excluded_usernames", Kind::Ids),
 ];
 
-/// What `key` takes; `None` for a key that is not one of [`KEYS`].
+/// `key` 接受的值；不是 [`KEYS`] 中的键时为 `None`。
 pub(super) fn kind_of(key: &str) -> Option<Kind> {
     KEYS.iter().find(|(k, _)| *k == key).map(|(_, kind)| *kind)
 }
 
-/// Whether `key` is one of [`KEYS`].
+/// `key` 是否为 [`KEYS`] 中的键。
 pub(super) fn is_extra_key(key: &str) -> bool {
     kind_of(key).is_some()
 }
 
-/// The keys of [`KEYS`] that hold text, which a command line gives as typed rather than reading it as JSON.
+/// `key` 是否为 [`KEYS`] 中保存文字的键：命令行给出的值按原样保存，不按 JSON 解析。
 pub(super) fn holds_text(key: &str) -> bool {
     kind_of(key) == Some(Kind::Text)
 }
 
 impl Kind {
-    /// `value` in the form `key` keeps it in.
+    /// 把 `value` 换成 `key` 保存的形式。
     ///
     /// # Errors
-    /// A usage error that names `key` and what it takes, when `value` is not of this kind.
+    /// `value` 不是这种值时返回用法错误，写明 `key` 和它接受的值。
     pub(super) fn settle(self, value: Value, key: &str) -> AppResult<Value> {
         match self {
             Self::Switch => as_bool(value, key).map(Value::Bool),
@@ -121,7 +120,7 @@ impl Kind {
     }
 }
 
-/// `value` as it is shown in an error: text without its quotes.
+/// 报错中显示的 `value`：文字不带引号。
 fn shown(value: &Value) -> String {
     match value {
         Value::String(s) => s.clone(),
@@ -129,7 +128,7 @@ fn shown(value: &Value) -> String {
     }
 }
 
-/// A whole number from `min` to `max`: a JSON number without a fraction, or text that holds one.
+/// `min` 到 `max` 之间的整数：JSON 整数，或者含一个整数的文字；其他值返回用法错误。
 pub(super) fn as_count(value: &Value, key: &str, min: i64, max: i64) -> AppResult<i64> {
     let n = match value {
         Value::Number(n) => n.as_i64(),
@@ -144,7 +143,7 @@ pub(super) fn as_count(value: &Value, key: &str, min: i64, max: i64) -> AppResul
     })
 }
 
-/// A number from `least` to `most`: a JSON number, kept as it is, or text that holds one.
+/// `least` 到 `most` 之间的数：JSON 数字原样保存，含一个数的文字换成数字；其他值返回用法错误。
 pub(super) fn as_number(value: Value, key: &str, least: f64, most: f64) -> AppResult<Value> {
     let number = match &value {
         Value::Number(n) => Some(n.clone()),
@@ -162,7 +161,7 @@ pub(super) fn as_number(value: Value, key: &str, least: f64, most: f64) -> AppRe
         })
 }
 
-/// One of the names of `choice`, in any case, as its name.
+/// `choice` 的名称之一，不分大小写，换成 `choice` 中的写法。
 fn as_choice(value: &Value, key: &str, choice: &Choice) -> AppResult<Value> {
     let text = shown(value);
     if let Some(name) = choice.find(&text) {
@@ -174,7 +173,7 @@ fn as_choice(value: &Value, key: &str, choice: &Choice) -> AppResult<Value> {
     )))
 }
 
-/// `names` as a sentence lists them: `a, b or c`.
+/// 把 `names` 写成英文句子中的列举：`a, b or c`。
 fn either(names: &[&str]) -> String {
     match names {
         [] => String::new(),
@@ -183,8 +182,7 @@ fn either(names: &[&str]) -> String {
     }
 }
 
-/// `value`, or the JSON that text holds, when it is of the type `fits` takes: a list written as text by a WebUI that
-/// sent it so is kept as the list.
+/// `value` 本身或者文字中的 JSON，是 `fits` 接受的类型时返回它；网页把列表写成文字发来时，保存的因此仍是列表。
 fn as_json(value: Value, fits: impl Fn(&Value) -> bool) -> Option<Value> {
     let value = match value {
         Value::String(text) => serde_json::from_str(&text).ok()?,
@@ -193,7 +191,7 @@ fn as_json(value: Value, fits: impl Fn(&Value) -> bool) -> Option<Value> {
     fits(&value).then_some(value)
 }
 
-/// A JSON array of conversation ids.
+/// 会话 ID 组成的 JSON 数组（[`as_json`]）；其他值返回用法错误。
 fn as_ids(value: Value, key: &str) -> AppResult<Value> {
     as_json(value, |v| {
         v.as_array()
@@ -206,7 +204,7 @@ fn as_ids(value: Value, key: &str) -> AppResult<Value> {
     })
 }
 
-/// A JSON object whose keys are conversation ids.
+/// 以会话 ID 为键的 JSON 对象（[`as_json`]）；其他值返回用法错误。
 fn as_by_id(value: Value, key: &str) -> AppResult<Value> {
     as_json(value, Value::is_object).ok_or_else(|| {
         AppError::usage(format!(
@@ -222,8 +220,8 @@ mod tests {
     use super::*;
     use crate::config::ConfigStore;
 
-    /// The switches take the words `config set` takes for the other switches, and keep a JSON boolean, which is what
-    /// the readers compare with: `yes` was kept as text and read as off (#1149).
+    /// 这些开关接受 `config set` 对其他开关接受的词，并保存为 JSON 布尔值，因为读取方与布尔值比较：
+    /// 保存为文字的 `yes` 会被读成关闭（#1149）。
     #[test]
     fn a_switch_is_kept_as_a_boolean() {
         let mut store = ConfigStore::default();
@@ -245,8 +243,8 @@ mod tests {
         }
     }
 
-    /// The counts and numbers are refused outside their range and kept as numbers: `-5` silent days made every
-    /// conversation silent, `abc` was the default without a word (#1149).
+    /// 计数和数字超出范围时被拒绝，并保存为数字：静默天数为 `-5` 时每个会话都算静默，
+    /// `abc` 则会不声不响地按默认值处理（#1149）。
     #[test]
     fn a_number_out_of_its_range_is_refused() {
         let mut store = ConfigStore::default();
@@ -285,12 +283,12 @@ mod tests {
                 err.message
             );
         }
-        // the values that were there stay
+        // 原来的值保留
         assert_eq!(store.get_key(None, "ai_insight_silence_days"), json!(7));
     }
 
-    /// The modes take their names in any case and keep them in lower case, which is what the readers compare with;
-    /// any other name is refused rather than read as the default (#1149).
+    /// 模式接受不分大小写的名称，保存为小写，因为读取方与小写的名称比较；
+    /// 其他名称被拒绝，不当作默认值（#1149）。
     #[test]
     fn a_mode_takes_only_its_names() {
         let mut store = ConfigStore::default();
@@ -329,8 +327,7 @@ mod tests {
             .is_err());
     }
 
-    /// The lists and the bindings take JSON, given as JSON or as the text of it; anything else is refused rather than
-    /// read as an empty list (#1149).
+    /// 列表和绑定接受 JSON，可以是 JSON 值，也可以是它的文字；其他值被拒绝，不当作空列表（#1149）。
     #[test]
     fn a_list_takes_a_json_array_of_ids() {
         let mut store = ConfigStore::default();
@@ -373,8 +370,7 @@ mod tests {
         assert!(err.message.contains("JSON object"), "{}", err.message);
     }
 
-    /// The prompts, the token, the cookie and the chat ids are text, kept as typed: Telegram's chat ids of groups are
-    /// negative numbers.
+    /// 提示词、令牌、Cookie 和聊天 ID 是文字，按输入原样保存：Telegram 群组的聊天 ID 是负数。
     #[test]
     fn a_text_is_kept_as_typed() {
         let mut store = ConfigStore::default();
@@ -392,8 +388,8 @@ mod tests {
             .is_err());
     }
 
-    /// A file written before `set_key` checked these keys is read with the values in the form it keeps them in; a
-    /// value no key takes is left as it is for the file's owner to see.
+    /// `set_key` 开始检查这些键之前写的文件，读取时值换成 `set_key` 保存的形式；
+    /// 不符合取值的值原样保留，留给文件的所有者查看。
     #[test]
     fn the_values_of_an_old_file_are_read_as_set_keeps_them() {
         let dir = weflow_native::fixture::TestDir::new("weflow-config-extra-keys");
@@ -435,7 +431,7 @@ mod tests {
         }
     }
 
-    /// Every key is snake case, listed once, and none is a field of the profile.
+    /// 每个键都是蛇形写法，只列出一次，并且都不是档案的字段。
     #[test]
     fn every_key_is_listed_once() {
         for (i, (key, _)) in KEYS.iter().enumerate() {
