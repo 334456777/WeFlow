@@ -129,7 +129,7 @@ fn human_event(event: &Value, paint: Paint) -> String {
         "auto_download_started" => String::new(),
         "insight" => format!(
             "{}\n{}",
-            paint.paint(Role::Strong, tr("Insight record", "洞察记录")),
+            paint.paint(Role::Strong, tr("Insight record", "见解记录")),
             render(&event["record"], paint)
         ),
         "request" => {
@@ -157,7 +157,7 @@ fn human_event(event: &Value, paint: Paint) -> String {
         "server_started" => {
             let mut services = vec![tr("HTTP API", "HTTP API")];
             for (key, en, zh) in [
-                ("insight", "insight", "洞察"),
+                ("insight", "insight", "见解"),
                 ("imageAutoDownload", "image auto download", "原图自动下载"),
             ] {
                 if enabled(key) {

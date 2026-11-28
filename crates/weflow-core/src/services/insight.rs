@@ -79,7 +79,7 @@ fn skipped_message(name: &str, chat_sent: bool) -> String {
 
 /// 引擎的一次失败：在 stderr 上给出警告，然后继续处理下一个会话。
 fn log_failure(why: &str) {
-    crate::output::warn(&format!("{}{why}", tr("insight: ", "洞察：")));
+    crate::output::warn(&format!("{}{why}", tr("insight: ", "见解：")));
 }
 
 /// 引擎写见解的原因，即记录的 `triggerReason`。
