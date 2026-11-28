@@ -633,7 +633,7 @@ impl PushEngine {
                 continue;
             }
             if let Some(orig) =
-                Self::find_revoked_in(&fetched, m, extract_revoked_message_id(m).as_deref())
+                extract_revoked_message_id(m).and_then(|id| Self::find_revoked_in(&fetched, m, &id))
             {
                 let k = orig.message_key.trim();
                 if !k.is_empty() && push_keys.contains(k) {
@@ -800,59 +800,32 @@ impl PushEngine {
         .find(|m| !is_revoke_system_message(m))
     }
 
-    /// 在 `messages` 中找撤回提示 `revoke` 撤回的消息：先按 `revoked_id` 匹配，
-    /// 找不到时取提示之前最近的一条对方发的消息。
+    /// 在 `messages` 中找撤回提示 `revoke` 撤回的消息，即 ID 为 `revoked_id` 的那一条。
     fn find_revoked_in<'a>(
         messages: &'a [ChatMessage],
         revoke: &ChatMessage,
-        revoked_id: Option<&str>,
+        revoked_id: &str,
     ) -> Option<&'a ChatMessage> {
-        if let Some(id) = revoked_id {
-            let target = normalize_id_token(id);
-            if !target.is_empty() {
-                if let Some(m) = messages.iter().find(|m| {
-                    m.message_key != revoke.message_key
-                        && !is_revoke_system_message(m)
-                        && message_id_tokens(m).contains(&target)
-                }) {
-                    return Some(m);
-                }
-            }
+        // 只按提示里的 ID 找，找不到时不拿别的消息顶替（#1146、#1358）
+        let target = normalize_id_token(revoked_id);
+        if target.is_empty() {
+            return None;
         }
-        // 提示之前最近的一条对方发的消息
-        let mut best: Option<&ChatMessage> = None;
-        for m in messages {
-            if m.message_key == revoke.message_key
-                || m.is_send == Some(1)
-                || is_revoke_system_message(m)
-            {
-                continue;
-            }
-            if revoke.create_time > 0 && m.create_time > revoke.create_time {
-                continue;
-            }
-            if revoke.create_time > 0 && m.create_time == revoke.create_time {
-                if revoke.sort_seq > 0 && m.sort_seq > revoke.sort_seq {
-                    continue;
-                }
-                if revoke.sort_seq <= 0 && revoke.local_id > 0 && m.local_id > revoke.local_id {
-                    continue;
-                }
-            }
-            if best.is_none_or(|b| compare_position(m, b) == std::cmp::Ordering::Greater) {
-                best = Some(m);
-            }
-        }
-        best
+        messages.iter().find(|m| {
+            m.message_key != revoke.message_key
+                && !is_revoke_system_message(m)
+                && message_id_tokens(m).contains(&target)
+        })
     }
 
-    /// 找撤回提示 `revoke` 撤回的原消息：先在 `fetched` 中找，再按 ID 在数据库中找，最后在提示之前 5 分钟内的消息中找。
+    /// 找撤回提示 `revoke` 撤回的、ID 为 `revoked_id` 的原消息：先在 `fetched` 中找，再在数据库中找，
+    /// 最后在提示之前 5 分钟内的消息中找。
     fn find_revoked_original(
         &self,
         session_id: &str,
         revoke: &ChatMessage,
         fetched: &[ChatMessage],
-        revoked_id: Option<&str>,
+        revoked_id: &str,
     ) -> Option<ChatMessage> {
         if let Some(m) = Self::find_revoked_in(fetched, revoke, revoked_id) {
             return Some(m.clone());
@@ -860,10 +833,8 @@ impl PushEngine {
         if revoke.create_time <= 0 {
             return None;
         }
-        if let Some(id) = revoked_id {
-            if let Some(m) = self.find_by_server_id_direct(session_id, revoke, id) {
-                return Some(m);
-            }
+        if let Some(m) = self.find_by_server_id_direct(session_id, revoke, revoked_id) {
+            return Some(m);
         }
         let lookup = self.recent_context_messages(session_id, (revoke.create_time - 5 * 60).max(0));
         if lookup.is_empty() {
@@ -995,7 +966,9 @@ impl PushEngine {
         o.insert("event".into(), json!(event));
         o.insert("sessionId".into(), json!(session_id));
         o.insert("sessionType".into(), json!(session_type(session_id)));
-        o.insert("rawid".into(), json!(raw_id));
+        if let Some(id) = raw_id {
+            o.insert("rawid".into(), json!(id));
+        }
         if let Some(a) = avatar {
             o.insert("avatarUrl".into(), json!(a));
         }
@@ -1018,7 +991,7 @@ impl PushEngine {
             return None;
         }
         let content = message_display_content(m);
-        let raw_id = m.server_id_raw.trim().to_string();
+        let raw_id = Some(m.server_id_raw.trim().to_string());
         if session_id.ends_with("@chatroom") {
             let info = self.hub.chat_contact_avatar(&session_id);
             let group_name = Some(session.display_name.clone())
@@ -1068,7 +1041,8 @@ impl PushEngine {
         }))
     }
 
-    /// 撤回提示 `m` 的推送事件，内容写明被撤回消息的 ID 和文字；账号自己撤回的不推送（`None`）。
+    /// 撤回提示 `m` 的推送事件，内容写明被撤回消息的 ID 和文字，提示里没有这个 ID 时只说有消息被撤回；
+    /// 账号自己撤回的不推送（`None`）。
     fn build_revoke_payload(
         &mut self,
         session: &Session,
@@ -1080,41 +1054,37 @@ impl PushEngine {
             return None;
         }
         let revoked_id = extract_revoked_message_id(m);
-        let original = self.find_revoked_original(&session_id, m, fetched, revoked_id.as_deref());
-        let raw_id = {
-            let candidates: Vec<String> = match &original {
-                Some(o) => vec![
-                    o.server_id_raw.clone(),
-                    revoked_id.clone().unwrap_or_default(),
-                ],
-                None => vec![
-                    revoked_id.clone().unwrap_or_default(),
-                    m.server_id_raw.clone(),
-                ],
-            };
-            candidates
-                .iter()
-                .map(|c| normalize_id_token(c))
-                .find(|c| !c.is_empty())
-                .unwrap_or_else(|| "未知".into())
-        };
-        let original_content = match &original {
-            Some(o) => message_display_content(o),
-            None => {
-                let content = if !m.raw_content.is_empty() {
-                    &m.raw_content
-                } else {
-                    &m.parsed_content
+        let original = revoked_id
+            .as_deref()
+            .and_then(|id| self.find_revoked_original(&session_id, m, fetched, id));
+        // 提示里没有被撤回消息的 ID 时，只说有消息被撤回，不带 rawid 和内容（#1358）
+        let raw_id = original
+            .as_ref()
+            .map(|o| normalize_id_token(&o.server_id_raw))
+            .filter(|id| !id.is_empty())
+            .or_else(|| revoked_id.clone());
+        let content = match &raw_id {
+            None => "对方撤回了一条消息".to_string(),
+            Some(raw_id) => {
+                let original_content = match &original {
+                    Some(o) => message_display_content(o),
+                    None => {
+                        let content = if !m.raw_content.is_empty() {
+                            &m.raw_content
+                        } else {
+                            &m.parsed_content
+                        };
+                        let rep = push_xml_value(content, "replacemsg");
+                        (!rep.is_empty() && !rep.contains("撤回了一条消息")).then_some(rep)
+                    }
                 };
-                let rep = push_xml_value(content, "replacemsg");
-                (!rep.is_empty() && !rep.contains("撤回了一条消息")).then_some(rep)
+                let safe = original_content
+                    .map(|c| c.trim().to_string())
+                    .filter(|c| !c.is_empty())
+                    .unwrap_or_else(|| "未知内容".into());
+                format!("对方撤回了一条消息，rawid：{raw_id}，内容为“{safe}”")
             }
         };
-        let safe = original_content
-            .map(|c| c.trim().to_string())
-            .filter(|c| !c.is_empty())
-            .unwrap_or_else(|| "未知内容".into());
-        let content = format!("对方撤回了一条消息，rawid：{raw_id}，内容为“{safe}”");
         self.remember_revoked_tokens(&session_id, original.as_ref(), revoked_id.as_deref(), m);
         if session_id.ends_with("@chatroom") {
             let info = self.hub.chat_contact_avatar(&session_id);
@@ -1182,7 +1152,8 @@ impl PushEngine {
 struct PushPayload<'a> {
     event: &'a str,
     session_id: &'a str,
-    raw_id: String,
+    /// 消息的服务器 ID；撤回提示里没有被撤回消息的 ID 时为 `None`，推送里不带 `rawid`。
+    raw_id: Option<String>,
     avatar: Option<String>,
     group_name: Option<String>,
     source_name: String,
@@ -1340,16 +1311,12 @@ mod tests {
         assert!(!is_revoke_system_message(&m[0]));
         assert!(is_revoke_system_message(&m[1]));
         assert_eq!(extract_revoked_message_id(&m[1]).as_deref(), Some("555"));
-        let found = PushEngine::find_revoked_in(&m, &m[1], Some("555")).unwrap();
+        let found = PushEngine::find_revoked_in(&m, &m[1], "555").unwrap();
         assert_eq!(found.local_id, 1);
         assert_eq!(message_display_content(found).as_deref(), Some("secret"));
-        // 没有 ID 时取提示之前最近的一条对方的消息
-        assert_eq!(
-            PushEngine::find_revoked_in(&m, &m[1], None)
-                .unwrap()
-                .local_id,
-            1
-        );
+        // 只按 ID 找：别的 ID 和空的 ID 都不拿之前最近的一条对方消息顶替（#1358）
+        assert!(PushEngine::find_revoked_in(&m, &m[1], "556").is_none());
+        assert!(PushEngine::find_revoked_in(&m, &m[1], "").is_none());
     }
 
     #[test]
@@ -1694,6 +1661,31 @@ mod tests {
                 "message.revoke",
                 "对方撤回了一条消息，rawid：1001，内容为“明天几点出发？”"
             )]
+        );
+    }
+
+    /// 撤回提示里没有被撤回消息的 ID 时，推送只说有消息被撤回，不带 `rawid` 和内容，
+    /// 也不拿提示之前最近的一条对方消息顶替（#1358）。
+    #[test]
+    fn a_revoke_notice_without_an_id_names_no_message() {
+        let root = TestDir::new("weflow-push-revoke-no-id");
+        let earlier = MsgSpec::text(1, PEER, 100, "明天几点出发？");
+        let earlier_key = format!("{PEER}\u{0}{}", earlier.server_id);
+        let notice = MsgSpec::text(
+            2,
+            PEER,
+            101,
+            r#"<sysmsg type="revokemsg"><revokemsg><replacemsg><![CDATA["Bob" 撤回了一条消息]]></replacemsg></revokemsg></sysmsg>"#,
+        )
+        .of_type(10002);
+        let mut engine = engine_after_100(&root, "\"Bob\" 撤回了一条消息", vec![earlier, notice]);
+        let pushed = engine.flush(false);
+        assert_eq!(events(&pushed), [("message.revoke", "对方撤回了一条消息")]);
+        assert!(pushed[0].get("rawid").is_none(), "{}", pushed[0]);
+        assert!(
+            !engine.recently_revoked.contains_key(&earlier_key),
+            "the earlier message is not taken as revoked: {:?}",
+            engine.recently_revoked.keys().collect::<Vec<_>>()
         );
     }
 
