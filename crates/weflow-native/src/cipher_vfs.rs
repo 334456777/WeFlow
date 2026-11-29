@@ -484,7 +484,9 @@ impl CipherFile {
             None => c.decrypt_page(1, &first, &mut page1),
         };
         if let Err(e) = decrypted {
-            return Ok(ControlFlow::Continue(e)); // 复制 WAL 时它正在被写入
+            // 复制 WAL 时它正在被写入
+            let e = e.context(format!("cannot decrypt page 1 of {}", path.display()));
+            return Ok(ControlFlow::Continue(e));
         }
         sqlcipher::patch_header(&mut page1, total_pages);
 
@@ -1692,7 +1694,7 @@ mod tests {
         );
     }
 
-    /// WAL 中第 1 页的副本解密失败：打开时重试几次，一直失败时报告这个原因。
+    /// WAL 中第 1 页的副本解密失败：打开时重试几次，一直失败时报告这个原因和是哪个文件。
     #[test]
     fn a_wal_whose_first_page_fails_its_hmac_is_not_opened() {
         let dir = temp_dir("wal-page-1");
@@ -1702,11 +1704,9 @@ mod tests {
         fs::write(&path, encrypt_db(&plain, &cipher)).unwrap();
         let wal = wal_of_page(&cipher, &plain, 1, |page| page[300] ^= 0x01);
         fs::write(sibling(&path, "-wal"), &wal).unwrap();
-        let err = CipherFile::open(&path, &KEY, None).unwrap_err();
-        assert!(
-            format!("{err:#}").contains("HMAC check failed for page 1"),
-            "{err:#}"
-        );
+        let err = format!("{:#}", CipherFile::open(&path, &KEY, None).unwrap_err());
+        assert!(err.contains("HMAC check failed for page 1"), "{err}");
+        assert!(err.contains(&path.display().to_string()), "{err}");
     }
 
     /// 微信正在 WAL 末尾追加一个事务时打开快照：写到一半的提交帧连同它的事务都不采用，读到的是之前提交的状态。
