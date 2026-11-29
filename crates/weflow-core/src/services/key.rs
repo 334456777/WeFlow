@@ -193,8 +193,7 @@ impl ServiceHub {
         waiting.end(WaitEnd::Done);
         Ok(crate::contract::DbKey {
             decrypt_key: Some(key),
-            method: "wx_key".into(),
-            pid: Some(pid),
+            pid,
             saved: Vec::new(),
         })
     }

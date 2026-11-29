@@ -914,14 +914,6 @@ async fn export_media_reports_thumbnail_only_images() {
         (Some(1), Some(1)),
         "{r}"
     );
-    assert!(
-        r["note"]
-            .as_str()
-            .unwrap()
-            .to_lowercase()
-            .contains("thumbnail"),
-        "the note explains what thumbOnly means"
-    );
     assert_eq!(r["files"][0]["isThumb"], true);
 }
 

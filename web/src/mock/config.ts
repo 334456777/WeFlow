@@ -1,7 +1,7 @@
 // 示例数据的配置（#896）：档案和它们的设置，按 `config` 的方式读写，在页面打开期间保存在页面里。
 // 默认档案已经用示例账号设置好；新加的档案从空的开始，按真实档案的步骤设置（查找数据目录、取得密钥、打开数据库），
 // 每一步都会成功。路径都是虚构的，不属于任何人的电脑。
-import type { AccountCleared, ConfigWritten, DbAccounts, DbCandidates, DbConnection, ImageKeys, ProfileSummary, RemovalPlan } from '../api/contract.gen';
+import type { AccountCleared, ConfigWritten, DbAccounts, DbCandidates, DbConnection, DbKey, ImageKeys, ProfileSummary, RemovalPlan } from '../api/contract.gen';
 import { ME } from './people';
 
 type Settings = Record<string, string>;
@@ -86,9 +86,9 @@ export function testDatabase(): { data: DbConnection } | { problem: string } {
 }
 
 /** `key db --save` 取得密钥后要做的事：把密钥保存到档案里。 */
-export function saveDatabaseKey() {
+export function saveDatabaseKey(): DbKey {
   settings().decrypt_key = SAMPLE_KEY;
-  return { saved: ['decrypt_key'] };
+  return { pid: 10512, saved: ['decrypt_key'] };
 }
 
 /** `key image --save`：图片密钥，用示例数据的图片校验后保存到档案里。 */
@@ -97,7 +97,7 @@ export function saveImageKeys(): ImageKeys {
   s.image_xor_key = '90';
   s.image_aes_key = '6c3f9d1e2b8a4f70';
   return {
-    verified: true, xor_verified: true, verification: 'jpeg_decode_and_xor_tail',
+    verified: true, verification: 'jpeg_decode_and_xor_tail',
     sources: [{ path: 'C:\\Users\\sample\\AppData\\Roaming\\Tencent\\xwechat\\all_users\\kvcomm\\key_0.statistic', parsing: 'kvcomm' }],
     collection: { folders: 1, files: 4 }, scan: { images: 24, checked: 6 }, saved: IMAGE_KEYS,
   };
@@ -120,5 +120,5 @@ export function planClearAccount(): RemovalPlan {
 export function clearAccount(): AccountCleared {
   const s = settings();
   for (const key of ACCOUNT_KEYS) delete s[key];
-  return { removedPaths: accountFiles().map(p => p.path), profileReset: true };
+  return { removedPaths: accountFiles().map(p => p.path) };
 }

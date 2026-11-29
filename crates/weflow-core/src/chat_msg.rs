@@ -748,8 +748,8 @@ pub struct ChatMessage {
     pub create_time: i64,
     /// 消息在聊天窗口中的排序位置，通常是毫秒的发送时间加一个计数。
     pub sort_seq: i64,
-    /// 账号自己发的为 1，收到的为 0；行中没有时为 null。
-    pub is_send: Option<i64>,
+    /// 账号自己发的为 1，收到的为 0。
+    pub is_send: i64,
     /// 发送者：取行的发送者列，没有时取内容开头的 `<发送者>:`；都没有时为 null。
     pub sender_username: Option<String>,
     /// 聊天窗口显示的文字。
@@ -819,7 +819,7 @@ pub struct ChatMessage {
 
 // 一页解析过的消息或搜索结果中每条消息各占一个：断言它的大小，使大小只在有意修改时改变（#505）
 #[cfg(target_pointer_width = "64")]
-const _: () = assert!(size_of::<ChatMessage>() == 584);
+const _: () = assert!(size_of::<ChatMessage>() == 576);
 
 impl ChatMessage {
     /// 消息的 [`Type49Info::link_title`]；没有时为 `None`。
@@ -926,17 +926,13 @@ fn build_message_key(
 
 // ───────────────────────── isSend 与发送者 ─────────────────────────
 
-/// 发送者就是账号本身（[`is_same_wxid`]）的消息，不论保存的标志是什么都算自己发的；否则按标志，没有标志时算收到的。
-/// 没有发送者或账号时标志保持原样。
-fn resolve_is_send(raw: Option<i64>, sender: Option<&str>, my_wxid: &str) -> Option<i64> {
+/// 发送者就是账号本身（[`is_same_wxid`]）的消息，不论保存的标志是什么都算自己发的；否则按标志。
+fn resolve_is_send(raw: i64, sender: Option<&str>, my_wxid: &str) -> i64 {
     let sender = sender.unwrap_or("").trim();
-    if sender.is_empty() || my_wxid.trim().is_empty() {
-        return raw;
-    }
-    if is_same_wxid(sender, my_wxid) {
-        Some(1)
+    if !sender.is_empty() && !my_wxid.trim().is_empty() && is_same_wxid(sender, my_wxid) {
+        1
     } else {
-        Some(raw.unwrap_or(0))
+        raw
     }
 }
 
@@ -945,7 +941,7 @@ struct RowFields {
     content: String,
     local_type: i64,
     /// 保存的 `is_send`，还没有与发送者核对。
-    raw_is_send: Option<i64>,
+    raw_is_send: i64,
     /// 发送者列中的用户名（去掉首尾空白，为空时为 `None`）。
     sender: Option<String>,
     create_time: i64,
@@ -977,7 +973,7 @@ fn typed_fields(row: &mut MsgRow) -> RowFields {
     RowFields {
         content: std::mem::take(&mut row.content),
         local_type: row.local_type,
-        raw_is_send: Some(i64::from(row.is_send)),
+        raw_is_send: i64::from(row.is_send),
         sender: row
             .sender
             .take()
@@ -2372,35 +2368,17 @@ mod tests {
 
     #[test]
     fn is_send_uses_self_identity() {
-        assert_eq!(
-            resolve_is_send(Some(0), Some("wxid_me"), "wxid_me"),
-            Some(1)
-        );
-        assert_eq!(
-            resolve_is_send(Some(0), Some("wxid_bob"), "wxid_me"),
-            Some(0)
-        );
-        assert_eq!(resolve_is_send(None, Some("wxid_bob"), "wxid_me"), Some(0));
-        assert_eq!(resolve_is_send(None, None, "wxid_me"), None);
+        assert_eq!(resolve_is_send(0, Some("wxid_me"), "wxid_me"), 1);
+        assert_eq!(resolve_is_send(0, Some("wxid_bob"), "wxid_me"), 0);
+        // 没有发送者时按保存的标志
+        assert_eq!(resolve_is_send(1, None, "wxid_me"), 1);
         // 账号目录名的 `_<4 个字符>` 后缀，哪一边带都算
-        assert_eq!(
-            resolve_is_send(Some(0), Some("WXID_ME_1a2b"), "wxid_me"),
-            Some(1)
-        );
-        assert_eq!(resolve_is_send(Some(0), Some("john"), "john_1a2b"), Some(1));
+        assert_eq!(resolve_is_send(0, Some("WXID_ME_1a2b"), "wxid_me"), 1);
+        assert_eq!(resolve_is_send(0, Some("john"), "john_1a2b"), 1);
         // 自定义的微信号不当作别人的微信号的前缀
-        assert_eq!(
-            resolve_is_send(Some(0), Some("john_smith"), "john"),
-            Some(0)
-        );
-        assert_eq!(
-            resolve_is_send(Some(0), Some("john"), "john_smith"),
-            Some(0)
-        );
-        assert_eq!(
-            resolve_is_send(Some(1), Some("john_smith"), "john"),
-            Some(1)
-        );
+        assert_eq!(resolve_is_send(0, Some("john_smith"), "john"), 0);
+        assert_eq!(resolve_is_send(0, Some("john"), "john_smith"), 0);
+        assert_eq!(resolve_is_send(1, Some("john_smith"), "john"), 1);
     }
 
     #[test]
@@ -2513,7 +2491,7 @@ mod tests {
             m[1].image_md5.as_deref(),
             Some("aabbccddeeff00112233445566778899")
         );
-        assert_eq!(m[1].is_send, Some(1));
+        assert_eq!(m[1].is_send, 1);
         assert_eq!(m[1].sender_username, None);
     }
 }

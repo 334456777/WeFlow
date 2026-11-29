@@ -18,7 +18,7 @@ use crate::contract::{
 };
 use crate::error::{AppError, AppResult};
 use crate::message::appmsg::app_message_kind;
-use crate::message::{collect_rows, CollectOptions, ExportMsg};
+use crate::message::{collect_rows, export_msg_of, CollectOptions, ExportMsg};
 use weflow_native::media::SessionRow;
 use weflow_native::msg::{table_name_for, Order};
 use weflow_native::msg_row::{Columns, MsgRow};
@@ -228,18 +228,7 @@ impl ServiceHub {
     /// 不带 `parsed` 的 `chat message`：数据库的行，以及查询命令列出时的消息。
     pub fn message_lookup(&self, row: MsgRow, session_id: &str) -> MessageLookup {
         let my = self.my_wxid_cleaned();
-        let message = collect_rows(
-            vec![row.clone()],
-            &CollectOptions {
-                session_id,
-                my_wxid: &my,
-                start: None,
-                end: None,
-                sender_filter: None,
-            },
-        )
-        .pop()
-        .map(|m| MessageView::of(&m, &my));
+        let message = MessageView::of(&export_msg_of(row.clone(), session_id, &my), &my);
         MessageLookup {
             row: row.into(),
             message,
@@ -1341,7 +1330,7 @@ impl ServiceHub {
             .zip(cursors)
             .map(|(message, cursor)| crate::contract::ParsedMessage {
                 message,
-                cursor: Some(cursor),
+                cursor,
                 session_id: None,
             })
             .collect()
@@ -1386,7 +1375,7 @@ impl ServiceHub {
                 let table_name = table_name_for(&hit.session_id);
                 crate::contract::ParsedMessage {
                     message: chat_msg::map_msg_row(hit.row, &table_name, &my),
-                    cursor: Some(cursor),
+                    cursor,
                     session_id: Some(hit.session_id),
                 }
             })
@@ -1524,7 +1513,7 @@ impl ServiceHub {
                     || m.sender_username
                         .as_deref()
                         .is_none_or(|s| s.is_empty() || s == session_id)
-                    || m.is_send == Some(1)
+                    || m.is_send == 1
             })
             .cloned()
             .collect();

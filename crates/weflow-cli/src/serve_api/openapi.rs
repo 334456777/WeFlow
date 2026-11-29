@@ -1431,16 +1431,15 @@ mod tests {
         let cursors: Vec<String> = rows.iter().map(|row| row.pos().token()).collect();
         let mut messages =
             weflow_core::chat_msg::map_msg_rows(rows.to_vec(), "wxid_bob", "wxid_me");
-        // 超过 i64 的 ID，任何行都存不下，但回答中的字符串可以；以及一条既没写发送者、也没写是不是我发的消息
+        // 超过 i64 的 ID，任何行都存不下，但回答中的字符串可以
         messages[1].server_id_raw = "18446744073709551615".into();
-        messages[3].is_send = None;
         let parsed: Vec<ParsedMessage> = messages
             .into_iter()
             .zip(cursors)
             .enumerate()
             .map(|(i, (message, cursor))| ParsedMessage {
                 message,
-                cursor: Some(cursor),
+                cursor,
                 // 第一条是 `chat search` 的命中结果
                 session_id: (i == 0).then(|| "wxid_bob".to_string()),
             })
@@ -1620,16 +1619,10 @@ mod tests {
             row: message_rows[0].clone(),
             session_id: "wxid_bob".into(),
         }];
-        let lookups = [
-            MessageLookup {
-                row: message_rows[0].clone(),
-                message: Some(MessageView::of(&image, "wxid_me")),
-            },
-            MessageLookup {
-                row: message_rows[2].clone(),
-                message: None,
-            },
-        ];
+        let lookups = [MessageLookup {
+            row: message_rows[0].clone(),
+            message: MessageView::of(&image, "wxid_me"),
+        }];
 
         let error = |code: &str, message: &str, details| weflow_core::error::ErrorPayload {
             code: code.into(),
@@ -1798,6 +1791,9 @@ mod tests {
         // 可选字段省略，从不写成 null；可为空的字段一定出现
         broken("ParsedMessage", 1, &|v| v["fileName"] = Value::Null);
         broken("ParsedMessage", 3, &|v| {
+            v.as_object_mut().unwrap().remove("senderUsername");
+        });
+        broken("ParsedMessage", 3, &|v| {
             v.as_object_mut().unwrap().remove("isSend");
         });
         broken("ParsedMessage", 0, &|v| v["isSend"] = json!(false));
@@ -1828,7 +1824,7 @@ mod tests {
         broken("ResourcePage", 0, &|v| {
             v["items"][0]["serverId"] = json!(9007199254740995u64);
         });
-        broken("MessageLookup", 1, &|v| {
+        broken("MessageLookup", 0, &|v| {
             v.as_object_mut().unwrap().remove("message");
         });
         broken("MessageRow", 0, &|v| {

@@ -396,7 +396,7 @@ impl ServiceHub {
                 if let Ok(msgs) = self.new_messages_with(wcdb, &name, (latest - 1).max(0), 20) {
                     let fresh: Vec<&ChatMessage> = msgs
                         .iter()
-                        .filter(|m| m.create_time >= latest && m.is_send != Some(1))
+                        .filter(|m| m.create_time >= latest && m.is_send != 1)
                         .collect();
                     unread = crate::num::count_i64(fresh.len());
                     latest_msg = fresh.last().map(|m| (*m).clone());

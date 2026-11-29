@@ -246,7 +246,6 @@ const CATALOG: &[(&str, &str)] = &[
     // 结果中的字段和提示
     ("waiting for WeChat to start", "正在等待微信启动"),
     ("hook failed", "挂钩失败"),
-    ("missing = media messages whose file is not on disk, as WeChat has not downloaded it, or could not be resolved; stickers need network access.\nthumbOnly = exported images that are only the thumbnail; open the original in WeChat, then export again for the HD image.", "missing = 文件不在磁盘上的媒体消息，即微信还没有下载，或无法解析；表情需要联网。\nthumbOnly = 导出的图片只有缩略图；请先在微信中打开原图，再重新导出以获得高清图。"),
     ("missing image identifier", "缺少图片标识"),
     ("cached image not found", "未找到缓存的图片"),
     ("image file not found, open the image in WeChat and retry", "未找到图片文件，请先在微信中打开该图片后重试"),

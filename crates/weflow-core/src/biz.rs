@@ -67,8 +67,8 @@ fn pay_status(title: &str) -> Option<String> {
     (!state.is_empty()).then(|| state.to_string())
 }
 
-/// 从 XML 中读出一条支付通知，不含消息的 ID；既没有标题也没有描述时为 `None`。
-fn parse_pay_xml(xml_str: &str) -> Option<PayRecord> {
+/// 从消息 `local_id`（收到的时间为 `create_time`）的 XML 中读出一条支付通知；既没有标题也没有描述时为 `None`。
+fn parse_pay_xml(xml_str: &str, local_id: i64, create_time: Option<i64>) -> Option<PayRecord> {
     if xml_str.is_empty() {
         return None;
     }
@@ -95,8 +95,8 @@ fn parse_pay_xml(xml_str: &str) -> Option<PayRecord> {
         merchant_name,
         merchant_icon: extract_xml_value(xml_str, "icon_url"),
         timestamp: pub_time,
-        local_id: None,
-        create_time: None,
+        local_id,
+        create_time,
     })
 }
 
@@ -202,7 +202,7 @@ pub fn parse_biz_messages(messages: &[MsgRow]) -> Vec<BizMessage> {
                 continue;
             }
             result.push(BizMessage {
-                local_id: Some(msg.local_id),
+                local_id: msg.local_id,
                 create_time: msg.create_time,
                 text: text.to_string(),
                 title: String::new(),
@@ -225,7 +225,7 @@ pub fn parse_biz_messages(messages: &[MsgRow]) -> Vec<BizMessage> {
         let content_list = parse_biz_content_list(&content_list_str);
 
         result.push(BizMessage {
-            local_id: Some(msg.local_id),
+            local_id: msg.local_id,
             create_time: msg.create_time,
             text: String::new(),
             title,
@@ -242,13 +242,7 @@ pub fn parse_biz_messages(messages: &[MsgRow]) -> Vec<BizMessage> {
 pub fn parse_pay_records(messages: &[MsgRow]) -> Vec<PayRecord> {
     messages
         .iter()
-        .filter_map(|msg| {
-            Some(PayRecord {
-                local_id: Some(msg.local_id),
-                create_time: msg.create_time,
-                ..parse_pay_xml(&msg.content)?
-            })
-        })
+        .filter_map(|msg| parse_pay_xml(&msg.content, msg.local_id, msg.create_time))
         .collect()
 }
 
@@ -260,7 +254,7 @@ mod tests {
     #[test]
     fn parses_pay_xml() {
         let xml = r"<xml><title>Payment</title><des>¥100</des><display_name>Shop</display_name><pub_time>1700000000</pub_time></xml>";
-        let result = json!(parse_pay_xml(xml).unwrap());
+        let result = json!(parse_pay_xml(xml, 0, None).unwrap());
         assert_eq!(result["title"], "Payment");
         assert_eq!(result["description"], "¥100");
         assert_eq!(result["merchantName"], "Shop");
@@ -280,7 +274,7 @@ mod tests {
 
     #[test]
     fn takes_the_method_and_state_out_of_a_receipt_card() {
-        let record = parse_pay_xml(RECEIPT).expect("a receipt card is a notice");
+        let record = parse_pay_xml(RECEIPT, 0, None).expect("a receipt card is a notice");
         assert_eq!(record.method.as_deref(), Some("零钱"));
         assert_eq!(record.status.as_deref(), Some("已支付"));
         assert_eq!(record.description, "使用零钱支付¥9.99");
@@ -292,7 +286,7 @@ mod tests {
     fn gives_no_method_or_state_a_notice_does_not_name() {
         // 带标签的几行，没有顶行，标题中没有金额
         let lines = "<msg><appmsg><title>微信支付凭证</title><des>付款金额¥28.00\n支付方式零钱</des></appmsg></msg>";
-        let record = parse_pay_xml(lines).expect("a notice");
+        let record = parse_pay_xml(lines, 0, None).expect("a notice");
         assert_eq!((record.method, record.status), (None, None));
         // 顶行的 key 中没有写支付方式
         let amount =
@@ -308,8 +302,8 @@ mod tests {
 
     #[test]
     fn parses_pay_xml_empty() {
-        assert!(parse_pay_xml("").is_none());
-        assert!(parse_pay_xml("<xml><a>1</a></xml>").is_none());
+        assert!(parse_pay_xml("", 0, None).is_none());
+        assert!(parse_pay_xml("<xml><a>1</a></xml>", 0, None).is_none());
     }
 
     #[test]

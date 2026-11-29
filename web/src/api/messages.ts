@@ -6,7 +6,7 @@ import { forgetKept, keptRead } from './kept';
 import { onLive } from './live';
 
 const MESSAGE_KEYS = [
-  'localId', 'serverId', 'localType', 'createTime', 'isSend', 'senderUsername', 'parsedContent', 'appMsgKind',
+  '_cursor', 'localId', 'serverId', 'localType', 'createTime', 'isSend', 'senderUsername', 'parsedContent', 'appMsgKind',
   'quotedContent', 'quotedSender', 'linkTitle', 'linkUrl', 'linkThumb', 'appMsgDesc', 'appMsgAppName', 'appMsgSourceName',
   'appMsgThumbUrl', 'fileName', 'fileSize', 'fileExt', 'voiceDurationSeconds', 'emojiCdnUrl', 'imageMd5', 'videoMd5',
   'cardNickname', 'cardUsername', 'cardAvatarUrl', 'locationPoiname', 'locationLabel', 'finderNickname', 'finderCoverUrl',
@@ -14,12 +14,12 @@ const MESSAGE_KEYS = [
 ] as const satisfies readonly (keyof Contract.ParsedMessage)[];
 
 /** `chat messages --parsed` 的一条消息（契约的类型，#399）；只请求聊天窗口用到的键。 */
-export type ParsedMessage = Pick<Contract.ParsedMessage, (typeof MESSAGE_KEYS)[number]> & { _cursor: string };
+export type ParsedMessage = Pick<Contract.ParsedMessage, (typeof MESSAGE_KEYS)[number]>;
 
 /** 消息的基本类型：微信把 app 消息的子类型存在类型的高 32 位，低 32 位才是类型本身。 */
 export const baseType = (localType: number) => localType % 4_294_967_296;
 
-const MESSAGE_FIELDS = ['_cursor', ...MESSAGE_KEYS].join(',');
+const MESSAGE_FIELDS = MESSAGE_KEYS.join(',');
 
 /** 会话每页的消息数。 */
 export const PAGE_SIZE = 50;

@@ -204,13 +204,12 @@ pub(crate) async fn handle_insight(command: InsightCommand, hub: &ServiceHub) ->
         InsightSubcommand::TodayStats => Ok(json!(hub.insight_today_stats())),
         InsightSubcommand::Scan => {
             let mut records = Vec::new();
-            let generated = hub
-                .insight_silence_scan(&mut |r| {
-                    print_insight(r);
-                    records.push(r.summary());
-                })
-                .await;
-            Ok(json!(InsightScan { generated, records }))
+            hub.insight_silence_scan(&mut |r| {
+                print_insight(r);
+                records.push(r.summary());
+            })
+            .await;
+            Ok(json!(InsightScan { records }))
         }
         InsightSubcommand::Get { .. } | InsightSubcommand::Footprint { .. } => {
             unreachable!("a read")

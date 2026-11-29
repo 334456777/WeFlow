@@ -98,7 +98,7 @@ describe('SetupWizard', () => {
     const calls = serve({
       'POST /key/db': () => { jobs = [job('running')]; return json({ success: true, data: job('running') }, 202); },
       'GET /jobs': () => ok(jobs),
-      'GET /jobs/k1': () => ok({ ...job('succeeded'), result: { success: true, data: { method: 'wx_key', saved: ['decrypt_key'] } } }),
+      'GET /jobs/k1': () => ok({ ...job('succeeded'), result: { success: true, data: { pid: 43, saved: ['decrypt_key'] } } }),
     });
     render(<Wizard profile={{ ...PROFILE, dbPath: 'D:/x', wxid: 'wxid_a' }} />);
     await act(async () => {});
@@ -126,7 +126,7 @@ describe('SetupWizard', () => {
 
     // 事件流告知作业结束；重新读取档案的是 useProfiles，不是这一步
     jobs = [job('succeeded')];
-    const done = { ...job('succeeded'), result: { success: true, data: { method: 'wx_key', saved: ['decrypt_key'] } } };
+    const done = { ...job('succeeded'), result: { success: true, data: { pid: 43, saved: ['decrypt_key'] } } };
     await act(async () => { emit('result', done); });
     expect(screen.getByRole('status').textContent).toContain('已获取数据库密钥');
     expect(screen.getByRole('button', { name: '获取数据库密钥' })).toBeTruthy();

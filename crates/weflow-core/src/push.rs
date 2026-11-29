@@ -523,7 +523,7 @@ impl PushEngine {
             fetched
                 .iter()
                 .rev()
-                .filter(|m| m.is_send != Some(1))
+                .filter(|m| m.is_send != 1)
                 .map(|m| m.message_key.trim())
                 .filter(|k| !k.is_empty())
                 .take(take)
@@ -562,7 +562,7 @@ impl PushEngine {
                 Self::remember(&mut self.seen, key);
                 continue;
             }
-            if m.is_send != Some(1)
+            if m.is_send != 1
                 && (previous.is_none()
                     || create_time > prev_ts
                     || (seen_primed && create_time == prev_ts))
@@ -583,7 +583,7 @@ impl PushEngine {
                 }
                 continue;
             }
-            if m.is_send == Some(1) {
+            if m.is_send == 1 {
                 continue;
             }
             if previous.is_some() && !seen_primed && create_time == prev_ts {

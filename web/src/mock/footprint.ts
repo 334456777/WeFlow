@@ -40,10 +40,10 @@ export function footprint(start: string, end: string): Footprint {
     if (isPrivate(session)) {
       const { firstIn, firstReply } = answer(messages);
       const incoming = messages.filter(m => m.isSend === 0).length;
+      const latest = messages[messages.length - 1];
       sessions.push({
         session_id: session, incoming_count: incoming, outgoing_count: messages.length - incoming, replied: Boolean(firstReply),
-        first_incoming_ts: firstIn, first_reply_ts: firstReply, latest_ts: messages[messages.length - 1].createTime,
-        anchor_local_id: messages[0].localId, anchor_create_time: messages[0].createTime,
+        first_incoming_ts: firstIn, first_reply_ts: firstReply, latest_ts: latest.createTime, anchor_local_id: latest.localId,
       });
       stretches(messages).forEach((part, i) => {
         const inner = answer(part);
@@ -53,8 +53,7 @@ export function footprint(start: string, end: string): Footprint {
         segments.push({
           session_id: session, segment_index: i, start_ts: first.createTime, end_ts: last.createTime, duration_sec: last.createTime - first.createTime,
           incoming_count: partIn, outgoing_count: part.length - partIn, message_count: part.length, replied: Boolean(inner.firstReply),
-          first_incoming_ts: inner.firstIn, first_reply_ts: inner.firstReply, latest_ts: last.createTime,
-          anchor_local_id: first.localId, anchor_create_time: first.createTime,
+          first_incoming_ts: inner.firstIn, first_reply_ts: inner.firstReply, anchor_local_id: first.localId,
         });
       });
     } else if (session.endsWith('@chatroom')) {
@@ -85,10 +84,7 @@ export function footprint(start: string, end: string): Footprint {
     private_segments: segments.sort((a, b) => a.start_ts - b.start_ts),
     mentions: mentions.sort((a, b) => a.create_time - b.create_time),
     mention_groups: [...groups.values()].sort((a, b) => b.count - a.count),
-    diagnostics: {
-      truncated: false, private_truncated: false, mention_truncated: false, scanned_dbs: 4, elapsed_ms: 38,
-      private_session_count: sessions.length, group_session_count: groups.size,
-    },
+    diagnostics: { scanned_dbs: 4, elapsed_ms: 38, private_session_count: sessions.length, group_session_count: groups.size },
   };
 }
 

@@ -818,7 +818,6 @@ fn footprint_reports_private_chats_segments_and_mentions() {
     // 消息 1 和 2 在同一段里；3、4、5 彼此都相隔一小时以上
     assert_eq!(f["private_segments"].as_array().unwrap().len(), 4);
     assert_eq!(f["private_segments"][0]["message_count"], 2);
-    assert_eq!(f["diagnostics"]["truncated"], false);
     // 读进契约的类型再写出来，每个字段都不变（#430）
     assert_eq!(
         hub.insight_footprint(0, 0)
@@ -957,7 +956,6 @@ fn clearing_account_data_removes_only_that_account() {
     let r = hub
         .clear_current_account_data(std::slice::from_ref(&exports))
         .unwrap();
-    assert!(r.profile_reset);
     let shown: Vec<String> = shown
         .iter()
         .map(|p| p.to_string_lossy().into_owned())
