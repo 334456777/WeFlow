@@ -42,7 +42,7 @@ use commands::sns::handle_sns;
 use commands::video::VideoSubcommand;
 use commands::web::handle_web;
 use reads::{json_document, read_of};
-use summary::{key_summary, Summary};
+use summary::Summary;
 
 use serde_json::{json, Value};
 use tracing_subscriber::EnvFilter;
@@ -364,7 +364,7 @@ fn print_response(
     weflow_core::locale::localize_json(&mut value);
     let data = value.get("data").cloned().unwrap_or(Value::Null);
     let paint = Paint::of(Stream::Stdout);
-    if let Some(text) = summary.and_then(|summary| key_summary(summary, &data, paint)) {
+    if let Some(text) = summary.and_then(|summary| summary.render(&data, paint)) {
         return weflow_core::output::print(&text);
     }
     let shown = view.and_then(|view| view.render(&data, names, &views::Style::of_run(glyphs)));

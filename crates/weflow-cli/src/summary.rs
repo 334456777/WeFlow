@@ -1,5 +1,5 @@
 //! 终端用自己的措辞显示回答的命令（`cache`、`config`、`db`、`key` 和 `image auto-download start`）：
-//! [`Summary`] 在命令运行之前选定措辞，[`key_summary`] 按它写出回答。
+//! [`Summary::of`] 在命令运行之前选定措辞，[`Summary::render`] 按它写出回答。
 
 use serde_json::Value;
 use weflow_core::colour::{Paint, Role};
@@ -84,72 +84,72 @@ impl Summary {
             _ => return None,
         })
     }
-}
 
-/// 用文字写出 `summary` 对应的命令的回答；照原样显示时为 `None`。
-pub(crate) fn key_summary(summary: Summary, data: &Value, paint: Paint) -> Option<String> {
-    use weflow_core::locale::tr;
-    let field = |name: &str, value: &str| field(name, value, paint);
-    match summary {
-        Summary::AlreadySaid => Some(String::new()),
-        Summary::Cache(shown) => cache_summary(shown, data, paint),
-        // 不输出，除非键的拼写与 WeFlow 读取的某个键相近（#813），或者 `remove-profile` 没有确认
-        Summary::ConfigSaved if data["cancelled"] == true => Some(format!(
-            "{}\n",
-            tr(
-                "Cancelled; the profile was not removed.",
-                "已取消，没有删除档案。"
-            )
-        )),
-        Summary::ConfigSaved => Some(match data["didYouMean"].as_str() {
-            Some(known) => labelled(
-                tr("warning:", "警告："),
-                Role::Warning,
-                &tr(
-                    "saved, but WeFlow does not read this key\nDid you mean {known}?",
-                    "已保存，但 WeFlow 不读取这个键\n是否想写 {known}？",
+    /// 用这种措辞写出命令的回答 `data`；照原样显示时为 `None`。
+    pub(crate) fn render(self, data: &Value, paint: Paint) -> Option<String> {
+        use weflow_core::locale::tr;
+        let field = |name: &str, value: &str| field(name, value, paint);
+        match self {
+            Self::AlreadySaid => Some(String::new()),
+            Self::Cache(shown) => cache_summary(shown, data, paint),
+            // 不输出，除非键的拼写与 WeFlow 读取的某个键相近（#813），或者 `remove-profile` 没有确认
+            Self::ConfigSaved if data["cancelled"] == true => Some(format!(
+                "{}\n",
+                tr(
+                    "Cancelled; the profile was not removed.",
+                    "已取消，没有删除档案。"
                 )
-                .replace("{known}", known),
-                paint,
-            ),
-            None => String::new(),
-        }),
-        Summary::DbDetect => {
-            // 只列出存在的目录，标签写成保存它的设置的名字（`db_path:`）
-            let found: Vec<&str> = data["candidates"]
-                .as_array()?
-                .iter()
-                .filter(|c| c["exists"] == true)
-                .filter_map(|c| c["path"].as_str())
-                .collect();
-            Some(if found.is_empty() {
-                format!(
-                    "{}\n",
-                    tr("No WeChat data directory found", "未找到微信数据目录")
-                )
-            } else {
-                found.iter().map(|p| field("db_path:", p)).collect()
-            })
-        }
-        Summary::DbWxid => {
-            let accounts = data["accounts"].as_array()?;
-            Some(match accounts.as_slice() {
-                [one] => field("wxid:", one["wxid"].as_str()?),
-                many => many
+            )),
+            Self::ConfigSaved => Some(match data["didYouMean"].as_str() {
+                Some(known) => labelled(
+                    tr("warning:", "警告："),
+                    Role::Warning,
+                    &tr(
+                        "saved, but WeFlow does not read this key\nDid you mean {known}?",
+                        "已保存，但 WeFlow 不读取这个键\n是否想写 {known}？",
+                    )
+                    .replace("{known}", known),
+                    paint,
+                ),
+                None => String::new(),
+            }),
+            Self::DbDetect => {
+                // 只列出存在的目录，标签写成保存它的设置的名字（`db_path:`）
+                let found: Vec<&str> = data["candidates"]
+                    .as_array()?
                     .iter()
-                    .map(|a| {
-                        field(
-                            "wxid:",
-                            &format!(
-                                "{}  {}",
-                                a["wxid"].as_str().unwrap_or(""),
-                                paint.paint(Role::Muted, a["path"].as_str().unwrap_or(""))
-                            ),
-                        )
-                    })
-                    .collect(),
-            })
+                    .filter(|c| c["exists"] == true)
+                    .filter_map(|c| c["path"].as_str())
+                    .collect();
+                Some(if found.is_empty() {
+                    format!(
+                        "{}\n",
+                        tr("No WeChat data directory found", "未找到微信数据目录")
+                    )
+                } else {
+                    found.iter().map(|p| field("db_path:", p)).collect()
+                })
+            }
+            Self::DbWxid => {
+                let accounts = data["accounts"].as_array()?;
+                Some(match accounts.as_slice() {
+                    [one] => field("wxid:", one["wxid"].as_str()?),
+                    many => many
+                        .iter()
+                        .map(|a| {
+                            field(
+                                "wxid:",
+                                &format!(
+                                    "{}  {}",
+                                    a["wxid"].as_str().unwrap_or(""),
+                                    paint.paint(Role::Muted, a["path"].as_str().unwrap_or(""))
+                                ),
+                            )
+                        })
+                        .collect(),
+                })
+            }
+            Self::Key(shown) => keys_summary(shown, data, paint),
         }
-        Summary::Key(shown) => keys_summary(shown, data, paint),
     }
 }

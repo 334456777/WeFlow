@@ -304,9 +304,9 @@ mod tests {
         super::keys_summary(shown, data, Paint::plain())
     }
 
-    /// 不带颜色的 [`crate::summary::key_summary`]。
-    fn key_summary(summary: Summary, data: &Value) -> Option<String> {
-        crate::summary::key_summary(summary, data, Paint::plain())
+    /// 不带颜色的 [`Summary::render`]。
+    fn render(summary: Summary, data: &Value) -> Option<String> {
+        summary.render(data, Paint::plain())
     }
 
     #[test]
@@ -481,7 +481,7 @@ mod tests {
         let command = Cli::try_parse_from(["weflow", "key", "image"])
             .unwrap()
             .command;
-        let summary = key_summary(
+        let summary = render(
             Summary::of(&command).unwrap(),
             &json!({
                 "image_xor_key": 123, "image_aes_key": "0123456789abcdef",
