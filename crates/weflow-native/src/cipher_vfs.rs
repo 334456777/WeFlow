@@ -33,6 +33,8 @@ const NAME_PREFIX: &str = "weflow-cipher:";
 const CHUNK_PAGES: u32 = 16;
 /// 每个打开的文件保留的原始块数（`CHUNKS_KEPT * CHUNK_PAGES * 4 KiB` = 2 MiB）。
 const CHUNKS_KEPT: usize = 32;
+/// [`CipherFile::open`] 在文件一直变化时最多尝试的次数。
+const OPEN_ATTEMPTS: u64 = 5;
 /// 按顺序读取一个块中的页时，一次校验 HMAC 的页数（[`CipherFile::check_chunk_page`]），
 /// 与 [`sha512x4`] 一次计算的哈希数相同。
 #[expect(clippy::cast_possible_truncation, reason = "值为 4")]
@@ -406,125 +408,132 @@ impl CipherFile {
     /// 主文件无法读取或不到一页、`raw_key` 解不开第 1 页、页数超出 SQLite 能编号的范围，
     /// 或者 5 次尝试中文件一直在变化（WAL 被写入或重置、checkpoint 正在进行）时返回错误。
     pub fn open(path: &Path, raw_key: &[u8; 32], cipher: Option<Arc<PageCipher>>) -> Result<Self> {
+        let mut cipher = cipher;
+        let mut attempt = 0;
+        loop {
+            match Self::try_open(path, raw_key, &mut cipher, attempt)? {
+                ControlFlow::Break(file) => return Ok(file),
+                ControlFlow::Continue(e) if attempt + 1 >= OPEN_ATTEMPTS => return Err(e),
+                ControlFlow::Continue(_) => {}
+            }
+            attempt += 1;
+            std::thread::sleep(std::time::Duration::from_millis(20 * attempt));
+        }
+    }
+
+    /// [`CipherFile::open`] 的第 `attempt` 次尝试（从 0 起）。文件正在变化、应当稍后再试时返回带着这次的错误的
+    /// `ControlFlow::Continue`。`cipher` 为空时填入派生出的密钥，供之后的尝试复用。
+    fn try_open(
+        path: &Path,
+        raw_key: &[u8; 32],
+        cipher: &mut Option<Arc<PageCipher>>,
+        attempt: u64,
+    ) -> Result<ControlFlow<Self, anyhow::Error>> {
         let wal_path = sibling(path, "-wal");
         let shm_path = sibling(path, "-shm");
-        let mut cipher = cipher;
-        let mut last_err = None;
-        for attempt in 0..5 {
-            if attempt > 0 {
-                std::thread::sleep(std::time::Duration::from_millis(20 * attempt));
+        // 先取主文件的文件戳，此后的变化都能被发现（`ChangeGuard`、`unchanged`）。
+        let file = File::open(path).with_context(|| format!("cannot read {}", path.display()))?;
+        let stamp_at_open = main_stamp(&file);
+        let len = stamp_at_open.map(|s| s.len).unwrap_or(0);
+        // 顺序不能变：先读 wal-index，再读 WAL，这样 WAL 的副本含有索引统计到的每一帧。
+        // WAL 在读取之前先取文件戳，并保持打开，以便之后再取一次。
+        let shm = File::open(&shm_path).ok();
+        let at_open = shm.as_ref().and_then(|f| {
+            let mut b = [0u8; 136];
+            read_at(f, &mut b, 0)
+                .ok()
+                .and_then(|()| ShmState::parse(&b))
+        });
+        let wal_file = File::open(&wal_path).ok();
+        let wal_stamp_at_open = wal_file.as_ref().and_then(held_stamp);
+        let wal = wal_file.as_ref().and_then(|mut f| {
+            let mut bytes = Vec::new();
+            std::io::Read::read_to_end(&mut f, &mut bytes)
+                .ok()
+                .map(|_| bytes)
+        });
+        let mut first = vec![0u8; PAGE_SIZE];
+        read_at(&file, &mut first, 0)
+            .with_context(|| format!("{} is smaller than one page", path.display()))?;
+        let c = match cipher {
+            Some(c) => c.clone(),
+            None => {
+                let c = sqlcipher::shared_cipher(&first, raw_key).with_context(|| {
+                    format!(
+                        "cannot decrypt {} with the configured database key",
+                        path.display()
+                    )
+                })?;
+                *cipher = Some(c.clone());
+                c
             }
-            // 先取主文件的文件戳，此后的变化都能被发现（`ChangeGuard`、`unchanged`）。
-            let file =
-                File::open(path).with_context(|| format!("cannot read {}", path.display()))?;
-            let stamp_at_open = main_stamp(&file);
-            let len = stamp_at_open.map(|s| s.len).unwrap_or(0);
-            // 顺序不能变：先读 wal-index，再读 WAL，这样 WAL 的副本含有索引统计到的每一帧。
-            // WAL 在读取之前先取文件戳，并保持打开，以便之后再取一次。
-            let shm = File::open(&shm_path).ok();
-            let at_open = shm.as_ref().and_then(|f| {
-                let mut b = [0u8; 136];
-                read_at(f, &mut b, 0)
-                    .ok()
-                    .and_then(|()| ShmState::parse(&b))
-            });
-            let wal_file = File::open(&wal_path).ok();
-            let wal_stamp_at_open = wal_file.as_ref().and_then(held_stamp);
-            let wal = wal_file.as_ref().and_then(|mut f| {
-                let mut bytes = Vec::new();
-                std::io::Read::read_to_end(&mut f, &mut bytes)
-                    .ok()
-                    .map(|_| bytes)
-            });
-            let mut first = vec![0u8; PAGE_SIZE];
-            read_at(&file, &mut first, 0)
-                .with_context(|| format!("{} is smaller than one page", path.display()))?;
-            let c = match &cipher {
-                Some(c) => c.clone(),
-                None => {
-                    let c = sqlcipher::shared_cipher(&first, raw_key).with_context(|| {
-                        format!(
-                            "cannot decrypt {} with the configured database key",
-                            path.display()
-                        )
-                    })?;
-                    cipher = Some(c.clone());
-                    c
-                }
-            };
-            let overlay = sqlcipher::wal_overlay(wal.as_deref());
-            let total_pages = sqlcipher::total_pages(len, overlay.db_pages);
-            let mut wal_pages = HashMap::with_capacity(overlay.pages.len());
-            if let Some(wal) = &wal {
-                for (&pgno, &off) in &overlay.pages {
-                    if pgno <= total_pages {
-                        wal_pages
-                            .insert(pgno, wal[off..off + PAGE_SIZE].to_vec().into_boxed_slice());
-                    }
+        };
+        let overlay = sqlcipher::wal_overlay(wal.as_deref());
+        let total_pages = sqlcipher::total_pages(len, overlay.db_pages);
+        let mut wal_pages = HashMap::with_capacity(overlay.pages.len());
+        if let Some(wal) = &wal {
+            for (&pgno, &off) in &overlay.pages {
+                if pgno <= total_pages {
+                    wal_pages.insert(pgno, wal[off..off + PAGE_SIZE].to_vec().into_boxed_slice());
                 }
             }
-            let mut page1 = vec![0u8; PAGE_SIZE];
-            let decrypted = match wal_pages.get(&1) {
-                Some(enc) => c.decrypt_page(1, enc, &mut page1),
-                None => c.decrypt_page(1, &first, &mut page1),
-            };
-            if let Err(e) = decrypted {
-                last_err = Some(e); // 复制 WAL 时它正在被写入
-                continue;
-            }
-            sqlcipher::patch_header(&mut page1, total_pages);
-
-            let guard = ChangeGuard {
-                shm_path: shm_path.clone(),
-                shm: Mutex::new(shm),
-                wal_salt: overlay.salt,
-                frames: overlay.frames,
-                at_open,
-                stamp_at_open,
-            };
-            // 读索引和读 WAL 之间 WAL 被重置的话，WAL 头里的盐会不同。
-            let wal_stable = wal_header(&wal_path)
-                == wal
-                    .as_deref()
-                    .map(|w| w.first_chunk::<WAL_HEADER>().copied());
-            // 正在处理快照不持有的帧的 checkpoint 可能在改写主文件的页：等它完成（第 4 次尝试起不再等）。
-            // 其他情况都可以从这里开始，之后的变化由 `ChangeGuard` 监视。
-            let index_ok = match &at_open {
-                Some(s) => {
-                    guard.describes_our_wal(s) || s.attempted == s.backfilled || attempt >= 3
-                }
-                None => true,
-            };
-            if !wal_stable || !index_ok {
-                last_err = Some(anyhow!(
-                    "{} kept changing while it was being opened",
-                    path.display()
-                ));
-                continue;
-            }
-            return Ok(Self {
-                path: path.to_path_buf(),
-                file: SharedFile::new(file),
-                cipher: c,
-                main_pages: u32::try_from(len / PAGE_SIZE as u64).with_context(|| {
-                    format!("{} has more pages than SQLite can number", path.display())
-                })?,
-                total_pages,
-                page1: page1.into_boxed_slice(),
-                wal_pages,
-                wal: match wal_file {
-                    Some(file) => WalAtOpen::Held(SharedFile::new(file), wal_stamp_at_open),
-                    None => WalAtOpen::Missing(wal_path),
-                },
-                chunks: Mutex::default(),
-                guard,
-                stale: AtomicBool::new(false),
-                error: Mutex::new(None),
-                pages_decrypted: AtomicU64::new(0),
-            });
         }
-        Err(last_err.unwrap_or_else(|| {
-            anyhow!("{} kept changing while it was being opened", path.display())
+        let mut page1 = vec![0u8; PAGE_SIZE];
+        let decrypted = match wal_pages.get(&1) {
+            Some(enc) => c.decrypt_page(1, enc, &mut page1),
+            None => c.decrypt_page(1, &first, &mut page1),
+        };
+        if let Err(e) = decrypted {
+            // 复制 WAL 时它正在被写入
+            let e = e.context(format!("cannot decrypt page 1 of {}", path.display()));
+            return Ok(ControlFlow::Continue(e));
+        }
+        sqlcipher::patch_header(&mut page1, total_pages);
+
+        let guard = ChangeGuard {
+            shm_path,
+            shm: Mutex::new(shm),
+            wal_salt: overlay.salt,
+            frames: overlay.frames,
+            at_open,
+            stamp_at_open,
+        };
+        // 读索引和读 WAL 之间 WAL 被重置的话，WAL 头里的盐会不同。
+        let wal_stable = wal_header(&wal_path)
+            == wal
+                .as_deref()
+                .map(|w| w.first_chunk::<WAL_HEADER>().copied());
+        // 正在处理快照不持有的帧的 checkpoint 可能在改写主文件的页：等它完成（第 4 次尝试起不再等）。
+        // 其他情况都可以从这里开始，之后的变化由 `ChangeGuard` 监视。
+        let index_ok = match &at_open {
+            Some(s) => guard.describes_our_wal(s) || s.attempted == s.backfilled || attempt >= 3,
+            None => true,
+        };
+        if !wal_stable || !index_ok {
+            return Ok(ControlFlow::Continue(anyhow!(
+                "{} kept changing while it was being opened",
+                path.display()
+            )));
+        }
+        Ok(ControlFlow::Break(Self {
+            path: path.to_path_buf(),
+            file: SharedFile::new(file),
+            cipher: c,
+            main_pages: u32::try_from(len / PAGE_SIZE as u64).with_context(|| {
+                format!("{} has more pages than SQLite can number", path.display())
+            })?,
+            total_pages,
+            page1: page1.into_boxed_slice(),
+            wal_pages,
+            wal: match wal_file {
+                Some(file) => WalAtOpen::Held(SharedFile::new(file), wal_stamp_at_open),
+                None => WalAtOpen::Missing(wal_path),
+            },
+            chunks: Mutex::default(),
+            guard,
+            stale: AtomicBool::new(false),
+            error: Mutex::new(None),
+            pages_decrypted: AtomicU64::new(0),
         }))
     }
 
@@ -1685,7 +1694,7 @@ mod tests {
         );
     }
 
-    /// WAL 中第 1 页的副本解密失败：打开时重试几次，一直失败时报告这个原因。
+    /// WAL 中第 1 页的副本解密失败：打开时重试几次，一直失败时报告这个原因和是哪个文件。
     #[test]
     fn a_wal_whose_first_page_fails_its_hmac_is_not_opened() {
         let dir = temp_dir("wal-page-1");
@@ -1695,11 +1704,9 @@ mod tests {
         fs::write(&path, encrypt_db(&plain, &cipher)).unwrap();
         let wal = wal_of_page(&cipher, &plain, 1, |page| page[300] ^= 0x01);
         fs::write(sibling(&path, "-wal"), &wal).unwrap();
-        let err = CipherFile::open(&path, &KEY, None).unwrap_err();
-        assert!(
-            format!("{err:#}").contains("HMAC check failed for page 1"),
-            "{err:#}"
-        );
+        let err = format!("{:#}", CipherFile::open(&path, &KEY, None).unwrap_err());
+        assert!(err.contains("HMAC check failed for page 1"), "{err}");
+        assert!(err.contains(&path.display().to_string()), "{err}");
     }
 
     /// 微信正在 WAL 末尾追加一个事务时打开快照：写到一半的提交帧连同它的事务都不采用，读到的是之前提交的状态。
