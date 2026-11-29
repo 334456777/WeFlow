@@ -95,7 +95,9 @@ async function shoot(name: string, only: string[], skin: string | undefined): Pr
   const weflow = pinned(built);
   console.log('served by ' + Bun.spawnSync([weflow, '--version']).stdout.toString().trim() + ' (' + weflow + ')');
   const browser = await Browser.launch(findChrome(), join(out, 'profile'), STEADY);
-  const { serve, url, token } = await startServe(weflow, home, ['--ui-dir', dist, '--no-browser'], { WEFLOW_LANG: 'zh' });
+  // 同时截的几个场景（如两种主题的年度报告）各自启动任务：默认只能同时运行一个，后到的会被拒绝
+  const { serve, url, token } = await startServe(weflow, home,
+    ['--ui-dir', dist, '--no-browser', '--max-tasks', String(AT_ONCE)], { WEFLOW_LANG: 'zh' });
   const address = `${url}/ui/?token=${token}`;
   const started = performance.now();
   let failed = 0, shots = 0, next = 0;
