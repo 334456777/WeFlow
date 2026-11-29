@@ -441,8 +441,9 @@ fn the_startup_message_gives_the_webui_address_with_the_token() {
 }
 
 /// 在终端上启动的 `serve` 在默认浏览器中打开网页，地址带着令牌（#146）；带 `--no-browser` 时不打开。
-/// 浏览器换成测试自己的 `xdg-open`，它只记下要打开的地址。只在 Linux 上测：服务的 stderr 要是一个伪终端。
-#[cfg(target_os = "linux")]
+/// 打开浏览器的程序（macOS 上是 `open`，Linux 上是 `xdg-open`）换成测试自己的，它只记下要打开的地址。
+/// 服务的 stderr 是一个伪终端。不在 Windows 上测：`rundll32` 先从程序所在的文件夹和系统文件夹里找，换不掉。
+#[cfg(unix)]
 #[test]
 fn a_server_started_in_a_terminal_opens_the_webui_in_the_browser() {
     use std::io::Read;
@@ -458,7 +459,11 @@ fn a_server_started_in_a_terminal_opens_the_webui_in_the_browser() {
     let dist = webui(&root);
     let bin = root.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
-    let opener = bin.join("xdg-open");
+    let opener = bin.join(if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    });
     std::fs::write(
         &opener,
         "#!/bin/sh\nprintf '%s\\n' \"$1\" >> \"$WEFLOW_TEST_OPENED\"\n",
@@ -480,8 +485,8 @@ fn a_server_started_in_a_terminal_opens_the_webui_in_the_browser() {
                 &raw mut master,
                 &raw mut slave,
                 std::ptr::null_mut(),
-                std::ptr::null(),
-                std::ptr::null(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
             )
         };
         assert_eq!(made, 0, "{}", std::io::Error::last_os_error());

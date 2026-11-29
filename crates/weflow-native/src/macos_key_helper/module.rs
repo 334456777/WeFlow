@@ -172,6 +172,31 @@ mod tests {
         );
     }
 
+    /// 读不出版本时（可执行文件不在应用包里、包里没有 `Info.plist`、`Info.plist` 里没有版本）
+    /// 按 4.1.7 及更早的版本处理，用 4.1.7 的偏移。
+    #[test]
+    fn a_bundle_without_a_version_uses_the_legacy_offset() {
+        let dir = crate::fixture::TestDir::new("weflow-wechat-bundle");
+        let executable = |app: &str| {
+            let path = dir.join(app).join("Contents/MacOS/WeChat");
+            path.to_str().unwrap().to_string()
+        };
+        let loose = dir.join("WeChat");
+        let no_plist = executable("NoPlist.app");
+        std::fs::create_dir_all(dir.join("NoVersion.app/Contents")).unwrap();
+        std::fs::write(
+            dir.join("NoVersion.app/Contents/Info.plist"),
+            "<plist><dict><key>CFBundleVersion</key>\n<string>270390</string></dict></plist>",
+        )
+        .unwrap();
+        let no_version = executable("NoVersion.app");
+        for path in [loose.to_str().unwrap(), &no_plist, &no_version] {
+            let version = read_version(path);
+            assert_eq!(version, None, "{path}");
+            assert_eq!(known_rva(version.as_deref()), LEGACY_KNOWN_RVA, "{path}");
+        }
+    }
+
     #[test]
     fn selects_the_module_the_original_selected() {
         let small = module("/Applications/WeChat.app/Contents/MacOS/wechat.dylib", 42);

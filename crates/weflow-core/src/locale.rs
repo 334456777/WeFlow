@@ -350,4 +350,31 @@ mod tests {
         assert_eq!(first_apple_language(""), None);
         assert_eq!(first_apple_language("(\n)"), None);
     }
+
+    /// macOS 的显示语言是用户在「系统设置」里排在最前的语言：与导出的全局设置中 `AppleLanguages` 的第一项
+    /// （由 `plutil` 读出）相同，没有设置语言时为 `None`。
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_macos_display_language_is_the_first_preferred_one() {
+        use std::process::Command;
+
+        let dir = weflow_native::fixture::TestDir::new("locale-apple-languages");
+        let exported = dir.join("global.plist");
+        let status = Command::new("defaults")
+            .args(["export", "NSGlobalDomain"])
+            .arg(&exported)
+            .status()
+            .unwrap();
+        assert!(status.success(), "defaults export: {status}");
+        let first = Command::new("plutil")
+            .args(["-extract", "AppleLanguages.0", "raw", "-o", "-"])
+            .arg(&exported)
+            .output()
+            .unwrap();
+        let first = first
+            .status
+            .success()
+            .then(|| String::from_utf8_lossy(&first.stdout).trim().to_string());
+        assert_eq!(system_locale(), first);
+    }
 }

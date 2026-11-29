@@ -171,9 +171,110 @@ fn run(pid: u32, timeout_ms: u64) -> (String, i32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proptest::prelude::*;
+    use serde_json::{json, Value};
 
     fn args(values: &[&str]) -> Vec<String> {
         values.iter().map(|value| (*value).to_string()).collect()
+    }
+
+    /// 辅助程序在各种进程上的失败输出，逐条检查 JSON 和退出码（都为 0）：
+    /// 已经退出的进程、其他程序的进程附加失败，`result` 写明 `task_for_pid` 的错误；
+    /// 本进程能附加，但其中没有微信的模块，扫描失败。普通用户才检查其他程序的进程，root 能附加它。
+    /// macOS 以外的平台上没有这个辅助程序，附加总是失败。
+    #[test]
+    fn failures_on_processes_print_json_and_exit_with_zero() {
+        let run = |pid: u32| run_helper(&args(&["helper", &pid.to_string()]));
+        #[cfg(not(target_os = "macos"))]
+        assert_eq!(
+            run(12),
+            (
+                "{\"success\":false,\"result\":\"ERROR:ATTACH_FAILED:the macOS key helper is not available on this platform\"}\n"
+                    .to_string(),
+                0
+            )
+        );
+        #[cfg(target_os = "macos")]
+        {
+            use crate::macos_key_helper::test_processes::{gone_pid, running_as_root, Sleeper};
+
+            let attach_failed = (
+                "{\"success\":false,\"result\":\"ERROR:ATTACH_FAILED:task_for_pid(5): (os/kern) failure\"}\n"
+                    .to_string(),
+                0,
+            );
+            assert_eq!(run(gone_pid()), attach_failed);
+            if !running_as_root() {
+                let sleeper = Sleeper::spawn();
+                assert_eq!(run(sleeper.pid()), attach_failed);
+            }
+            assert_eq!(
+                run(std::process::id()),
+                (
+                    "{\"success\":false,\"result\":\"ERROR:SCAN_FAILED:No suitable module found: neither wechat.dylib nor a WeChat binary over 100MB\"}\n"
+                        .to_string(),
+                    0
+                )
+            );
+        }
+    }
+
+    proptest! {
+        #![proptest_config(crate::property_cases(256))]
+
+        /// 任意的原因（含引号、反斜杠、换行、回车、制表符和中文）都写成一行 JSON，读回来正是加了前缀的原因；
+        /// 扫描失败的原因为空时写 `Sink pattern not found`。密钥同样读回原样。
+        #[test]
+        fn any_reason_reads_back_from_its_json_line(reason in "[\\PC\t\n\r\"\\\\]{0,40}") {
+            for (outcome, prefix) in [
+                (Outcome::AttachFailed(reason.clone()), "ERROR:ATTACH_FAILED:"),
+                (Outcome::ScanFailed(reason.clone()), "ERROR:SCAN_FAILED:"),
+                (Outcome::HookFailed(reason.clone()), "ERROR:HOOK_FAILED:"),
+            ] {
+                let line = outcome.render();
+                prop_assert_eq!(line.find('\n'), Some(line.len() - 1), "{:?}", line);
+                let shown = match &outcome {
+                    Outcome::ScanFailed(_) if reason.is_empty() => "Sink pattern not found",
+                    _ => reason.as_str(),
+                };
+                prop_assert_eq!(
+                    serde_json::from_str::<Value>(&line).unwrap(),
+                    json!({ "success": false, "result": format!("{prefix}{shown}") })
+                );
+                prop_assert_eq!(outcome.exit_code(), 0);
+            }
+            let success = Outcome::Success(reason.clone()).render();
+            prop_assert_eq!(
+                serde_json::from_str::<Value>(&success).unwrap(),
+                json!({ "success": true, "key": reason })
+            );
+        }
+
+        /// pid 按 C 的 `strtol` 读：前导的空白和正负号之后的数字是 pid，后面的文字不管；不在 1 到 `u32::MAX` 之间时
+        /// （包括负数和超出 `i64` 的位数）是无效的 pid。超时同样读，不是正数或没有时为 180 秒。
+        #[test]
+        fn any_pid_and_timeout_are_read_like_strtol(
+            space in "[ \t]{0,2}",
+            sign in "[+-]?",
+            pid in prop_oneof![0..=u64::from(u32::MAX) + 1, any::<u64>()],
+            timeout in proptest::option::of(any::<i64>()),
+            tail in "([^0-9][^\n]{0,8})?",
+        ) {
+            let mut argv = args(&["helper", &format!("{space}{sign}{pid}{tail}")]);
+            if let Some(timeout) = timeout {
+                argv.push(format!("{timeout}{tail}"));
+            }
+            let wanted_timeout = timeout
+                .and_then(|timeout| u64::try_from(timeout).ok())
+                .filter(|timeout| *timeout > 0)
+                .unwrap_or(DEFAULT_TIMEOUT_MS);
+            let wanted = if sign != "-" && (1..=u64::from(u32::MAX)).contains(&pid) {
+                Ok((u32::try_from(pid).unwrap(), wanted_timeout))
+            } else {
+                Err(Outcome::InvalidPid)
+            };
+            prop_assert_eq!(parse(&argv), wanted);
+        }
     }
 
     #[test]

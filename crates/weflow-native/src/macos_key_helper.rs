@@ -23,6 +23,9 @@ mod module;
 mod platform;
 #[cfg(target_os = "macos")]
 mod process;
+#[cfg(test)]
+#[cfg(target_os = "macos")]
+pub(crate) mod test_processes;
 
 pub use cli::{run_helper, run_helper_at};
 #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
