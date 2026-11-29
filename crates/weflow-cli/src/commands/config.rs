@@ -141,9 +141,15 @@ pub(crate) fn handle_config(
             ConfigStore::update(&ctx.config_path, |config| {
                 config.set_key_from_text(None, &key, &value)
             })?;
+            // `near_known_key` 给出的键不带档案前缀：照输入补回，否则照着改会写进当前档案（#1427）
+            let did_you_mean =
+                weflow_core::config::near_known_key(&key).map(|known| match key.split_once('.') {
+                    Some((profile, _)) => format!("{profile}.{known}"),
+                    None => known,
+                });
             Ok(json!(ConfigWritten {
                 config_path: Some(ctx.config_path.clone()),
-                did_you_mean: weflow_core::config::near_known_key(&key),
+                did_you_mean,
             }))
         }
         ConfigSubcommand::Unset { key } => {
