@@ -30,7 +30,9 @@ fn reads_run_in_process_with_the_same_answers() {
             post(3, "wxid_bob", "third"),
         ]);
     });
-    let server = start(&home, &["--api-token", TOKEN]);
+    // 不托管网页：否则服务在后台尝试安装网页，安装的锁 `cache/web/.install-<版本>` 时有时无，
+    // 两次读到的 `/cache/list` 就可能不同（#1438）
+    let server = start(&home, &["--api-token", TOKEN, "--api-only"]);
     let same = |target: &str| {
         let child = server.call("GET", target, "");
         let own = server.call("GET", &format!("/api{target}"), "");
