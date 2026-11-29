@@ -1589,8 +1589,8 @@ export interface ConfigWritten {
    */
   configPath: string | null;
   /**
-   * `config set` 的键 WeFlow 不读取、但与一个读取的键只差一点（如 `decrypt_ky`）时，为那个读取的键；
-   * 键仍按输入的写法保存。其他情况省略。
+   * `config set` 的键 WeFlow 不读取、但与一个读取的键只差一点（如 `decrypt_ky`）时，为那个读取的键，
+   * 输入带档案前缀（`work.dbpath`）时带着同一个前缀（`work.db_path`）；键仍按输入的写法保存。其他情况省略。
    */
   didYouMean?: string;
 }

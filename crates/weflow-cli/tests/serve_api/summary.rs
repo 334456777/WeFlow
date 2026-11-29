@@ -82,6 +82,48 @@ fn a_misspelt_key_is_saved_with_a_warning_that_names_the_key_meant() {
     assert_eq!(data(&home, &["config", "get", "decrypt_key"]), key.as_str());
 }
 
+/// 键名带档案前缀（`<档案>.<键>`）时，指出的键也带着这个前缀：照着改写进的是同一个档案，不是当前档案（#1427）。
+#[test]
+fn a_misspelt_key_of_a_named_profile_is_pointed_at_the_same_profile() {
+    let root = temp_root("config-misspelt-profile");
+    let account = Fixture::standard(&root.join("xwechat_files"));
+    let home = root.join("home");
+    let data_dir = account.root.to_str().unwrap();
+    assert_eq!(
+        said(&home, "en", &["config", "set", "current_profile", "work"]),
+        ""
+    );
+    assert_eq!(
+        said(
+            &home,
+            "en",
+            &["config", "set", "current_profile", "default"]
+        ),
+        ""
+    );
+
+    assert_eq!(
+        said(&home, "en", &["config", "set", "work.dbpath", data_dir]),
+        "warning: saved, but WeFlow does not read this key\nDid you mean work.db_path?\n"
+    );
+    assert_eq!(
+        said(&home, "zh", &["config", "set", "work.db_pth", data_dir]),
+        "警告：已保存，但 WeFlow 不读取这个键\n是否想写 work.db_path？\n"
+    );
+    assert_eq!(
+        data(&home, &["config", "set", "work.dbpath", data_dir])["didYouMean"],
+        "work.db_path"
+    );
+
+    // 照着提示改：写进 `work`，当前档案 `default` 的 `db_path` 仍然没有设置
+    assert_eq!(
+        said(&home, "en", &["config", "set", "work.db_path", data_dir]),
+        ""
+    );
+    assert_eq!(data(&home, &["config", "get", "work.db_path"]), data_dir);
+    assert_eq!(data(&home, &["config", "get", "db_path"]), Value::Null);
+}
+
 /// 一对新的伪终端：测试读写的主设备，以及交给命令作终端的从设备。
 #[cfg(unix)]
 fn pseudo_terminal() -> (std::fs::File, std::os::fd::OwnedFd) {
