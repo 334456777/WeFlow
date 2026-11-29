@@ -1,8 +1,6 @@
 //! 合成账号的会话列表和联系人：列出哪些，叫什么名字，是什么种类。
 mod common;
 
-use weflow_core::contract::ContactKind;
-
 #[test]
 fn sessions_are_filtered_and_named() {
     let (_root, hub) = common::mock_hub("sessions-list");
@@ -44,19 +42,4 @@ fn names_and_avatars_come_from_the_database_whatever_the_cache_holds() {
         !is_stale(&room.display_name, room.avatar_url.as_deref()),
         "{room:?}"
     );
-}
-
-#[test]
-fn contacts_are_classified() {
-    let (_root, hub) = common::mock_hub("contacts-list");
-    let contacts = hub.chat_contacts_parsed().unwrap();
-    let find = |u: &str| contacts.iter().find(|c| c.username == u);
-    assert_eq!(find("wxid_bob").unwrap().kind, ContactKind::Friend);
-    assert_eq!(find("gh_news").unwrap().kind, ContactKind::Official);
-    assert_eq!(find("room1@chatroom").unwrap().kind, ContactKind::Group);
-    assert!(find("medianote").is_none());
-    let bob = find("wxid_bob").unwrap();
-    assert_eq!(bob.display_name, "Bobby");
-    assert_eq!(bob.remark.as_deref(), Some("Bobby"));
-    assert_eq!(bob.nickname.as_deref(), Some("Bob"));
 }

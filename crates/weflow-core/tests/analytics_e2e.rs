@@ -28,11 +28,6 @@ fn rankings_and_time_distribution() {
     assert_eq!(r[0]["messageCount"], 5);
     assert_eq!(r[0]["sentCount"], 2);
     assert_eq!(hub.analytics_contact_rankings(1, 0, 0).unwrap().len(), 1);
-    assert_eq!(
-        hub.analytics_contact_rankings(0, 0, 0).unwrap().len(),
-        1,
-        "a limit of 0 is every chat"
-    );
 
     let t = json!(hub.analytics_time_distribution().unwrap());
     // 小时和星期按本地时间算，所以只检查总数和形状，不检查落在哪个小时

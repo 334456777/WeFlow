@@ -243,8 +243,7 @@ fn element<'x>(xml: &'x str, name: &str) -> Option<&'x str> {
     Some(&xml[start..start + xml[start..].find(&format!("</{name}>"))?])
 }
 
-/// 一个会话中各条消息的种类，按时间排序：（发送时间，`localType`，`appMsgKind`）。公众号文章的 `official-link`
-/// 记作 `link`。
+/// 一个会话中各条消息的种类，按时间排序：（发送时间，`localType`，`appMsgKind`）。
 fn kinds(messages: &Value) -> Vec<(i64, i64, Option<String>)> {
     let mut out: Vec<_> = messages
         .as_array()
@@ -256,7 +255,7 @@ fn kinds(messages: &Value) -> Vec<(i64, i64, Option<String>)> {
                 m["localType"].as_i64().unwrap(),
                 m.get("appMsgKind")
                     .and_then(Value::as_str)
-                    .map(|k| if k == "official-link" { "link" } else { k }.to_string()),
+                    .map(str::to_string),
             )
         })
         .collect();

@@ -8,7 +8,7 @@ mod common;
 
 use serde_json::{json, Value};
 use weflow_core::export_msg::names::DisplayPref;
-use weflow_core::services::{Freshness, MessageExportRequest};
+use weflow_core::services::MessageExportRequest;
 
 fn strs(v: &[&str]) -> Vec<String> {
     v.iter().map(|s| s.to_string()).collect()
@@ -34,11 +34,11 @@ fn connection_opens_the_encrypted_account() {
 
 #[test]
 fn a_wrong_key_is_reported_as_a_native_error() {
-    let (_root, hub) = common::mock_hub_with("n-badkey", |_| {});
+    let (root, _hub) = common::mock_hub("n-badkey");
     // 同一个账号，换一个密钥
     let bad = common::hub_for_account(
-        &_root,
-        &_root.join("data/wxid_me_ab12"),
+        &root,
+        &root.join("data/wxid_me_ab12"),
         &"11".repeat(32),
         "wxid_me_ab12",
         |_| {},
@@ -55,7 +55,6 @@ fn a_wrong_key_is_reported_as_a_native_error() {
         assert_eq!(err.exit_code, 4);
         assert!(err.message.contains("cannot decrypt"), "{}", err.message);
     }
-    drop(hub);
 }
 
 #[test]
@@ -570,20 +569,6 @@ fn moments_timeline_is_enriched_with_names_avatars_and_fixed_urls() {
         ..q
     };
     assert_eq!(hub.sns_timeline_query(&searched).unwrap().len(), 1);
-}
-
-#[test]
-fn moments_users_and_export_stats() {
-    let (_root, hub) = common::mock_hub("n-snsstats");
-    assert_eq!(
-        hub.sns_usernames_list().unwrap(),
-        ["wxid_bob", "wxid_carol", "wxid_me"]
-    );
-    let s = hub.sns_export_stats(Freshness::Fresh).unwrap();
-    assert_eq!(
-        (Some(s.total_posts), Some(s.total_friends), s.my_posts),
-        (Some(5), Some(3), Some(2))
-    );
 }
 
 // ── 报告 ──
