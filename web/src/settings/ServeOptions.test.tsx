@@ -80,4 +80,40 @@ describe('the options weflow serve starts with (#406)', () => {
     await act(async () => {});
     expect(screen.getByRole('alert').textContent).toBe('invalid value for serve_host');
   });
+
+  it('keeps what was saved before the server refused one, and saves only the rest when tried again', async () => {
+    const writes: string[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.startsWith('/api/config/get')) return ok(null);
+      const { key, value } = JSON.parse(String(init?.body)) as { key: string; value: string };
+      writes.push(key + '=' + value);
+      // 这台机器上 9000 端口已被占用
+      if (key === 'serve_port' && value === '9000') return json({ success: false, error: { code: 'invalid_arguments', message: '端口 9000 已被占用' } }, 400);
+      return ok({});
+    }));
+    render(<ServeOptions onAi={() => {}} />);
+    await act(async () => {});
+    // 监听地址在端口之前保存
+    fireEvent.change(screen.getByPlaceholderText('127.0.0.1'), { target: { value: 'localhost' } });
+    fireEvent.change(screen.getByPlaceholderText('18108'), { target: { value: '9000' } });
+    fireEvent.click(screen.getByRole('button', { name: '保存' }));
+    await act(async () => {});
+    expect(screen.getByRole('alert').textContent).toBe('端口 9000 已被占用');
+    expect(writes).toEqual(['serve_host=localhost', 'serve_port=9000']);
+    fireEvent.change(screen.getByPlaceholderText('18108'), { target: { value: '9001' } });
+    fireEvent.click(screen.getByRole('button', { name: '保存' }));
+    await act(async () => {});
+    expect(writes).toEqual(['serve_host=localhost', 'serve_port=9000', 'serve_port=9001']);
+    expect(screen.getByText('已保存，重启 weflow serve 后生效。')).toBeTruthy();
+  });
+
+  it('says why the options could not be read, without a form to save', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => json({ success: false, error: { code: 'config_error', message: '配置文件不是有效的 JSON' } }, 500)));
+    render(<ServeOptions onAi={() => {}} />);
+    expect(screen.getByLabelText('正在读取启动选项').getAttribute('aria-busy')).toBe('true');
+    await act(async () => {});
+    expect(screen.getByRole('alert').textContent).toBe('配置文件不是有效的 JSON');
+    expect(screen.queryByRole('button', { name: '保存' })).toBeNull();
+    expect(screen.queryByPlaceholderText('127.0.0.1')).toBeNull();
+  });
 });
