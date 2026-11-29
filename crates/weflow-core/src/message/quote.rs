@@ -210,15 +210,21 @@ pub(super) fn quote_info_of(refer: impl AsRef<str>) -> QuoteInfo {
     }
 }
 
-/// 被引用的系统消息 `content` 的文字：撤回提示的 `replacemsg` 写着发生了什么，其他按 [`clean_system_message`]。
+/// 被引用的系统消息 `content` 的文字：撤回提示的 `replacemsg` 写着发生了什么，有它时只取它（为空时不去取
+/// `<session>` 等其他元素的文字），其他按 [`clean_system_message`]。提示为空时写聊天窗口给系统消息的标签
+/// 「[系统消息]」，不退回到按类型写的预览：类型不是数字时那里会写出 XML（#1469）。
 ///
 /// [`clean_system_message`]: super::system::clean_system_message
 fn system_quote_text(content: &str) -> String {
-    let line = extract_xml_value(content, "replacemsg");
-    if line.is_empty() {
-        super::system::clean_system_message(content)
+    let text = if content.contains("<replacemsg") {
+        extract_xml_value(content, "replacemsg")
     } else {
-        line
+        super::system::clean_system_message(content)
+    };
+    if text.trim().is_empty() {
+        "[系统消息]".into()
+    } else {
+        text
     }
 }
 
@@ -360,6 +366,25 @@ pub fn is_text_quote_message_in(local_type: i64, x: &MsgXml<'_>) -> bool {
 mod tests {
     use super::*;
     use crate::message::parse_message_content;
+
+    /// 被引用的系统消息提示为空（空的 `replacemsg`）时，预览写「[系统消息]」；`<type>` 不是数字时也一样，
+    /// 不写出转义过的 XML（#1469）。
+    #[test]
+    fn a_quoted_system_message_without_a_notice_is_previewed_as_a_system_message() {
+        let notice = "&lt;sysmsg type=&quot;revokemsg&quot;&gt;&lt;revokemsg&gt;&lt;session&gt;room&lt;/session&gt;                      &lt;replacemsg&gt;&lt;![CDATA[]]&gt;&lt;/replacemsg&gt;&lt;/revokemsg&gt;&lt;/sysmsg&gt;";
+        for refer_type in ["10002", "x"] {
+            let xml = format!(
+                "<msg><appmsg><title>嗯</title><type>57</type><refermsg><type>{refer_type}</type>                 <displayname>Bob</displayname><content>{notice}</content><svrid>8</svrid></refermsg></appmsg></msg>"
+            );
+            let d = MsgXml::new(&xml).quoted_display().cloned().unwrap();
+            assert_eq!(d.quoted_preview, "[系统消息]", "{refer_type}");
+            assert_eq!(
+                build_quoted_reply_text(&d),
+                "嗯[引用 Bob：[系统消息]]",
+                "{refer_type}"
+            );
+        }
+    }
 
     #[test]
     fn quoted_reply_text() {
