@@ -146,13 +146,17 @@ fn clean_pat_message(content: &str) -> String {
             return title;
         }
     }
-    if let Some(c) = rx(r"^(.+?拍了拍.+?)(?:[\r\n]|$|ງ|wxid_)").captures(content) {
-        return c[1].trim().to_string();
+    if let Some(sentence) = pat_sentence(content) {
+        return sentence;
     }
     let mut cleaned = rx(r"wxid_[a-zA-Z0-9_-]+")
         .replace_all(content, "")
         .to_string();
-    cleaned = rx(r"[ງ໐໓ຖiht]+").replace_all(&cleaned, " ").to_string();
+    // 微信附在后面的那串字符以老挝文字符开头，夹着 i、h、t（如 `ງ໐໐໓ ຖiງht`）：
+    // 只去掉以老挝文字符开头的一段，英文单词里的 i、h、t 不动
+    cleaned = rx(r"[ງ໐໓ຖ][ງ໐໓ຖiht]*")
+        .replace_all(&cleaned, " ")
+        .to_string();
     cleaned = rx(r"\d{6,}").replace_all(&cleaned, "").to_string();
     cleaned = rx(r"\s+").replace_all(&cleaned, " ").trim().to_string();
     cleaned = clean_utf16(&cleaned);
@@ -160,6 +164,17 @@ fn clean_pat_message(content: &str) -> String {
         return cleaned;
     }
     "拍一拍".into()
+}
+
+/// 去掉标签后第一行含「拍了拍」的那一句，到 `wxid_` 或微信附在后面的字符为止；标签之间的文字各占一行。
+fn pat_sentence(content: &str) -> Option<String> {
+    let text = content.replace("<![CDATA[", "").replace("]]>", "");
+    let text = rx(r"<[/?]?[A-Za-z_][^>]*>").replace_all(&text, "\n");
+    text.lines().find_map(|line| {
+        rx(r"^(.+?拍了拍.+?)(?:ງ|wxid_|$)")
+            .captures(line.trim())
+            .map(|c| c[1].trim().to_string())
+    })
 }
 
 /// 把 `<sysmsgtemplate>` 提示的模板（`"$username$"邀请"$names$"加入了群聊`）中的每个 `$名字$` 换成 `source` 中
@@ -333,6 +348,43 @@ mod tests {
             ("<?xml version=\"1.0\"?><msg/>", "拍一拍"),
         ] {
             assert_eq!(pat(content), said, "{content:?}");
+        }
+    }
+
+    /// 没有标题的 XML 只在标签之间的文字里找「拍了拍」那一句，不取整段 XML（#1433）。
+    #[test]
+    fn a_pat_without_a_title_in_xml_is_the_sentence_between_tags() {
+        for (content, said) in [
+            (
+                "<msg><appmsg><des>\"Alice\" 拍了拍 \"Bob\"</des><type>62</type></appmsg></msg>",
+                "\"Alice\" 拍了拍 \"Bob\"",
+            ),
+            (
+                "<?xml version=\"1.0\"?><msg><appmsg><title></title>\
+                 <des><![CDATA[我拍了拍 \"Bob\"]]></des></appmsg></msg>",
+                "我拍了拍 \"Bob\"",
+            ),
+            (
+                "<msg><appmsg><type>62</type><des>我拍了拍 \"Bob\"wxid_a1b2c3</des></appmsg></msg>",
+                "我拍了拍 \"Bob\"",
+            ),
+        ] {
+            assert_eq!(pat_text(content), said, "{content:?}");
+        }
+    }
+
+    /// 没有「拍了拍」时只去掉微信附在后面的那串字符，英文里的 i、h、t 照原样保留（#1433）。
+    #[test]
+    fn a_pat_without_its_sentence_keeps_the_english_letters() {
+        for (content, said) in [
+            ("\"Alice\" patted \"Bob\"", "\"Alice\" patted \"Bob\""),
+            (
+                "\"Alice\" patted \"Bob\" ງ໐໐໓ ຖiງht620000wxid_a1b2c3",
+                "\"Alice\" patted \"Bob\"",
+            ),
+            ("ງ໐໐໓ ຖiງht", "拍一拍"),
+        ] {
+            assert_eq!(pat_text(content), said, "{content:?}");
         }
     }
 
