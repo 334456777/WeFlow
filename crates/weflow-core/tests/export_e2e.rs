@@ -377,6 +377,40 @@ fn system_messages_of_type_10002_are_written_as_their_notice() {
     }
 }
 
+/// 回复引用了一条系统消息（撤回提示）：引用写提示的文字，不写那条系统消息的 XML（#1432）。
+#[test]
+fn a_reply_to_a_system_message_quotes_its_notice() {
+    let reply = "<msg><appmsg><title>好的</title><type>57</type><refermsg><type>10002</type>                 <svrid>9001</svrid><fromusr>wxid_bob</fromusr><chatusr>wxid_bob</chatusr><displayname>Bob</displayname>                 <content>&lt;sysmsg type=&quot;revokemsg&quot;&gt;&lt;revokemsg&gt;&lt;session&gt;wxid_bob&lt;/session&gt;                 &lt;replacemsg&gt;&lt;![CDATA[&quot;Bob&quot; 撤回了一条消息]]&gt;&lt;/replacemsg&gt;                 &lt;/revokemsg&gt;&lt;/sysmsg&gt;</content></refermsg></appmsg></msg>";
+    let (root, hub, _f) = common::custom_hub("quote-system", |f| {
+        f.session_db(&[session("wxid_bob")]);
+        f.contact_db(&[ContactSpec::new("wxid_bob", 1, "Bob")], &[]);
+        f.message_shard(
+            0,
+            &[(
+                "wxid_bob",
+                vec![MsgSpec::text(1, "wxid_me", T0, reply).of_type(244_813_135_921)],
+            )],
+        );
+    });
+    for format in ["json", "arkme-json", "txt", "html"] {
+        let out = root.join(format!("quote-system.{format}"));
+        hub.export_messages(&request("wxid_bob", format), &out)
+            .unwrap();
+        let written = std::fs::read_to_string(&out).unwrap();
+        assert!(written.contains("撤回了一条消息"), "{format}: {written}");
+        assert!(!written.contains("revokemsg"), "{format}: {written}");
+    }
+    let out = root.join("quote-system-content.json");
+    hub.export_messages(&request("wxid_bob", "json"), &out)
+        .unwrap();
+    let v: Value = serde_json::from_slice(&std::fs::read(&out).unwrap()).unwrap();
+    assert_eq!(
+        v["messages"][0]["quotedContent"], "\"Bob\" 撤回了一条消息",
+        "{}",
+        v["messages"][0]
+    );
+}
+
 fn txt_request(sender: Option<&str>, display_pref: DisplayPref) -> MessageExportRequest {
     MessageExportRequest {
         sender: sender.map(str::to_string),

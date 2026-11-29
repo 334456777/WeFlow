@@ -38,9 +38,7 @@ use super::{chrome, Exporter};
 use crate::locale;
 use crate::message::appmsg::extract_arkme_app_message_meta_in;
 use crate::message::forward::RecordKind;
-use crate::message::quote::QuotedDisplay;
-use crate::message::system::clean_system_message;
-use crate::message::xml::{decode_html_entities, extract_xml_value, rx, xml_text, MsgXml};
+use crate::message::xml::{decode_html_entities, rx, xml_text, MsgXml};
 use crate::message::ExportMsg;
 
 const TEMPLATE_ZH: &str = include_str!("template.zh.html");
@@ -332,10 +330,8 @@ impl Exporter<'_, '_> {
             }
         }
         let low = msg.local_type & 0xFFFF_FFFF;
-        // 先看是不是引用：引用系统消息时，引用里是那条系统消息的 XML；拍一拍（app 类型 62）显示为一行系统消息
-        let quoted = self
-            .quoted_with_names(msg.local_type, &x)
-            .or_else(|| quote_of_system(&x));
+        // 先看是不是引用（引用系统消息的回复的内容里有那条系统消息的 XML）；拍一拍（app 类型 62）显示为一行系统消息
+        let quoted = self.quoted_with_names(msg.local_type, &x);
         if quoted.is_none()
             && (crate::message::kind::is_system_type(msg.local_type)
                 || x.app_type_twice() == "62"
@@ -566,26 +562,6 @@ impl Exporter<'_, '_> {
         }
         m
     }
-}
-
-/// 引用了系统消息的引用（app 类型 57），读取引用的通用逻辑不处理这种：被引用的文字取那条系统消息可读的一行。
-fn quote_of_system(x: &MsgXml<'_>) -> Option<QuotedDisplay> {
-    if x.app_type_twice() != "57" {
-        return None;
-    }
-    let meta = extract_arkme_app_message_meta_in(x, 49)?;
-    let quoted = meta_str(&meta, "quotedContent")?;
-    if !quoted.contains("<sysmsg") {
-        return None;
-    }
-    // 撤回消息的 replacemsg 里写着发生了什么
-    let line = opt(extract_xml_value(&quoted, "replacemsg"))
-        .unwrap_or_else(|| clean_system_message(&quoted));
-    Some(QuotedDisplay {
-        reply_text: extract_xml_value(x.once(), "title"),
-        quoted_sender: meta_str(&meta, "quotedSender"),
-        quoted_preview: line,
-    })
 }
 
 /// 把相对路径写成 URL 路径：URL 路径里不能原样出现的 ASCII 字符（空格、`%`、`#`、`?`、引号、尖括号、反斜杠、
