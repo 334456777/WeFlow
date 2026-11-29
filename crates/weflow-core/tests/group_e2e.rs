@@ -398,3 +398,203 @@ fn a_member_messages_limit_outside_1_to_100_is_a_usage_error() {
     assert_eq!(read(101).unwrap_err().code, "invalid_arguments");
     assert_eq!(read(100).unwrap()["messages"].as_array().unwrap().len(), 1);
 }
+
+/// 群昵称以成员的 `encrypt_username` 为键记在群里时（成员不是好友时会这样），成员面板、成员列表和导出的成员表
+/// 都按它找到这个成员的群昵称。
+#[test]
+fn a_group_nickname_kept_under_the_encrypted_username_is_found() {
+    use weflow_native::fixture::{ContactSpec, MsgSpec, RoomSpec, SessionSpec, T0};
+    const ROOM: &str = "team@chatroom";
+    let (root, hub, _) = common::custom_hub("group-encrypted-nickname", |f| {
+        f.contact_db(
+            &[
+                ContactSpec::new("wxid_me", 1, "Me Nick"),
+                ContactSpec::new("wxid_bob", 1, "Bob"),
+                ContactSpec {
+                    encrypt_username: "v3_0a1b2c@stranger",
+                    ..ContactSpec::new("wxid_newcomer", 0, "Newcomer")
+                },
+                ContactSpec::new(ROOM, 2, "Team"),
+            ],
+            &[RoomSpec {
+                username: ROOM,
+                owner: "wxid_bob",
+                members: &[
+                    ("wxid_me", ""),
+                    ("wxid_bob", "Bob in team"),
+                    ("v3_0a1b2c@stranger", "New in team"),
+                ],
+            }],
+        );
+        f.session_db(&[SessionSpec {
+            username: ROOM,
+            summary: "hi",
+            last_timestamp: T0,
+            unread: 0,
+            last_msg_type: 1,
+            ..Default::default()
+        }]);
+        f.message_shard(
+            0,
+            &[(
+                ROOM,
+                vec![MsgSpec::text(1, "wxid_newcomer", T0, "wxid_newcomer:\nhi")],
+            )],
+        );
+    });
+    let (panel, _) = hub.group_members_panel(ROOM, false).unwrap();
+    let newcomer = panel
+        .iter()
+        .find(|m| m.username == "wxid_newcomer")
+        .unwrap();
+    assert_eq!(newcomer.group_nickname, "New in team");
+    assert_eq!(
+        panel
+            .iter()
+            .find(|m| m.username == "wxid_bob")
+            .unwrap()
+            .group_nickname,
+        "Bob in team"
+    );
+    let full = hub.group_members_full(ROOM).unwrap();
+    let row = full
+        .iter()
+        .find(|m| m["username"] == "wxid_newcomer")
+        .unwrap();
+    assert_eq!(row["groupNickname"], "New in team", "{row}");
+    let csv = root.join("team.csv");
+    hub.group_export_members(ROOM, &csv).unwrap();
+    let text = std::fs::read_to_string(&csv).unwrap();
+    assert!(text.contains("New in team,wxid_newcomer"), "{text}");
+}
+
+/// 成员消息的导出按消息的种类写「消息类型」：常见的几种各有名字，app 消息取它的子类型的标签，
+/// 不认识的写类型号；成员的统计分别数出图片、语音、视频和表情。时间范围也可以用毫秒给出。
+#[test]
+fn a_members_messages_are_named_and_counted_by_their_kind() {
+    use weflow_native::fixture::{ContactSpec, MsgSpec, RoomSpec, SessionSpec, T0};
+    const ROOM: &str = "kinds@chatroom";
+    let said = |id: i64, local_type: i64, xml: &str| {
+        MsgSpec::text(id, "wxid_bob", T0 + id, &format!("wxid_bob:\n{xml}")).of_type(local_type)
+    };
+    let (root, hub, _) = common::custom_hub("group-member-kinds", |f| {
+        f.contact_db(
+            &[
+                ContactSpec::new("wxid_me", 1, "Me Nick"),
+                ContactSpec::new("wxid_bob", 1, "Bob"),
+                ContactSpec::new(ROOM, 2, "Kinds"),
+            ],
+            &[RoomSpec {
+                username: ROOM,
+                owner: "wxid_bob",
+                members: &[("wxid_me", ""), ("wxid_bob", "")],
+            }],
+        );
+        f.session_db(&[SessionSpec {
+            username: ROOM,
+            summary: "",
+            last_timestamp: T0 + 20,
+            unread: 0,
+            last_msg_type: 1,
+            ..Default::default()
+        }]);
+        f.message_shard(
+            0,
+            &[(
+                ROOM,
+                vec![
+                    said(1, 1, "hello"),
+                    said(
+                        2,
+                        3,
+                        r#"<msg><img md5="00112233445566778899aabbccddeeff"/></msg>"#,
+                    ),
+                    said(3, 34, r#"<msg><voicemsg length="1000"/></msg>"#),
+                    said(4, 42, r#"<msg username="wxid_carol" nickname="Carol"/>"#),
+                    said(
+                        5,
+                        43,
+                        r#"<msg><videomsg md5="ffeeddccbbaa99887766554433221100"/></msg>"#,
+                    ),
+                    said(
+                        6,
+                        47,
+                        r#"<msg><emoji md5="0f1e2d3c4b5a69788796a5b4c3d2e1f0"/></msg>"#,
+                    ),
+                    said(
+                        7,
+                        48,
+                        r#"<msg><location x="31.2" y="121.5" label="Bund"/></msg>"#,
+                    ),
+                    said(8, 50, "<voipmsg/>"),
+                    said(
+                        9,
+                        (5 << 32) | 49,
+                        "<msg><appmsg><title>news</title><type>5</type></appmsg></msg>",
+                    ),
+                    said(
+                        10,
+                        49,
+                        "<msg><appmsg><title>other</title><type>999</type></appmsg></msg>",
+                    ),
+                    said(11, 9999, "something new"),
+                ],
+            )],
+        );
+    });
+    let csv = root.join("bob.csv");
+    let res = hub
+        .group_export_member_messages(ROOM, "wxid_bob", &csv, 0, 0)
+        .unwrap();
+    assert_eq!(res.count, 11);
+    let text = std::fs::read_to_string(&csv).unwrap();
+    // 消息的各行以序号开头，在会话信息之后
+    let kinds: Vec<&str> = text
+        .lines()
+        .filter(|l| {
+            l.split(',')
+                .next()
+                .is_some_and(|n| n.parse::<u32>().is_ok())
+        })
+        .map(|l| l.split(',').nth(3).unwrap())
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            "文本",
+            "图片",
+            "语音",
+            "名片",
+            "视频",
+            "表情",
+            "位置",
+            "通话",
+            "链接",
+            "链接/文件",
+            "类型 9999"
+        ]
+    );
+
+    let stats = |start: i64, end: i64| {
+        hub.group_member_analytics(ROOM, "wxid_bob", start, end)
+            .unwrap()
+            .statistics
+    };
+    let all = stats(0, 0);
+    assert_eq!(
+        (
+            all.total_messages,
+            all.text_messages,
+            all.image_messages,
+            all.voice_messages,
+            all.video_messages,
+            all.emoji_messages,
+            all.other_messages
+        ),
+        (11, 1, 1, 1, 1, 1, 6)
+    );
+    let seconds = stats(T0 + 2, T0 + 6);
+    let millis = stats((T0 + 2) * 1000, (T0 + 6) * 1000);
+    assert_eq!(seconds.total_messages, 5, "{seconds:?}");
+    assert_eq!(millis.total_messages, seconds.total_messages);
+}

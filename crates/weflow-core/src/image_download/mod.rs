@@ -138,7 +138,17 @@ impl ImageAutoDownload {
     /// `manual_start` 为 `false`（轮询线程）时，最近失败过、还在等待中的进程直接返回上次的错误；
     /// 为 `true`（[`Self::start`]）时立即重试，失败时停止轮询线程。
     fn check_and_hook(&self, manual_start: bool) -> Result<(), String> {
-        let pid = find_main_wechat_pid();
+        self.check_and_hook_with(manual_start, find_main_wechat_pid(), hook::Hook::install)
+    }
+
+    /// [`Self::check_and_hook`]：微信的主进程为 `pid`（没有运行时为 `None`），用 `install` 挂钩
+    /// （测试用不碰微信的函数代替）。
+    fn check_and_hook_with(
+        &self,
+        manual_start: bool,
+        pid: Option<u32>,
+        install: impl FnOnce(u32, &[u8]) -> Result<hook::Hook, String>,
+    ) -> Result<(), String> {
         let mut inner = self.inner.lock_or_panic();
         let Some(pid) = pid else {
             if let Some(hook) = inner.hook.take() {
@@ -165,7 +175,7 @@ impl ImageAutoDownload {
         }
         inner.pid = None;
         let whitelist = whitelist_buffer(&inner.whitelist);
-        match hook::Hook::install(pid, whitelist.as_deref().unwrap_or(&[])) {
+        match install(pid, whitelist.as_deref().unwrap_or(&[])) {
             Ok(hook) => {
                 inner.hook = Some(hook);
                 inner.pid = Some(pid);
@@ -319,6 +329,44 @@ mod tests {
             whitelist_buffer(&["a".into(), "b".into()]),
             Some(b"a\0b\0\0".to_vec())
         );
+    }
+
+    /// 挂钩失败的进程在等待时间内不再试：轮询直接给出上次的原因，换了进程才立即试；手动启动立即再试，
+    /// 失败时停止轮询；微信退出后清除失败的记录。
+    #[test]
+    fn a_process_that_could_not_be_hooked_is_not_tried_again_until_its_wait_ends() {
+        let svc = ImageAutoDownload::new();
+        let stop = Arc::new(AtomicBool::new(false));
+        svc.inner.lock_or_panic().poll_stop = Some(stop.clone());
+        let tries = std::cell::Cell::new(0u32);
+        let fails = |_: u32, _: &[u8]| -> Result<hook::Hook, String> {
+            tries.set(tries.get() + 1);
+            Err(String::new())
+        };
+        let waits = |_: u32, _: &[u8]| -> Result<hook::Hook, String> {
+            panic!("the poll does not try a process that is waiting")
+        };
+        let hook_failed = Err("hook failed".to_string());
+
+        assert_eq!(svc.check_and_hook_with(false, Some(7), fails), hook_failed);
+        assert_eq!(svc.check_and_hook_with(false, Some(7), waits), hook_failed);
+        assert_eq!(svc.check_and_hook_with(false, Some(8), fails), hook_failed);
+        assert_eq!(tries.get(), 2, "a new process is tried at once");
+        assert!(!stop.load(Ordering::Relaxed));
+
+        assert_eq!(svc.check_and_hook_with(true, Some(8), fails), hook_failed);
+        assert_eq!(tries.get(), 3, "a manual start tries again at once");
+        assert!(stop.load(Ordering::Relaxed), "the poll stops");
+        {
+            let inner = svc.inner.lock_or_panic();
+            assert!(inner.poll_stop.is_none());
+            let failure = inner.failure.as_ref().unwrap();
+            assert_eq!((failure.pid, failure.attempts), (8, 2));
+        }
+
+        assert_eq!(svc.check_and_hook_with(false, None, waits), Ok(()));
+        assert!(svc.inner.lock_or_panic().failure.is_none(), "WeChat quit");
+        assert_eq!(svc.status()["isHooked"], false);
     }
 
     #[test]

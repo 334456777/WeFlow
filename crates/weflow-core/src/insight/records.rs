@@ -895,4 +895,71 @@ mod tests {
             "no temporary file is left"
         );
     }
+
+    /// 账号 `scope` 中第 `n` 条旧记录，写下的时间为 `n` 毫秒。
+    fn written_at(n: i64, scope: &str) -> InsightRecord {
+        InsightRecord {
+            created_at: n,
+            session_id: format!("wxid_{}", n % 7),
+            ..stored(&format!("{scope}-{n}"), scope, n % 2 == 0)
+        }
+    }
+
+    /// 每个账号只留最新的 1000 条：写下第 1001 条时去掉这个账号最早的一条，共用文件的另一个账号的记录不变。
+    #[test]
+    fn an_account_keeps_its_newest_thousand_records() {
+        let home = weflow_native::fixture::TestDir::new("weflow-insight-cap");
+        // 两个账号的文件名都是 `me_x.json`
+        let path = records_file(&home, "wxid:me_x");
+        assert_eq!(path, records_file(&home, "wxid:me.x"));
+        let mut records: Vec<InsightRecord> =
+            (1..=1000).map(|n| written_at(n, "wxid:me_x")).collect();
+        records.extend((1..=3).map(|n| written_at(n, "wxid:me.x")));
+        write_records(&path, &records).unwrap();
+        let mut store = RecordStore::load(&home, "wxid:me_x");
+        let newest = add(&mut store, "wxid_a", "Alice", "the newest");
+        let kept = on_disk(&path);
+        let mine: Vec<&InsightRecord> = kept
+            .iter()
+            .filter(|r| r.account_scope == "wxid:me_x")
+            .collect();
+        assert_eq!(mine.len(), 1000);
+        assert!(mine.iter().any(|r| r.id == newest.id));
+        assert!(!mine.iter().any(|r| r.created_at == 1), "the oldest went");
+        assert_eq!(
+            kept.len() - mine.len(),
+            3,
+            "the other account keeps its own"
+        );
+    }
+
+    proptest::proptest! {
+        #![proptest_config(crate::property_cases(64))]
+
+        /// 记录的一页是从新到旧排列的全部记录中从 `offset` 起的一段：页长为 `limit`，没有给出或为 0 时为 100，
+        /// 小于 1 或大于 200 时取 1 或 200；`offset` 为负时从头开始。`total` 总是全部的条数。
+        #[test]
+        fn any_page_is_the_slice_of_the_newest_first_records_at_its_offset(
+            limit in proptest::option::of(-5i64..260),
+            offset in proptest::option::of(-3i64..300),
+        ) {
+            let home = weflow_native::fixture::TestDir::new("weflow-insight-page");
+            let records: Vec<InsightRecord> = (1..=250).map(|n| written_at(n, "wxid:me")).collect();
+            write_records(&records_file(&home, "wxid:me"), &records).unwrap();
+            let page = RecordStore::load(&home, "wxid:me").list(&RecordFilters {
+                limit,
+                offset,
+                ..RecordFilters::default()
+            });
+            let size = match limit {
+                None | Some(0) => 100,
+                Some(l) => usize::try_from(l.clamp(1, 200)).unwrap(),
+            };
+            let skip = offset.and_then(|o| usize::try_from(o).ok()).unwrap_or(0);
+            let want: Vec<i64> = (1..=250i64).rev().skip(skip).take(size).collect();
+            let got: Vec<i64> = page.records.iter().map(|r| r.created_at).collect();
+            proptest::prop_assert_eq!(got, want);
+            proptest::prop_assert_eq!(page.total, 250);
+        }
+    }
 }

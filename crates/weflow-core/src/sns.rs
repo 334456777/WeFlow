@@ -1223,7 +1223,7 @@ mod tests {
     /// 一个表情的明文：GIF 文件头，后面是 `len` 个字节。
     fn sticker(len: usize) -> Vec<u8> {
         let mut gif = b"GIF89a".to_vec();
-        gif.extend((0..len).map(|i| (i % 7) as u8));
+        gif.extend((0..len).map(|i| u8::try_from(i % 7).unwrap()));
         gif
     }
 

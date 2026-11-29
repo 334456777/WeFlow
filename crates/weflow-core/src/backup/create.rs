@@ -856,6 +856,128 @@ mod tests {
         }
     }
 
+    /// 没有对应数据库的 WAL 单独备份，没有对应数据库的 WAL 索引（`-shm`）不备份。
+    #[test]
+    fn a_wal_without_its_database_is_kept_and_a_lone_index_left_out() {
+        let account = account_with_wal("weflow-backup-lone-wal");
+        let dir = account.join("db_storage/sns");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("sns.db-wal"), wal(3, b"left behind")).unwrap();
+        fs::write(dir.join("gone.db-shm"), b"index").unwrap();
+        let out = temp_dir("weflow-backup-lone-wal-out");
+        let manifest = create_backup(
+            &account,
+            &BackupOptions::default(),
+            None,
+            "1",
+            &out.join("b.zip"),
+            &|_, _| {},
+        )
+        .unwrap();
+        let mut paths: Vec<&str> = manifest.entries.iter().map(|e| e.path.as_str()).collect();
+        paths.sort_unstable();
+        assert_eq!(
+            paths,
+            [
+                "db_storage/message/message_0.db",
+                "db_storage/message/message_0.db-wal",
+                "db_storage/sns/sns.db-wal"
+            ]
+        );
+        assert_eq!(
+            archived(&out.join("b.zip"), "db_storage/sns/sns.db-wal"),
+            wal(3, b"left behind")
+        );
+    }
+
+    /// 数据库的 WAL 属于数据库：WAL 读不了时与数据库读不了一样，备份失败并写明是哪个文件。
+    #[test]
+    fn a_wal_that_cannot_be_read_fails_the_backup() {
+        let account = account_with_wal("weflow-backup-held-wal");
+        let out = temp_dir("weflow-backup-held-wal-out");
+        let held = Unreadable::new(&account.join("db_storage/message/message_0.db-wal"));
+        let err = create_backup(
+            &account,
+            &BackupOptions::default(),
+            None,
+            "1",
+            &out.join("b.zip"),
+            &|_, _| {},
+        )
+        .unwrap_err();
+        drop(held);
+        let message = format!("{err:#}");
+        assert!(
+            message.contains("db_storage/message/message_0.db-wal"),
+            "{message}"
+        );
+        assert_eq!(fs::read_dir(&out).unwrap().count(), 0, "nothing is left");
+    }
+
+    /// Windows 上，另一个程序锁住的文件能打开却读不出：已经开始写的条目撤销，压缩包中没有半个文件，
+    /// 媒体列在 `skipped` 中，数据库使备份失败。
+    #[cfg(windows)]
+    #[test]
+    fn a_file_locked_while_read_is_left_out_whole() {
+        let account = temp_dir("weflow-backup-locked");
+        for (path, data) in [
+            ("db_storage/session/session.db", &b"db"[..]),
+            ("msg/attach/a.dat", b"readable"),
+            ("msg/attach/b.dat", b"locked by another program"),
+        ] {
+            let file = account.join(path);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, data).unwrap();
+        }
+        let out = temp_dir("weflow-backup-locked-out");
+        let archive = out.join("b.zip");
+        let options = BackupOptions {
+            images: true,
+            ..BackupOptions::default()
+        };
+        let lock = |path: &str| {
+            let file = fs::File::open(account.join(path)).unwrap();
+            file.lock().unwrap();
+            file
+        };
+        let held = lock("msg/attach/b.dat");
+        let manifest = create_backup(&account, &options, None, "1", &archive, &|_, _| {}).unwrap();
+        drop(held);
+        assert_eq!(manifest.skipped.len(), 1);
+        assert_eq!(manifest.skipped[0].path, "msg/attach/b.dat");
+        let mut names: Vec<String> = ZipArchive::new(fs::File::open(&archive).unwrap())
+            .unwrap()
+            .file_names()
+            .map(str::to_string)
+            .collect();
+        names.sort();
+        let mut want = [
+            MANIFEST_NAME,
+            "db_storage/session/session.db",
+            "msg/attach/a.dat",
+        ];
+        want.sort_unstable();
+        assert_eq!(names, want);
+        let target = temp_dir("weflow-backup-locked-target");
+        restore_backup(&archive, &target, None, &|_, _| {}).unwrap();
+
+        let held = lock("db_storage/session/session.db");
+        let err = create_backup(
+            &account,
+            &options,
+            None,
+            "1",
+            &out.join("c.zip"),
+            &|_, _| {},
+        )
+        .unwrap_err();
+        drop(held);
+        assert!(
+            format!("{err:#}").contains("db_storage/session/session.db"),
+            "{err:#}"
+        );
+    }
+
     /// 读不了的媒体不写入备份并列出来；读不了的数据库使备份失败，输出位置原有的备份保持不变（#817）。
     #[test]
     fn files_that_cannot_be_read_are_reported() {

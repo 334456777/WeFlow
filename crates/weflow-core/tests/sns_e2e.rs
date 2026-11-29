@@ -24,15 +24,19 @@ fn serve(routes: Vec<Route>) -> String {
     serve_logged(routes).0
 }
 
-/// 同 [`serve`]，每个路由另写回答的状态（如 `404 Not Found`）；另返回服务器收到的每个请求的路径，按收到的顺序。
-fn serve_logged(
-    routes: Vec<(
-        &'static str,
-        &'static str,
-        Vec<(&'static str, &'static str)>,
-        Vec<u8>,
-    )>,
-) -> (String, Arc<std::sync::Mutex<Vec<String>>>) {
+/// （路径，回答的状态，额外的回答头，正文）
+type StatusRoute = (
+    &'static str,
+    &'static str,
+    Vec<(&'static str, &'static str)>,
+    Vec<u8>,
+);
+
+/// 服务器收到的每个请求的路径，按收到的顺序。
+type RequestLog = Arc<std::sync::Mutex<Vec<String>>>;
+
+/// 同 [`serve`]，每个路由另写回答的状态（如 `404 Not Found`）；另返回服务器收到的请求。
+fn serve_logged(routes: Vec<StatusRoute>) -> (String, RequestLog) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     let routes = Arc::new(routes);

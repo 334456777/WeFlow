@@ -41,18 +41,26 @@ fn telegram_message(chat_id: &str, text: &str) -> Value {
     json!({ "chat_id": chat_id, "text": text })
 }
 
+/// Telegram Bot API 所在的地址。
+const TELEGRAM_API: &str = "https://api.telegram.org";
+
 /// 用 Telegram Bot API 的 `sendMessage` 发送纯文本（超时 15 秒）。
 ///
 /// # Errors
 /// 请求失败或超时、回答不是 JSON，或者 Telegram 的回答中 `ok` 不为 `true` 时，返回可以显示给用户的原因，
 /// 其中不含带机器人令牌的地址。
 pub async fn send_telegram(token: &str, chat_id: &str, text: &str) -> Result<(), String> {
+    send_telegram_to(TELEGRAM_API, token, chat_id, text).await
+}
+
+/// 同 [`send_telegram`]，请求发给 `api` 处的 Bot API（测试用本机的服务）。
+async fn send_telegram_to(api: &str, token: &str, chat_id: &str, text: &str) -> Result<(), String> {
     let client = crate::http_client::builder()
         .timeout(std::time::Duration::from_secs(15))
         .build()
         .map_err(|e| e.to_string())?;
     let resp = client
-        .post(format!("https://api.telegram.org/bot{token}/sendMessage"))
+        .post(format!("{api}/bot{token}/sendMessage"))
         .header("Content-Type", "application/json")
         .body(telegram_message(chat_id, text).to_string())
         .send()
@@ -286,6 +294,58 @@ mod tests {
         assert_eq!(body["chat_id"], "-100");
         assert_eq!(body["text"], text);
         assert!(body.get("parse_mode").is_none(), "{body}");
+    }
+
+    /// 推送按 Bot API 的写法发给 `/bot<令牌>/sendMessage`；Telegram 回答 `ok: true` 才算发出，
+    /// 否则报 Telegram 给的原因、回答的开头或「未知错误」，报错中都不含带令牌的地址。
+    #[tokio::test]
+    async fn a_telegram_push_reports_what_telegram_answered() {
+        let (api, seen) = crate::test_http::serve(vec![
+            (
+                "/botTOKEN-OK/",
+                "200 OK",
+                br#"{"ok":true,"result":{}}"#.to_vec(),
+            ),
+            (
+                "/botTOKEN-CHAT/",
+                "400 Bad Request",
+                br#"{"ok":false,"description":"Bad Request: chat not found"}"#.to_vec(),
+            ),
+            ("/botTOKEN-QUIET/", "200 OK", br#"{"ok":false}"#.to_vec()),
+            (
+                "/botTOKEN-HTML/",
+                "502 Bad Gateway",
+                b"<html>bad gateway</html>".to_vec(),
+            ),
+        ]);
+        send_telegram_to(&api, "TOKEN-OK", "-100", "line 1\n<b>2</b>")
+            .await
+            .unwrap();
+        let request = seen.lock().unwrap()[0].clone();
+        assert_eq!(request.path, "/botTOKEN-OK/sendMessage");
+        assert_eq!(request.header("content-type"), Some("application/json"));
+        let body: Value = serde_json::from_slice(&request.body).unwrap();
+        assert_eq!(
+            body,
+            json!({ "chat_id": "-100", "text": "line 1\n<b>2</b>" })
+        );
+
+        let chat = send_telegram_to(&api, "TOKEN-CHAT", "1", "x").await;
+        assert_eq!(chat.unwrap_err(), "Bad Request: chat not found");
+        let quiet = send_telegram_to(&api, "TOKEN-QUIET", "1", "x").await;
+        assert_eq!(quiet.unwrap_err(), "Unknown error");
+        let html = send_telegram_to(&api, "TOKEN-HTML", "1", "x")
+            .await
+            .unwrap_err();
+        assert_eq!(html, "Response parse failed: <html>bad gateway</html>");
+
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = closed.local_addr().unwrap().port();
+        drop(closed);
+        let refused = send_telegram_to(&format!("http://127.0.0.1:{port}"), "SECRET", "1", "x")
+            .await
+            .unwrap_err();
+        assert!(!refused.contains("SECRET"), "{refused}");
     }
 
     #[test]

@@ -218,6 +218,102 @@ mod tests {
             block.as_slice()
         ));
         assert!(!verify_derived_aes_key("short", block.as_slice()));
+        assert!(!verify_derived_aes_key(
+            "密钥密钥密钥密钥",
+            block.as_slice()
+        ));
+    }
+
+    /// 扫描按种类数出遇到的样本：V2 格式、长度相符的缩略图，其他格式的，被截断或长度不符的，读不了的；
+    /// 预算之外还有条目时为 `truncated`，找到的缩略图比留下的多时为 `templates_truncated`。
+    #[test]
+    fn a_scan_counts_each_kind_of_sample_it_met() {
+        let dir = weflow_native::fixture::TestDir::new("weflow-keys-kinds");
+        let v2 = |aes_len: i32, xor_len: i32, total: usize| {
+            let mut data = V2_MAGIC.to_vec();
+            data.extend_from_slice(&aes_len.to_le_bytes());
+            data.extend_from_slice(&xor_len.to_le_bytes());
+            data.push(1);
+            data.resize(total, 0x11);
+            data
+        };
+        // 文件头 15 字节，AES 部分 16 字节对齐成 32 字节，XOR 部分 2 字节
+        let whole = 15 + 32 + 2;
+        let files: [(&str, Vec<u8>); 8] = [
+            ("a_t.dat", v2(16, 2, whole)),
+            ("b_t.dat", v2(16, 2, whole)),
+            ("c_t.dat", b"\x07\x08V1\x08\x07 an older format".to_vec()),
+            (
+                "d_t.dat",
+                V2_MAGIC[..].iter().chain(&[1, 2, 3]).copied().collect(),
+            ),
+            ("e_t.dat", v2(16, 500, 60)),
+            ("f_t.dat", v2(8, 2, whole)),
+            ("g_t.dat", v2(16, 2, whole)),
+            ("x.dat", v2(16, 2, whole)),
+        ];
+        for (name, data) in &files {
+            std::fs::write(dir.join(name), data).unwrap();
+        }
+        let held = unreadable(&dir.join("g_t.dat"));
+        let scan = scan_templates(&dir, 10_000, 1);
+        drop(held);
+        assert_eq!(
+            (
+                scan.valid_templates,
+                scan.invalid_format,
+                scan.damaged_templates,
+                scan.read_errors
+            ),
+            (2, 1, 3, 1)
+        );
+        assert_eq!(scan.templates.len(), 1);
+        assert!(scan.templates_truncated && !scan.truncated);
+        assert_eq!(
+            scan.entries_scanned, 9,
+            "the folder itself and its eight files"
+        );
+
+        let cut = scan_templates(&dir, 3, 32);
+        assert_eq!((cut.entries_scanned, cut.valid_templates), (3, 2));
+        assert!(cut.truncated && !cut.templates_truncated);
+    }
+
+    /// 在丢弃之前让别人读不了 `path`：Unix 上去掉所有权限，Windows 上独占地打开它。
+    struct Unreadable {
+        #[cfg(windows)]
+        _held: std::fs::File,
+        #[cfg(unix)]
+        path: PathBuf,
+    }
+
+    fn unreadable(path: &Path) -> Unreadable {
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            let held = std::fs::OpenOptions::new()
+                .read(true)
+                .share_mode(0)
+                .open(path)
+                .unwrap();
+            Unreadable { _held: held }
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o000)).unwrap();
+            Unreadable {
+                path: path.to_path_buf(),
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    impl Drop for Unreadable {
+        fn drop(&mut self) {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&self.path, std::fs::Permissions::from_mode(0o644));
+        }
     }
 
     #[test]

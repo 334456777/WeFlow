@@ -1606,6 +1606,111 @@ async fn a_redirected_sticker_takes_its_extension_from_the_final_address() {
     );
 }
 
+/// 导出的表情按下载到的内容取扩展名；消息里没有 md5 的表情以地址的 md5 缓存，文件按消息命名；
+/// 下载过的表情下次从缓存复制，不再下载；服务器拒绝或回答为空的表情算作缺少。
+#[tokio::test]
+async fn exported_stickers_are_named_by_what_they_hold_and_downloaded_once() {
+    use std::io::{Read, Write};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use weflow_native::fixture::{MsgSpec, SessionSpec, T0};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let asked = std::sync::Arc::new(AtomicUsize::new(0));
+    let counter = asked.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let mut request = Vec::new();
+            let mut buf = [0u8; 1024];
+            while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                match stream.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => request.extend_from_slice(&buf[..n]),
+                }
+            }
+            counter.fetch_add(1, Ordering::Relaxed);
+            let body: &[u8] = if request.starts_with(b"GET /png ") {
+                b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR"
+            } else if request.starts_with(b"GET /gif ") {
+                b"GIF89a\x01\0\x01\0\x80\0\0\0"
+            } else {
+                b""
+            };
+            let status = match body {
+                b"" if request.starts_with(b"GET /empty ") => "200 OK",
+                b"" => "404 Not Found",
+                _ => "200 OK",
+            };
+            let head = format!(
+                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = stream.write_all(head.as_bytes());
+            let _ = stream.write_all(body);
+        }
+    });
+    let [png, missing, empty] = ["sticker png", "sticker missing", "sticker empty"].map(md5_hex);
+    let sticker = |md5: Option<&str>, path: &str| {
+        let md5 = md5.map(|m| format!(" md5=\"{m}\"")).unwrap_or_default();
+        format!("<msg><emoji{md5} cdnurl=\"http://{addr}/{path}\"/></msg>")
+    };
+    let (root, hub, _fixture) = common::custom_hub("sticker-kinds", |f| {
+        f.session_db(&[SessionSpec {
+            username: "wxid_bob",
+            summary: "",
+            last_timestamp: T0 + 3,
+            unread: 0,
+            last_msg_type: 47,
+            ..Default::default()
+        }]);
+        f.message_shard(
+            0,
+            &[(
+                "wxid_bob",
+                vec![
+                    MsgSpec::text(1, "wxid_bob", T0, &sticker(Some(&png), "png")).of_type(47),
+                    MsgSpec::text(2, "wxid_bob", T0 + 1, &sticker(None, "gif")).of_type(47),
+                    MsgSpec::text(3, "wxid_bob", T0 + 2, &sticker(Some(&missing), "missing"))
+                        .of_type(47),
+                    MsgSpec::text(4, "wxid_bob", T0 + 3, &sticker(Some(&empty), "empty"))
+                        .of_type(47),
+                ],
+            )],
+        );
+    });
+    let mut names = Vec::new();
+    for round in ["first", "second"] {
+        let out = root.join(round);
+        let r = serde_json::to_value(
+            hub.export_media(Some("wxid_bob"), &out, "emoji", None, None)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            (r["exported"].as_i64(), r["missing"].as_i64()),
+            (Some(2), Some(2)),
+            "{r}"
+        );
+        assert_eq!(r["missingByKind"]["emoji"], 2, "{r}");
+        let mut files: Vec<String> = std::fs::read_dir(out.join("wxid_bob/emojis"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        files.sort();
+        names.push(files);
+    }
+    let mut want = [format!("{png}.png"), format!("emoji_{}_2.gif", T0 + 1)];
+    want.sort();
+    assert_eq!(names[0], want);
+    assert_eq!(names[1], names[0]);
+    assert_eq!(
+        asked.load(Ordering::Relaxed),
+        6,
+        "the second export downloads only what it could not get the first time"
+    );
+}
+
 /// `chat emoji` 统计下载失败的表情（#923）：服务器拒绝的表情计入 `failed`，不在 `files` 中。
 #[tokio::test]
 async fn chat_emoji_counts_the_stickers_it_could_not_download() {

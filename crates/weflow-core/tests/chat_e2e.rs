@@ -474,13 +474,92 @@ fn voice_messages_decode_from_silk_to_a_cached_wav() {
         missing.message
     );
 
+    // 媒体库中没有的语音预先解码不了，不算在内
     let prepared = hub
         .voice_preload(
             "wxid_bob",
             &[json!({"localId": 9, "createTime": 1700000300, "serverId": "77"})],
         )
         .unwrap();
-    assert!(prepared.prepared <= 1, "{prepared:?}");
+    assert_eq!(prepared.prepared, 0, "{prepared:?}");
+}
+
+/// 自己发的语音在媒体库中可能记在自己的名下：先按不含自己的用户名找，找不到时再连自己一起找。
+/// 微信的服务器 ID 有 19 位，超出 JavaScript 能精确表示的整数，按文字传给读取层。
+#[test]
+fn an_own_voice_kept_under_the_own_name_is_found_in_the_second_round() {
+    let (created, server) = (1_700_000_400_i64, 7_123_456_789_012_345_678_i64);
+    let (_root, hub, _f) = common::custom_hub("voice-own", |f| {
+        f.session_db(&[session("wxid_bob")]);
+        f.message_shard(
+            0,
+            &[(
+                "wxid_bob",
+                vec![MsgSpec::text(
+                    7,
+                    "wxid_me",
+                    created,
+                    "<msg><voicemsg length=\"1000\"/></msg>",
+                )
+                .of_type(34)],
+            )],
+        );
+        f.media_db(
+            0,
+            &[VoiceSpec {
+                chat: "wxid_me",
+                create_time: created,
+                local_id: 7,
+                svr_id: server,
+                data: weflow_silk::testenc::encode_tone(24000),
+                index: "0",
+            }],
+        );
+    });
+    let wav = hub
+        .voice_data(
+            "wxid_bob",
+            "7",
+            Some(created),
+            Some(&server.to_string()),
+            Some("wxid_me"),
+        )
+        .unwrap();
+    assert_eq!(&wav[..4], b"RIFF");
+    assert!(wav.len() > 44 + 24_000, "about a second of audio");
+}
+
+/// 预先解码一批语音时，缓存中已有的不再解码，同一条只算一次，没有本地 ID 或时间的跳过；
+/// 会话为空或没有消息时什么也不做。
+#[test]
+fn preloading_counts_each_voice_already_in_the_cache_once() {
+    let (_root, hub, _f) = common::custom_hub("voice-preload", |f| {
+        f.session_db(&[session("wxid_bob")]);
+        f.message_shard(0, &[("wxid_bob", vec![])]);
+    });
+    let dir = hub.voice_cache_dir();
+    std::fs::create_dir_all(&dir).unwrap();
+    for (id, at) in [(1, T0 + 10), (2, T0 + 20)] {
+        std::fs::write(dir.join(format!("wxid_bob_{at}_{id}.wav")), b"cached").unwrap();
+    }
+    let messages = [
+        json!({ "localId": 1, "createTime": T0 + 10, "serverId": "1001" }),
+        json!({ "localId": "2", "createTime": (T0 + 20).to_string() }),
+        json!({ "localId": 1, "createTime": T0 + 10 }),
+        json!({ "localId": 0, "createTime": T0 + 30 }),
+        json!({ "localId": 5 }),
+    ];
+    assert_eq!(
+        hub.voice_preload("wxid_bob", &messages).unwrap().prepared,
+        2
+    );
+    assert_eq!(hub.voice_preload(" ", &messages).unwrap().prepared, 0);
+    assert_eq!(hub.voice_preload("wxid_bob", &[]).unwrap().prepared, 0);
+    assert_eq!(
+        std::fs::read(dir.join(format!("wxid_bob_{}_1.wav", T0 + 10))).unwrap(),
+        b"cached",
+        "a cached voice is left as it is"
+    );
 }
 
 #[test]

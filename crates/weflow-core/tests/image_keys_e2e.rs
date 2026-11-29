@@ -270,6 +270,36 @@ fn corrupt_jpeg_or_wrong_xor_never_verifies_the_pair() {
     );
 }
 
+/// 只有整张样本缩略图都能解码，这对密钥才算验证过：样本大于 16 MiB 时不读它，填充不对时解不开，
+/// 两种情况下都只核对了 AES 的首块。
+#[test]
+fn a_sample_too_big_or_padded_wrongly_leaves_the_pair_unverified() {
+    let root = common::temp_dir("image-unverifiable");
+    let dir = root.join("kvcomm");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("key_123_suffix"), []).unwrap();
+    let whole = encrypt(&jpeg(), 123, "wxid_me", 64);
+    // 在没有加密的中间部分多放 16 MiB：解密后仍以 JPEG 的结尾结束
+    let tail = whole.len() - 64;
+    let mut big = whole[..tail].to_vec();
+    big.resize(big.len() + 16 * 1024 * 1024, 0);
+    big.extend_from_slice(&whole[tail..]);
+    // 换掉 AES 部分的填充块：首块仍能解出 JPEG 的文件头
+    let mut padded = whole.clone();
+    for byte in &mut padded[31..47] {
+        *byte ^= 0x5a;
+    }
+    for (name, data) in [("big", big), ("padded", padded)] {
+        let account = root.join(format!("wxid_me_{name}"));
+        fs::create_dir_all(&account).unwrap();
+        fs::write(account.join("a_t.dat"), data).unwrap();
+        let keys =
+            acquire_image_keys(std::slice::from_ref(&dir), &account, Some("wxid_me"), 100).unwrap();
+        assert!(!keys.verified, "{name}");
+        assert_eq!(keys.verification, "aes_header_only", "{name}");
+    }
+}
+
 #[test]
 fn acquisition_errors_are_distinct_and_multiple_pairs_are_ambiguous() {
     let root = common::temp_dir("image-key-errors");

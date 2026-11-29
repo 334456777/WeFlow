@@ -2122,4 +2122,96 @@ mod tests {
     fn temp_dir(prefix: &str) -> weflow_native::fixture::TestDir {
         weflow_native::fixture::TestDir::new(prefix)
     }
+
+    /// 路径开头的 `~` 是运行它的用户的主目录；`~user`、写在中间的 `~` 和其他路径保持原样。
+    #[test]
+    fn a_leading_tilde_is_the_users_home() {
+        let home = crate::sudo_caller::home_dir().expect("the user has a home folder");
+        assert_eq!(expand_home("~"), home);
+        assert_eq!(expand_home("~/WeChat Files/x"), home.join("WeChat Files/x"));
+        for kept in ["~bob/x", "data/~/x", "", "/abs/~"] {
+            assert_eq!(expand_home(kept), PathBuf::from(kept), "{kept:?}");
+        }
+    }
+
+    /// 配置文件顶层手写的 `extra` 与其他不认识的顶层键一样在读取时丢掉：`config get` 不在那里找键，
+    /// `config list` 和再次保存的文件中都没有它；档案中的 `extra` 照常读写。
+    #[test]
+    fn an_extra_written_at_the_top_of_the_file_is_dropped() {
+        let dir = temp_dir("weflow-config-top-extra");
+        let path = dir.join("config.json");
+        fs::write(
+            &path,
+            r#"{"current_profile":"default","extra":{"theme":"dark","wxid":"wxid_top"},"unknown":1,
+                "profiles":{"default":{"wxid":"wxid_me","extra":{"theme":"light"}}}}"#,
+        )
+        .unwrap();
+        let store = ConfigStore::load(&path).unwrap();
+        assert_eq!(store.get_key(None, "theme"), json!("light"));
+        assert_eq!(store.get_key(None, "wxid"), json!("wxid_me"));
+        assert_eq!(store.get_key(None, "unknown"), Value::Null);
+        let listed = serde_json::to_value(&store).unwrap();
+        assert_eq!(listed.get("extra"), None, "{listed}");
+        assert_eq!(listed.get("unknown"), None, "{listed}");
+        store.save(&path).unwrap();
+        let saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved.get("extra"), None, "{saved}");
+        assert_eq!(saved["profiles"]["default"]["extra"]["theme"], "light");
+    }
+
+    /// 只在子进程中运行的测试：父测试把 `WEFLOW_HOME` 指向自己的临时文件夹，并设上这个变量。
+    const CHILD: &str = "WEFLOW_TEST_CONFIG_CHILD";
+
+    /// 记住 `config set config_path` 选的配置文件：默认的主文件夹中的 `config_path` 记下它，之后的运行在它旁边存放文件；
+    /// 选回默认位置或清除这项设置都删掉记录；只有空白的记录等于没有设置。
+    #[test]
+    fn the_chosen_config_file_is_remembered_in_the_default_home() {
+        let home = temp_dir("weflow-config-pointer");
+        let status = std::process::Command::new(env::current_exe().unwrap())
+            .args([
+                "--ignored",
+                "--exact",
+                "config::tests::remembers_the_chosen_config_file",
+                "--test-threads=1",
+            ])
+            .env("WEFLOW_HOME", &*home)
+            .env(CHILD, "1")
+            .stdout(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success(), "the child test failed: {status}");
+        assert!(home.join("elsewhere").is_dir(), "the child ran");
+    }
+
+    /// 由 [`the_chosen_config_file_is_remembered_in_the_default_home`] 在设了 `WEFLOW_HOME` 的子进程中运行：
+    /// 这些函数读环境变量，在这个进程里改它会影响其他测试。
+    #[test]
+    #[ignore = "另一个测试的子进程"]
+    fn remembers_the_chosen_config_file() {
+        // 直接运行时没有指向临时文件夹的 `WEFLOW_HOME`：不碰真实的主文件夹
+        if env::var_os(CHILD).is_none() {
+            return;
+        }
+        let home = PathBuf::from(env::var_os("WEFLOW_HOME").unwrap());
+        let default = home.join("config.json");
+        assert_eq!(default_config_path(), Some(default.clone()));
+        let chosen = home.join("elsewhere/settings.json");
+        set_saved_config_path(&chosen).unwrap();
+        assert_eq!(default_config_path(), Some(chosen.clone()));
+        let ctx = AppContext::new("1").unwrap();
+        assert_eq!(ctx.config_path, chosen);
+        assert_eq!(ctx.home_dir, home.join("elsewhere"));
+        assert!(ctx.home_dir.is_dir());
+        assert_eq!(ctx.cache_dir(), home.join("elsewhere/cache"));
+
+        set_saved_config_path(&default).unwrap();
+        assert!(!home.join("config_path").exists());
+        set_saved_config_path(&chosen).unwrap();
+        clear_saved_config_path().unwrap();
+        assert_eq!(default_config_path(), Some(default.clone()));
+        clear_saved_config_path().unwrap();
+        fs::write(home.join("config_path"), " \n").unwrap();
+        assert_eq!(default_config_path(), Some(default.clone()));
+        assert_eq!(AppContext::new("1").unwrap().config_path, default);
+    }
 }

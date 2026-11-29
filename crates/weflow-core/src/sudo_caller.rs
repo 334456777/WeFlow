@@ -222,6 +222,63 @@ mod tests {
         assert_eq!(caller_id("me"), None);
     }
 
+    /// 不是在 `sudo` 下以 root 运行时没有调用者：主目录和配置目录就是当前用户的，标记的文件夹不交还任何东西，
+    /// 也不因此被创建。
+    #[test]
+    fn without_sudo_the_folders_are_the_users_own_and_nothing_is_handed_back() {
+        if caller().is_some() {
+            return;
+        }
+        assert_eq!(home_dir(), dirs::home_dir());
+        assert_eq!(config_dir(), dirs::config_dir());
+        let root = weflow_native::fixture::TestDir::new("sudo-none");
+        let home = root.join("weflow");
+        adopt(&home);
+        hand_back();
+        assert!(!home.exists());
+        assert!(ADOPTED
+            .lock_or_panic()
+            .iter()
+            .all(|(asked, _)| asked != &home));
+    }
+
+    /// 用户数据库中的条目：root 的主目录和主组，以及不存在的用户。
+    #[cfg(unix)]
+    #[test]
+    fn the_user_database_gives_home_and_group() {
+        let root = if cfg!(target_os = "macos") {
+            "/var/root"
+        } else {
+            "/root"
+        };
+        assert_eq!(passwd_entry(0), Some((PathBuf::from(root), 0)));
+        assert_eq!(passwd_entry(3_999_999_999), None);
+    }
+
+    /// 交还所有权按调用者改，不跟随符号链接：改给自己时什么都不变，链接指向的文件也不受影响。
+    #[cfg(unix)]
+    #[test]
+    fn ownership_goes_to_the_caller_without_following_links() {
+        use std::os::unix::fs::MetadataExt;
+        let root = weflow_native::fixture::TestDir::new("sudo-chown");
+        let file = root.join("config.json");
+        std::fs::write(&file, b"{}").unwrap();
+        let link = root.join("link");
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        let meta = std::fs::metadata(&file).unwrap();
+        let me = Caller {
+            uid: meta.uid(),
+            gid: meta.gid(),
+            home: root.to_path_buf(),
+        };
+        assert_eq!(owner(&file), Some(me.uid));
+        change_owner(&link, &me).unwrap();
+        change_owner(&file, &me).unwrap();
+        let after = std::fs::metadata(&file).unwrap();
+        assert_eq!((after.uid(), after.gid()), (me.uid, me.gid));
+        assert_eq!(owner(&root.join("missing")), None);
+    }
+
     #[test]
     fn the_outermost_missing_folder_is_where_handing_back_starts() {
         let root = weflow_native::fixture::TestDir::new("sudo-nearest");

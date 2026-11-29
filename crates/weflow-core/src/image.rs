@@ -971,6 +971,119 @@ mod tests {
         );
     }
 
+    /// ffmpeg 写的 JPEG（文件头中有 `Lavc`）：文件头之外的表可以很长，所以只看扫描数据（SOS 之后到 EOI 之前）
+    /// 是不是几乎全是 0；找不到完整的扫描数据，或者它不到 1024 字节时，退回看整个文件是否 95% 以上是 0。
+    #[test]
+    fn an_ffmpeg_jpeg_is_judged_by_its_scan_data() {
+        // SOI、带 `Lavc` 的 APP0 段，然后是 `tables` 个不为 0 的字节（量化表、霍夫曼表）
+        let head = |tables: usize| {
+            let mut v = vec![0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10];
+            v.extend_from_slice(b"JFIF\0Lavc58.54.100\0");
+            v.extend((0..tables).map(|i| u8::try_from(i % 200 + 1).unwrap()));
+            v
+        };
+        // SOS 段（长度 12），之后是 `scan`，再是 EOI
+        let with_scan = |tables: usize, scan: &[u8]| {
+            let mut v = head(tables);
+            v.extend_from_slice(&[0xff, 0xda, 0x00, 0x0c]);
+            v.extend_from_slice(&[1; 10]);
+            v.extend_from_slice(scan);
+            v.extend_from_slice(&[0xff, 0xd9]);
+            v
+        };
+        let zeros = vec![0u8; 4000];
+        let mut picture = vec![0u8; 4000];
+        for (i, b) in picture.iter_mut().enumerate().step_by(3) {
+            *b = u8::try_from(i % 250 + 1).unwrap();
+        }
+        // 整个文件只有约 60% 是 0：不看扫描数据时认不出来
+        assert!(is_likely_corrupted_jpeg(&with_scan(2600, &zeros)));
+        assert!(!is_likely_corrupted_jpeg(&with_scan(2600, &picture)));
+
+        // 没有 SOS：整个文件 95% 以上是 0 才算损坏
+        let mostly_zero = |zero_share: usize| {
+            let mut v = head(0);
+            let rest = 5000 - v.len();
+            let nonzero = rest * (100 - zero_share) / 100;
+            v.extend(std::iter::repeat_n(7u8, nonzero));
+            v.resize(5000, 0);
+            v
+        };
+        assert!(is_likely_corrupted_jpeg(&mostly_zero(97)));
+        assert!(!is_likely_corrupted_jpeg(&mostly_zero(90)));
+        // 扫描数据太短，或者 EOI 不在它后面：也看整个文件
+        let short = with_scan(4000, &[0; 100]);
+        assert!(!is_likely_corrupted_jpeg(&short));
+        let mut no_end = with_scan(100, &zeros);
+        no_end.truncate(no_end.len() - 2);
+        assert!(is_likely_corrupted_jpeg(&no_end), "the file is mostly zero");
+    }
+
+    /// 缓存中图片文件的扩展名和 MIME 类型只认四种格式，扩展名不分大小写；缓存文件夹按本地时间的月份命名。
+    #[test]
+    fn cached_image_names_types_and_month_folders() {
+        for (path, image) in [
+            ("a/b/x.WEBP", true),
+            ("x.jpeg?size=1", true),
+            ("x.gif", true),
+            ("x.bmp", false),
+            ("noext", false),
+            (".hidden", false),
+        ] {
+            assert_eq!(is_image_file(path), image, "{path}");
+        }
+        assert_eq!(mime_from_extension(".PNG"), Some("image/png"));
+        assert_eq!(mime_from_extension(".webp"), Some("image/webp"));
+        assert_eq!(mime_from_extension(".jpeg"), Some("image/jpeg"));
+        assert_eq!(mime_from_extension(".bmp"), None);
+
+        let modified: std::time::SystemTime = Local
+            .with_ymd_and_hms(2023, 7, 15, 12, 0, 0)
+            .unwrap()
+            .into();
+        assert_eq!(month_folder(Some(modified)), "2023-07");
+        let now = Local::now();
+        assert_eq!(
+            month_folder(None),
+            format!("{}-{:02}", now.year(), now.month())
+        );
+        assert_eq!(year_month_from_create_time(Some(i64::MAX)), "");
+    }
+
+    /// 图片文件夹（`Img`、`Image`、`MsgImg`，不分大小写）中的 `.dat`，两种路径分隔符都认；其他文件夹中的不算。
+    #[test]
+    fn dat_files_in_image_folders_are_told_by_their_folder() {
+        for path in [
+            r"C:\WeChat\msg\attach\0a\2024-01\Img\x.dat",
+            "/home/me/xwechat/msg/attach/0a/2024-01/image/x.dat",
+            "/data/MsgImg/x.dat",
+        ] {
+            assert!(is_img_scoped_dat_path(path), "{path}");
+        }
+        for path in [
+            "/data/video/x.dat",
+            "/data/imgs/x.dat",
+            "img.dat",
+            "/data/myimg/x.dat",
+        ] {
+            assert!(!is_img_scoped_dat_path(path), "{path}");
+        }
+    }
+
+    /// `.dat` 文件名中基名之后的部分只留下安全的字符，作为缓存文件名的后缀。
+    #[test]
+    fn a_dat_variant_suffix_keeps_safe_characters_only() {
+        let md5 = "0123456789abcdef0123456789abcdef";
+        assert_eq!(
+            cache_variant_suffix_from_dat(&format!("{md5}_hd.dat")),
+            "_hd"
+        );
+        assert_eq!(cache_variant_suffix_from_dat(&format!("{md5}.dat")), "");
+        assert_eq!(safe_suffix("big$1"), "_big1");
+        assert_eq!(safe_suffix(".t"), ".t");
+        assert_eq!(safe_suffix("$%"), "");
+    }
+
     proptest::proptest! {
         #![proptest_config(crate::property_cases(256))]
 
