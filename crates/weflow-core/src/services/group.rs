@@ -153,70 +153,13 @@ fn resolve_nickname(map: &HashMap<String, String>, candidates: &[String]) -> Str
     resolve_group_nickname(map, &candidates)
 }
 
-// ── 找出群主 ──
-
-fn resolve_member_username(candidate: &Value, lookup: &HashMap<String, String>) -> Option<String> {
-    let raw = candidate.as_str()?.trim();
-    if raw.is_empty() {
-        return None;
-    }
-    if let Some(v) = lookup.get(raw) {
-        return Some(v.clone());
-    }
-    let cleaned = clean_account_dir_name(raw);
-    if let Some(v) = lookup.get(&cleaned) {
-        return Some(v.clone());
-    }
-    for part in rx(r"[,\s;|]+").split(raw).filter(|p| !p.is_empty()) {
-        if let Some(v) = lookup.get(part) {
-            return Some(v.clone());
-        }
-        if let Some(v) = lookup.get(&clean_account_dir_name(part)) {
-            return Some(v.clone());
-        }
-    }
-    if (raw.starts_with('{') || raw.starts_with('[')) && raw.len() < 4096 {
-        return serde_json::from_str::<Value>(raw)
-            .ok()
-            .and_then(|p| extract_owner(&p, lookup, 0));
-    }
-    None
-}
-
-fn extract_owner(value: &Value, lookup: &HashMap<String, String>, depth: u32) -> Option<String> {
-    if depth > 4 {
-        return None;
-    }
-    match value {
-        Value::Null => None,
-        Value::String(_) => resolve_member_username(value, lookup),
-        Value::Array(items) => items
-            .iter()
-            .find_map(|i| extract_owner(i, lookup, depth + 1)),
-        Value::Object(row) => {
-            for (key, entry) in row {
-                let k = key.to_lowercase();
-                if !k.contains("owner") && !k.contains("host") && !k.contains("creator") {
-                    continue;
-                }
-                if let Value::Bool(b) = entry {
-                    if *b {
-                        if let Some(u) = row.get("username").filter(|u| u.is_string()) {
-                            if let Some(owner) = resolve_member_username(u, lookup) {
-                                return Some(owner);
-                            }
-                        }
-                    }
-                    continue;
-                }
-                if let Some(owner) = extract_owner(entry, lookup, depth + 1) {
-                    return Some(owner);
-                }
-            }
-            None
-        }
-        _ => None,
-    }
+/// 群主的用户名：只读数据库层把 `chat_room.owner` 指的成员标为 `isOwner`；没有这样的成员时为 `None`。
+fn group_owner(members: &[Value]) -> Option<String> {
+    members
+        .iter()
+        .filter(|m| m.get("isOwner").and_then(Value::as_bool) == Some(true))
+        .map(|m| pick_str(m, "username"))
+        .find(|u| !u.is_empty())
 }
 
 /// 成员消息导出中一条消息的种类。
@@ -323,47 +266,6 @@ impl ServiceHub {
         )
     }
 
-    fn detect_group_owner(
-        &self,
-        wcdb: &weflow_native::wcdb::Wcdb,
-        chatroom_id: &str,
-        members: &[Value],
-    ) -> Option<String> {
-        let mut lookup: HashMap<String, String> = HashMap::new();
-        for m in members {
-            let username = pick_str(m, "username");
-            if username.is_empty() {
-                continue;
-            }
-            lookup.insert(clean_account_dir_name(&username), username.clone());
-            lookup.insert(username.clone(), username);
-        }
-        if lookup.is_empty() {
-            return None;
-        }
-        for m in members {
-            if let Some(o) = extract_owner(m, &lookup, 0) {
-                return Some(o);
-            }
-        }
-        if let Ok(contact) = wcdb.contact(chatroom_id) {
-            if contact.is_object() {
-                if let Some(o) = extract_owner(&contact, &lookup, 0) {
-                    return Some(o);
-                }
-            }
-        }
-        if let Ok(ext) = wcdb.chat_room_ext_buffer(chatroom_id) {
-            let buf = pick_str(&ext, "ext_buffer");
-            if !buf.is_empty() {
-                if let Some(o) = extract_owner(&json!({ "ext_buffer": buf }), &lookup, 0) {
-                    return Some(o);
-                }
-            }
-        }
-        None
-    }
-
     fn member_contact_lookup(
         &self,
         wcdb: &weflow_native::wcdb::Wcdb,
@@ -460,7 +362,7 @@ impl ServiceHub {
         }
         let (names, _) = self.names_and_avatars(wcdb, &usernames);
         let contact_lookup = self.member_contact_lookup(wcdb, &usernames);
-        let owner = self.detect_group_owner(wcdb, chatroom_id, &members);
+        let owner = group_owner(&members);
         let counts = if include_counts {
             self.message_count_lookup(wcdb, chatroom_id)
         } else {
@@ -656,7 +558,7 @@ impl ServiceHub {
         let (contacts, nick_map) =
             member_contacts_and_nicknames(wcdb, chatroom_id, &members, &usernames);
         let my_wxid = self.my_wxid_cleaned();
-        let owner = self.detect_group_owner(wcdb, chatroom_id, &members);
+        let owner = group_owner(&members);
         Ok(members
             .iter()
             .map(|m| {
@@ -709,13 +611,8 @@ impl ServiceHub {
         end: i64,
     ) -> AppResult<Value> {
         let (b, e) = normalize_range(start, end);
-        let data = wcdb
-            .group_stats(chatroom_id, b, e)
-            .map_err(AppError::from_native)?;
-        if data.is_null() {
-            return Err(AppError::native("group aggregation failed"));
-        }
-        Ok(data)
+        wcdb.group_stats(chatroom_id, b, e)
+            .map_err(AppError::from_native)
     }
 
     /// `start` 到 `end` 之间群里消息最多的 `limit` 个成员（`group ranking`）；`limit` 为 0 时列出全部。
@@ -803,7 +700,7 @@ impl ServiceHub {
         let mut dist = IndexMap::new();
         for i in 0..24 {
             let v = hourly
-                .and_then(|h| h.get(i.to_string()).or_else(|| h.get(i)))
+                .and_then(|h| h.get(i.to_string()))
                 .and_then(|v| {
                     v.as_i64()
                         .or_else(|| v.as_f64().map(crate::num::saturating_i64))

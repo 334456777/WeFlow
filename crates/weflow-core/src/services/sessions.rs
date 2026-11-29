@@ -122,7 +122,7 @@ impl ServiceHub {
     ///
     /// # Errors
     ///
-    /// 账号没有配置好时返回配置错误；读取数据库失败或会话表报错时返回数据库层的错误。
+    /// 账号没有配置好时返回配置错误；读取数据库失败或读不出会话表时返回数据库层的错误。
     pub fn chat_sessions_list(&self) -> AppResult<Vec<Session>> {
         let wcdb = self.open_wcdb()?;
         // 列表依次读会话、会话的联系人和消息
@@ -141,20 +141,6 @@ impl ServiceHub {
     ) -> AppResult<Vec<Session>> {
         let raw = wcdb.sessions().map_err(AppError::from_native)?;
         let rows = raw.as_array().cloned().unwrap_or_default();
-        if let Some(first) = rows.first() {
-            if first.get("_error").is_some() || first.get("_info").is_some() {
-                let detail = first
-                    .get("_error")
-                    .or_else(|| first.get("_info"))
-                    .map(|v| {
-                        v.as_str()
-                            .map(str::to_string)
-                            .unwrap_or_else(|| v.to_string())
-                    })
-                    .unwrap_or_default();
-                return Err(AppError::native(format!("session table error: {detail}")));
-            }
-        }
         let openim_ids: Vec<String> = rows
             .iter()
             .map(|r| first_str(r, &["username"]).trim().to_string())
