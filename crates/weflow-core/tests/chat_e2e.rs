@@ -315,6 +315,45 @@ fn group_hints_follow_the_cache_path_and_take_the_old_ones_along() {
     assert_eq!(hub.group_hint("room1@chatroom").unwrap().count, Some(4));
 }
 
+/// `local_type` 的高 32 位不为 0 的语音：只给本地 ID 时，同样按查到的这条消息的时间、发送者和服务器 ID 读出（#1399）。
+#[test]
+fn a_voice_whose_type_has_high_bits_is_read_by_local_id() {
+    let created = 1_700_000_200_i64;
+    let (_root, hub, _f) = common::custom_hub("voice-high-bits", |f| {
+        f.session_db(&[session("wxid_bob")]);
+        f.message_shard(
+            0,
+            &[(
+                "wxid_bob",
+                vec![MsgSpec::text(
+                    6,
+                    "wxid_bob",
+                    created,
+                    "<msg><voicemsg length=\"1000\"/></msg>",
+                )
+                .of_type((1 << 32) | 34)],
+            )],
+        );
+        f.media_db(
+            0,
+            &[VoiceSpec {
+                chat: "wxid_bob",
+                create_time: created,
+                local_id: 6,
+                svr_id: 1_006,
+                data: weflow_silk::testenc::encode_tone(24000),
+                index: "0",
+            }],
+        );
+    });
+    let wav = hub.voice_data("wxid_bob", "6", None, None, None).unwrap();
+    assert_eq!(&wav[0..4], b"RIFF");
+    assert!(hub
+        .voice_cache_dir()
+        .join(format!("wxid_bob_{created}_6.wav"))
+        .exists());
+}
+
 #[test]
 fn voice_messages_decode_from_silk_to_a_cached_wav() {
     let (created, server) = (1_700_000_100_i64, 9_007_199_254_740_993_i64);

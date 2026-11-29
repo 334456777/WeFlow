@@ -205,17 +205,11 @@ impl ServiceHub {
                 let my = self.my_wxid_cleaned();
                 let table_name = weflow_native::msg::table_name_for(session_id);
                 let m = chat_msg::map_msg_row(row, &table_name, &my);
-                // 本地 ID 在不同的表之间不唯一：只有找到的是语音时，才用它的时间、发送者和服务器 ID 替换调用方给的值
-                if m.local_type == 34 {
-                    create_time = Some(m.create_time).filter(|t| *t != 0).or(create_time);
-                    sender = m
-                        .sender_username
-                        .clone()
-                        .filter(|s| !s.is_empty())
-                        .or(sender);
-                    if !m.server_id_raw.is_empty() && m.server_id_raw != "0" {
-                        server = m.server_id_raw;
-                    }
+                // 找到的就是这条语音：用它的时间、发送者和服务器 ID 替换调用方给的值，它没有的才沿用调用方的
+                create_time = Some(m.create_time).filter(|t| *t != 0).or(create_time);
+                sender = m.sender_username.filter(|s| !s.is_empty()).or(sender);
+                if !m.server_id_raw.is_empty() && m.server_id_raw != "0" {
+                    server = m.server_id_raw;
                 }
             }
         }
