@@ -15,7 +15,7 @@ const ALLOC_NOTE = '由带 `alloc-stats` feature 编译的二进制另行运行�
 // `[键, 标签, 单位, 换算的倍数, 说明]`
 const METRICS = [
   ['wall_ms', '耗时', 'ms', 1, '自启动至退出。括号内为最快与最慢的一次。'],
-  ['first_batch_ms', '第一批结果', 'ms', 1, '自启动至第一个进度事件（`--progress`）。不输出进度的命令无此项。'],
+  ['first_batch_ms', '第一批结果', 'ms', 1, '自启动至第一个已有进度的进度事件（`--progress`，总数大于 1 且已完成的数大于 0）。不输出进度的命令无此项。'],
   ['user_ms', '用户态 CPU', 'ms', 1, CPU_NOTE],
   ['kernel_ms', '内核态 CPU', 'ms', 1, CPU_NOTE],
   ['peak_working_set', '峰值工作集', 'MiB', MIB, '主进程物理内存占用的峰值。'],
