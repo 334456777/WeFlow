@@ -33,13 +33,13 @@ const text = (row: Record<string, unknown>, ...keys: string[]) => {
 export async function getBizAccounts(signal?: AbortSignal): Promise<BizAccount[]> {
   const data = await get<{ accounts?: Record<string, unknown>[] }>('api/biz/accounts', {}, signal);
   return (data?.accounts ?? []).flatMap(row => {
-    const username = text(row, 'username', 'userName');
+    const username = text(row, 'username');
     if (!username) return [];
     const lastTime = Number(row.lastTime);
     return [{
       username,
-      name: text(row, 'remark', 'nick_name', 'nickName', 'alias') || username,
-      avatarUrl: text(row, 'big_head_url', 'small_head_url', 'avatarUrl') || undefined,
+      name: text(row, 'remark', 'nick_name', 'alias') || username,
+      avatarUrl: text(row, 'big_head_url', 'small_head_url') || undefined,
       lastTime: Number.isFinite(lastTime) ? lastTime : 0,
     }];
   });

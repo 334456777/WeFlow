@@ -31,13 +31,13 @@ const text = (row: Record<string, unknown>, ...keys: string[]) => {
 
 /** 发过朋友圈的人，条数多的在前，条数相同时按名称排；`self`（账号所有者）的名称是 `我`。 */
 export function peopleOf(counts: Record<string, number>, contacts: Record<string, unknown>[], self?: string): MomentPerson[] {
-  const known = new Map(contacts.map(row => [text(row, 'username', 'userName'), row]));
+  const known = new Map(contacts.map(row => [text(row, 'username'), row]));
   return Object.entries(counts)
     .filter(([, posts]) => posts > 0)
     .map(([username, posts]) => {
       const row = known.get(username);
-      const name = username === self ? t('我') : (row && text(row, 'remark', 'nick_name', 'nickName', 'alias')) || username;
-      const avatarUrl = row ? text(row, 'small_head_url', 'big_head_url', 'avatarUrl') || undefined : undefined;
+      const name = username === self ? t('我') : (row && text(row, 'remark', 'nick_name', 'alias')) || username;
+      const avatarUrl = row ? text(row, 'small_head_url', 'big_head_url') || undefined : undefined;
       return { username, name, avatarUrl, posts };
     })
     .sort((a, b) => b.posts - a.posts || a.name.localeCompare(b.name, 'zh-CN'));
