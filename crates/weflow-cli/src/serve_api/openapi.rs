@@ -406,7 +406,7 @@ fn schema_of(arg: &Arg, kind: Kind) -> Value {
 /// 命令的回答：`200` 的 `--json` 文档（`file` 时还可以是 `multipart/form-data`）、`202` 的作业和错误。
 fn command_responses(name: &str, file: bool, zh: bool) -> Value {
     // 契约（#399）描述了的命令，`data` 的内容按契约写
-    let schema = match contract().data.get(name) {
+    let schema = match contract(zh).data.get(name) {
         Some(data) => {
             json!({ "oneOf": [success_of(data.clone()), { "$ref": "#/components/schemas/Failure" }] })
         }
@@ -444,10 +444,11 @@ pub(super) struct Contract {
     pub schemas: Map<String, Value>,
 }
 
-/// 契约，第一次用到时生成。
-pub(super) fn contract() -> &'static Contract {
-    static CONTRACT: std::sync::OnceLock<Contract> = std::sync::OnceLock::new();
-    CONTRACT.get_or_init(|| {
+/// 契约，每种语言第一次用到时生成；`zh` 时 `data` 和 `Row` 的说明用中文。
+pub(super) fn contract(zh: bool) -> &'static Contract {
+    static CONTRACT: [std::sync::OnceLock<Contract>; 2] =
+        [std::sync::OnceLock::new(), std::sync::OnceLock::new()];
+    CONTRACT[usize::from(zh)].get_or_init(|| {
         use schemars::generate::SchemaSettings;
         use weflow_core::contract::{
             AnnualReport, BizMessages, CacheUsage, ChatStatus, Contact, DbAccounts, DbCandidates, DbConnection, DualReport, ExportStats, Footprint, ContactRank, ExcludeCandidate, GroupChat, GroupHours, GroupMedia, GroupMembers, GroupRank, ImageInfo, InsightCleared, InsightLookup, InsightMarked, InsightRecords, InsightReply, InsightScan, InsightTodayStat,
@@ -462,11 +463,8 @@ pub(super) fn contract() -> &'static Contract {
             .into_generator();
         let of = |schema: schemars::Schema| schema.to_value();
         let rows = json!({ "type": "array", "items": { "$ref": "#/components/schemas/Row" } });
-        let parsed_or = |parsed: Value, what: &str, raw: Value| {
-            json!({
-                "description": format!("With `parsed=true`, {what} as the chat window shows them; else as WeChat keeps them, each with its `_cursor`"),
-                "anyOf": [parsed, raw],
-            })
+        let parsed_or = |description: String, parsed: Value, raw: Value| {
+            json!({ "description": description, "anyOf": [parsed, raw] })
         };
         let mut data = std::collections::BTreeMap::new();
         data.insert("chat sessions", of(generator.subschema_for::<Vec<Session>>()));
@@ -474,20 +472,40 @@ pub(super) fn contract() -> &'static Contract {
         let message_rows = of(generator.subschema_for::<Vec<MessageRow>>());
         data.insert(
             "chat messages",
-            parsed_or(messages.clone(), "the messages", message_rows),
+            parsed_or(
+                pick(
+                    zh,
+                    "With `parsed=true`, the messages as the chat window shows them; else as WeChat keeps them, \
+                     each with its `_cursor`",
+                    "带 `parsed=true` 时为聊天窗口显示的消息；否则为微信保存的原样，每条带 `_cursor`",
+                ),
+                messages.clone(),
+                message_rows,
+            ),
         );
         data.insert(
             "chat search",
             parsed_or(
+                pick(
+                    zh,
+                    "With `parsed=true`, the hits, each with its `_session_id`, as the chat window shows them; \
+                     else as WeChat keeps them, each with its `_cursor`",
+                    "搜到的消息，每条带 `_session_id`：带 `parsed=true` 时为聊天窗口显示的样子；\
+                     否则为微信保存的原样，每条带 `_cursor`",
+                ),
                 messages,
-                "the hits, each with its `_session_id`,",
                 of(generator.subschema_for::<Vec<SearchHit>>()),
             ),
         );
         data.insert(
             "chat message",
             json!({
-                "description": "With `parsed=true`, the message as the chat window shows it; else its row and the message as the query commands list it",
+                "description": pick(
+                    zh,
+                    "With `parsed=true`, the message as the chat window shows it; else its row and the message as \
+                     the query commands list it",
+                    "带 `parsed=true` 时为聊天窗口显示的这条消息；否则为微信保存的这条消息，以及查询命令列出它时的样子",
+                ),
                 "anyOf": [
                     of(generator.subschema_for::<ParsedMessage>()),
                     of(generator.subschema_for::<MessageLookup>()),
@@ -498,27 +516,39 @@ pub(super) fn contract() -> &'static Contract {
         data.insert(
             "chat contacts",
             json!({
-                "description": "With `parsed=true`, the contacts sorted and classified; else the rows of WeChat's table",
+                "description": pick(
+                    zh,
+                    "With `parsed=true`, the contacts sorted and classified; else the rows of WeChat's table",
+                    "带 `parsed=true` 时为排好序、分好类的联系人；否则为微信的联系人表中的行",
+                ),
                 "anyOf": [contacts, rows],
             }),
         );
         data.insert("chat resources", of(generator.subschema_for::<ResourcePage>()));
         // 以请求的 ID 为键的对象
-        let by_id = |value: Value, what: &str| {
+        let by_id = |value: Value, what: String| {
             json!({ "type": "object", "description": what, "additionalProperties": value })
         };
         data.insert(
             "chat statuses",
             by_id(
                 of(generator.subschema_for::<ChatStatus>()),
-                "Each conversation asked for, with whether it is folded, muted and pinned",
+                pick(
+                    zh,
+                    "Each conversation asked for, with whether it is folded, muted and pinned",
+                    "请求的每个会话，以及它是否折叠、免打扰和置顶",
+                ),
             ),
         );
         data.insert(
             "chat counts",
             by_id(
                 json!({ "type": "integer" }),
-                "Each conversation asked for, with how many messages it has",
+                pick(
+                    zh,
+                    "Each conversation asked for, with how many messages it has",
+                    "请求的每个会话，以及它有多少条消息",
+                ),
             ),
         );
         data.insert("chat tab-counts", of(generator.subschema_for::<TabCounts>()));
@@ -527,7 +557,12 @@ pub(super) fn contract() -> &'static Contract {
         data.insert(
             "chat detail",
             json!({
-                "description": "The conversation's details; with `fast`, only its facts; with `extra`, only where its messages are kept",
+                "description": pick(
+                    zh,
+                    "The conversation's details; with `fast`, only its facts; with `extra`, only where its messages \
+                     are kept",
+                    "会话的详情；带 `fast` 时只有对方是谁、有多少条消息；带 `extra` 时只有消息存放在哪里",
+                ),
                 "anyOf": [
                     of(generator.subschema_for::<SessionDetail>()),
                     of(generator.subschema_for::<SessionFacts>()),
@@ -549,7 +584,11 @@ pub(super) fn contract() -> &'static Contract {
         data.insert(
             "analytics excluded",
             json!({
-                "description": "The usernames left out of the analytics, as saved",
+                "description": pick(
+                    zh,
+                    "The usernames left out of the analytics, as saved",
+                    "统计时排除的用户名，即保存的排除列表",
+                ),
                 "type": "array",
                 "items": { "type": "string" },
             }),
@@ -564,9 +603,20 @@ pub(super) fn contract() -> &'static Contract {
         data.insert(
             "sns post-counts",
             json!({
-                "description": "How many posts each poster has, by username; with `user`, that one's",
+                "description": pick(
+                    zh,
+                    "How many posts each poster has, by username; with `user`, that one's",
+                    "每个发过朋友圈的人有多少条动态，以用户名为键；带 `user` 时为这一个人的",
+                ),
                 "anyOf": [
-                    by_id(json!({ "type": "integer" }), "Each poster, with how many posts they have"),
+                    by_id(
+                        json!({ "type": "integer" }),
+                        pick(
+                            zh,
+                            "Each poster, with how many posts they have",
+                            "每个发过朋友圈的人，以及发过多少条动态",
+                        ),
+                    ),
                     of(generator.subschema_for::<UserPosts>()),
                 ],
             }),
@@ -578,7 +628,12 @@ pub(super) fn contract() -> &'static Contract {
             "biz accounts",
             json!({
                 "type": "object",
-                "description": "The official accounts followed: the rows of WeChat's contact table, each with `lastTime`, the time of its conversation's last message (null without one)",
+                "description": pick(
+                    zh,
+                    "The official accounts followed: the rows of WeChat's contact table, each with `lastTime`, the \
+                     time of its conversation's last message (null without one)",
+                    "关注的公众号：微信的联系人表中的行，每行带 `lastTime`，即它的会话中最后一条消息的时间（没有消息时为 null）",
+                ),
                 "required": ["accounts"],
                 "properties": { "accounts": rows },
             }),
@@ -587,6 +642,12 @@ pub(super) fn contract() -> &'static Contract {
         data.insert("biz pay-records", of(generator.subschema_for::<PayRecords>()));
         data.insert("config profiles", of(generator.subschema_for::<Vec<ProfileSummary>>()));
         data.insert("cache list", of(generator.subschema_for::<Vec<CacheUsage>>()));
+        // `cache clear`、`cache clear-account` 和 `insight clear` 的回答
+        let removed = pick(
+            zh,
+            "What was removed; with `dry-run`, what would be",
+            "删除了什么；带 `dry-run` 时为将要删除什么",
+        );
         {
             use weflow_core::contract::{
                 AccountCleared, CacheCleared, Cancelled, ConfigWritten, LangSaved, RemovalPlan,
@@ -596,14 +657,14 @@ pub(super) fn contract() -> &'static Contract {
             data.insert(
                 "cache clear",
                 json!({
-                    "description": "What was removed; with `dry-run`, what would be",
+                    "description": removed,
                     "anyOf": [of(generator.subschema_for::<CacheCleared>()), plan, cancelled],
                 }),
             );
             data.insert(
                 "cache clear-account",
                 json!({
-                    "description": "What was removed; with `dry-run`, what would be",
+                    "description": removed,
                     "anyOf": [of(generator.subschema_for::<AccountCleared>()), plan, cancelled],
                 }),
             );
@@ -613,14 +674,21 @@ pub(super) fn contract() -> &'static Contract {
             data.insert(
                 "config remove-profile",
                 json!({
-                    "description": "The config file the profile was removed from; `cancelled` when it was not confirmed",
+                    "description": pick(
+                        zh,
+                        "The config file the profile was removed from; `cancelled` when it was not confirmed",
+                        "删除了档案的配置文件；没有确认时为 `cancelled`",
+                    ),
                     "anyOf": [of(generator.subschema_for::<ConfigWritten>()), cancelled],
                 }),
             );
             data.insert("config list", of(generator.subschema_for::<weflow_core::config::ConfigStore>()));
             data.insert(
                 "config path",
-                json!({ "description": "Where the config file is", "type": "string" }),
+                json!({
+                    "description": pick(zh, "Where the config file is", "配置文件的路径"),
+                    "type": "string",
+                }),
             );
             data.insert("lang", of(generator.subschema_for::<LangSaved>()));
             use weflow_core::contract::{
@@ -637,7 +705,11 @@ pub(super) fn contract() -> &'static Contract {
             data.insert(
                 "export messages",
                 json!({
-                    "description": "The file written; with several formats or `zip`, the folder or zip and each format's file",
+                    "description": pick(
+                        zh,
+                        "The file written; with several formats or `zip`, the folder or zip and each format's file",
+                        "写出的文件；给了几种格式或 `zip` 时，为文件夹或 zip，以及每种格式的文件",
+                    ),
                     "anyOf": [
                         of(generator.subschema_for::<MessagesExported>()),
                         of(generator.subschema_for::<MessagesBundle>()),
@@ -671,7 +743,11 @@ pub(super) fn contract() -> &'static Contract {
             data.insert(
                 "web list",
                 json!({
-                    "description": "The versions downloaded; with `remote`, the ones published",
+                    "description": pick(
+                        zh,
+                        "The versions downloaded; with `remote`, the ones published",
+                        "已下载的版本；带 `remote` 时为已发布的版本",
+                    ),
                     "anyOf": [
                         of(generator.subschema_for::<Vec<WebInstalled>>()),
                         of(generator.subschema_for::<Vec<WebPublished>>()),
@@ -712,7 +788,11 @@ pub(super) fn contract() -> &'static Contract {
             data.insert(
                 "chat voice-data",
                 json!({
-                    "description": "The WAV written to `out`; without it, the WAV in base64",
+                    "description": pick(
+                        zh,
+                        "The WAV written to `out`; without it, the WAV in base64",
+                        "写到 `out` 的 WAV；没有 `out` 时为 base64 编码的 WAV",
+                    ),
                     "anyOf": [
                         of(generator.subschema_for::<MediaWritten>()),
                         of(generator.subschema_for::<VoiceData>()),
@@ -744,7 +824,7 @@ pub(super) fn contract() -> &'static Contract {
         data.insert(
             "insight clear",
             json!({
-                "description": "What was removed; with `dry-run`, what would be",
+                "description": removed,
                 "anyOf": [
                     of(generator.subschema_for::<InsightCleared>()),
                     of(generator.subschema_for::<weflow_core::contract::InsightClearPlan>()),
@@ -768,7 +848,11 @@ pub(super) fn contract() -> &'static Contract {
             "Row".into(),
             json!({
                 "type": "object",
-                "description": "A row of one of WeChat's tables, with its columns; not described further, as WeChat decides them",
+                "description": pick(
+                    zh,
+                    "A row of one of WeChat's tables, with its columns; not described further, as WeChat decides them",
+                    "微信的某张表中的一行，带它的各列；列由微信决定，这里不再细述",
+                ),
             }),
         );
         Contract { data, schemas }
@@ -817,10 +901,10 @@ fn left_out_not_null(schema: &mut Value) {
 
 /// 只含契约的文档（#399），即 `web/contract/openapi.json` 为网页的类型保存的内容：
 /// 契约描述的每条命令的路由（有 `/api/` 路由的写 `/api/` 路由）、`/jobs/{id}` 和它们的类型。
-/// 其中没有帮助文字，也没有与构建相关的内容，所以只随契约变化。
+/// 其中没有帮助文字，也没有与构建相关的内容，所以只随契约变化；契约用中文的说明，与契约类型的文档注释相同。
 #[cfg(test)]
 fn contract_document() -> Value {
-    let c = contract();
+    let c = contract(true);
     let mut paths = Map::new();
     for (name, data) in &c.data {
         let path = name.replace(' ', "/");
@@ -857,7 +941,7 @@ fn contract_document() -> Value {
     let mut schemas = c.schemas.clone();
     schemas.insert(
         "Failure".into(),
-        components(false)["schemas"]["Failure"].clone(),
+        components(true)["schemas"]["Failure"].clone(),
     );
     json!({
         "openapi": "3.1.0",
@@ -1299,7 +1383,7 @@ fn components(zh: bool) -> Value {
     });
     // 契约的类型，其中包括 Error 和 Job
     if let Some(schemas) = components["schemas"].as_object_mut() {
-        schemas.extend(contract().schemas.clone());
+        schemas.extend(contract(zh).schemas.clone());
     }
     components
 }
@@ -1338,7 +1422,7 @@ mod tests {
         let undescribed: Vec<String> = super::super::Endpoints::new()
             .0
             .keys()
-            .filter(|name| !contract().data.contains_key(name.as_str()))
+            .filter(|name| !contract(false).data.contains_key(name.as_str()))
             .cloned()
             .collect();
         // 联系人在微信的表中的行，以及配置中任意一个键的值
@@ -2020,12 +2104,27 @@ mod tests {
     fn help_follows_the_language() {
         let en = document(false);
         let zh = document(true);
+        let chinese = |text: &Value| {
+            text.as_str()
+                .unwrap()
+                .chars()
+                .any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c))
+        };
         let summary = |d: &Value| d["paths"]["/chat/sessions"]["get"]["summary"].clone();
         assert_ne!(summary(&en), summary(&zh));
-        assert!(summary(&zh)
-            .as_str()
-            .unwrap()
-            .chars()
-            .any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c)));
+        assert!(chinese(&summary(&zh)));
+        // 契约里命令的回答和 `Row` 的说明也一样
+        let answer = |d: &Value| {
+            d["paths"]["/chat/messages"]["get"]["responses"]["200"]["content"]["application/json"]
+                ["schema"]["oneOf"][0]["properties"]["data"]["description"]
+                .clone()
+        };
+        let row = |d: &Value| d["components"]["schemas"]["Row"]["description"].clone();
+        for text in [answer(&zh), row(&zh)] {
+            assert!(chinese(&text), "{text}");
+        }
+        for text in [answer(&en), row(&en)] {
+            assert!(!chinese(&text), "{text}");
+        }
     }
 }

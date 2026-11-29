@@ -2789,7 +2789,7 @@ export interface Error {
   details?: unknown;
 }
 
-/** A row of one of WeChat's tables, with its columns; not described further, as WeChat decides them */
+/** 微信的某张表中的一行，带它的各列；列由微信决定，这里不再细述 */
 export type Row = Record<string, unknown>;
 
 export interface Failure {
@@ -2800,7 +2800,7 @@ export interface Failure {
 /** 契约描述的每条命令的回答中的 `data`，以命令名为键。 */
 export interface Answers {
   "analytics exclude-candidates": ExcludeCandidate[];
-  /** The usernames left out of the analytics, as saved */
+  /** 统计时排除的用户名，即保存的排除列表 */
   "analytics excluded": string[];
   "analytics overall": OverallStatistics;
   "analytics rankings": ContactRank[];
@@ -2808,24 +2808,24 @@ export interface Answers {
   "backup create": BackupCreated;
   "backup inspect": BackupManifest;
   "backup restore": BackupRestored;
-  /** The official accounts followed: the rows of WeChat's contact table, each with `lastTime`, the time of its conversation's last message (null without one) */
+  /** 关注的公众号：微信的联系人表中的行，每行带 `lastTime`，即它的会话中最后一条消息的时间（没有消息时为 null） */
   "biz accounts": {
     accounts: Row[];
   };
   "biz messages": BizMessages;
   "biz pay-records": PayRecords;
-  /** What was removed; with `dry-run`, what would be */
+  /** 删除了什么；带 `dry-run` 时为将要删除什么 */
   "cache clear": CacheCleared | RemovalPlan | Cancelled;
-  /** What was removed; with `dry-run`, what would be */
+  /** 删除了什么；带 `dry-run` 时为将要删除什么 */
   "cache clear-account": AccountCleared | RemovalPlan | Cancelled;
   "cache list": CacheUsage[];
-  /** With `parsed=true`, the contacts sorted and classified; else the rows of WeChat's table */
+  /** 带 `parsed=true` 时为排好序、分好类的联系人；否则为微信的联系人表中的行 */
   "chat contacts": Contact[] | Row[];
-  /** Each conversation asked for, with how many messages it has */
+  /** 请求的每个会话，以及它有多少条消息 */
   "chat counts": Record<string, number>;
   "chat date-counts": SessionDateCounts;
   "chat dates": SessionDates;
-  /** The conversation's details; with `fast`, only its facts; with `extra`, only where its messages are kept */
+  /** 会话的详情；带 `fast` 时只有对方是谁、有多少条消息；带 `extra` 时只有消息存放在哪里 */
   "chat detail": SessionDetail | SessionFacts | SessionTables;
   "chat emoji": EmojisDownloaded;
   "chat export-stats": ExportStats;
@@ -2834,30 +2834,30 @@ export interface Answers {
   "chat image-info": ImageInfo;
   "chat images": ChatImages;
   "chat media-stream": MediaStream;
-  /** With `parsed=true`, the message as the chat window shows it; else its row and the message as the query commands list it */
+  /** 带 `parsed=true` 时为聊天窗口显示的这条消息；否则为微信保存的这条消息，以及查询命令列出它时的样子 */
   "chat message": ParsedMessage | MessageLookup;
-  /** With `parsed=true`, the messages as the chat window shows them; else as WeChat keeps them, each with its `_cursor` */
+  /** 带 `parsed=true` 时为聊天窗口显示的消息；否则为微信保存的原样，每条带 `_cursor` */
   "chat messages": ParsedMessage[] | MessageRow[];
   "chat resources": ResourcePage;
-  /** With `parsed=true`, the hits, each with its `_session_id`, as the chat window shows them; else as WeChat keeps them, each with its `_cursor` */
+  /** 搜到的消息，每条带 `_session_id`：带 `parsed=true` 时为聊天窗口显示的样子；否则为微信保存的原样，每条带 `_cursor` */
   "chat search": ParsedMessage[] | SearchHit[];
   "chat sessions": Session[];
-  /** Each conversation asked for, with whether it is folded, muted and pinned */
+  /** 请求的每个会话，以及它是否折叠、免打扰和置顶 */
   "chat statuses": Record<string, ChatStatus>;
   "chat tab-counts": TabCounts;
   "chat transfer-names": TransferNames;
   "chat video-data": MediaWritten;
   "chat voice-cache": VoiceCache;
-  /** The WAV written to `out`; without it, the WAV in base64 */
+  /** 写到 `out` 的 WAV；没有 `out` 时为 base64 编码的 WAV */
   "chat voice-data": MediaWritten | VoiceData;
   "chat voice-messages": VoiceMessages;
   "chat voice-preload": VoicesPrepared;
   "config clear": ConfigWritten;
   "config list": ConfigStore;
-  /** Where the config file is */
+  /** 配置文件的路径 */
   "config path": string;
   "config profiles": ProfileSummary[];
-  /** The config file the profile was removed from; `cancelled` when it was not confirmed */
+  /** 删除了档案的配置文件；没有确认时为 `cancelled` */
   "config remove-profile": ConfigWritten | Cancelled;
   "config set": ConfigWritten;
   "config unset": ConfigWritten;
@@ -2868,7 +2868,7 @@ export interface Answers {
   "export contacts": ExportWritten;
   "export footprint": ExportWritten;
   "export media": MediaExport;
-  /** The file written; with several formats or `zip`, the folder or zip and each format's file */
+  /** 写出的文件；给了几种格式或 `zip` 时，为文件夹或 zip，以及每种格式的文件 */
   "export messages": MessagesExported | MessagesBundle;
   "export sessions": ExportWritten;
   "group export-member-messages": GroupExported;
@@ -2885,7 +2885,7 @@ export interface Answers {
   "image decrypt": ImageResult;
   "image resolve-batch": ImageBatch;
   "image resolve-cache": ImageResult;
-  /** What was removed; with `dry-run`, what would be */
+  /** 删除了什么；带 `dry-run` 时为将要删除什么 */
   "insight clear": InsightCleared | InsightClearPlan | Cancelled;
   "insight footprint": Footprint;
   "insight footprint-summary": InsightReply;
@@ -2910,7 +2910,7 @@ export interface Answers {
   "sns download-image": SnsImageDownload;
   "sns export": SnsExported;
   "sns media": SnsMediaFetched;
-  /** How many posts each poster has, by username; with `user`, that one's */
+  /** 每个发过朋友圈的人有多少条动态，以用户名为键；带 `user` 时为这一个人的 */
   "sns post-counts": Record<string, number> | UserPosts;
   "sns stats": SnsStats;
   "sns timeline": SnsTimeline;
@@ -2919,7 +2919,7 @@ export interface Answers {
   "video parse-md5": VideoMd5;
   "web info": WebInfo;
   "web install": WebInstalled;
-  /** The versions downloaded; with `remote`, the ones published */
+  /** 已下载的版本；带 `remote` 时为已发布的版本 */
   "web list": WebInstalled[] | WebPublished[];
   "web prune": WebPruned;
   "web update": WebUpdated;
