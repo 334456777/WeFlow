@@ -64,6 +64,54 @@ fn group_chats_and_full_members() {
     assert_eq!(members.iter().filter(|m| m["isOwner"] == true).count(), 1);
 }
 
+/// 群主是群的 `owner` 指的那个成员；`owner` 为空，或者指的人已经不在群里时，没有成员是群主。
+#[test]
+fn the_owner_is_the_member_the_room_names() {
+    use weflow_native::fixture::{ContactSpec, RoomSpec, SessionSpec, T0};
+    let (_root, hub, _f) = common::custom_hub("group-owner", |f| {
+        let members: &[(&str, &str)] = &[("wxid_me", ""), ("wxid_bob", "")];
+        f.contact_db(
+            &[
+                ContactSpec::new("wxid_me", 1, "Me"),
+                ContactSpec::new("wxid_bob", 1, "Bob"),
+                ContactSpec::new("none@chatroom", 2, "No owner"),
+                ContactSpec::new("gone@chatroom", 2, "Owner left"),
+            ],
+            &[
+                RoomSpec {
+                    username: "none@chatroom",
+                    owner: "",
+                    members,
+                },
+                RoomSpec {
+                    username: "gone@chatroom",
+                    owner: "wxid_gone",
+                    members,
+                },
+            ],
+        );
+        let session = |username| SessionSpec {
+            username,
+            summary: "",
+            last_timestamp: T0,
+            unread: 0,
+            last_msg_type: 1,
+        };
+        f.session_db(&[session("none@chatroom"), session("gone@chatroom")]);
+    });
+    for room in ["none@chatroom", "gone@chatroom"] {
+        let members = hub.group_members_full(room).unwrap();
+        assert_eq!(members.len(), 2, "{room}");
+        assert!(
+            members.iter().all(|m| m["isOwner"] == false),
+            "{room}: {members:?}"
+        );
+        let (panel, _) = hub.group_members_panel(room, false).unwrap();
+        assert_eq!(panel.len(), 2, "{room}");
+        assert!(panel.iter().all(|m| !m.is_owner), "{room}");
+    }
+}
+
 #[test]
 fn member_analytics_and_exports() {
     let (root, hub) = common::mock_hub("group-export");

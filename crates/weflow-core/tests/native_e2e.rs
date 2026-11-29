@@ -515,6 +515,20 @@ fn group_ranking_hours_and_media_mix() {
     assert_eq!(media.type_counts[0].kind, 1);
 }
 
+/// 关注的公众号是用户名以 `gh_` 开头的联系人，各带会话表中它那一行的 `last_timestamp`。
+#[test]
+fn official_accounts_carry_the_time_of_their_session() {
+    let (_root, hub) = common::mock_hub("n-biz-accounts");
+    let accounts = hub.biz_accounts().unwrap();
+    let listed: Vec<(&str, &Value)> = accounts["accounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| (a["username"].as_str().unwrap(), &a["lastTime"]))
+        .collect();
+    assert_eq!(listed, [("gh_news", &json!(1_700_000_000_i64))]);
+}
+
 #[test]
 fn report_years_come_from_the_data() {
     let (_root, hub) = common::mock_hub("n-years");
@@ -639,6 +653,78 @@ fn dual_report_combines_native_counts_with_service_side_details() {
         5
     );
     assert_eq!(d["topPhrases"], json!([]), "nothing was typed twice");
+}
+
+/// 双人报告中双方最常用的表情由服务层逐条数出：只读数据库层给出表情的条数，不给出排行。
+#[test]
+fn each_sides_top_sticker_is_counted_from_the_messages() {
+    use weflow_native::fixture::{ContactSpec, MsgSpec, SessionSpec, T0};
+    const A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    let sticker = |id: i64, from: &'static str, at: i64, md5: &str| {
+        MsgSpec::text(
+            id,
+            from,
+            T0 + at,
+            &format!("<msg><emoji md5=\"{md5}\" cdnurl=\"https://e.example/{md5}\"/></msg>"),
+        )
+        .of_type(47)
+    };
+    let (_root, hub, _f) = common::custom_hub("n-dual-stickers", |f| {
+        f.contact_db(
+            &[
+                ContactSpec::new("wxid_me", 1, "Me"),
+                ContactSpec::new("wxid_bob", 1, "Bob"),
+            ],
+            &[],
+        );
+        f.session_db(&[SessionSpec {
+            username: "wxid_bob",
+            summary: "",
+            last_timestamp: T0 + 30,
+            unread: 0,
+            last_msg_type: 47,
+        }]);
+        f.message_shard(
+            0,
+            &[(
+                "wxid_bob",
+                vec![
+                    sticker(1, "wxid_me", 0, A),
+                    sticker(2, "wxid_me", 10, B),
+                    sticker(3, "wxid_me", 20, A),
+                    sticker(4, "wxid_bob", 30, B),
+                ],
+            )],
+        );
+    });
+    let d = serde_json::to_value(hub.report_dual("wxid_bob", 0, &[]).unwrap()).unwrap();
+    let s = &d["stats"];
+    assert_eq!(s["emojiCount"], 4);
+    assert_eq!(
+        (
+            s["myTopEmojiMd5"].as_str(),
+            s["myTopEmojiCount"].as_i64(),
+            s["myTopEmojiUrl"].as_str()
+        ),
+        (
+            Some(A),
+            Some(2),
+            Some(format!("https://e.example/{A}").as_str())
+        )
+    );
+    assert_eq!(
+        (
+            s["friendTopEmojiMd5"].as_str(),
+            s["friendTopEmojiCount"].as_i64(),
+            s["friendTopEmojiUrl"].as_str()
+        ),
+        (
+            Some(B),
+            Some(1),
+            Some(format!("https://e.example/{B}").as_str())
+        )
+    );
 }
 
 #[test]
