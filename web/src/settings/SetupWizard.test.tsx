@@ -196,6 +196,72 @@ describe('SetupWizard', () => {
     fireEvent.click(screen.getByRole('button', { name: '回到数据库密钥' }));
     expect(currentStep()).toBe('数据库密钥');
   });
+
+  it('says in its own words what the test found missing or wrong, the step that puts it right, and passes once tried again', async () => {
+    const answers = [
+      json({ success: false, error: { code: 'config_error', message: '当前档案没有设置 db_path 或 wxid' } }, 400),
+      json({ success: false, error: { code: 'config_error', message: '档案 work 不存在' } }, 400),
+      json({ success: false, error: { code: 'runtime_error', message: 'file is not a database' } }, 500),
+      ok({ accountDir: 'D:/x/wxid_a', tables: 12 }),
+    ];
+    serve({ 'GET /api/db/test': () => answers.shift()! });
+    const onDone = vi.fn();
+    render(<Wizard profile={{ ...PROFILE, dbPath: 'D:/x', wxid: 'wxid_a', decryptKey: true }} onDone={onDone} />);
+    fireEvent.click(screen.getByRole('button', { name: '4验证' }));
+    expect(screen.getByText('正在打开数据库…')).toBeTruthy();
+    await act(async () => {});
+    expect(screen.getByRole('alert').textContent).toBe('还没有设置数据库目录。');
+    expect(screen.getByRole('button', { name: '回到数据库目录' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '重试' }));
+    await act(async () => {});
+    // 其他配置的问题按服务端的说法，回到第一步
+    expect(screen.getByRole('alert').textContent).toBe('档案 work 不存在');
+    expect(screen.getByRole('button', { name: '回到数据库目录' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '重试' }));
+    await act(async () => {});
+    // 打开了却读不出来：多半是密钥不对
+    expect(screen.getByRole('alert').textContent).toBe('file is not a database 密钥可能与这个账号不符：重新获取数据库密钥，或者换一个账号。');
+    expect(screen.getByRole('button', { name: '回到数据库密钥' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '重试' }));
+    await act(async () => {});
+    expect(screen.getByRole('status').textContent).toBe('可以打开数据库，配置完成。');
+    fireEvent.click(screen.getByRole('button', { name: '开始使用' }));
+    expect(onDone).toHaveBeenCalledTimes(1);
+  });
+
+  it('says why the image keys could not be got, and when only the AES key could be checked', async () => {
+    const keyed = { ...PROFILE, dbPath: 'D:/x', wxid: 'wxid_a', decryptKey: true };
+    const answers = [
+      json({ success: false, error: { code: 'runtime_error', message: '没有找到图片缓存' } }, 500),
+      ok({ verified: false, saved: ['image_xor_key', 'image_aes_key'] }),
+    ];
+    serve({ 'POST /key/image': () => answers.shift()! });
+    const onChanged = vi.fn();
+    render(<Wizard profile={keyed} platform="windows" onChanged={onChanged} />);
+    await act(async () => {});
+    expect(currentStep()).toBe('3图片密钥');
+    fireEvent.click(screen.getByRole('button', { name: '获取图片密钥' }));
+    await act(async () => {});
+    expect(screen.getByRole('alert').textContent).toBe('没有找到图片缓存 先在微信里打开几张图片，再重试。');
+    expect(onChanged).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: '获取图片密钥' }));
+    await act(async () => {});
+    expect(screen.getByRole('status').textContent).toBe('已获取图片密钥（只验证了 AES，XOR 尚未验证）。');
+    expect(onChanged).toHaveBeenCalledTimes(1);
+  });
+
+  it('can only skip the image keys while it does not know where the server runs', async () => {
+    serve({});
+    render(<Wizard profile={{ ...PROFILE, dbPath: 'D:/x', wxid: 'wxid_a', decryptKey: true }} />);
+    await act(async () => {});
+    expect(screen.getByText('正在检查…').closest('[aria-busy]')).not.toBeNull();
+    expect(screen.queryByRole('button', { name: '获取图片密钥' })).toBeNull();
+    expect(screen.getByText('当前档案还没有图片密钥。')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '跳过' }));
+    expect(currentStep()).toBe('4验证');
+    await act(async () => {});
+    expect(screen.getByRole('status').textContent).toBe('可以打开数据库，配置完成。');
+  });
 });
 
 describe('SetupDialog', () => {

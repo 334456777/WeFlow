@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from '#test';
-import { canFly, fly, FRAME_NAME, frameFlight, frameVars, MEDIA_NAME, thumbnailOf } from './previewMotion';
+import { canFly, fly, FRAME_NAME, frameFlight, frameVars, inSight, MEDIA_NAME, thumbnailOf } from './previewMotion';
 
-afterEach(() => { document.body.innerHTML = ''; Reflect.deleteProperty(document, 'startViewTransition'); });
+afterEach(() => { document.body.innerHTML = ''; Reflect.deleteProperty(document, 'startViewTransition'); vi.restoreAllMocks(); });
 
 // happy-dom 不加载图片：按浏览器的说法把图片标成已经加载
 function loaded(img: HTMLImageElement, width: number, height: number) {
@@ -22,6 +22,29 @@ describe('the preview flying from its thumbnail (#194)', () => {
     loaded(first, 120, 160);
     expect(thumbnailOf(document.getElementById('a'), second)).toBe(first);
     expect(thumbnailOf(null, undefined)).toBeNull();
+  });
+
+  it('flies back only to a thumbnail still on the page and at least partly on the screen', () => {
+    document.body.innerHTML = '<img id="thumb">';
+    const thumb = document.getElementById('thumb')!;
+    const at = (x: number, y: number, width: number, height: number) => vi.spyOn(thumb, 'getBoundingClientRect').mockReturnValue(new DOMRect(x, y, width, height));
+    at(40, 300, 160, 120);
+    expect(inSight(thumb)).toBe(true);
+    // 只有一角还在屏幕的左上角
+    at(-150, -100, 160, 120);
+    expect(inSight(thumb)).toBe(true);
+    // 滚出了屏幕的上方、下方、左边和右边
+    for (const [x, y] of [[40, -130], [40, window.innerHeight], [-170, 300], [window.innerWidth, 300]]) {
+      at(x, y, 160, 120);
+      expect(inSight(thumb)).toBe(false);
+    }
+    // 不显示（如所在的面板收起了）
+    at(0, 0, 0, 0);
+    expect(inSight(thumb)).toBe(false);
+    // 已经不在页面上
+    at(40, 300, 160, 120);
+    thumb.remove();
+    expect(inSight(thumb)).toBe(false);
   });
 
   it('flies only where the browser can and no less motion is asked for', () => {

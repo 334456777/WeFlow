@@ -69,8 +69,9 @@ describe('App', () => {
     expect(screen.getByRole('navigation', { name: '主导航' })).toBeTruthy();
     expect(screen.getByRole('region', { name: '操作控制台' })).toBeTruthy();
     expect(screen.queryByText('操作控制台')).toBeNull();
-    // 示例服务端像真的服务端一样回答：打开最新的会话，消息也用同样的方式读取
-    await waitFor(() => expect(document.querySelector('.message-pane')?.textContent).toContain('改成讲 WeFlow 自己的'));
+    // 示例服务端像真的服务端一样回答：打开最新的会话，消息也用同样的方式读取。
+    // 示例服务端是第一次加载时才编译的单独模块，负载高时要等好几秒
+    await waitFor(() => expect(document.querySelector('.message-pane')?.textContent).toContain('改成讲 WeFlow 自己的'), { timeout: 10_000 });
     expect(screen.getByRole('button', { name: '选择WeFlow 开发群' }).getAttribute('aria-pressed')).toBe('true');
     expect(screen.getByRole('button', { name: '选择林沐' }).textContent).toContain('收到 👌');
     expect(Array.from(document.querySelectorAll('.card-title'), title => title.textContent)).toEqual(['导出', '任务中心', '搜索', '会话资料', '媒体文件']);
@@ -78,7 +79,7 @@ describe('App', () => {
     expect(document.querySelector('[data-card="export"] .badge')?.textContent).toBe('示例数据');
     // 没有读取发给服务端
     expect(fetch.mock.calls.filter(([url]) => String(url).includes('/api/'))).toEqual([]);
-  });
+  }, 15_000);
 
   it('searches the sample conversations, and exports one as a job of the sample server (#879, #896)', async () => {
     await renderWith(null);

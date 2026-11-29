@@ -45,4 +45,46 @@ describe('settings', () => {
     expect(screen.getByText(/^已清理图片/).closest('li')).toBe(screen.getByRole('button', { name: '清理图片' }).closest('li'));
     expect((screen.getByRole('button', { name: '清理图片' }) as HTMLButtonElement).disabled).toBe(true);
   });
+
+  it('says so under the list when the cache cannot be read', async () => {
+    serve(() => json({ success: false, error: { code: 'runtime_error', message: '缓存目录拒绝访问' } }, 500));
+    render(<CacheSetting />);
+    expect(screen.getByLabelText('正在读取缓存').getAttribute('aria-busy')).toBe('true');
+    await act(async () => {});
+    expect(screen.getByRole('alert').textContent).toBe('缓存目录拒绝访问');
+    expect(document.querySelectorAll('.cache-list li')).toHaveLength(0);
+    expect(screen.getByText('共 0 B')).toBeTruthy();
+  });
+
+  it('says why under the part when what goes cannot be read, or clearing it fails, and keeps it', async () => {
+    let answered = 0;
+    const calls = serve((_method, url) => {
+      if (url === '/api/cache/list') return ok([{ part: 'voices', paths: ['C:/c/Voices'], bytes: 2048, files: 3 }, { part: 'sns', paths: ['C:/c/Sns'], bytes: 4096, files: 5 }]);
+      if (url === '/cache/clear?voices=true&dry-run=true') return json({ success: false, error: { code: 'runtime_error', message: '语音缓存正在被另一个命令使用' } }, 409);
+      if (url === '/cache/clear?sns=true&dry-run=true') return ok({ dryRun: true, paths: [{ path: 'C:/c/Sns', bytes: 4096 }], bytes: 4096, profileKeys: [] });
+      if (url === '/cache/clear?sns=true&yes=true') { answered += 1; return json({ success: false, error: { code: 'runtime_error', message: '有文件正被占用' } }, 500); }
+    });
+    render(<CacheSetting />);
+    await act(async () => {});
+    const row = (title: string) => screen.getByRole('button', { name: '清理' + title }).closest('li')!;
+    fireEvent.click(screen.getByRole('button', { name: '清理语音' }));
+    await act(async () => {});
+    expect(row('语音').querySelector('[role="alert"]')?.textContent).toBe('语音缓存正在被另一个命令使用');
+    expect(screen.queryByRole('group', { name: '将要清理的内容' })).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: '清理朋友圈' }));
+    await act(async () => {});
+    // 换了一部分：上一部分的提示不再显示
+    expect(row('语音').querySelector('[role="alert"]')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '确认清理' }));
+    await act(async () => {});
+    expect(answered).toBe(1);
+    expect(row('朋友圈').querySelector('[role="alert"]')?.textContent).toBe('有文件正被占用');
+    // 没清理成功：清单还在，大小不变，也没有重新读取
+    expect(screen.getByRole('group', { name: '将要清理的内容' }).closest('li')).toBe(row('朋友圈'));
+    expect(row('朋友圈').querySelector('.cache-size')?.textContent).toBe('4.0 KB · 5 个文件');
+    expect(calls.filter(c => c.url === '/api/cache/list')).toHaveLength(1);
+    fireEvent.click(screen.getByRole('button', { name: '取消' }));
+    expect(screen.queryByRole('group', { name: '将要清理的内容' })).toBeNull();
+  });
 });

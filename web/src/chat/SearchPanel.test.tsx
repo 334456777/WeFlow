@@ -76,6 +76,33 @@ describe('SearchPanel', () => {
     expect(opened[0]._cursor).toBe('c.1');
   });
 
+  it('keeps the hits shown when more cannot be read, says why, and reads them when asked again', async () => {
+    let failMore = true;
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      const offset = Number(new URL(url, 'http://x').searchParams.get('offset') || 0);
+      if (offset && failMore) { failMore = false; return new Response(JSON.stringify({ success: false, error: { code: 'runtime_error', message: '搜索索引被微信占用' } }), { status: 500 }); }
+      return json({ success: true, data: Array.from({ length: offset ? 2 : 20 }, (_, i) => hit(offset + i)) });
+    }));
+    render(<Panel />);
+    submit('trip');
+    await screen.findByText('已显示 20 条记录（当前会话）', { exact: false });
+    fireEvent.click(screen.getByRole('button', { name: '加载更多' }));
+    expect(await screen.findByText('搜索索引被微信占用')).toBeTruthy();
+    expect(screen.getAllByRole('button', { name: /旅行计划/ })).toHaveLength(20);
+    // 还可以再读
+    fireEvent.click(screen.getByRole('button', { name: '加载更多' }));
+    await screen.findByText('找到 22 条记录（当前会话）', { exact: false });
+    expect(screen.queryByText('搜索索引被微信占用')).toBeNull();
+  });
+
+  it('says why a search failed, in place of its hits', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ success: false, error: { code: 'runtime_error', message: '数据库被占用' } }), { status: 500 })));
+    render(<Panel />);
+    submit('trip');
+    expect(await screen.findByText('数据库被占用')).toBeTruthy();
+    expect(screen.queryAllByRole('button', { name: /旅行计划/ })).toHaveLength(0);
+  });
+
   it('searches all conversations within a time range', async () => {
     serve(() => [hit(1, 'g@chatroom')]);
     render(<Panel />);

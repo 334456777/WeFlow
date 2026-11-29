@@ -146,6 +146,33 @@ describe('insights', () => {
     expect(alert.classList.contains('insight-trigger-note')).toBe(true);
   });
 
+  it('says whom it writes the insight for: the conversation chosen, or the first one allowed, and what it takes', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => json({ success: true, data: url.includes('filter_list') ? ['wxid_a'] : null })));
+    const { rerender } = render(<InsightTrigger session="wxid_a" name="林沐" onDone={() => {}} />);
+    const lead = () => document.querySelector('.card-note')?.textContent;
+    expect(lead()).toBe('为「林沐」立即生成一条见解，要等模型回答，可能需要几十秒。');
+    // 名字还没读到时用会话 ID
+    rerender(<InsightTrigger session="wxid_b" name={null} onDone={() => {}} />);
+    expect(lead()).toBe('为「wxid_b」立即生成一条见解，要等模型回答，可能需要几十秒。');
+    rerender(<InsightTrigger session={null} name={null} onDone={() => {}} />);
+    await act(async () => {});
+    expect(lead()).toBe('为第一个可以写见解的私聊立即生成一条见解，要等模型回答，可能需要几十秒。');
+    // 名单里有会话：不提示名单是空的
+    expect(screen.queryByRole('status')).toBeNull();
+  });
+
+  it('shows the button busy while the model answers, and the message of an answer without a record', async () => {
+    let answer = () => {};
+    vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>(resolve => { answer = () => resolve(json({ success: true, data: { message: '模型回答 SKIP，没有可说的' } })); })));
+    const onDone = vi.fn();
+    render(<InsightTrigger session="wxid_a" name="林沐" onDone={onDone} />);
+    fireEvent.click(screen.getByRole('button', { name: '生成见解' }));
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: '正在生成' }).disabled).toBe(true);
+    await act(async () => { answer(); });
+    expect(screen.getByText('模型回答 SKIP，没有可说的')).toBeTruthy();
+    expect(onDone).toHaveBeenCalledTimes(1);
+  });
+
   it('clears the insights of a conversation only after asking', async () => {
     const urls: string[] = [];
     vi.stubGlobal('fetch', vi.fn(async (url: string) => { urls.push(url); return json({ success: true, data: { success: true, removed: 1 } }); }));

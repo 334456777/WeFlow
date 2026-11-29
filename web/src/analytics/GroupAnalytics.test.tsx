@@ -27,6 +27,19 @@ describe('group analytics', () => {
     expect(onSelect).toHaveBeenCalledWith('room2@chatroom');
   });
 
+  it('lists fifty groups, says how many more a search finds, and finds them by name', () => {
+    const groups: Group[] = Array.from({ length: 57 }, (_, i) => ({ username: 'room' + i + '@chatroom', displayName: (i % 2 ? '同学群 ' : '工作群 ') + i, memberCount: 100 - i }));
+    render(<GroupPicker state={{ status: 'ready', groups }} selected={groups[0]} onSelect={() => {}} onRetry={() => {}} />);
+    fireEvent.click(screen.getByRole('button', { name: /工作群 0/ }));
+    expect(screen.getAllByRole('option')).toHaveLength(50);
+    expect(screen.getByText('还有 7 个，搜索群名找到它们。')).toBeTruthy();
+    fireEvent.change(screen.getByRole('searchbox', { name: '搜索群聊' }), { target: { value: '同学群 5' } });
+    expect(screen.getAllByRole('option').map(o => o.querySelector('.conversation-name')?.textContent)).toEqual(['同学群 5', '同学群 51', '同学群 53', '同学群 55']);
+    expect(screen.queryByText(/还有 \d+ 个/)).toBeNull();
+    fireEvent.change(screen.getByRole('searchbox', { name: '搜索群聊' }), { target: { value: '家人' } });
+    expect(screen.getByText('没有找到。')).toBeTruthy();
+  });
+
   it('shows a group by kind, hour and its most active members over the range, and opens one', async () => {
     const urls: string[] = [];
     vi.stubGlobal('fetch', vi.fn(async (url: string) => {
