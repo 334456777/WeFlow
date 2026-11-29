@@ -1,12 +1,10 @@
-"""Runs the same weflow commands with two binaries and compares their JSON answers. Prints counts only.
+"""用两个二进制运行同样的 weflow 命令，比较它们的 JSON 回答。只打印计数。
 
-Usage: compare_commands.py <old binary> <new binary> <WEFLOW_HOME> <commands file>
+用法：compare_commands.py <旧二进制> <新二进制> <WEFLOW_HOME> <命令文件>
 
-The commands file holds one command per line, its arguments split like a shell would (`analytics rankings --limit 10`);
-blank lines and lines starting with `#` are skipped. Each command runs with `--json` and English output. Keys that differ
-between any two runs (when something was made, how long it took) are left out, and numbers keep their type, so `1` and
-`1.0` differ. Only line numbers, exit codes, counts and times are printed, never an answer or a command's arguments,
-so the output can be shared even when the commands name a conversation.
+命令文件每行一条命令，参数按 shell 的规则拆分（如 `analytics rankings --limit 10`）；跳过空行和以 `#` 开头的行。
+每条命令都带 `--json`、以英文输出运行。每次运行都可能不同的键（生成的时间、用时）不参与比较；数值保留类型，
+`1` 和 `1.0` 算作不同。只打印行号、退出码、计数和用时，不打印回答和命令的参数，因此命令里指定了会话时，输出也可以公开。
 """
 import json
 import os
@@ -19,7 +17,7 @@ VOLATILE = {"updatedAt", "createdAt", "generatedAt", "elapsed_ms", "elapsedMs", 
 
 
 def strip(value):
-    """The answer without the keys that change on every run."""
+    """去掉每次运行都会变的键之后的回答。"""
     if isinstance(value, dict):
         return {k: strip(v) for k, v in value.items() if k not in VOLATILE}
     if isinstance(value, list):
@@ -28,7 +26,7 @@ def strip(value):
 
 
 def run(binary, args, env):
-    """Exit code, comparable answer and seconds taken."""
+    """运行一次，返回退出码、可以比较的回答和用时（秒）。"""
     start = time.monotonic()
     done = subprocess.run([binary, "--json", *args], env=env, capture_output=True)
     took = time.monotonic() - start
@@ -41,6 +39,7 @@ def run(binary, args, env):
 
 def main():
     if len(sys.argv) != 5:
+        sys.stderr.reconfigure(encoding="utf-8")
         sys.exit(__doc__)
     old, new, home, commands_file = sys.argv[1:]
     env = dict(os.environ, WEFLOW_HOME=home, WEFLOW_LANG="en")

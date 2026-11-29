@@ -1,12 +1,10 @@
 #!/usr/bin/env bash
-# Waits until every required check of a pull request has passed or one has failed, or until it is merged or closed,
-# then prints the outcome.
+# 等到 PR 的必需检查全部通过或有一项失败，或者 PR 被合并或关闭，然后输出结果。
 #
-# Usage: wait-pr.sh <PR number> [owner/repo]
-# Exits 0 once merged or once every required check passed, 1 when closed unmerged or a required check failed or was
-# cancelled, 2 after 90 minutes. The required checks are read from the rules of the base branch: a summary check only
-# appears once its job starts, so `gh pr checks --watch --required`, which watches the checks that have appeared,
-# returns before they all ran.
+# 用法：wait-pr.sh <PR 号> [owner/repo]
+# 合并后或必需检查全部通过时以 0 退出；没有合并就关闭、必需检查失败或被取消时以 1 退出；90 分钟后仍在等待时以 2 退出。
+# 必需检查从目标分支的规则里读取：汇总检查要等它的作业开始后才出现，
+# `gh pr checks --watch --required` 只看已经出现的检查，会在它们全部运行完之前返回。
 set -u
 
 n=${1:?usage: wait-pr.sh <PR number> [owner/repo]}
@@ -23,7 +21,7 @@ for _ in $(seq 180); do
   if [ "$state" = MERGED ] || [ "$state" = CLOSED ]; then
     break
   fi
-  # Two lines: the failed or cancelled required checks, then the passed ones.
+  # 两行：第一行是失败或被取消的必需检查，第二行是已通过的必需检查。
   checks=$(gh pr checks "$n" -R "$repo" --required --json name,bucket --jq '
     ([.[] | select(.bucket == "fail" or .bucket == "cancel") | .name] | join(", ")),
     ([.[] | select(.bucket == "pass") | .name] | unique | join(","))' 2>/dev/null) || checks=
