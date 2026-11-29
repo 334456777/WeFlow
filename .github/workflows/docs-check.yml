@@ -7,9 +7,13 @@ name: Docs check
 # front matter，符号链接检出为链接；代码注释里汉字旁的标点是全角的，不在两个汉字之间断行，一行不超过 120 列。
 # Rust 代码和 Makefile 在 ci.yml 检查的路径里，由 ci.yml 运行这项检查。
 #
+# 改动 `.github/scripts`、`.github/bench`、skill 里的脚本或它们的测试时，另外运行这些脚本的测试（#1403）：
+# `.github/scripts/tests` 和各个 skill 的 `scripts/test_*.py` 用 Python 的 unittest，`.github/bench` 的用 bun test。
+# 其中一项比较注释的文件类型在 list_comments.py、docs_consistency 和本工作流里是否相同，
+# docs_consistency 的那两个文件因此也在 `on.push` 的路径里。
+#
 # 每个 PR 都运行这个工作流，main 的 ruleset 要求的检查 `Docs check passed` 因此总有结果：
-# `changes` 作业读取 PR 改动的文件，其中包含 `on.push` 的路径时才运行 `make docs-check`。
-# 这些路径都没改的 PR 跳过它，`Docs check passed` 照样通过。
+# `changes` 作业读取 PR 改动的文件，只运行与它们有关的作业。都无关的 PR 跳过这些作业，`Docs check passed` 照样通过。
 on:
   pull_request:
   push:
@@ -41,6 +45,9 @@ on:
       - "**.gitignore"
       - "**.gitattributes"
       - "**.npmrc"
+      # 脚本的测试读的注释的文件类型和跳过的文件（`.github/scripts/tests/test_comment_types.py`）
+      - "crates/weflow-native/tests/docs_consistency/comments.rs"
+      - "crates/weflow-native/tests/docs_consistency/comments/syntax.rs"
   workflow_dispatch:
 
 permissions:
@@ -54,8 +61,9 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  # 按 PR 的文件路径（改名的文件也看旧路径）判断它是否改了 `on.push` 的路径：README、CLAUDE.md、skill、
-  # 子智能体的定义，或者 Rust 代码和 Makefile 以外带注释的源文件。推送和手动运行时都运行检查。
+  # 按 PR 的文件路径（改名的文件也看旧路径）判断它改了什么：`docs` 是 `on.push` 里 `make docs-check` 检查的路径
+  # （README、CLAUDE.md、skill、子智能体的定义，或者 Rust 代码和 Makefile 以外带注释的源文件），`scripts` 是脚本、
+  # 它们的测试和测试读的清单。推送和手动运行时都运行。
   changes:
     name: changes
     runs-on: ubuntu-latest
@@ -63,6 +71,7 @@ jobs:
       pull-requests: read
     outputs:
       docs: ${{ steps.files.outputs.docs }}
+      scripts: ${{ steps.files.outputs.scripts }}
     steps:
       - id: files
         env:
@@ -71,11 +80,13 @@ jobs:
         run: |
           if [ -z "$PR" ]; then
             echo "docs=true" >> "$GITHUB_OUTPUT"
+            echo "scripts=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           files=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --paginate \
             --jq '.[] | .filename, (.previous_filename // empty)')
           docs=false
+          scripts=false
           while read -r path; do
             case "$path" in
               README.md | README.zh-CN.md | CLAUDE.md | AGENTS.md | .agents/skills/* | .agents/agents/* | \
@@ -84,8 +95,15 @@ jobs:
               *.ts | *.tsx | *.js | *.mjs | *.css | *.html | *.svg | *.py | *.sh | *.ps1 | *.yml | *.yaml | *.toml | \
                 *.gitignore | *.gitattributes | *.npmrc) docs=true ;;
             esac
+            # 一个文件可以同时属于两者，所以另写一个 `case`
+            case "$path" in
+              .github/scripts/* | .github/bench/* | .agents/skills/*/scripts/* | .github/workflows/docs-check.yml | \
+                .github/workflows/ci.yml | crates/weflow-native/tests/docs_consistency/comments.rs | \
+                crates/weflow-native/tests/docs_consistency/comments/syntax.rs) scripts=true ;;
+            esac
           done <<< "$files"
           echo "docs=$docs" | tee -a "$GITHUB_OUTPUT"
+          echo "scripts=$scripts" | tee -a "$GITHUB_OUTPUT"
 
   docs-check:
     name: make docs-check
@@ -108,11 +126,50 @@ jobs:
       - name: make docs-check
         run: make docs-check
 
-  # main 的 ruleset 要求的本工作流的检查：`make docs-check` 通过，或者因 PR 没有改 `on.push` 的路径而跳过。
+  # 测试不联网：GitHub 的 API、`gh`、`oras`、`sleep` 和 `weflow serve` 都换成测试自己的替身，git 用测试建的仓库
+  scripts:
+    name: script tests
+    needs: changes
+    if: needs.changes.outputs.scripts == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      # 与 web.yml 相同的 Bun：compare.mjs 的测试和 `web-release-check.sh version` 的测试用它
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: web/package.json
+
+      # 与 bench.yml 一样用 runner 自带的 python3；发版脚本的测试还要用 bash、git 和 jq，缺了哪个就在这里失败，
+      # 而不是让测试跳过
+      - name: Tools
+        run: |
+          python3 --version
+          bun --version
+          jq --version
+          git --version
+
+      - name: Scripts in .github/scripts
+        run: python3 -m unittest discover -s .github/scripts/tests -v
+
+      - name: Scripts of the skills
+        run: |
+          for dir in .agents/skills/*/scripts; do
+            if compgen -G "$dir/test_*.py" > /dev/null; then
+              python3 -m unittest discover -s "$dir" -v
+            fi
+          done
+
+      # bun test 按路径找测试时跳过以 `.` 开头的目录，所以在这个目录里运行
+      - name: compare.mjs
+        working-directory: .github/bench
+        run: bun test
+
+  # main 的 ruleset 要求的本工作流的检查：上面每个作业都通过，或者因 PR 没有改它检查的路径而跳过。
   # 重新运行失败的作业时它也会重新运行。
   passed:
     name: Docs check passed
-    needs: [changes, docs-check]
+    needs: [changes, docs-check, scripts]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     steps:
