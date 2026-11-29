@@ -3,8 +3,10 @@
 用法：list_comments.py <输出目录> [<每块的 KiB 数>]
 
 每个分块（默认 64 KiB）里，每个文件先有一行 `== <路径>`，然后每条注释一行：注释开始的行号和它的文字，
-一条注释的多行合成一行。列出的有行注释、文档注释、块注释、HTML 注释、Python 的 docstring 和代码后面的注释。
-不列 Markdown，这些文件要整篇读；也跳过第三方和生成的文件。先删除 <输出目录> 里已有的分块文件。
+一条注释的多行合成一行。列出的有行注释、文档注释、块注释、HTML 和 SVG 的 `<!-- -->`、Python 的 docstring
+和代码后面的注释。不列 Markdown，这些文件要整篇读；也跳过第三方和生成的文件。先删除 <输出目录> 里已有的分块文件。
+文件的类型与 `make docs-check` 检查注释写法的文件相同（`crates/weflow-native/tests/docs_consistency/comments.rs`），
+改一处时同步改另一处。
 
 解析逐行进行，不是词法分析器：字符串里的注释标记可能被当成注释；代码后面的注释，在它前面的代码含奇数个引号时会漏掉。
 """
@@ -14,12 +16,17 @@ import subprocess
 import sys
 from pathlib import Path
 
-PATTERNS = ["*.rs", "*.ts", "*.tsx", "*.js", "*.mjs", "*.css", "*.html", "*.py", "*.sh", "*.ps1", "*.yml", "*.yaml",
-            "*.toml", "Makefile"]
+PATTERNS = ["*.rs", "*.ts", "*.tsx", "*.js", "*.mjs", "*.css", "*.html", "*.svg", "*.py", "*.sh", "*.ps1", "*.yml",
+            "*.yaml", "*.toml", "Makefile", "*.gitignore", "*.gitattributes", "*.npmrc"]
 SKIPPED = ("/vendor/", "contract.gen.ts", ".zh.html", ".en.html", "web/contract/")
 HASH = {".py", ".sh", ".ps1", ".yml", ".yaml", ".toml", ""}
 QUOTES = {".rs": '"', ".css": "\"'", ".html": '"', ".ts": "\"'`", ".tsx": "\"'`", ".js": "\"'`", ".mjs": "\"'`"}
-BLOCKS = {".py": [('"""', '"""')], ".ps1": [("<#", "#>")], ".html": [("<!--", "-->"), ("/*", "*/")]}
+BLOCKS = {".py": [('"""', '"""')], ".ps1": [("<#", "#>")], ".html": [("<!--", "-->"), ("/*", "*/")],
+          ".svg": [("<!--", "-->"), ("/*", "*/")]}
+# CSS 和 SVG 没有 `//` 注释
+NO_LINE_COMMENTS = {".css", ".svg"}
+# 只有整行注释的文件，按文件名：以这些标记开头的行是注释，`#` 写在行中间时是内容的一部分
+WHOLE_LINES = {".gitignore": ("#",), ".gitattributes": ("#",), ".npmrc": ("#", ";")}
 
 
 def after_code(line: str, marker: str, quotes: str) -> str | None:
@@ -35,11 +42,14 @@ def after_code(line: str, marker: str, quotes: str) -> str | None:
 
 def comments(path: str, text: str) -> list[tuple[int, str]]:
     """一个文件的全部注释：每条注释开始的行号和它的文字。"""
+    # 导入这个函数的脚本可能用 `utf-8` 读文件：开头的 BOM 会让第一行的注释认不出来
+    text = text.removeprefix("\N{ZERO WIDTH NO-BREAK SPACE}")
     ext = Path(path).suffix
     hashed = ext in HASH
-    marker = "#" if hashed else "//"
+    whole_lines = WHOLE_LINES.get(Path(path).name)
+    markers = whole_lines or (("#",) if hashed else () if ext in NO_LINE_COMMENTS else ("//",))
     quotes = QUOTES.get(ext, "\"'")
-    blocks = BLOCKS.get(ext, [] if hashed else [("/*", "*/")])
+    blocks = [] if whole_lines else BLOCKS.get(ext, [] if hashed else [("/*", "*/")])
     found: list[tuple[int, str]] = []
     parts: list[str] = []
     first = 0
@@ -74,14 +84,14 @@ def comments(path: str, text: str) -> list[tuple[int, str]]:
             else:
                 flush()
             continue
-        is_line_comment = stripped.startswith(marker) and not (hashed and stripped[1:2] in ("!", "["))
-        if is_line_comment:
+        marker = next((m for m in markers if stripped.startswith(m)), None)
+        if marker and not (hashed and stripped[1:2] in ("!", "[")):
             if not parts:
                 first = number
             parts.append(stripped[len(marker):].lstrip("/!").strip())
             continue
         flush()
-        trailing = after_code(line, marker, quotes)
+        trailing = None if whole_lines or not markers else after_code(line, markers[0], quotes)
         if trailing:
             found.append((number, trailing))
     flush()
@@ -106,7 +116,7 @@ def main() -> None:
     total = 0
     for path in files:
         try:
-            text = (root / path).read_text(encoding="utf-8")
+            text = (root / path).read_text(encoding="utf-8-sig")
         except (UnicodeDecodeError, FileNotFoundError):
             continue
         header = f"== {path}\n"
