@@ -277,3 +277,32 @@ fn the_top_stickers_of_a_dual_report_take_an_address_wherever_one_is_known() {
         (Some(THEIRS), Some(1), Some("https://emoji.example/theirs"))
     );
 }
+
+/// 报告里朋友圈的动态数是自己发的条数：自己没有发过动态时，所有年份和单独一年的报告都是 0，
+/// 不算好友发的（[#1456](https://github.com/334456777/WeFlow/issues/1456)）。
+#[test]
+fn the_moments_post_count_in_a_report_counts_only_the_owners_own_posts() {
+    use weflow_native::fixture::SnsPostSpec;
+    let (_root, hub, _f) = common::custom_hub("report-sns-own", |f| {
+        year_with_two_friends(f);
+        let post = |tid, user, create_time| SnsPostSpec {
+            tid,
+            user,
+            create_time,
+            desc: "a friend's post",
+            kind: 1,
+            media: 0,
+            likes: &[],
+            extra: "",
+        };
+        f.sns_db(&[
+            post(3001, "wxid_pal", local(2023, 6, 1, 12)),
+            post(3002, "wxid_old", local(2023, 7, 1, 12)),
+        ]);
+    });
+    let posts = [0, 2023].map(|year| {
+        let sns = hub.report_annual(year).unwrap().sns_stats;
+        sns.map(|s| s.total_posts)
+    });
+    assert_eq!(posts, [Some(0), Some(0)], "all years, 2023");
+}
