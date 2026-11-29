@@ -1,8 +1,8 @@
-# cargo-about's settings for the list of third-party licenses in each release package (THIRD-PARTY-LICENSES.html,
-# made by release.yml from licenses.hbs, #1111).
+# cargo-about 的设置，用于每个发布包里的第三方许可清单（THIRD-PARTY-LICENSES.html，release.yml 用 licenses.hbs
+# 生成，#1111）。
 
-# The licenses the crates a release is built from may have. Of a crate offering a choice (`MIT OR Apache-2.0`), the
-# first of these it offers is the one listed.
+# 构建发布版用到的 crate 可以采用的许可。可以在几种许可中选择的 crate（如 `MIT OR Apache-2.0`），
+# 列出的是它提供的许可中在这里排得最靠前的一个。
 accepted = [
     "MIT",
     "Apache-2.0",
@@ -21,7 +21,7 @@ accepted = [
     "MIT-0",
 ]
 
-# The targets release.yml builds: a crate only some of them use is listed too.
+# release.yml 构建的目标平台：只有其中一部分平台用到的 crate 也会列出。
 targets = [
     "x86_64-pc-windows-msvc",
     "aarch64-pc-windows-msvc",
@@ -31,12 +31,12 @@ targets = [
     "x86_64-apple-darwin",
 ]
 
-# what the binary is built from: build scripts' dependencies yes, test and benchmark ones no
+# 只列出构建二进制用到的：包括构建脚本的依赖，不包括测试和基准测试的依赖
 ignore-build-dependencies = false
 ignore-dev-dependencies = true
 
-# the crates of this workspace are WeFlow itself (LICENSE)
+# 不列出 `publish = false` 的 workspace 成员：它们是 WeFlow 自己的代码，许可见 LICENSE
 private = { ignore = true }
 
-# crates whose license files cargo-about cannot find on its own; it knows how to read these
+# cargo-about 自己找不到许可文件的 crate，它内置了读取这几个 crate 的办法
 workarounds = ["ring", "rustls"]

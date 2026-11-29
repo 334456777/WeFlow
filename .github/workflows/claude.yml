@@ -1,22 +1,18 @@
 name: Claude
 
-# Mentioning @claude in an issue, a pull request, a comment or a review gets an answer in the same place:
-# .github/claude/answer.mjs runs Claude Code through the Claude Agent SDK, read-only, and replies as weflow-bot[bot]
-# (see that script). Only users who can write to the repository are answered; the job doesn't start for anyone else,
-# nor for bots.
+# 在 issue、PR、评论或评审里提及 @claude，就在同一处得到回答：.github/claude/answer.mjs 通过 Claude Agent SDK
+# 以只读方式运行 Claude Code，以 weflow-bot[bot] 回复（见那个脚本）。只回答对仓库有写权限的用户；
+# 对其他人和 bot 不启动作业。
 #
-# weflow-bot is a GitHub App installed on the repository with write access to issues and pull requests; its client ID
-# is the WEFLOW_BOT_CLIENT_ID variable and its private key the WEFLOW_BOT_PRIVATE_KEY secret. The job's own token only
-# reads, and it is the one Claude Code's gh commands get.
+# weflow-bot 是安装在本仓库的 GitHub App，有 issue 和 PR 的写权限；它的 Client ID 是变量 WEFLOW_BOT_CLIENT_ID，
+# 私钥是 secret WEFLOW_BOT_PRIVATE_KEY。作业自己的令牌只读，Claude Code 的 gh 命令拿到的就是它。
 #
-# Claude answers with the model alias opus. The endpoint, the models behind the aliases and the effort are set without
-# editing this file: every Actions variable of the repository reaches Claude Code as an environment variable of the
-# same name (ANTHROPIC_BASE_URL, ANTHROPIC_DEFAULT_OPUS_MODEL, CLAUDE_CODE_EFFORT_LEVEL, …), and the API key is the
-# ANTHROPIC_API_KEY secret (ANTHROPIC_AUTH_TOKEN for a Bearer token). The values in use and how to change provider
-# are on the Wiki page 发布与 CI. A run by hand asks about an issue or pull request by its number and can pick sonnet.
+# Claude 用模型别名 opus 回答。接口地址、别名对应的模型和推理强度（effort）不必改这个文件就能设置：
+# 仓库的每个 Actions 变量都以同名环境变量交给 Claude Code（ANTHROPIC_BASE_URL、ANTHROPIC_DEFAULT_OPUS_MODEL、
+# CLAUDE_CODE_EFFORT_LEVEL 等），API Key 放在 secret ANTHROPIC_API_KEY（Bearer 令牌放在 ANTHROPIC_AUTH_TOKEN）。
+# 现在用的值和更换服务商的方法见 Wiki「发布与 CI」页。手动运行时按编号指定 issue 或 PR，可以选 sonnet。
 #
-# Review comments and reviews on a fork's pull request run without secrets and with a read-only token, so they are
-# skipped: ask in the pull request's conversation instead.
+# fork 的 PR 上的行内评论和评审在运行时拿不到 secret，令牌也只读，因此跳过：请在 PR 的对话里提问。
 on:
   issue_comment:
     types: [created]
@@ -59,13 +55,13 @@ jobs:
       contents: read
       issues: read
       pull-requests: read
-      # gh run view, gh pr checks
+      # gh run view 和 gh pr checks 要用
       actions: read
       checks: read
       statuses: read
     steps:
-      # The default branch also for reviews, whose own ref is the pull request's merge commit: CLAUDE.md, the skills
-      # and the script come from main. The token isn't left in .git/config, where Claude could read it.
+      # 评审时也检出默认分支（评审自己的 ref 是 PR 的合并提交）：CLAUDE.md、skill 和脚本都取自 main。
+      # 令牌不留在 .git/config 里，免得 Claude 读到。
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.event.repository.default_branch }}
@@ -75,13 +71,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          # all the repository's variables, which answer.mjs sets for Claude Code
+          # 仓库的全部变量，由 answer.mjs 设置给 Claude Code
           CLAUDE_VARS: ${{ toJSON(vars) }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           ANTHROPIC_AUTH_TOKEN: ${{ secrets.ANTHROPIC_AUTH_TOKEN }}
           WEFLOW_BOT_PRIVATE_KEY: ${{ secrets.WEFLOW_BOT_PRIVATE_KEY }}
-          # Fixed here rather than in variables, which can't override them: the commands Claude runs don't see the
-          # API key (GitHub tokens stay, for gh), and Claude Code sends nothing but the model requests.
+          # 固定写在这里而不是放进变量（变量不能覆盖它们）：Claude 运行的命令看不到 API Key（GitHub 的令牌保留，
+          # 供 gh 使用），Claude Code 除了模型请求不发送任何东西。
           CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: 1
           CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: 1
           CLAUDE_CODE_DISABLE_AUTO_MEMORY: 1

@@ -1,47 +1,39 @@
 name: Bench
 
-# Performance of commits measured one by one (#601): run by hand from the Actions page with the commits, or by
-# release.yml after a release. Each commit is built in release, without the PGO of release.yml so that a difference
-# comes from the code alone, and measured on its own on the self-hosted benchmark runner (label `weflow-bench`); its
-# result goes to the gh-pages branch (bench/data/<environment>/<sha>.json), where the viewer at bench/ compares any
-# two results of the same environment (`.github/bench/`). A commit the environment already holds is not measured
-# again. The environment is the machine, the version of the measuring tools and the account
-# (`.github/scripts/bench.py`, which says what it measures); in each run an anchor commit, the same for the whole
-# environment, is measured in turns with every commit, so that two results measured apart show how far the machine
-# drifted in between. The account is the synthetic benchmark account of #488, generated on the runner: real chat data
-# never goes to a public repository's Actions. The tools that make the account and time the command API are built
-# from the commit this workflow runs on, so every commit of a run is measured the same way.
+# 逐个测量提交的性能（#601）：在 Actions 页面上带着提交手动运行，或者由 release.yml 在发版后调用。
+# 每个提交用 release 编译，但不做 release.yml 的 PGO，差异因此只来自代码；在自托管的基准 runner
+# （标签 `weflow-bench`）上单独测量，结果放进 gh-pages 分支（bench/data/<环境>/<sha>.json），
+# bench/ 下的查看页可以比较同一环境的任意两份结果（`.github/bench/`）。环境里已有的提交不再测量。
+# 环境由机器、测量工具的版本和账号组成（`.github/scripts/bench.py`，其中写明了测什么）；每次运行中，
+# 整个环境共用的锚点提交与每个提交交替测量，分开测得的两份结果因此能看出机器在两次之间漂移了多少。
+# 账号是 #488 的合成基准账号，在 runner 上生成：真实的聊天数据从不进入公开仓库的 Actions。
+# 生成账号和给命令 API 计时的工具用这个工作流所在的提交编译，一次运行里的每个提交因此用同样的方法测量。
 #
-# The runner is a machine of the repository's owner, so this workflow runs only when the owner starts it (or a release
-# they started calls it), never for a pull request; no other workflow uses the `weflow-bench` label. The runner needs
-# `WEFLOW_BENCH_DIR` in its `.env`: its own folder, kept between runs so that nothing a run before set up is installed,
-# downloaded or written again (Rust, the build cache, the account, the anchor's binary), and cleaned after each run of
-# what the next one will not use (`.github/scripts/bench-runner.sh`).
+# runner 是仓库所有者的机器，因此这个工作流只在所有者发起（或所有者发起的发版调用它）时运行，从不为 PR 运行；
+# 其他工作流都不用 `weflow-bench` 标签。runner 的 `.env` 里要有 `WEFLOW_BENCH_DIR`：runner 自己的文件夹，
+# 在两次运行之间保留，之前的运行准备好的东西（Rust、编译缓存、账号、锚点的二进制）不再安装、下载或重写；
+# 每次运行之后清理下一次用不到的东西（`.github/scripts/bench-runner.sh`）。
 #
-# With `night` (the default), commits are measured at night in Japan, 23:30 to 05:00
-# (#688): the queue job puts the request at the end of the queue on the gh-pages branch (bench/queue.json,
-# `.github/scripts/bench_queue.py`) and the run ends; a night's run measures the requests there in order from 23:30,
-# and one asked for during the night is measured at once. Once the night is over no further commit starts, and what is
-# left stays in the queue for the next night. A night's run is one started by hand on the default branch with no
-# commits: `.github/bench/night.ps1`, a task of Windows on the runner's computer, starts one every night at 23:25
-# (#1001), so that it starts on time and only while that computer is on; a night the task does not run is measured
-# the night after (GitHub's schedule starts its runs hours late at times, and drops some, #957). The run waits for
-# 23:30 in the queue job, on GitHub's machine, and takes the queue, while a later night's run that night (a run of it
-# started again, or another one started by hand) or one after the night leaves the runner alone (the queue's `taken`).
-# Nothing waits in a concurrency group, where a run queued behind another is cancelled by the next: the runner takes
-# one job at a time, the others wait for it in turn, and the pushes to gh-pages try again on a fresh checkout when
-# another push came first. `night` off measures at once, after whatever the runner is doing, and so does a run started
-# on another branch than the default one: the queue is measured and published by the default branch's workflow, so a
-# trial on a branch with its publish job turned off stays a trial. A night's run first queues each PR labeled `bench`
-# merged since it last looked, before and after it, once (the queue's `labeled` holds the PRs it looked at); once both
-# are measured, the publish job comments their comparison under the PR, a new comment for each comparison
-# (`.github/scripts/pr-bench-comment.sh`); a run asked for by hand does so with `pr`. It asks for the runner only when
-# there is something for it: a request in the queue, or Friday night, after the calibration task of #605
-# (`.github/bench/calibrate.ps1`) ran: when it changed the profile, the new environment is measured first, from 23:30,
-# so it has the whole night (#1254): the newest release of each major version and the releases since the environment
-# before, whose release notes it rewrites, and the PRs the environment before measured last and the PRs labeled `bench`
-# it did not, under which it comments (`.github/scripts/bench_queue.py`'s backfill_requests). A run whose runner is not
-# there leaves the queue as it is for the next night.
+# 带 `night`（默认）时，提交在日本时间的夜间 23:30 到 05:00 测量（#688）：
+# queue 作业把请求排到 gh-pages 分支上队列的末尾（bench/queue.json，`.github/scripts/bench_queue.py`），运行随即结束；
+# 夜间运行从 23:30 起按顺序测量那里的请求，夜间时段内请求的立即测量。
+# 夜间结束后不再开始新的提交，剩下的留在队列里等下一晚。夜间运行是在默认分支上不带提交手动发起的运行：
+# runner 所在电脑上的 Windows 计划任务 `.github/bench/night.ps1` 每晚 23:25 发起一次（#1001），运行因此准时开始，
+# 而且只在那台电脑开着时运行；计划任务没有运行的那一晚，留到下一晚测量（GitHub 的定时运行有时会晚几个小时才开始，
+# 有的还会被丢掉，#957）。运行在 GitHub 的机器上由 queue 作业等到 23:30 并接手队列，
+# 同一晚之后的夜间运行（重新运行的，或者另外手动发起的）和过了夜间才来的运行不占用 runner（队列的 `taken`）。
+# 不在并发组里排队：并发组里排在另一个运行后面的运行会被下一个运行取消。runner 一次只接一个作业，其余的依次等待；
+# 推送到 gh-pages 时如果别的推送先到，就在新的检出上重试。关掉 `night` 时，等 runner 做完手上的事就立即测量；
+# 从默认分支以外的分支发起的运行也一样：队列由默认分支的工作流测量和发布，
+# 因此在分支上关掉了 publish 作业的试跑仍然只是试跑。夜间运行先把上次检查以来合并的每个带 `bench` 标签的 PR
+# 排进队列，测合并前后，每个 PR 只排一次（队列的 `labeled` 记着检查过的 PR）；两者都测完后，
+# publish 作业在 PR 下评论对比，每次对比一条新评论（`.github/scripts/pr-bench-comment.sh`）；
+# 手动运行时用 `pr` 做到这一点。只有有事要做时才请求 runner：
+# 队列里有请求，或者在 #605 的校准任务（`.github/bench/calibrate.ps1`）运行过之后的周五夜间。
+# 校准更换了 profile 时，从 23:30 起先测量新环境，用上整个夜间（#1254）：每个主版本最新的正式版、
+# 上一个环境之后的正式版（并改写它们的发布说明），以及上一个环境最近测过的 PR 和它没测过的带 `bench` 标签的 PR
+# （在这些 PR 下评论），见 `.github/scripts/bench_queue.py` 的 backfill_requests。runner 不在时，
+# 运行让队列保持原样，留给下一晚。
 on:
   workflow_dispatch:
     inputs:
@@ -100,7 +92,7 @@ on:
         required: false
         default: true
         type: boolean
-  # release.yml runs it after publishing a release (#516) with the previous release and the new tag
+  # release.yml 在发版后（#516）带着上一个版本和新的 tag 调用它
   workflow_call:
     inputs:
       commits:
@@ -125,7 +117,7 @@ on:
 
 permissions:
   contents: read
-  # the PRs labeled bench, which a new environment is measured on first (the measure job's backfill)
+  # 新环境要先测带 bench 标签的 PR（measure 作业的补测），要读它们
   issues: read
   pull-requests: read
 
@@ -134,35 +126,34 @@ env:
   TARGET: x86_64-pc-windows-msvc
 
 jobs:
-  # The request into the queue, or straight to the measure job with `night` off; whether to measure now, and what.
+  # 把请求排进队列，关掉 `night` 时直接交给 measure 作业；决定现在是否测量、测量什么。
   queue:
     name: queue
     if: github.actor == github.repository_owner
     runs-on: ubuntu-latest
     permissions:
       contents: write
-      # the PRs labeled bench, read by a night's run
+      # 夜间运行要读带 bench 标签的 PR
       issues: read
       pull-requests: read
-    # the wait for the night is 30 minutes at most
+    # 等待夜间最多 30 分钟
     timeout-minutes: 60
     env:
-      # a night's run: one started by hand with no commits (.github/bench/night.ps1); a call from release.yml always
-      # passes commits, and its event is the one release.yml was started by
+      # 夜间运行：不带提交手动发起的运行（.github/bench/night.ps1）；release.yml 调用时总会传入提交，
+      # 事件也是 release.yml 自己被触发的事件
       NIGHT_RUN: ${{ (github.event_name == 'workflow_dispatch' && inputs.commits == '') && '1' || '' }}
     outputs:
       mode: ${{ steps.plan.outputs.mode }}
       request: ${{ steps.plan.outputs.request }}
     steps:
-      # A night's run started up to 30 minutes before 23:30 in Japan (night.ps1 starts it at 23:25) waits here for the
-      # night, so that it checks out what the repository and the queue hold by then; one that comes during the night
-      # goes on at once, and one that comes after the night, or earlier, only looks for PRs labeled bench
-      # (bench_queue.py).
+      # 在日本时间 23:30 之前 30 分钟以内发起的夜间运行（night.ps1 在 23:25 发起）在这里等到夜间，
+      # 检出的就是那时仓库和队列里的内容；夜间时段内来的运行直接继续，过了夜间或者更早来的运行只检查带 bench 标签的 PR
+      # （bench_queue.py）。
       - name: Wait for the night
         if: env.NIGHT_RUN == '1'
         shell: bash
         run: |
-          # seconds into the day in Japan, which keeps no summer time, and from there to 23:30 (bench_queue.py's NIGHT)
+          # 日本时间当天已过的秒数（日本没有夏令时），以及离 23:30 还有多少秒（bench_queue.py 的 NIGHT）
           now=$(( ($(date -u +%s) + 9 * 3600) % 86400 ))
           left=$(( 23 * 3600 + 30 * 60 - now ))
           if [ "$left" -gt 0 ] && [ "$left" -le $(( 30 * 60 )) ]; then
@@ -170,7 +161,7 @@ jobs:
             sleep "$left"
           fi
 
-      # the history and the tags, to resolve the commits asked for
+      # 取历史和 tag，用来解析请求的提交
       - uses: actions/checkout@v7
         with:
           path: main
@@ -185,11 +176,11 @@ jobs:
         name: Plan
         shell: bash
         env:
-          # `night` for a night's run
+          # 夜间运行时为 `night`
           EVENT: ${{ env.NIGHT_RUN == '1' && 'night' || github.event_name }}
           NIGHT: ${{ inputs.night && '1' || '' }}
-          # the queue is measured by the default branch's workflow, whose publish job is on: a run started on another
-          # branch (a trial with its publish turned off) is measured in its own run instead
+          # 队列由默认分支的工作流测量，它的 publish 作业是开着的：从别的分支发起的运行（关掉了发布的试跑）
+          # 改在它自己的运行里测量
           OTHER_BRANCH: ${{ github.ref_name != github.event.repository.default_branch && github.ref_name || '' }}
           COMMITS: ${{ inputs.commits }}
           RUNS: ${{ inputs.runs }}
@@ -201,12 +192,12 @@ jobs:
           FORCE: ${{ inputs.force && '1' || '' }}
           RELEASE_TAG: ${{ inputs.release_tag }}
           PR: ${{ inputs.pr }}
-          # for the PRs labeled bench merged since the last night's run (bench_queue.py's api)
+          # 用来列出上一次夜间运行以来合并的带 bench 标签的 PR（bench_queue.py 的 api）
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           git -C pages config user.name "github-actions[bot]"
           git -C pages config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          # another run may have pushed in between: plan again on what it pushed
+          # 期间可能有别的运行推送过：在它推送的内容上重新规划
           for attempt in 1 2 3 4 5; do
             (cd main && python3 .github/scripts/bench_queue.py plan --pages ../pages --event "$EVENT" ${NIGHT:+--night} \
               --outputs ../plan.txt --summary ../plan.md)
@@ -228,10 +219,10 @@ jobs:
     if: needs.queue.outputs.mode == 'now' || needs.queue.outputs.mode == 'drain'
     runs-on: [self-hosted, Windows, X64, weflow-bench]
     timeout-minutes: 720
-    # The steps run .github/scripts/bench-runner.sh through cmd with Git's bash by its full path: the runner finds a
-    # `shell: bash` on its own PATH, where System32's WSL launcher comes first.
+    # 这些步骤通过 cmd、按完整路径用 Git 的 bash 运行 .github/scripts/bench-runner.sh：
+    # runner 在自己的 PATH 上找 `shell: bash`，而那里排在前面的是 System32 里的 WSL 启动器。
     steps:
-      # the runner's own PATH has no Git, and actions/checkout without it downloads an archive instead of a clone
+      # runner 自己的 PATH 里没有 Git，没有 Git 时 actions/checkout 下载压缩包而不是 clone
       - name: Find Git
         shell: cmd
         run: '>>"%GITHUB_PATH%" echo C:\Program Files\Git\cmd'
@@ -245,12 +236,12 @@ jobs:
         env:
           MODE: ${{ needs.queue.outputs.mode }}
           REQUEST: ${{ needs.queue.outputs.request }}
-          # read-only, for the releases and the PRs labeled bench a new environment is measured on first
+          # 只读，用来列出新环境先测的正式版和带 bench 标签的 PR
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: '"C:\Program Files\Git\bin\bash.exe" --noprofile --norc .github/scripts/bench-runner.sh measure'
 
-      # the results alone, a few small files, and how the run went: a run whose upload fails keeps the results in the
-      # runner's pending/ folder (bench-commits.py), and the next run publishes them
+      # 只上传结果（几个小文件）和运行情况：上传失败的运行把结果留在 runner 的 pending/ 文件夹里（bench-commits.py），
+      # 由下一次运行发布
       - uses: actions/upload-artifact@v7
         if: always()
         with:
@@ -260,10 +251,10 @@ jobs:
             results/*/run.json
             results/*/summary.md
             results/*/*/result.json
-          # only handed to the publishing job of this run: the results live on gh-pages
+          # 只交给这次运行的 publish 作业：结果保存在 gh-pages 上
           retention-days: 7
 
-      # the output of every command, for looking into a run; publishing does not wait on it
+      # 每条命令的输出，用于查看一次运行的细节；发布不依赖它
       - uses: actions/upload-artifact@v7
         if: always()
         continue-on-error: true
@@ -272,23 +263,23 @@ jobs:
           path: results/*/*/logs/
           retention-days: 7
 
-      # what the next run will not use
+      # 清理下一次运行用不到的东西
       - name: Clean up
         if: always()
         shell: cmd
         run: '"C:\Program Files\Git\bin\bash.exe" --noprofile --norc .github/scripts/bench-runner.sh clean'
 
-  # How the run went on the run's Summary page, written here rather than on the runner, whose network may drop the
-  # upload; each request's results into the gh-pages branch with the viewer (bench-publish.py), with two commits the
-  # link to their comparison and, with `release_tag`, the 性能基准 section of that release's notes, or for a PR labeled
-  # bench a comment under it; the requests measured out of the queue (bench_queue.py done).
+  # 把运行情况写到运行的 Summary 页面（在这里写，而不是在 runner 上写：runner 的网络可能让上传失败）；
+  # 把每个请求的结果和查看页推到 gh-pages 分支（bench-publish.py），两个提交时给出对比的链接，
+  # 带 `release_tag` 时写那个版本发布说明的「性能基准」一节，带 bench 标签的 PR 则在 PR 下评论；把测完的请求移出队列
+  # （bench_queue.py done）。
   publish:
     name: publish
     needs: measure
     runs-on: ubuntu-latest
     permissions:
       contents: write
-      # the comment under a PR labeled bench measured before and after (pr-bench-comment.sh)
+      # 在测过合并前后的带 bench 标签的 PR 下评论（pr-bench-comment.sh）
       pull-requests: write
     steps:
       - uses: actions/checkout@v7
@@ -313,7 +304,7 @@ jobs:
           git -C pages config user.name "github-actions[bot]"
           git -C pages config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           requests=$(find results -mindepth 2 -maxdepth 2 -name run.json -printf '%h\n' | sort -V)
-          # another run may have pushed in between: publish again on what it pushed
+          # 期间可能有别的运行推送过：在它推送的内容上重新发布
           for attempt in 1 2 3 4 5; do
             keys=()
             for dir in $requests; do
@@ -339,8 +330,8 @@ jobs:
             done
           } >> "$GITHUB_STEP_SUMMARY"
 
-      # each request with a release tag or a PR whose base and head are both held: the few lines of the comparison and
-      # its address, in the release notes or in a comment under the PR
+      # 带 release tag 或 PR、base 和 head 都已有结果的每个请求：把对比的几行要点和地址写进发布说明，
+      # 或者评论到 PR 下
       - name: Add the benchmark to the release notes and the PR
         shell: bash
         env:

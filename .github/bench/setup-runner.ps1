@@ -1,24 +1,22 @@
-<#
+﻿<#
 .SYNOPSIS
-  Sets up this Windows machine as the benchmark runner of bench.yml (#601, #603). Run once, as an administrator.
+  把这台 Windows 电脑设成 bench.yml 的基准 runner（#601、#603）。以管理员身份运行一次。
 
 .DESCRIPTION
-  - a local account of its own (not an administrator) that runs the GitHub Actions runner as a service, so the jobs
-    can read neither your user folder (where WeChat keeps its data) nor the folders given in -Protect, which it is
-    explicitly denied
-  - the runner (the newest stable release at least 3 days old, its download checked against the digest GitHub
-    publishes) in -RunnerDir, registered to the repository with the label weflow-bench
-  - -BenchDir, the runner's own folder (accounts, binaries, build cache, Rust), named in the runner's .env as
-    WEFLOW_BENCH_DIR (bench.yml's steps call Git for Windows' bash by its full path and put Git on their own PATH,
-    so the runner's PATH needs no Git)
-  - Microsoft Defender exclusions for -BenchDir and the runner's work folder: real-time scanning of what a benchmark
-    writes is noise in its timings (the code built there is the repository's own)
-  The registration token comes from the repository's Settings > Actions > Runners > New self-hosted runner, or from
-  `gh api -X POST repos/334456777/WeFlow/actions/runners/registration-token -q .token`; it is valid for an hour.
-  Running it again updates the folders and the .env and registers the runner again (--replace).
+  - 一个专用的本地账户（不是管理员），以服务的方式运行 GitHub Actions runner，作业因此既读不到你的用户文件夹
+    （微信的数据在那里），也读不到 -Protect 给出的文件夹（明确拒绝这个账户访问）
+  - -RunnerDir 里的 runner（发布满 3 天的最新稳定版，下载后与 GitHub 公布的摘要核对），
+    以 weflow-bench 标签注册到仓库
+  - -BenchDir，runner 自己的文件夹（账号、二进制、编译缓存、Rust），以 WEFLOW_BENCH_DIR 写在 runner 的 .env 里
+    （bench.yml 的步骤按完整路径调用 Git for Windows 的 bash，并把 Git 加进自己的 PATH，runner 的 PATH 里不需要 Git）
+  - 把 -BenchDir 和 runner 的工作文件夹加入 Microsoft Defender 的排除项：
+    实时扫描基准测试写出的文件会给计时带来噪声（在那里编译的都是本仓库自己的代码）
+  注册令牌在仓库的 Settings > Actions > Runners > New self-hosted runner 里取得，或者用
+  `gh api -X POST repos/334456777/WeFlow/actions/runners/registration-token -q .token` 取得，一小时内有效。
+  再次运行会更新这些文件夹和 .env，并重新注册 runner（--replace）。
 
 .EXAMPLE
-  .\setup-runner.ps1 -Token <token> -BenchDir E:\weflow-bench -Protect E:\weflow-target
+  .\setup-runner.ps1 -Token <令牌> -BenchDir E:\weflow-bench -Protect E:\weflow-target
 #>
 param(
   [Parameter(Mandatory)] [string] $Token,
@@ -26,9 +24,9 @@ param(
   [string] $RunnerDir = 'C:\actions-runner-weflow',
   [string] $Account = 'weflow-bench',
   [string] $Repository = '334456777/WeFlow',
-  # folders the runner's account must not read, besides every user folder (which it cannot read by default)
+  # 除了各个用户文件夹（默认就读不到）以外，runner 的账户不能读的文件夹
   [string[]] $Protect = @(),
-  # also switch the machine to the High performance power plan
+  # 同时把电脑的电源计划切换为「高性能」
   [switch] $HighPerformance
 )
 $ErrorActionPreference = 'Stop'
@@ -44,8 +42,8 @@ if (-not (Test-Path $vswhere) -or -not (& $vswhere -products * -requires Microso
   throw 'The MSVC build tools (Visual Studio or Build Tools with "Desktop development with C++") are not installed.'
 }
 
-# ---- the account ----
-# a random password nobody needs to know: the service keeps it; one of each kind meets any complexity policy
+# ---- 账户 ----
+# 不需要任何人知道的随机密码，由服务保存；每类字符各有一个，满足任何复杂度策略
 $chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!#%+-=?@^_'
 $password = 'Aa1!' + -join (1..32 | ForEach-Object { $chars[[Security.Cryptography.RandomNumberGenerator]::GetInt32($chars.Length)] })
 $secure = ConvertTo-SecureString $password -AsPlainText -Force
@@ -57,7 +55,7 @@ if (Get-LocalUser -Name $Account -ErrorAction SilentlyContinue) {
 }
 Write-Host "account $Account ready"
 
-# ---- the folders ----
+# ---- 文件夹 ----
 foreach ($dir in @($BenchDir, $RunnerDir)) {
   New-Item -ItemType Directory -Force $dir | Out-Null
   icacls $dir /grant "${Account}:(OI)(CI)F" /T /Q | Out-Null
@@ -68,7 +66,7 @@ foreach ($dir in $Protect) {
     Write-Host "denied $Account on $dir"
   }
 }
-# Git's folder may have lost the Users group to another tool's sandbox: the account reads and runs it by name
+# Git 的文件夹可能被别的工具的沙箱去掉了 Users 组的权限：按账户名授予它读取和运行的权限
 icacls 'C:\Program Files\Git' /grant "${Account}:(OI)(CI)RX" /T /Q | Out-Null
 Add-MpPreference -ExclusionPath $BenchDir, (Join-Path $RunnerDir '_work')
 Write-Host "Defender exclusions: $BenchDir, $(Join-Path $RunnerDir '_work')"
@@ -77,9 +75,9 @@ if ($HighPerformance) {
   Write-Host 'power plan: High performance'
 }
 
-# ---- the runner ----
+# ---- runner 程序 ----
 $cutoff = (Get-Date).ToUniversalTime().AddDays(-3)
-# kept in a variable first: piped straight on, the JSON array would go down the pipeline as one object
+# 先存进变量：直接接到管道上时，JSON 数组会作为一个对象传下去
 $releases = Invoke-RestMethod 'https://api.github.com/repos/actions/runner/releases?per_page=20'
 $release = $releases | Where-Object { -not $_.prerelease -and -not $_.draft -and ([datetime]$_.published_at).ToUniversalTime() -lt $cutoff } |
   Select-Object -First 1
@@ -102,7 +100,7 @@ try {
     --name "weflow-bench-$env:COMPUTERNAME" --labels weflow-bench --work _work `
     --runasservice --windowslogonaccount ".\$Account" --windowslogonpassword $password
   if ($LASTEXITCODE) { throw "config.cmd failed ($LASTEXITCODE)" }
-  # what the jobs see: the bench folder
+  # 作业能看到的：基准文件夹
   Set-Content -Encoding ascii .env "WEFLOW_BENCH_DIR=$BenchDir"
   icacls $RunnerDir /grant "${Account}:(OI)(CI)F" /T /Q | Out-Null
   Get-Service -Name 'actions.runner.*' | Where-Object { $_.BinaryPathName -like "*$RunnerDir*" } | Restart-Service

@@ -1,13 +1,12 @@
 name: WebUI release
 
-# Publishes the WebUI (web/) on GHCR as an OCI artifact, ghcr.io/334456777/weflow-web:<version>, which `weflow web`
-# and `weflow serve` download, check and keep (#148). Two ways to start it:
-# - push a tag web-v<version> (annotated), the version of web/package.json;
-# - run it by hand (Actions → WebUI release → Run workflow) with that version.
-# The package is web/dist zipped (its weflow-web.json inside); the manifest also names the API the page needs and the
-# oldest weflow it runs on, so weflow can refuse it before downloading it. A version is published once: publishing it
-# again is refused, as weflow trusts a version never to change, and so is a push when the registry's answer to "is it
-# published?" is an error instead of "no such version".
+# 把 WebUI（web/）作为 OCI artifact 发布到 GHCR：ghcr.io/334456777/weflow-web:<版本>，
+# `weflow web` 和 `weflow serve` 下载、校验并保存它（#148）。两种启动方式：
+# - 推送 tag web-v<版本>（附注 tag），版本即 web/package.json 里的版本；
+# - 手动运行（Actions → WebUI release → Run workflow），填写那个版本。
+# 包是 web/dist 的 zip（其中有 weflow-web.json）；manifest 还写明页面需要的 API 和它能运行的最低 weflow 版本，
+# weflow 因此可以在下载之前就拒绝它。每个版本只发布一次：weflow 认为一个版本永远不会变，因此拒绝再次发布同一个版本；
+# 问镜像仓库「是否已发布」得到的是错误而不是「没有这个版本」时，同样拒绝推送。
 on:
   push:
     tags:
@@ -37,12 +36,12 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      # as in web.yml: Bun for everything
+      # 与 web.yml 一样，全部用 Bun
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version-file: web/package.json
 
-      # the packages web.yml's cache holds (restore only)
+      # web.yml 缓存的包（只恢复，不保存）
       - uses: actions/cache/restore@v4
         with:
           path: ~/.bun/install/cache
@@ -53,7 +52,7 @@ jobs:
         id: meta
         env:
           ASKED: ${{ inputs.version }}
-        # the checks' messages are in the script, which Actions does not print as it does a step's own lines
+        # 检查的消息写在脚本里：Actions 会打印步骤自己的脚本行，但不打印脚本文件的内容
         run: bash .github/scripts/web-release-check.sh version "$ASKED"
 
       - name: Type-check, test and build
@@ -72,7 +71,7 @@ jobs:
 
       - uses: oras-project/setup-oras@v2
         with:
-          # the ORAS CLI, not the action: setup-oras@v2 knows the 1.x releases
+          # 这是 ORAS CLI 的版本，不是 action 的版本：setup-oras@v2 认识 1.x 的版本
           version: 1.3.4
 
       - name: Log in to GHCR

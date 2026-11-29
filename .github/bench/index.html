@@ -1,9 +1,9 @@
 <!doctype html>
-<!-- The benchmark viewer on GitHub Pages (#601, #604): pick an environment, then any two commits measured in it, and
-     the comparison is made here from their result.json (compare.mjs). The choice is kept in the address
-     (?env=&base=&head=, a commit by a name it was asked by, such as a tag, or by its SHA), so a link shows the same
-     comparison; the release notes link here. `?c=<base SHA>-<head SHA>` (or `?c=<head SHA>`) is the same in one
-     parameter: the repository's autolink turns `BENCH-<base>-<head>` in an issue, a PR or a commit into it. bench.yml copies this file to bench/ of the gh-pages branch. -->
+<!-- GitHub Pages 上的基准查看页（#601、#604）：先选环境，再选其中测过的任意两个提交，页面用它们的 result.json
+     （compare.mjs）在这里比较。选择保存在地址里（?env=&base=&head=，提交写成请求测量时用的名称，如 tag，或者写成
+     SHA），同一个链接因此显示同样的比较；发布说明链接到这里。`?c=<base SHA>-<head SHA>`（或 `?c=<head SHA>`）
+     用一个参数表示同样的选择：仓库的自动链接把 issue、PR 或提交里的 `BENCH-<base>-<head>` 变成这个地址。
+     bench.yml（bench-publish.py）把这个文件复制到 gh-pages 分支的 bench/ 下。 -->
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
@@ -62,9 +62,9 @@ const commitsOf = key => Object.entries(index.envs[key].results)
   .map(([sha, e]) => ({ sha, ...e }))
   .sort((a, b) => b.measured_at.localeCompare(a.measured_at));
 const nameOf = c => (c.refs.length ? c.refs.join('，') : c.sha.slice(0, 10));
-/** The commit a name in the address means: one it was asked by, or the start of its SHA. */
+/** 地址里的名称所指的提交：请求测量时用的名称之一，或者 SHA 的开头。 */
 const find = (key, name) => name && commitsOf(key).find(c => c.refs.includes(name) || c.sha.startsWith(name.toLowerCase()));
-/** How a commit is named in the address: its first name, else its SHA's start. */
+/** 地址里怎样写一个提交：它的第一个名称，没有名称时写 SHA 的开头。 */
 const linkName = c => c.refs[0] ?? c.sha.slice(0, 12);
 
 function envLabel(key) {
@@ -77,8 +77,7 @@ function fill(select, items, chosen) {
   select.replaceChildren(...items.map(([value, label]) => new Option(label, value, false, value === chosen)));
 }
 
-// by its name, not by the version the binary reports: the tags of a release candidate built a Cargo.toml that still
-// held the version before
+// 用名称，不用二进制报告的版本：候选版的 tag 上 Cargo.toml 还是之前的版本号
 function commitLabel(c) {
   return `${nameOf(c)} · ${c.measured_at.slice(0, 16).replace('T', ' ')}${c.only ? ' · 部分测量' : ''}`;
 }
@@ -105,7 +104,7 @@ async function show() {
     const why = incomparable(b, h);
     if (why) { status(why, true); return; }
     const charts = memorySeries(b, h).map(([title, series]) => `<h3>${inlineHtml(title)}</h3>${svgCurves(series)}`);
-    // the page has its own title
+    // 页面有自己的标题，不用报告的一级标题
     $('report').innerHTML = toHtml(reportBlocks(b, h).filter(block => block.h !== 1))
       + `<h2>内存曲线</h2><p>${escape(CURVES_NOTE)}</p><p class="legend"><span><i class="base"></i>base</span><span><i class="head"></i>head</span></p>`
       + charts.join('');
@@ -120,13 +119,13 @@ try {
   const keys = Object.keys(index.envs ?? {});
   if (!keys.length) throw new Error('尚无结果');
   const q = new URLSearchParams(location.search);
-  // a BENCH-<base>-<head> autolink: one parameter of SHAs, which hold no hyphen
+  // `BENCH-<base>-<head>` 自动链接：一个参数里写两个 SHA，SHA 里没有连字符
   if (q.has('c')) {
     const [one, two] = q.get('c').split('-');
     if (two) { q.set('base', one); q.set('head', two); } else q.set('head', one);
   }
   const newest = keys.sort((a, b) => (commitsOf(b)[0]?.measured_at ?? '').localeCompare(commitsOf(a)[0]?.measured_at ?? ''))[0];
-  // an address without the environment: the newest one that holds both commits
+  // 地址里没有环境时，选含有这两个提交的环境中最新的一个，都没有时选最新的环境
   const key = q.has('env') && index.envs[q.get('env')] ? q.get('env')
     : keys.find(k => find(k, q.get('base')) && find(k, q.get('head'))) ?? newest;
   choose(key, q.get('base'), q.get('head'));

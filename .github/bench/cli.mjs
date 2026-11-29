@@ -1,6 +1,6 @@
-// The few lines of the release notes from two benchmark results (#602), for release-bench-notes.sh.
-// usage: node cli.mjs <base result.json> <head result.json> --out <dir>
-// Writes <dir>/highlights.md; exits 2 when the two cannot be compared.
+// 从两份基准结果生成发布说明里的几行要点（#602），供 release-bench-notes.sh 使用。
+// 用法：node cli.mjs <基线的 result.json> <新版的 result.json> --out <目录>
+// 写出 <目录>/highlights.md；两份结果不能比较时以 2 退出。
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { highlights, incomparable } from './compare.mjs';

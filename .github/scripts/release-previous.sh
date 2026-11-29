@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Prints the release before <tag> as JSON ({tagName, publishedAt}), or nothing when there is none: the highest version
-# below it, in SemVer order. A stable tag (vX.Y.Z) looks among stable releases, a pre-release among all of them.
-# usage: release-previous.sh <tag>
-# Needs gh (with GH_TOKEN).
+# 以 JSON（{tagName, publishedAt}）输出 <tag> 之前的版本，没有时什么也不输出：按 SemVer 的顺序，比它低的最高版本。
+# 正式版的 tag（vX.Y.Z）只在正式版中找，预发布版在全部版本中找。
+# 用法：release-previous.sh <tag>
+# 需要 gh（带 GH_TOKEN）。
 set -euo pipefail
 
 TAG="$1"
@@ -13,8 +13,8 @@ if [[ "$TAG" =~ ^v[0-9]+[.][0-9]+[.][0-9]+$ ]]; then
 else
   KIND='.'
 fi
-# The sort key: major, minor and patch, then 1 for a stable version or 0 and the pre-release's parts, numeric ones as
-# numbers, so that rc.2 comes before rc.10 and both before the version itself
+# 排序键：主、次、修订版本号，接着正式版为 1，预发布版为 0 加上预发布标识的各段（数字段按数值比较），
+# 因此 rc.2 排在 rc.10 之前，两者都排在正式版本身之前
 KEY='ltrimstr("v") | split("+")[0]
   | capture("^(?<core>[0-9]+[.][0-9]+[.][0-9]+)[-.]?(?<pre>.*)$")
   | (.core | split(".") | map(tonumber))

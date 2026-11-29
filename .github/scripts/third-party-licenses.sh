@@ -1,10 +1,9 @@
 #!/usr/bin/env bash
-# The licenses of what a release is built from, for its packages (release.yml, #1111): THIRD-PARTY-LICENSES.html,
-# which cargo-about makes from .github/about/ (every crate and its license text), and the license files it does not
-# see, named as THIRD-PARTY-LICENSES.html links to them: of the code in this workspace's crates that comes from other
-# projects (about.toml leaves these crates out), and of the C libraries built into the program, which the crates that
-# bundle them do not list (their own licenses cover the bindings).
-# Usage: third-party-licenses.sh <out dir>   (cargo-about and jq on PATH; run from the repository's root)
+# 发布包里附带的、构建发布版所用代码的许可（release.yml，#1111）：THIRD-PARTY-LICENSES.html 由 cargo-about 按
+# .github/about/ 生成（每个 crate 和它的许可文本）；cargo-about 看不到的许可文件，按 THIRD-PARTY-LICENSES.html
+# 链接的文件名复制进来。后者是本 workspace 的 crate 里取自其他项目的代码的许可（cargo-about 只看 crate
+# 自己声明的许可），以及内置在程序里的 C 库的许可（内置它们的 crate 不列出这些许可，crate 自己的许可只管绑定代码）。
+# 用法：third-party-licenses.sh <输出目录>   （PATH 里要有 cargo-about 和 jq；在仓库根目录运行）
 set -euo pipefail
 OUT=$1
 mkdir -p "$OUT"
@@ -16,7 +15,7 @@ cargo about generate --fail \
   .github/about/licenses.hbs
 
 META=$(cargo metadata --format-version 1 --locked)
-# copy <crate> <path in its sources, may be a glob> <file name in OUT>
+# copy <crate> <在它源码里的路径，可以带通配符> <在 OUT 里的文件名>
 copy() {
   local dir file
   dir=$(jq -r --arg name "$1" '[.packages[] | select(.name == $name)][0].manifest_path // empty' <<< "$META")
@@ -34,7 +33,7 @@ copy() {
 }
 cp crates/weflow-silk/vendor/LICENSE-SKYPE.txt "$OUT/silk.txt"
 cp crates/weflow-native/src/windows_db_key/LICENSE "$OUT/wx_key.txt"
-# linux_key_helper/LICENSE is the same file
+# linux_key_helper/LICENSE 与它是同一份文件
 cp crates/weflow-native/src/macos_key_helper/LICENSE "$OUT/weflow-desktop.txt"
 copy zstd-sys 'zstd/LICENSE' zstd.txt
 copy bzip2-sys 'bzip2-*/LICENSE' bzip2.txt

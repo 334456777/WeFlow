@@ -1,47 +1,41 @@
-"""The benchmark queue (#688): what bench.yml was asked to measure, kept on the gh-pages branch until it is measured.
+"""基准测试的队列（#688）：bench.yml 收到的测量请求，在测完之前保存在 gh-pages 分支上。
 
-usage: python bench_queue.py plan --pages DIR --event EVENT [--night] --outputs FILE --summary FILE
-                                  (env: COMMITS, RUNS, SEED, GROUP_MESSAGES, CONVERSATIONS, LOAD_SECONDS, ONLY,
-                                   FORCE, RELEASE_TAG, PR as bench.yml passes them; GITHUB_RUN_ID and the like)
-       python bench_queue.py done --pages DIR --results DIR
+用法：
+  python bench_queue.py plan --pages DIR --event EVENT [--night] --outputs FILE --summary FILE
+    环境变量 COMMITS、RUNS、SEED、GROUP_MESSAGES、CONVERSATIONS、LOAD_SECONDS、ONLY、FORCE、RELEASE_TAG、PR
+    由 bench.yml 传入，另外还读 GITHUB_RUN_ID 等
+  python bench_queue.py done --pages DIR --results DIR
 
-Commits are measured at night in Japan ([`NIGHT`]). A run asked for
-during the day does not hold a job open until then: its request waits in `<pages>/bench/queue.json`, and a night's run
-of bench.yml measures the requests there in order (bench-commits.py), from 23:30 until the night is over. A night's run
-(`--event night`) is one started by hand on the default branch with no commits, which the runner's computer starts at
-23:25 (`.github/bench/night.ps1`, #1001) and which waits for 23:30 in the queue job, on GitHub's machine. Nothing in
-the queue is ever cancelled or replaced, as runs waiting in a concurrency group would be.
+提交在日本时间的夜间测量（[`NIGHT`]）。白天请求的运行不会一直占着一个作业等到夜间：它的请求在
+`<pages>/bench/queue.json` 里等待，bench.yml 的夜间运行从 23:30 起按顺序测量那里的请求（bench-commits.py），
+直到夜间结束。夜间运行（`--event night`）是在默认分支上不带提交、手动发起的运行，由 runner 所在的电脑在 23:25
+发起（`.github/bench/night.ps1`，#1001），在 GitHub 的机器上由 queue 作业等到 23:30。
+队列里的请求不会被取消或替换，在并发组里等待的运行则会。
 
-`plan`, in the queue job, run from a checkout of the repository with its history and tags (to resolve the commits):
-  - a run asked for by hand or by release.yml with `night` off goes to the measure job at once (`mode=now`,
-    `request=<JSON>`), and the queue is left as it is; so does one started on another branch than the default one
-    (`OTHER_BRANCH` names it): the queue is measured and published by the default branch's workflow, while a trial on
-    a branch may have turned its own publishing off
-  - with `night` on, the request goes to the end of the queue, its commits resolved to full SHAs (a branch or HEAD
-    stays the commit it was when asked for); when it is night already, the measure job takes the queue at once
-    (`mode=drain`), else a night's run does (`mode=none`)
-  - a night's run first puts into the queue the PRs labeled `bench` merged since it last looked, each measured before
-    and after it ([`queue_bench_prs`]), with the PR's number (`pr`), under which the publish job comments the
-    comparison; the queue's `labeled` holds the PRs it looked at already, so that each is queued once. One started
-    on another branch than the default one leaves the queue alone (`mode=none`): the queue is the default branch's
-  - a night's run during the night: `mode=drain` when the queue holds a request; with an empty queue, only on
-    Friday nights ([`calibration_night`]), so that the runner looks whether the calibration of #605 changed the
-    profile: a new profile is a new environment, and bench-commits.py `--backfill` measures it first on
-    [`backfill_requests`], from 23:30, the night's whole time. Other nights with an empty queue do not use the runner
-    (`mode=none`)
-  - one measure job a night takes the queue: the queue's `taken` notes the night ([`night_began`]) a run sent one for
-    it, and a later night's run that night does not use the runner, as one that comes after the night does
-    not; a request asked for during the night still goes to the runner at once, since the job that took the queue
-    before does not see it
-It writes the outputs to `--outputs` and what it did, in Chinese, to `--summary`, both replaced on every call: the
-workflow calls it again when its push of the queue lost a race with another one.
+`plan` 在 queue 作业里，从带历史和 tag 的仓库检出中运行（用来解析提交）：
+  - 手动或由 release.yml 发起、关闭了 `night` 的运行立即交给 measure 作业（`mode=now`、`request=<JSON>`），
+    队列保持不变；从默认分支以外的分支发起的运行（`OTHER_BRANCH` 是分支名）也一样：
+    队列由默认分支的工作流测量和发布，而在分支上的试跑可能关掉了自己的发布
+  - 打开 `night` 时，请求排到队列末尾，其中的提交解析成完整的 SHA（分支或 HEAD 保持请求时的提交）；
+    已经是夜间时，measure 作业立即接手队列（`mode=drain`），否则由夜间运行接手（`mode=none`）
+  - 夜间运行先把上次检查以来合并的带 `bench` 标签的 PR 排进队列，各测合并前后（[`queue_bench_prs`]），
+    并带上 PR 号（`pr`），publish 作业在这个 PR 下评论对比；队列的 `labeled` 记着已经检查过的 PR，
+    每个 PR 只排一次。从默认分支以外的分支发起的夜间运行不碰队列（`mode=none`）：队列属于默认分支
+  - 夜间时段内的夜间运行：队列里有请求时为 `mode=drain`；队列为空时，只在周五的夜间（[`calibration_night`]）
+    这样做，让 runner 检查 #605 的校准是否更换了 profile：新的 profile 就是新的环境，bench-commits.py
+    `--backfill` 从 23:30 起用整个夜间先测量 [`backfill_requests`] 列出的内容。队列为空的其他夜晚不用 runner
+    （`mode=none`）
+  - 每晚只有一个 measure 作业接手队列：队列的 `taken` 记下某次运行为之发出 measure 作业的那个夜晚
+    （[`night_began`]），同一晚之后的夜间运行不再使用 runner，过了夜间才来的也一样；
+    夜间时段内请求的运行仍立即交给 runner，因为之前接手队列的作业看不到它
+输出写进 `--outputs`，做了什么（用中文）写进 `--summary`，每次调用都替换这两个文件：推送队列与另一次推送冲突时，
+工作流会再调用一次。
 
-`done`, in the publish job: each request the measure job went through (`<results>/<i>/run.json`) leaves the queue when
-it was measured through; one the night was over for stays, with what bench-commits.py says to ask next (`next`);
-those it did not reach stay as they were. A backfill the night was over for, which was in no queue, goes to its front.
-A request measured through outside the queue (at once, or a backfill) takes out the queue's requests that ask for the
-same ([`asks_alike`]): a PR measured by hand with its number, or a release's notes written, is not measured again,
-and the PR joins the queue's `labeled`, so that a night's run does not queue it either.
+`done` 在 publish 作业里运行：measure 作业处理过的每个请求（`<results>/<i>/run.json`）测完后离开队列；
+夜间结束时没测完的留下，换成 bench-commits.py 说的下一次要请求的内容（`next`）；没轮到的保持原样。
+夜间结束时没测完、本来不在任何队列里的补测排到队列最前面。在队列之外测完的请求（立即测量的，或者补测）
+会把队列里请求同样内容的请求（[`asks_alike`]）移出：带 PR 号手动测过的 PR、已经写过发布说明的版本不再测量，
+PR 也加进队列的 `labeled`，夜间运行同样不会再排它。
 """
 
 import argparse
@@ -50,33 +44,33 @@ import json
 import os
 import re
 import subprocess
+import sys
 import urllib.request
 
-# When commits are measured: from 23:30 to 05:00 in Japan, which keeps no daylight saving time. bench.yml's wait for
-# the night and bench-runner.sh hold the same hours.
+# 测量提交的时段：日本时间 23:30 到 05:00（日本没有夏令时）。bench.yml 等待夜间的步骤和 bench-runner.sh
+# 用的是同样的时段。
 JST = datetime.timezone(datetime.timedelta(hours=9))
 NIGHT = (datetime.time(23, 30), datetime.time(5, 0))
-# the options of a request, as bench.yml names its inputs, with their defaults
+# 请求的选项及其默认值，键名与 bench.yml 的输入相同
 OPTIONS = {"runs": "5", "seed": "1", "group_messages": "200000", "conversations": "300", "load_seconds": "90",
            "only": ""}
 
 
 def at_night(now=None):
-    """Whether it is NIGHT in Japan."""
+    """日本时间现在是否在 NIGHT 时段内。"""
     t = (now or datetime.datetime.now(JST)).astimezone(JST).time()
     return t >= NIGHT[0] or t < NIGHT[1]
 
 
 def night_began(now=None):
-    """The day in Japan the night of `now` begins on at 23:30: the day before until the night is over (a run that comes
-    after midnight still belongs to the night before), else the day itself."""
+    """`now` 所在的夜间从日本时间哪一天的 23:30 开始：夜间结束之前是前一天（午夜之后的运行仍属于前一晚），
+    否则是当天。"""
     now = (now or datetime.datetime.now(JST)).astimezone(JST)
     return now.date() - datetime.timedelta(days=1) if now.time() < NIGHT[1] else now.date()
 
 
 def calibration_night(now=None):
-    """Whether this is the night after the calibration of #605, which runs on Fridays at 02:40 in Japan: the night that
-    begins on Friday at 23:30."""
+    """这是否是 #605 的校准（日本时间周五 02:40 运行）之后的那个夜间，即周五 23:30 开始的夜间。"""
     return night_began(now).weekday() == 4
 
 
@@ -94,7 +88,7 @@ def resolve(ref):
 
 
 def is_branch(ref):
-    """Whether `ref` names a branch (here or on origin) and no tag; HEAD is no branch's name."""
+    """`ref` 是否是分支名（本地的或 origin 上的）而不是 tag；HEAD 不算分支名。"""
     def has(full):
         return subprocess.run(["git", "show-ref", "--verify", "-q", full]).returncode == 0
     return ref != "HEAD" and not has(f"refs/tags/{ref}") and (has(f"refs/heads/{ref}")
@@ -102,14 +96,13 @@ def is_branch(ref):
 
 
 def merged_here(sha, into="HEAD"):
-    """Whether the commit `sha` is in the history of `into`, by default the checkout's HEAD, which for a night's run is
-    the default branch."""
+    """提交 `sha` 是否在 `into` 的历史里；`into` 默认是检出的 HEAD，夜间运行时就是默认分支。"""
     return subprocess.run(["git", "merge-base", "--is-ancestor", sha, into], capture_output=True).returncode == 0
 
 
 def resolve_commits(text):
-    """[{ref, sha}] of a comma separated list of `[NAME=]REF`: a commit is named by NAME, else by REF; a branch moves
-    on, so its name alone would later stand for another commit, and the commit goes with it (`branch@sha`)."""
+    """把逗号分隔的 `[NAME=]REF` 列表解析成 `[{ref, sha}]`：提交的名称是 NAME，没有时是 REF；
+    分支会前进，只写分支名以后会指向别的提交，因此名称里带上提交（`branch@sha`）。"""
     commits = []
     for item in [r.strip() for r in text.split(",") if r.strip()]:
         name, _, rev = item.rpartition("=")
@@ -122,13 +115,13 @@ def resolve_commits(text):
 
 
 def spec(c):
-    """How a commit is asked for again: its name with its full SHA, so a branch or HEAD stays the commit it was."""
+    """再次请求一个提交时的写法：名称加完整的 SHA，分支或 HEAD 因此保持原来的提交。"""
     says_more = c["ref"] != "HEAD" and not c["sha"].startswith(c["ref"])
     return f"{c['ref']}={c['sha']}" if says_more else c["sha"]
 
 
 def api(path):
-    """A GET of the repository's REST API, with the job's token when it has one."""
+    """对仓库的 REST API 发一个 GET 请求，作业有令牌时带上令牌。"""
     headers = {"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"}
     if os.environ.get("GITHUB_TOKEN"):
         headers["Authorization"] = f"Bearer {os.environ['GITHUB_TOKEN']}"
@@ -138,29 +131,27 @@ def api(path):
 
 
 def merged_bench_prs():
-    """The PRs labeled `bench` that were merged, the oldest merged first, as the issues API lists them (`number`,
-    `pull_request.merged_at`; no merge commit): of the hundred updated last, which hold every PR merged or labeled
-    lately."""
+    """已合并的带 `bench` 标签的 PR，最早合并的在前，是 issues API 列出的形式（`number`、
+    `pull_request.merged_at`，没有合并提交）：取最近更新的一百个，最近合并或加了标签的 PR 都在其中。"""
     items = api("/issues?labels=bench&state=closed&sort=updated&direction=desc&per_page=100")
     merged = [i for i in items if (i.get("pull_request") or {}).get("merged_at")]
     return sorted(merged, key=lambda i: i["pull_request"]["merged_at"])
 
 
 def merge_commit(number):
-    """The commit a merged PR made on its base branch; the PRs of a stack merged together share one."""
+    """已合并的 PR 在 base 分支上产生的提交；一起合并的叠层 PR 共用一个。"""
     return api(f"/pulls/{number}")["merge_commit_sha"]
 
 
 def pr_commits(number, sha):
-    """What a merged PR is measured on: before it (`#N前`, its merge commit's first parent) and after it (`#N后`)."""
+    """已合并的 PR 要测的提交：合并前（`#N前`，合并提交的第一父提交）和合并后（`#N后`）。"""
     return f"#{number}前={sha}^,#{number}后={sha}"
 
 
 def last_merges(count):
-    """[(PR number, merge commit)] of the `count` merge commits of PRs labeled `bench` that came into the checkout's
-    HEAD last, the oldest first. The PRs of a stack merged together share a merge commit, which counts once, named by
-    the first of them as in [`queue_bench_prs`]; a PR merged into another branch counts once its merge commit is in
-    the default branch."""
+    """最后进入检出的 HEAD 的 `count` 个带 `bench` 标签的 PR 合并提交，写成 `[(PR 号, 合并提交)]`，最早的在前。
+    一起合并的叠层 PR 共用一个合并提交，只算一次，与 [`queue_bench_prs`] 一样以其中第一个 PR 命名；
+    合并到其他分支的 PR，在合并提交进入默认分支后才算。"""
     picked = {}
     for pr in reversed(merged_bench_prs()):
         sha = merge_commit(pr["number"])
@@ -168,27 +159,25 @@ def last_merges(count):
             continue
         if sha not in picked and len(picked) == count:
             break
-        # newest first, so an older PR of the same merge commit, the first of its stack, names it
+        # 从最新的往前：同一合并提交里较早的 PR（叠层的第一个）最后写入，合并提交以它命名
         picked[sha] = pr["number"]
     return [(number, sha) for sha, number in reversed(picked.items())]
 
 
 STABLE = re.compile(r"v(\d+)\.(\d+)\.(\d+)")
-# a PR an environment holds under its own name, before (`#N前`) or after (`#N后`) it
+# 环境里以 PR 自己的名称保存的合并前（`#N前`）或合并后（`#N后`）
 PR_SIDE = re.compile(r"#(\d+)(前|后)")
-# the PRs an environment measured again from the environment before it, and when there is none, the merge commits of
-# PRs labeled `bench` it is measured on
+# 新环境从上一个环境中重新测量的 PR 个数；没有上一个环境时，是它要测量的带 `bench` 标签的 PR 合并提交的个数
 AGAIN = 5
 
 
 def when(stamp):
-    """The time of an ISO 8601 stamp of the API (`...Z`) or of a result (`...+00:00`)."""
+    """API 的 ISO 8601 时间戳（`...Z`）或结果里的时间戳（`...+00:00`）表示的时间。"""
     return datetime.datetime.fromisoformat(stamp.replace("Z", "+00:00"))
 
 
 def stable_releases():
-    """[(tag, published_at)] of the published releases that are no release candidate (`vX.Y.Z`), the lowest version
-    first."""
+    """已发布的正式版（`vX.Y.Z`，不含候选版），写成 `[(tag, published_at)]`，版本号最低的在前。"""
     releases = [r for r in api("/releases?per_page=100")
                 if not r["draft"] and not r["prerelease"] and STABLE.fullmatch(r["tag_name"])]
     return sorted(((r["tag_name"], r["published_at"]) for r in releases),
@@ -196,24 +185,24 @@ def stable_releases():
 
 
 def last_measured(env):
-    """The SHA of the commit an environment measured last."""
+    """环境最后测量的提交的 SHA。"""
     return max(env["results"], key=lambda sha: when(env["results"][sha]["measured_at"]))
 
 
 def previous_env(index, key):
-    """The environment measured in last before `key` (its newest result the newest of all), or None."""
+    """`key` 之前最后测量过的环境（它最新的结果是各环境中最新的），没有时为 None。"""
     envs = [e for k, e in index.get("envs", {}).items() if k != key and e.get("results")]
     return max(envs, key=lambda e: when(e["results"][last_measured(e)]["measured_at"]), default=None)
 
 
 def names_held(env):
-    """Every name an environment holds a commit by: a tag, `#N前`, the parts of `#564–#568后，#569前`."""
+    """环境保存提交所用的每个名称：tag、`#N前`、`#564–#568后，#569前` 里的各个部分。"""
     return {name for r in env["results"].values() for ref in r.get("refs") or [] for name in ref.split("，")}
 
 
 def prs_held(env):
-    """{PR number: (before, after)} of the PRs an environment holds before and after under their own names; a stack
-    measured under one name (`#531–#536前`) names none of its PRs alone."""
+    """环境以 PR 自己的名称保存了合并前后的 PR，写成 `{PR 号: (合并前, 合并后)}`；
+    以一个名称测量的叠层（`#531–#536前`）不算其中的任何一个 PR。"""
     sides = {}
     for sha, r in env["results"].items():
         for ref in r.get("refs") or []:
@@ -224,24 +213,21 @@ def prs_held(env):
 
 
 def backfill_requests(index, key, queued=()):
-    """What a new environment `key` is measured on first (#1254), so that it holds results to compare at once, and
-    with the environment measured in before it ([`previous_env`]): [{commits, release_tag, pr}], in this order.
-      - the releases: the newest stable release of each major version, and the stable releases that came after the
-        commit the environment before measured last (not in its history) and that it does not hold, with the stable
-        release before each of them, which its release notes compare with. The environment before's anchor goes first, so that the two
-        environments share their anchor; without it, the newest release does, as the anchor is the first commit
-        measured. The others follow, the lowest version first.
-      - the release notes of those releases, but the ones only measured as the release before another: each compared
-        with the stable release before it (`release_tag`), which rewrites the 性能基准 section of its notes
-      - the AGAIN newest PRs the environment before holds before and after under their own names, measured again
-        under those names, then each PR labeled `bench` whose merge commit came after the commit it measured last and
-        that it does not hold and no request of the queue measures (`queued`, their numbers), before and after it
-        (`#N前`, `#N后`), the oldest merged first; with the PR's number (`pr`), under which the publish job comments
-        the comparison. The PRs of a stack merged together share a merge commit, measured once, for the first of them.
-        Those merged before that commit are left out: the environment before measured them, or the queue does.
-    With no environment before, the releases are the newest of each major version and the PRs the AGAIN merge commits
-    of PRs labeled `bench` that came into the default branch last ([`last_merges`]). Run from a checkout of the
-    default branch, with its tags."""
+    """新环境 `key` 先测量的内容（#1254），让它立即有可以比较的结果，也能与上一个测量过的环境（[`previous_env`]）
+    对照：`[{commits, release_tag, pr}]`，按以下顺序：
+      - 正式版：每个主版本中版本号最高的正式版，以及上一个环境最后测量的提交之后（不在它的历史里）、
+        上一个环境没有的正式版，各带上它的前一个正式版，作为它发布说明的对比对象。上一个环境的锚点排在最前，
+        两个环境因此共用同一个锚点；没有这个锚点时最新的正式版排在最前，因为第一个测量的提交就是锚点。
+        其余的按版本号从低到高排列。
+      - 这些正式版的发布说明（只作为另一个版本的前一个正式版而测量的除外）：各自与前一个正式版对比
+        （`release_tag`），改写它的发布说明中「性能基准」一节
+      - 上一个环境以 PR 自己的名称保存了合并前后的 PR 中最新的 AGAIN 个，用同样的名称重新测量；
+        然后是合并提交在上一个环境最后测量的提交之后、上一个环境没有、队列里也没有请求测量
+        （`queued`，PR 号）的每个带 `bench` 标签的 PR，测合并前后（`#N前`、`#N后`），最早合并的在前；
+        带上 PR 号（`pr`），publish 作业在这个 PR 下评论对比。一起合并的叠层 PR 共用一个合并提交，
+        只为其中第一个 PR 测一次。在那个提交之前合并的不列：上一个环境测过，或者队列会测。
+    没有上一个环境时，正式版是每个主版本中版本号最高的，PR 是最后进入默认分支的 AGAIN 个带 `bench` 标签的
+    PR 合并提交（[`last_merges`]）。在默认分支的检出（带 tag）中运行。"""
     releases = stable_releases()
     tags = [t for t, _ in releases]
     before = previous_env(index, key)
@@ -293,9 +279,8 @@ def save_queue(pages, queue):
 
 
 def new_request(request_id, commits, options, force=False, release_tag="", pr=None):
-    """A request of the queue, of `commits` as resolve_commits gives them, asked for by this run of the workflow; `pr`
-    is the number of the PR it measures before and after (one labeled `bench`, or named by the run's `pr` input), under
-    which bench.yml comments the comparison."""
+    """工作流的这次运行请求的、队列里的一个请求，`commits` 是 resolve_commits 给出的提交；`pr` 是它测量合并前后的
+    PR 的编号（带 `bench` 标签的，或者由运行的 `pr` 输入指定的），bench.yml 在这个 PR 下评论对比。"""
     server = os.environ.get("GITHUB_SERVER_URL", "https://github.com")
     run_id = os.environ.get("GITHUB_RUN_ID", "0")
     return {
@@ -303,8 +288,7 @@ def new_request(request_id, commits, options, force=False, release_tag="", pr=No
         "asked_at": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
         "run": f"{server}/{os.environ.get('GITHUB_REPOSITORY', '')}/actions/runs/{run_id}",
         "commits": ",".join(spec(c) for c in commits),
-        # two commits asked for are a base and a head: kept apart, since `commits` shrinks to what is left when a
-        # forced request is cut short by the end of the night
+        # 请求的两个提交是 base 和 head，单独保存：强制测量的请求被夜间结束打断时，`commits` 会缩减为剩下的提交
         "pair": [spec(c) for c in commits] if len(commits) == 2 else None,
         **options,
         "force": force,
@@ -314,7 +298,7 @@ def new_request(request_id, commits, options, force=False, release_tag="", pr=No
 
 
 def request_from_env():
-    """The request of this run, from what bench.yml passes in the environment."""
+    """这次运行的请求，取自 bench.yml 通过环境变量传入的值。"""
     commits = resolve_commits(os.environ.get("COMMITS", ""))
     if not commits:
         raise SystemExit("no commits asked for")
@@ -328,17 +312,16 @@ def request_from_env():
 
 
 def names(request):
-    """The names of a request's commits, for people."""
+    """请求中各个提交的名称，给人看的。"""
     return "，".join(item.rpartition("=")[0] or item[:10] for item in request["commits"].split(","))
 
 
 def queue_bench_prs(queue):
-    """Puts into the queue each PR labeled `bench` merged since the last look, before and after it, the oldest merged
-    first, and says what it did. The queue's `labeled` holds the PRs looked at already, so that each is queued once,
-    also after its request was measured and left the queue; the first look, with no `labeled` yet, records the PRs
-    merged until then without queuing them. The PRs of a stack merged together share a merge commit, queued once, for
-    the first of them. A PR the API did not answer for, or whose merge commit the checkout of the default branch does
-    not hold yet, is not recorded, and the next night looks at it again."""
+    """把上次检查以来合并的每个带 `bench` 标签的 PR 排进队列（测合并前后），最早合并的在前，并返回做了什么。
+    队列的 `labeled` 记着已经检查过的 PR，每个 PR 只排一次，它的请求测完、离开队列之后也一样；
+    第一次检查时还没有 `labeled`，只记下此前合并的 PR，不排队。一起合并的叠层 PR 共用一个合并提交，
+    只为其中第一个排一次。
+    API 没有回答的 PR，或者合并提交还不在默认分支的检出里的 PR，不记下，下一晚再查。"""
     try:
         merged = merged_bench_prs()
     except (OSError, ValueError, KeyError) as e:
@@ -375,12 +358,12 @@ def plan(args):
     branch = os.environ.get("OTHER_BRANCH", "")
     if args.event == "night":
         if branch:
-            # the queue and its PRs are the default branch's
+            # 队列和其中的 PR 属于默认分支
             said.append(f"- 夜间运行：从分支 {branch} 发起，不检查 PR，也不测量队列")
         else:
             said += queue_bench_prs(queue)
             if not night:
-                # started by hand after the night, or earlier than the queue job waits (bench.yml)
+                # 过了夜间才手动发起，或者早于 queue 作业等待的时刻（bench.yml）
                 said.append("- 夜间运行：开始时不在夜间时段，只检查带 `bench` 标签的 PR，不用基准机器")
             elif queue.get("taken") == tonight:
                 said.append("- 夜间运行：今晚已有一次运行在测量队列，这次不用基准机器")
@@ -388,7 +371,7 @@ def plan(args):
                 out["mode"], queue["taken"] = "drain", tonight
                 said.append(f"- 夜间运行：队列里有 {len(queue['requests'])} 个请求，按顺序测到日本时间 {NIGHT[1]:%H:%M}")
             elif calibration_night():
-                # the runner looks whether the calibration changed the profile (bench-runner.sh)
+                # 让 runner 检查校准是否更换了 profile（bench-runner.sh）
                 out["mode"], queue["taken"] = "drain", tonight
                 said.append("- 夜间运行：队列为空；今天是校准日（周五），在 runner 上检查 profile 是否更换")
             else:
@@ -418,13 +401,13 @@ def plan(args):
 
 
 def shas(request):
-    """The commits a request asks for, as full SHAs (its `commits` are resolved)."""
+    """请求的各个提交的完整 SHA（`commits` 已经解析过）。"""
     return {item.rpartition("=")[2] for item in request["commits"].split(",")}
 
 
 def asks_alike(a, b):
-    """Whether two requests ask for the same, with the same options: a comparison commented under the same PR, or
-    written into the same release's notes, or else the same commits."""
+    """两个请求是否以相同的选项请求同样的东西：评论到同一个 PR 下的对比、写进同一个版本发布说明的对比，
+    或者同样的提交。"""
     if any(str(a.get(k, "")) != str(b.get(k, "")) for k in OPTIONS):
         return False
     if a.get("pr") or b.get("pr"):
@@ -444,17 +427,15 @@ def done(args):
         with open(file, encoding="utf-8") as f:
             run = json.load(f)
         request = by_id.get(run["request"]["id"])
-        # A run asked to measure at once is not in the queue, nor is a backfill, and another run may have taken a
-        # request out already. A backfill the night was over for goes first, so the next night carries it on before
-        # anything else; one measured through, as one measured at once, answers the requests of the queue that ask for
-        # the same, which leave it.
+        # 立即测量的运行和补测都不在队列里，别的运行也可能已经把请求移出。夜间结束时没测完的补测排到队列最前面，
+        # 下一晚先接着测它；测完的补测与立即测量的请求一样，把队列里请求同样内容的请求移出。
         if request is None:
             if run["request"].get("backfill") and run.get("next"):
                 queue["requests"].insert(0, {**run["request"], "commits": run["next"]["commits"],
                                              "force": run["next"]["force"]})
             elif not run.get("next"):
                 queue["requests"] = [r for r in queue["requests"] if not asks_alike(r, run["request"])]
-                # a PR measured with its number is looked at: a night's run does not queue it again
+                # 带 PR 号测过的 PR 算作已经检查过：夜间运行不再把它排进队列
                 pr = run["request"].get("pr")
                 if pr and "labeled" in queue and pr not in queue["labeled"]:
                     queue["labeled"] = sorted(queue["labeled"] + [pr])
@@ -467,6 +448,7 @@ def done(args):
 
 
 def main():
+    sys.stdout.reconfigure(encoding="utf-8")
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     modes = p.add_subparsers(dest="mode", required=True)
     pl = modes.add_parser("plan", help="queue the request of this run, or say to measure it now")

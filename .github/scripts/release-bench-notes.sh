@@ -1,11 +1,10 @@
 #!/usr/bin/env bash
-# The 性能基准 section of a published release's notes (#516, #519, #601): the link to the comparison in the benchmark
-# viewer and the lines of its highlights.md (`.github/bench/cli.mjs`), put before the 下载 anchor (at the end when the
-# notes have none). The section sits between two markers, so running it again replaces the section instead of adding
-# another. Used by bench.yml, after a release (release.yml with `bench`) or when an older release is measured
-# afterwards.
-# usage: release-bench-notes.sh <tag> <base> <viewer url> <highlights.md>
-# env: GH_TOKEN, GITHUB_REPOSITORY; with GITHUB_STEP_SUMMARY the section is shown on the run's page too.
+# 已发布版本的说明里的「性能基准」一节（#516、#519、#601）：基准查看页里对比的链接，以及对比的 highlights.md
+# 里的几行（`.github/bench/cli.mjs`），放在下载的锚点（`weflow-download`）之前，说明里没有这个锚点时放在最后。
+# 这一节夹在两个标记之间，再次运行时替换这一节，而不是再加一节。bench.yml 在发版后（release.yml 带 `bench`）
+# 或事后测量旧版本时使用。
+# 用法：release-bench-notes.sh <tag> <base> <查看页的地址> <highlights.md>
+# 环境变量：GH_TOKEN、GITHUB_REPOSITORY；设了 GITHUB_STEP_SUMMARY 时，这一节也显示在运行的页面上。
 set -euo pipefail
 
 tag=$1 base=$2 url=$3 highlights=$4
@@ -34,7 +33,7 @@ awk -v f="$work/section.md" '
   { print }
   END { if (!done) { print ""; while ((getline l < f) > 0) print l } }
 ' "$work/body.md" |
-  # without the blank lines at the end, which the body as read ends with and running it again would add to
+  # 去掉末尾的空行：读到的正文以空行结尾，每次运行都会再多出几行
   awk 'NF { for (; blank > 0; blank--) print ""; print; next } { blank++ }' > "$work/notes.md"
 gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --notes-file "$work/notes.md"
 if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then

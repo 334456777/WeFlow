@@ -1,12 +1,10 @@
 name: HTML template
 
-# The HTML export's pages (crates/weflow-core/src/export_msg/: template.html, the chat; list.html, the lists of
-# sessions and contacts; moments.html, Moments; colours.css, the colours they share) are embedded in the program made
-# small, one copy of each page for each language (<page>.zh.html, <page>.en.html), which build.mjs beside them writes
-# with Bun. A push to a branch that changes a template, the colours or the script builds the copies and, when they
-# differ from the branch's, commits them to that branch, so the program embeds what the templates say. Nothing is
-# checked here, and ci.yml leaves the templates, the colours, the script and the copies out of a pull request's paths:
-# the copies are tested by CI on main.
+# HTML 导出的页面（crates/weflow-core/src/export_msg/：template.html 是聊天记录，list.html 是会话和联系人的列表，
+# moments.html 是朋友圈，colours.css 是它们共用的配色）压缩后嵌入程序，每个页面每种语言一份副本
+# （<页面>.zh.html、<页面>.en.html），由旁边的 build.mjs 用 Bun 写出。推送到分支的提交改了模板、配色或这个脚本时，
+# 这个工作流生成副本，与分支上的不同时提交到该分支，程序嵌入的因此就是模板的内容。这里不做检查；
+# ci.yml 在 PR 的路径中不计模板、配色、脚本和副本：副本由 main 上的 CI 测试。
 on:
   push:
     branches: ["**"]
@@ -33,7 +31,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      # the Bun of the WebUI (packageManager in web/package.json)
+      # 用 WebUI 的 Bun 版本（web/package.json 的 packageManager）
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version-file: web/package.json

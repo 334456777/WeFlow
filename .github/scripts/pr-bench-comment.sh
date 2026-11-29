@@ -1,12 +1,11 @@
 #!/usr/bin/env bash
-# The comment under a merged PR once a run measured it before and after (a PR labeled bench from the queue or the
-# backfill of a new environment, bench_queue.py, or one named by the run's `pr` input): the BENCH-<base>-<head>
-# reference, which the repository's autolink turns into the comparison in the benchmark viewer, and the lines of its
-# highlights.md (`.github/bench/cli.mjs`). Each comparison is a comment of its own (#1254): a PR measured again, as in
-# a new environment, gains another, and those before it stay as they were; the same comment there already (the
-# publish job run again) is not added twice. The comment starts with a marker. Used by bench.yml's publish job.
-# usage: pr-bench-comment.sh <pr> <base sha> <head sha> <highlights.md>
-# env: GH_TOKEN (pull-requests: write), GITHUB_REPOSITORY; with GITHUB_STEP_SUMMARY the run's page links the PR.
+# 一次运行测完已合并 PR 的合并前后之后，在 PR 下发的评论。PR 来自队列或新环境的补测（带 bench 标签，
+# 见 bench_queue.py），或者由运行的 `pr` 输入指定。评论里有 BENCH-<base>-<head> 引用
+# （仓库的自动链接把它变成基准查看页里的对比）和对比的 highlights.md 里的几行（`.github/bench/cli.mjs`）。
+# 每次对比单独一条评论（#1254）：重新测量的 PR（如在新环境里）再多一条，之前的评论保持不变；已经有同样的评论时
+# （重新运行 publish 作业）不重复发。评论以一个标记开头。bench.yml 的 publish 作业使用。
+# 用法：pr-bench-comment.sh <PR 号> <base 的 SHA> <head 的 SHA> <highlights.md>
+# 环境变量：GH_TOKEN（pull-requests: write）、GITHUB_REPOSITORY；设了 GITHUB_STEP_SUMMARY 时，运行的页面上链接到 PR。
 set -euo pipefail
 
 pr=$1 base=$2 head=$3 highlights=$4
@@ -18,7 +17,7 @@ trap 'rm -rf "$work"' EXIT
   echo "$marker"
   echo "## 性能基准"
   echo
-  # outside a code span, where the autolink does not reach
+  # 不放进代码格式里：自动链接不处理代码格式中的文字
   echo "BENCH-${base:0:10}-${head:0:10}"
   echo
   cat "$highlights"

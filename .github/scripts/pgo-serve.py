@@ -1,14 +1,12 @@
-"""PGO training of `weflow serve` (#500), run by pgo-build.sh on its synthetic account.
+"""`weflow serve` 的 PGO 训练（#500），由 pgo-build.sh 在它的合成账号上运行。
 
-usage: pgo-serve.py <weflow> <group id> <private chat id>   (WEFLOW_HOME names the account's home)
+用法：pgo-serve.py <weflow> <群聊 ID> <私聊 ID>   （WEFLOW_HOME 指向账号的目录）
 
-Starts the server, calls every GET route of the command API's in-process reads (`/api/`, from `/openapi.json`)
-twice with the ids of the account, a few with their other options too (parsed rows, the next page, thumbnails), then
-stops the server the way Ctrl+C does so that it writes its profile: a killed process leaves none. Routes that go to
-the network, wait for events or need what the account lacks are left out. A failure is printed as a warning; the
-build goes on without what it would have counted. So is a route that was not called, or that answered nothing every
-time (a read that finds no rows runs little of its code): a parameter with no value or an id that is not in the
-account leaves them.
+启动服务，用账号里的 ID 把命令 API 进程内读取（`/api/`，从 `/openapi.json` 取得）的每个 GET 路由各调用两次，
+其中几个还带上其他选项（解析过的行、下一页、缩略图），然后像 Ctrl+C 那样停止服务，让它写出 profile：
+被杀掉的进程不写 profile。要联网、要等待事件或要用到账号里没有的东西的路由不调用。调用失败时输出一条警告，
+构建继续进行，只是少了它本来会记下的计数。没有调用的路由、每次都什么也没回答的路由
+（读不到任何行的读取只运行很少的代码）同样输出警告：参数没有值，或者 ID 不在账号里，都会造成这种情况。
 """
 import json
 import os
@@ -22,21 +20,21 @@ import urllib.request
 
 TOKEN = "pgo-training"
 SKIPPED = {
-    "/api/push/messages",  # an event stream that never ends
-    "/api/sns/media",  # downloads from WeChat's servers
-    "/api/insight/get",  # needs an insight the account has none of
-    "/api/db/detect",  # looks for WeChat's folders on the machine
+    "/api/push/messages",  # 不会结束的事件流
+    "/api/sns/media",  # 从微信的服务器下载
+    "/api/insight/get",  # 需要一条见解，账号里没有
+    "/api/db/detect",  # 在本机上查找微信的文件夹
     "/api/db/wxid",
 }
-# Routes that answer nothing on the synthetic account, which has nothing for them to find.
+# 在合成账号上什么也不回答的路由：账号里没有它们要找的东西。
 EMPTY_OK = {
-    "/api/analytics/excluded",  # nobody is excluded from the statistics
+    "/api/analytics/excluded",  # 没有人被排除在统计之外
 }
-# How many sessions `chat counts` and `chat statuses` are asked about at once, as a page of the session list does.
+# `chat counts` 和 `chat statuses` 一次问多少个会话，与会话列表的一页相同。
 SESSIONS = 30
-# The routes that answer a message's file, and the type of the messages that have one.
+# 回答消息文件的路由，以及带这种文件的消息的类型。
 MEDIA = {"/api/chat/image-data": 3, "/api/chat/image-info": 3, "/api/chat/voice-data": 34, "/api/chat/video-data": 43}
-# The routes that failed: `get` has said so, there is no need to say again that they answered nothing.
+# 失败过的路由：`get` 已经报告过，不必再说它们什么也没回答。
 FAILED = set()
 
 
@@ -45,8 +43,8 @@ def warn(message):
 
 
 def nothing(answer):
-    """Whether an answer has nothing in it to read: no body, `{}`, `[]`, or an object with a list in which every list
-    and object is empty (`{"messages": [], "hasMore": false}`); its numbers, flags and texts do not count."""
+    """回答里是否没有可读的内容：没有正文、`{}`、`[]`，或者是含有列表、而其中每个列表和对象都为空的对象
+    （`{"messages": [], "hasMore": false}`）；数字、标志和文字不算内容。"""
     if isinstance(answer, dict):
         parts = [v for v in answer.values() if isinstance(v, (dict, list))]
         return not answer or (any(isinstance(v, list) for v in parts) and not any(parts))
@@ -55,12 +53,12 @@ def nothing(answer):
 
 def main():
     weflow, group, friend = sys.argv[1:4]
-    weflow = os.path.abspath(weflow)  # Windows looks a relative path with `/` up nowhere
+    weflow = os.path.abspath(weflow)  # Windows 上带 `/` 的相对路径在哪里都找不到
     windows = os.name == "nt"
     if windows:
         import ctypes
 
-        # whether Ctrl+C is ignored passes to the child: the server must not inherit it
+        # 是否忽略 Ctrl+C 会传给子进程：服务不能继承这个设置
         ctypes.windll.kernel32.SetConsoleCtrlHandler(None, False)
     server = subprocess.Popen(
         [weflow, "--json", "serve", "--port", "0", "--api-token", TOKEN, "--api-only"],
@@ -70,7 +68,7 @@ def main():
         text=True,
         encoding="utf-8",
         errors="replace",
-        # a console of its own, for the Ctrl+C of `stop` to reach the server alone
+        # 给服务单独一个控制台，`stop` 发出的 Ctrl+C 只到达它
         creationflags=subprocess.CREATE_NEW_CONSOLE if windows else 0,
     )
     try:
@@ -93,7 +91,7 @@ def main():
 
 
 def get(base, path, params=None, raw=False, quiet=False):
-    # a list is written as one parameter for each of its items
+    # 列表的每一项写成一个参数
     url = base + path + ("?" + urllib.parse.urlencode(params, doseq=True) if params else "")
     request = urllib.request.Request(url, headers={"Authorization": f"Bearer {TOKEN}"})
     try:
@@ -114,20 +112,20 @@ def train(base, group, friend):
     messages = get(base, "/api/chat/messages", {"session-id": group, "limit": 3000, "parsed": "true"}) or []
 
     def media_call(path, kind):
-        # not every message has its file on disk (one video in a dozen has): the first that answers
+        # 不是每条消息的文件都在磁盘上（十几个视频里大约有一个）：取第一条有回答的
         for m in [m for m in messages if m.get("localType") == kind][:200]:
             params = {"session-id": group, "local-id": m["localId"], "create-time": m["createTime"]}
             if get(base, path, params, quiet=True) is not None:
                 return (path, params)
         return None
 
-    # the answers are objects that hold the list: the members, the accounts
+    # 回答是包着列表的对象：群成员、公众号
     members = (get(base, "/api/group/members", {"chatroom-id": group, "counts": "true"}) or {}).get("members") or []
-    # a member that has written something, so that the reads of a member's messages have rows to read
+    # 选一个发过消息的成员，读取成员消息的路由才有行可读
     member = max(members, key=lambda m: m.get("messageCount") or 0, default={}).get("username") or friend
     accounts = (get(base, "/api/biz/accounts") or {}).get("accounts") or []
     account = next((a["username"] for a in accounts if a.get("username")), None)
-    # the sessions a page of the conversation list asks the counts and states of; the two of the account come first
+    # 会话列表的一页要问数量和状态的会话；传进来的两个会话排在最前
     listed = [s["username"] for s in get(base, "/api/chat/sessions") or [] if s.get("username")]
     sessions = [group, friend] + [s for s in listed if s not in (group, friend)]
     sessions = sessions[:SESSIONS]
@@ -142,7 +140,7 @@ def train(base, group, friend):
                 p = spec["components"]["parameters"][p["$ref"].rsplit("/", 1)[-1]]
             name = p["name"]
             if name == "sessions":
-                # not required, but a read of no session reads nothing
+                # 不是必需的参数，但不给会话时什么也不读
                 params[name] = sessions
                 continue
             if not p.get("required"):
@@ -179,7 +177,7 @@ def train(base, group, friend):
         calls.append(("/api/chat/image-data", {**image, "variant": "thumb"}))
     calls.append(("/api/chat/contacts", {"parsed": "true"}))
     calls.append(("/api/group/members", {"chatroom-id": group, "counts": "true"}))
-    full = {}  # whether a route has answered with something
+    full = {}  # 路由是否回答过有内容的结果
     for _ in range(2):
         for path, params in calls:
             full[path] = not nothing(get(base, path, params)) or full.get(path, False)
@@ -188,7 +186,7 @@ def train(base, group, friend):
         if "get" not in methods or not path.startswith("/api/") or path in SKIPPED:
             continue
         if path not in full:
-            # a media route is called with a message that has its file: the account may have none
+            # 媒体路由要用带文件的消息调用：账号里可能没有这样的消息
             why = "no message of the account has its file" if path in MEDIA else "a parameter it needs has no value"
             warn(f"{path} was not called: {why}")
         elif not full[path] and path not in FAILED and path not in EMPTY_OK:
@@ -200,7 +198,7 @@ def stop(server, windows):
         warn(f"the server exited early ({server.returncode})")
         return
     if windows:
-        # a Ctrl+C can only be sent to a console: a helper attaches to the server's and sends one there
+        # Ctrl+C 只能发给控制台：由一个辅助进程附加到服务的控制台上再发送
         subprocess.run([sys.executable, __file__, "--ctrl-c", str(server.pid)], check=False)
     else:
         server.send_signal(signal.SIGINT)
@@ -219,8 +217,8 @@ def ctrl_c(pid):
     kernel.FreeConsole()
     if not kernel.AttachConsole(pid):
         sys.exit(f"cannot attach to the console of {pid}")
-    kernel.SetConsoleCtrlHandler(None, True)  # this helper ignores the event it sends
-    kernel.GenerateConsoleCtrlEvent(0, 0)  # CTRL_C_EVENT to every process of the console
+    kernel.SetConsoleCtrlHandler(None, True)  # 这个辅助进程忽略自己发出的事件
+    kernel.GenerateConsoleCtrlEvent(0, 0)  # 向控制台的所有进程发送 CTRL_C_EVENT
 
 
 if __name__ == "__main__":

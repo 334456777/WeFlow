@@ -1,19 +1,19 @@
 #!/usr/bin/env bash
-# Prints the generated part of the release notes' "更新日志" section (Markdown) for release.yml.
-# usage: release-changelog.sh <tag> <commit>
-# Run inside a clone that has the history and tags; needs gh (with GH_TOKEN) and jq.
+# 为 release.yml 输出发布说明「更新日志」一节中自动生成的部分（Markdown）。
+# 用法：release-changelog.sh <tag> <提交>
+# 在含有历史和 tag 的 clone 里运行；需要 gh（带 GH_TOKEN）和 jq。
 #
-# It compares <commit> with the previous release, as release-previous.sh picks it. Pull requests come from the merge commits in between
-# ("Merge pull request #N" or a squash merge's "(#N)"), with the layers below each that came in by the same merge:
-# `gh stack merge` leaves main one merge commit, the top's, and every layer of the stack has it as its merge commit;
-# a layer's base is the head branch of the one below (#382). It lists:
-# - the issues those pull requests closed, grouped by label (增强/优化, bug/反常, everything else);
-# - the pull requests that closed no issue;
-# - the issues opened since the previous release that are still open.
-# Anything labelled 文档 without 增强/优化/bug/反常 is left out.
+# 把 <提交> 与上一个版本（由 release-previous.sh 选出）比较。PR 取自两者之间的合并提交
+# （「Merge pull request #N」或 squash 合并的「(#N)」），以及随同一次合并进来的下面各层：`gh stack merge`
+# 只在 main 上留下一个合并提交（最上层的），叠层的每一层都以它为合并提交；每一层的 base 是下一层的 head 分支（#382）。
+# 列出：
+# - 这些 PR 关闭的 issue，按标签分组（增强/优化、bug/反常、其他）；
+# - 没有关闭 issue 的 PR；
+# - 上一个版本之后新建、仍然开着的 issue。
+# 带「文档」标签而不带「增强」「优化」「bug」「反常」的一律不列。
 #
-# A number that is no pull request (a commit pushed to main may end in the (#N) of an issue) is skipped. Any other failed
-# read is tried again and then stops the script with an ::error:: line: no pull request is left out of the notes silently.
+# 不是 PR 的编号（直接推送到 main 的提交可能以 issue 的 (#N) 结尾）跳过。其他读取失败时先重试，仍失败就以一行
+# ::error:: 停止脚本：不让任何 PR 悄悄漏出发布说明。
 set -euo pipefail
 
 TAG="$1"
@@ -28,16 +28,15 @@ fi
 PREV="$(jq -r .tagName <<< "$PREV_JSON")"
 PREV_DATE="$(jq -r .publishedAt <<< "$PREV_JSON")"
 
-# Only the first parents: a commit inside a merged pull request may end in the (#N) of an issue
+# 只看第一父提交：合并进来的 PR 里的提交可能以 issue 的 (#N) 结尾
 MERGES="$(git log --first-parent --format=%s "$PREV..$SHA" |
   sed -nE 's/^Merge pull request #([0-9]+).*/\1/p; s/.*\(#([0-9]+)\)$/\1/p')"
 
 DEFAULT="$(gh repo view "$REPO" --json defaultBranchRef --jq .defaultBranchRef.name)"
 
-# gh_retry <what> <answer> <gh argument>...: prints what `gh <argument>...` prints. A failure (network, rate limit, 5xx)
-# is tried again, twice at most, and then reported on stderr as an ::error:: naming <what>, with return 1. A message
-# containing the text <answer> is gh's answer, not a failure: nothing is printed. Errexit is off inside a command
-# substitution, so every caller checks the status: OUT="$(gh_retry ...)" || exit 1
+# gh_retry <读的是什么> <回答> <gh 的参数>...：输出 `gh <参数>...` 的输出。失败（网络、限流、5xx）时最多再试两次，
+# 仍失败就在标准错误上报告一行写明 <读的是什么> 的 ::error::，并返回 1。含有 <回答> 这段文字的消息是 gh 的回答，
+# 不是失败：什么也不输出。命令替换里 errexit 不起作用，因此每个调用处都检查状态：OUT="$(gh_retry ...)" || exit 1
 gh_retry() {
   local what="$1" answer="$2" out attempt
   shift 2
@@ -57,16 +56,15 @@ gh_retry() {
   return 1
 }
 
-NOT_A_PR='Could not resolve to a PullRequest' # what GitHub answers for the number of an issue
+NOT_A_PR='Could not resolve to a PullRequest' # GitHub 对 issue 的编号这样回答
 
-# The layers below pull request $1 in its stack: down its base branches, the merged pull request whose head that
-# branch is and whose merge commit is the same, until a base is the default branch
+# 叠层中 PR $1 下面的各层：沿着 base 分支往下，找以该分支为 head、合并提交相同的已合并 PR，直到 base 是默认分支
 below() {
   local out base merge next
   out="$(gh_retry "the base of #$1" "$NOT_A_PR" pr view "$1" --repo "$REPO" --json baseRefName,mergeCommit \
     --jq '"\(.baseRefName) \(.mergeCommit.oid)"')" || return 1
   read -r base merge <<< "$out"
-  [ -n "$base" ] || return 0 # $1 is no pull request
+  [ -n "$base" ] || return 0 # $1 不是 PR
   while [ "$base" != "$DEFAULT" ]; do
     out="$(gh_retry "the pull request merged from branch $base" '' pr list --repo "$REPO" --state merged --head "$base" \
       --json number,baseRefName,mergeCommit \
@@ -77,7 +75,7 @@ below() {
   done
 }
 
-# Pull request $1 as one line of JSON; nothing when it is no pull request or is not merged
+# PR $1，写成一行 JSON；不是 PR 或没有合并时什么也不输出
 pr_json() {
   local out
   out="$(gh_retry "#$1" "$NOT_A_PR" api graphql -f owner="${REPO%/*}" -f name="${REPO#*/}" -F number="$1" -f query='
@@ -97,8 +95,7 @@ pr_json() {
   }' <<< "$out" || { echo "::error::could not read the answer for #$1 for the changelog: ${out//$'\n'/ }" >&2; return 1; }
 }
 
-# The loops run in the main shell, not in a pipeline or a command substitution, where errexit is off: `|| exit 1` stops
-# the script
+# 循环在主 shell 里运行，不放在管道或命令替换里（那里 errexit 不起作用）：`|| exit 1` 才能停止脚本
 ALL=""
 for n in $MERGES; do
   LAYERS="$(below "$n")" || exit 1
@@ -123,9 +120,9 @@ jq -r --argjson new "$NEW_JSON" --arg repo "$REPO" --arg prev "$PREV" --arg tag 
     elif any(.[]; . == "bug" or . == "反常") then "修复"
     elif any(.[]; . == "文档") then null
     else "其他" end;
-  # A title is plain text, but in the notes it is Markdown: GitHub takes an @name outside a code span for a mention
-  # and lists that account under Contributors on the release page (the CSS at-rule @layer would credit the account layer),
-  # so each one goes into a code span. A backtick with no closing one does not open a code span.
+  # 标题是纯文本，放进发布说明后却按 Markdown 解析：GitHub 把代码格式之外的 @name 当成提及，并把那个账号列在
+  # release 页面的 Contributors 里（CSS 的 at 规则 @layer 会让账号 layer 成为贡献者），因此每个 @name
+  # 都放进代码格式。没有配对的反引号不开始代码格式。
   def unmention:
     split("`") | length as $n | to_entries
     | map(if .key % 2 == 0 or .key == $n - 1
