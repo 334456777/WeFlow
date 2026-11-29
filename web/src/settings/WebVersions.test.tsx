@@ -35,6 +35,9 @@ describe('the WebUI versions (#406)', () => {
     render(<WebVersions health={HEALTH} onReload={onReload} />);
     await act(async () => {});
     expect(screen.getAllByRole('listitem').map(li => li.textContent)).toEqual([WEB.version + '正在使用 · 已下载']);
+    // 列表不空时没有说明：每行写着已下载还是大小
+    const versions = screen.getByRole('heading', { name: '可以换上的版本' }).closest('.settings-group')!;
+    expect(versions.querySelector('.settings-group-head p')).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: '检查更新' }));
     await act(async () => {});
@@ -79,6 +82,7 @@ describe('the WebUI versions (#406)', () => {
       : ok([])));
     render(<WebVersions health={HEALTH} />);
     await act(async () => {});
+    expect(screen.getByText('本机没有保存网页版本；检查更新后列出已发布的版本。')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '检查更新' }));
     await act(async () => {});
     expect(screen.getByRole('alert').textContent).toBe('cannot reach the registry');

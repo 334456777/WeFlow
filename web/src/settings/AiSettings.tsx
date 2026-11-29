@@ -132,8 +132,9 @@ export function AiSetting({ profile, engine, onSaved, onServe }: {
   const listed = models !== null && 'list' in models ? models.list : [];
   const offered = [...new Set([...listed.map(m => m.id), ...SUGGESTED_MODELS[format]])];
   return <form className="ai-form" onSubmit={save}>
-    <SettingsGroup title={t('自动生成')} note={t('这里的开关和「启动选项」里的灵感引擎都打开时才自动生成，只为下面「会话名单」允许的私聊写见解。')}>
-      <SettingRow name={t('开启 AI 见解')} text={t('关闭时，见解引擎和 insight scan 都不生成见解；测试连接和手动生成不受影响。')}>
+    <SettingsGroup title={t('自动生成')}>
+      {/* 关闭时，见解引擎和 `insight scan` 都不生成见解；测试连接和手动生成（`insight trigger`）不受影响 */}
+      <SettingRow name={t('开启 AI 见解')}>
         <Toggle label={t('开启 AI 见解')} checked={form.ai_insight_enabled === 'true'} onChange={on => set('ai_insight_enabled', on ? 'true' : 'false')} />
       </SettingRow>
       <SettingRow name={t('灵感引擎')} text={engine === undefined
@@ -145,7 +146,10 @@ export function AiSetting({ profile, engine, onSaved, onServe }: {
 
     {sessions && savedSessions && <InsightSessions value={sessions} saved={savedSessions.list} onChange={next => { setSessions(next); setNote(null); }} />}
 
-    <SettingsGroup title={t('发送给模型的内容')} note={t('打开的内容会随提问发给上面配置的模型服务。朋友圈和微博还要按会话绑定，需用 weflow config set 设置。')}>
+    {/* 朋友圈和微博也能随提问发送，但要按会话绑定，只能用 `weflow config set` 设置，这里不列出：
+        `ai_insight_allow_moments_context`、`ai_insight_moments_bindings`、`ai_insight_allow_social_context`、
+        `ai_insight_weibo_bindings` 等 */}
+    <SettingsGroup title={t('发送给模型的内容')} note={t('打开的内容会随提问发给模型服务。')}>
       <SettingRow name={t('最近的聊天内容')} text={chatSent
         ? t('每次生成见解时，发送这个会话最近的聊天记录。')
         : t('没有打开时，模型只收到提问和当前时间，几乎总是回答没有可说的（SKIP）。')}>
@@ -155,7 +159,7 @@ export function AiSetting({ profile, engine, onSaved, onServe }: {
         <label className="console-field"><span className="console-field-name">{t('发送的条数')}</span>
           <input className="console-input" type="text" inputMode="numeric" disabled={!chatSent} placeholder={t('默认 {n}', { n: CONTEXT.fallback })} aria-label={t('发送的条数')}
             value={form.ai_insight_context_count} onChange={e => set('ai_insight_context_count', e.target.value)} />
-          {countBad ? <small className="setting-warning">{wholeWarning(CONTEXT.min, CONTEXT.max)}</small> : <small>{t('条数越多，模型看到的越完整，每次请求也越长。')}</small>}</label>
+          {countBad && <small className="setting-warning">{wholeWarning(CONTEXT.min, CONTEXT.max)}</small>}</label>
       </div>
     </SettingsGroup>
 
@@ -172,7 +176,8 @@ export function AiSetting({ profile, engine, onSaved, onServe }: {
       <div className="settings-fields">
         <label className="console-field wide"><span className="console-field-name">{t('接口地址')}</span>
           <input className="console-input" type="url" spellCheck={false} placeholder={info.base} value={form.ai_model_api_base_url} onChange={e => set('ai_model_api_base_url', e.target.value)} />
-          <small className="ai-endpoint">{t('请求发到')} <code>POST {endpoint}</code>{!form.ai_model_api_base_url.trim() && <> · {t('留空时用官方地址')}</>}</small></label>
+          {/* 留空时是这种格式的官方地址，与占位文字相同 */}
+          <small className="ai-endpoint">{t('请求发到')} <code>POST {endpoint}</code></small></label>
         <label className="console-field"><span className="console-field-name">API Key</span>
           <span className="token-input"><Key size={16} aria-hidden="true" /><input type="password" autoComplete="off" spellCheck={false} aria-label="API Key"
             placeholder={profile?.aiKey ? t('已设置；留空则不修改') : t('还没有设置')} value={form.key} onChange={e => set('key', e.target.value)} /></span></label>

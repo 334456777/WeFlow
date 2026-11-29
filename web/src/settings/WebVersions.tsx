@@ -121,7 +121,8 @@ export function WebVersions({ health, onReload = () => window.location.reload() 
       <button type="button" className="secondary-button" disabled={busy !== null || !kept} onClick={check}>
         {busy === 'check' ? <CircleNotch size={12} className="spin" /> : <ArrowsClockwise size={12} />}{t('检查更新')}</button>
     </VersionInUse>
-    <SettingsGroup title={t('可以换上的版本')} note={kept && !list.length ? t('本机没有保存网页版本；检查更新后列出已发布的版本。') : t('本机保存的版本；检查更新后加上已发布的版本。')} actions={<button type="button" className="secondary-button" disabled={busy !== null || !kept} onClick={prune}>
+    {/* 列表先是本机保存的版本（标着「已下载」），检查更新后加上已发布的版本（标着大小）；列表为空时说明怎样列出 */}
+    <SettingsGroup title={t('可以换上的版本')} note={kept && !list.length && t('本机没有保存网页版本；检查更新后列出已发布的版本。')} actions={<button type="button" className="secondary-button" disabled={busy !== null || !kept} onClick={prune}>
       {busy === 'prune' ? <CircleNotch size={12} className="spin" /> : <Trash size={12} />}{t('清理旧版本')}</button>}>
       {kept && list.length > 0 && <ul className="cache-list" aria-label={t('网页版本')}>
         {shown.map(row => {

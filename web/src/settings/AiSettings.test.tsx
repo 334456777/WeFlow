@@ -37,6 +37,9 @@ describe('AI settings', () => {
     expect(calls.every(c => !c.url.includes('ai_model_api_key'))).toBe(true);
     expect((screen.getByLabelText('API Key') as HTMLInputElement).placeholder).toBe('已设置；留空则不修改');
     expect((screen.getByRole('checkbox', { name: '开启 AI 见解' }) as HTMLInputElement).checked).toBe(true);
+    // 两者都打开才自动生成：开关和说明灵感引擎是否在运行的一行在「自动生成」同一组
+    const auto = screen.getByRole('heading', { name: '自动生成' }).closest('.settings-group')!;
+    expect(Array.from(auto.querySelectorAll('.setting-copy h4'), h => h.textContent)).toEqual(['开启 AI 见解', '灵感引擎']);
     const save = screen.getByRole('button', { name: '保存' }) as HTMLButtonElement;
     expect(save.disabled).toBe(true);
 
@@ -111,6 +114,7 @@ describe('AI settings', () => {
     // 默认关闭：模型看不到聊天，条数没有意义，输入框禁用
     expect(sent.checked).toBe(false);
     expect(count.disabled).toBe(true);
+    expect(document.body.textContent).toContain('打开的内容会随提问发给模型服务。');
     expect(document.body.textContent).toContain('几乎总是回答没有可说的（SKIP）');
 
     fireEvent.click(sent);

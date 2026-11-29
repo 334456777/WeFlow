@@ -72,14 +72,19 @@ export function useSettingsPage(shell: Shell, prefs: Preferences, { profiles: { 
   const section = (id: SectionId): ReactNode => {
     switch (id) {
       case 'connection':
-        return <SettingsSection title={sectionLabel(id)} lead={t('连接到 weflow serve 后读取本机记录；连接过再断开时保留已读到的记录，从未连接时显示示例数据。')}>
+        // 各页连上 weflow serve 后读取本机记录；连接过再断开时保留已读到的记录（api/records.ts），
+        // 从未连接时由示例服务端回答（src/mock/）。断开时「weflow serve」一行的 `backendDetail` 说明这一点，
+        // 示例记录在各页标为示例数据
+        return <SettingsSection title={sectionLabel(id)}>
           <ConnectionSettings backend={backend} recheck={recheck} />
         </SettingsSection>;
       case 'accounts':
-        return <SettingsSection title={sectionLabel(id)} lead={t('每个配置档案对应一个微信账号。切换档案后，各页重新读取这个账号的记录。')}>
+        // 每个配置档案对应一个微信账号；切换档案后各页重新读取这个账号的记录，切换的结果里写明
+        return <SettingsSection title={sectionLabel(id)}>
           {!usable ? offline
             : profiles ? <Accounts profiles={profiles} onChanged={reload} onSetup={onSetup} />
-              : failed ? <SettingsGroup><SettingRow name={t('读不到账号配置')} text={t('weflow 5.0.0-rc.7 起才能在网页里查看。')}>
+              // `config profiles` 失败，或者回答的不是档案列表
+              : failed ? <SettingsGroup><SettingRow name={t('读不到账号配置')}>
                 <button className="secondary-button" type="button" onClick={onSetup}>{t('配置向导')}</button></SettingRow></SettingsGroup>
                 : <SettingsGroup title={t('配置档案')}><AccountsSkeleton /></SettingsGroup>}
         </SettingsSection>;
@@ -88,11 +93,12 @@ export function useSettingsPage(shell: Shell, prefs: Preferences, { profiles: { 
           <AppearanceSettings prefs={prefs} theme={theme} setTheme={setTheme} skin={skin} setSkin={setSkin} />
         </SettingsSection>;
       case 'serve':
-        return <SettingsSection title={sectionLabel(id)} lead={t('weflow serve 启动时用的选项，保存在服务端的配置文件里，重启后生效。启动命令里给出的选项优先；留空的项用灰色的默认值。')}>
+        return <SettingsSection title={sectionLabel(id)} lead={t('weflow serve 启动时用的选项，保存在服务端的配置文件里，重启后生效；启动命令里给出的选项优先。')}>
           {usable ? <ServeOptions onAi={() => go('ai')} /> : offline}
         </SettingsSection>;
       case 'ai':
-        return <SettingsSection title={sectionLabel(id)} lead={t('灵感信箱用的 AI 模型接口，保存在当前档案里。')}>
+        // 这里的模型接口也用于我的足迹的 AI 总结（`insight footprint-summary`）
+        return <SettingsSection title={sectionLabel(id)} lead={t('保存在当前档案里。')}>
           {usable ? <AiSetting profile={profile} engine={acting?.insight} onSaved={reload} onServe={() => go('serve')} /> : offline}
         </SettingsSection>;
       case 'cache':
@@ -100,11 +106,13 @@ export function useSettingsPage(shell: Shell, prefs: Preferences, { profiles: { 
           {usable ? <CacheSetting /> : offline}
         </SettingsSection>;
       case 'web':
-        return <SettingsSection title={sectionLabel(id)} lead={t('网页和 weflow 分开发布，可以在这里换成其他版本。')}>
+        // 网页和 weflow 分开发布（#148），这里换网页的版本
+        return <SettingsSection title={sectionLabel(id)}>
           {connected && acting ? <WebVersions health={acting} /> : <><VersionInUse />{offline}</>}
         </SettingsSection>;
       case 'console':
-        return <SettingsSection title={sectionLabel(id)} lead={t('CLI 独有的工具，以及按 OpenAPI 运行任意命令的控制台。')}>
+        // CLI 独有的工具和按 `/openapi.json` 运行任意命令的控制台，各是一组
+        return <SettingsSection title={sectionLabel(id)}>
           {connected ? <>
             <SettingsGroup title={t('CLI 工具')}><AdvancedTools onOpen={setConsolePick} /></SettingsGroup>
             <SettingsGroup title={t('运行命令')}><CommandConsole pick={consolePick} onPicked={consolePicked} /></SettingsGroup>

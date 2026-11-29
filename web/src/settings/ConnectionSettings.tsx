@@ -41,8 +41,8 @@ export function ConnectionSettings({ backend, recheck }: { backend: Backend; rec
       {running && <SettingRow name={t('运行方式')} text={running} />}
     </SettingsGroup>
     <SettingsGroup title={t('令牌')} note={tokenSaved
-      ? t('这个标签页保存了令牌，关闭后清除。需要更换时在这里粘贴，只保存在这个标签页里。')
-      : t('没有保存令牌：从 weflow serve 启动时给出的地址打开网页，可自动连接。需要更换时在这里粘贴，只保存在这个标签页里。')}
+      ? t('这个标签页保存了令牌，关闭后清除。')
+      : t('没有保存令牌：从 weflow serve 启动时给出的地址打开网页，可自动连接。粘贴的令牌只保存在这个标签页里。')}
       actions={tokenSaved && <button className="secondary-button" type="button" onClick={() => setToken(null)}>{t('清除')}</button>}>
       <TokenForm label={t('新的令牌')} />
     </SettingsGroup>
