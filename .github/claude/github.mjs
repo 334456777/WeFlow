@@ -49,8 +49,8 @@ async function getAll(path) {
  * @typedef {object} Ask
  * @property {number} number 提问所在的 issue 或 PR
  * @property {string} author 提问者的登录名
- * @property {string | null} question 提及 @claude 的文字；提问就是 issue 本身时为 null
- * @property {string | null} reactOn 提及 @claude 的那条内容的 reactions 接口；评审和手动运行没有
+ * @property {string | null} question 提及 `@claude` 的文字；提问就是 issue 本身时为 null
+ * @property {string | null} reactOn 提及 `@claude` 的那条内容的 reactions 接口；评审和手动运行没有
  * @property {number | null} reviewRoot 提问所在讨论串的顶层评审评论，回复发在它下面
  * @property {number | null} reviewId 在正文里提问的那次评审
  * @property {string | null} model 手动运行选的模型别名（opus 或 sonnet）
