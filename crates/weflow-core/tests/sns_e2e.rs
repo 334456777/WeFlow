@@ -176,6 +176,8 @@ fn moments_whose_rows_name_no_poster_are_counted_from_the_timeline() {
         (1100, 3, Some(200))
     );
     assert_eq!(hub.sns_export_stats(Freshness::Cached).unwrap(), stats);
+    // 冷却期内再读一次：时间线不再遍历，结果仍是上次由时间线得出的，不变成表里的 0（#1455）
+    assert_eq!(hub.sns_export_stats(Freshness::Fresh).unwrap(), stats);
     let counts = hub.sns_user_post_counts(Freshness::Fresh).unwrap();
     assert_eq!(
         (counts["wxid_bob"], counts["wxid_carol"], counts["wxid_me"]),
