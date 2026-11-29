@@ -3,13 +3,10 @@
 import { useState } from 'react';
 import type { FormEvent } from 'react';
 import { CheckCircle, CircleNotch, Plus, Trash, Warning } from '@phosphor-icons/react';
-import { ApiError } from '../api/client';
 import { clearAccount, planClearAccount, profileNameProblem, switchProfile, type ClearPlan, type Profile } from '../api/setup';
 import { formatSize } from '../format';
-import { SettingRow, SettingsGroup } from './layout';
+import { NoteLine, reason, SettingRow, SettingsGroup } from './layout';
 import { t } from '../i18n';
-
-const reason = (problem: unknown, fallback: string) => (problem instanceof ApiError && problem.message) || fallback;
 
 /** 用几个字说明档案配置到了哪一步。 */
 export function profileState(p: Profile): string {
@@ -66,7 +63,7 @@ export function Accounts({ profiles, onChanged, onSetup }: {
     finally { setBusy(null); }
   };
   const clear = () => { void run('clear', clearAccount, t('已清除这个账号的数据，档案里的账号和密钥也已移除。')).then(ok => { if (ok) setPlan(null); }); };
-  const noteLine = note && <p className={'account-note' + (note.error ? ' setting-warning' : '')} role={note.error ? 'alert' : undefined} aria-live="polite">{note.text}</p>;
+  const noteLine = <NoteLine note={note} />;
 
   return <>
     <SettingsGroup title={t('配置档案')} actions={!adding && <button type="button" className="secondary-button" onClick={() => { setAdding(true); setPlan(null); }}><Plus size={14} />{t('添加账号')}</button>}>

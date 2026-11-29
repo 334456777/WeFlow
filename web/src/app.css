@@ -540,7 +540,6 @@ time, .num { font-variant-numeric: tabular-nums; }
 /* 任务的时间线。 */
 .task-list { margin: 0; padding: 0; list-style: none; }
 .task { position: relative; display: flex; align-items: flex-start; gap: var(--space-2); padding-bottom: var(--space-3); }
-.task.last { padding-bottom: 0; }
 .task-icon { display: flex; align-items: center; justify-content: center; width: 20px; height: 20px; flex-shrink: 0; border-radius: 50%; color: var(--fg-subtle); transition: box-shadow var(--duration-base) var(--ease-out), color var(--duration-base) var(--ease-glow); }
 /* 完成的步骤像勾选框一样勾上，显示对勾。 */
 .task.complete .task-icon { box-shadow: var(--check-shadow-on); color: var(--check-fg-on); }

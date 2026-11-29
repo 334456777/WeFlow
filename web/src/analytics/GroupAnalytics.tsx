@@ -1,7 +1,7 @@
 // 群聊分析（#207）：从列表里选的一个群的各类消息、按小时的分布和发言最多的成员，一个成员的数字、常说的话和消息，
 // 以及操作控制台里把它们作为服务端的作业导出的卡片。
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowClockwise, ArrowLeft, CaretDown, CircleNotch, DownloadSimple, MagnifyingGlass, UsersThree } from '@phosphor-icons/react';
+import { ArrowLeft, CaretDown, CircleNotch, DownloadSimple, MagnifyingGlass, UsersThree } from '@phosphor-icons/react';
 import { Avatar } from '../Avatar';
 import { ApiError } from '../api/client';
 import { hourBars, typeBars } from '../api/analytics';
@@ -9,6 +9,7 @@ import {
   getGroupHours, getGroupMedia, getGroupRanking, getMember, getMemberMessages, memberMessagesExport, membersExport,
   type DayRange, type Group, type GroupRanked, type MemberMessage,
 } from '../api/groups';
+import { Failed } from '../Failed';
 import { runJob } from '../jobs/useJobs';
 import { useRead } from '../useRead';
 import { Popover } from '../Popover';
@@ -18,10 +19,6 @@ import { Columns } from '../charts';
 import { day, Shares } from './AnalyticsViews';
 import type { GroupsState } from './useAnalytics';
 import { locale, t } from '../i18n';
-
-const Failed = ({ message, onRetry }: { message: string; onRetry(): void }) =>
-  <div className="pane-message" role="alert"><strong>{t('读取失败')}</strong><p>{message}</p>
-    <button type="button" className="secondary-button" onClick={onRetry}><ArrowClockwise size={12} />{t('重试')}</button></div>;
 
 /** 最多列出这么多个群，其余的按群名搜索找到。 */
 const LISTED = 50;
@@ -36,15 +33,15 @@ export function GroupPicker({ state, selected, onSelect, onRetry }: { state: Gro
     const words = keyword.trim().toLowerCase();
     return words ? groups.filter(g => g.displayName.toLowerCase().includes(words)) : groups;
   }, [groups, keyword]);
-  if (state.status === 'error') return <Failed message={state.message} onRetry={onRetry} />;
+  if (state.status === 'error') return <Failed title={t('读取失败')} message={state.message} onRetry={onRetry} />;
   if (state.status !== 'ready') return <ListSkeleton label={t('正在读取群聊')} rows={1} />;
   if (!groups.length) return <p className="muted">{t('没有群聊。')}</p>;
   const close = (focus: boolean) => { if (focus) anchor.current?.focus(); setOpen(false); };
   return <>
     <button ref={anchor} type="button" className={'group-picker as-control' + (open ? ' on' : '')} aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen(!open)}>
       <span className="avatar avatar-initial" aria-hidden="true"><UsersThree size={20} /></span>
-      <span className="rank-copy"><strong className="clamp-1">{selected?.displayName ?? t('选择群聊')}</strong>
-        <span className="cache-text">{selected ? t('{memberCount} 位成员', { memberCount: n(selected.memberCount) }) : t('共 {n} 个群聊', { n: n(groups.length) })}</span></span>
+      <span className="rank-copy"><strong className="clamp-1">{selected?.displayName}</strong>
+        <span className="cache-text">{selected && t('{memberCount} 位成员', { memberCount: n(selected.memberCount) })}</span></span>
       <CaretDown size={14} aria-hidden="true" />
     </button>
     <Popover anchor={anchor} open={open} onClose={reason => close(reason === 'escape')} label={t('选择群聊')} className="group-popover">
@@ -80,7 +77,7 @@ function MemberRow({ rank, ranked, top, onOpen }: { rank: number; ranked: GroupR
 export function GroupStats({ group, range, onMember }: { group: Group; range: DayRange; onMember(member: { username: string; displayName: string; avatarUrl?: string }): void }) {
   const [state, retry] = useRead(group.username + '|' + range.from + '|' + range.to, signal =>
     Promise.all([getGroupMedia(group.username, range, signal), getGroupHours(group.username, range, signal), getGroupRanking(group.username, range, signal)]));
-  if (state.status === 'error') return <Failed message={state.message} onRetry={retry} />;
+  if (state.status === 'error') return <Failed title={t('读取失败')} message={state.message} onRetry={retry} />;
   if (state.status === 'loading') return <div className="analytics-page" aria-busy="true"><GridSkeleton label={t('正在统计「{name}」', { name: group.displayName })} cells={4} /><ListSkeleton label={t('正在读取活跃成员')} rows={5} /></div>;
   const [media, hours, ranking] = state.value;
   const top = ranking[0]?.messageCount ?? 0;
@@ -133,7 +130,7 @@ export function MemberView({ group, member, range, onBack }: { group: Group; mem
     <Avatar name={member.displayName} url={member.avatarUrl} />
     <span className="rank-copy"><strong className="clamp-1">{member.displayName}</strong></span>
   </div>;
-  if (state.status === 'error') return <>{head}<Failed message={state.message} onRetry={retry} /></>;
+  if (state.status === 'error') return <>{head}<Failed title={t('读取失败')} message={state.message} onRetry={retry} /></>;
   if (state.status === 'loading') return <div className="analytics-page" aria-busy="true">{head}<GridSkeleton label={t('正在统计{name}的消息', { name: member.displayName })} cells={4} /></div>;
   const { statistics: s, timeDistribution, commonPhrases, commonEmojis } = state.value;
   return <div className="analytics-page">

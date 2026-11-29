@@ -20,13 +20,17 @@ function files(dir: string): string[] {
       ? [relative(src, join(dir, entry.name)).replaceAll('\\', '/')] : []);
 }
 
-const read = (path: string) => readFileSync(join(src, path), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
-const all = files(src);
 /**
- * 每个样式表和脚本的文字，以路径为键。只去掉了块注释（包括 JSDoc），`//` 注释仍在其中：
- * 脚本的 `//` 注释里写的 `var(--x)` 和带引号或反引号的 `--x`，同样算作读取和设置。
+ * 去掉注释后的文字：样式表只有块注释；脚本的注释和字符串按源码的顺序一次匹配，谁先出现先算谁，
+ * `//` 注释里的引号不开始字符串，字符串里的 `//` 也不开始注释（与 plugins/iconWeights.ts 的 `codeOnly` 相同，#1354）。
  */
-const texts = new Map(all.map(path => [path, read(path)]));
+const code = (path: string, text: string) => path.endsWith('.css')
+  ? text.replace(/\/\*[\s\S]*?\*\//g, '')
+  : text.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*|'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*"|`(?:\\[\s\S]|[^`\\])*`/g,
+    found => (found.startsWith('/') ? '' : found));
+const all = files(src);
+/** 每个样式表和脚本去掉注释后的文字，以路径为键：注释里写到的 `var(--x)` 和带引号的 `--x` 不算读取和设置。 */
+const texts = new Map(all.map(path => [path, code(path, readFileSync(join(src, path), 'utf8'))]));
 const sheets = all.filter(path => path.endsWith('.css'));
 const scripts = all.filter(path => !path.endsWith('.css'));
 const names = (text: string, pattern: RegExp) => new Set([...text.matchAll(pattern)].map(match => match[1]));
@@ -62,6 +66,13 @@ function strayTokens(texts: Map<string, string>): string[] {
 }
 
 describe('the skin’s tokens', () => {
+  test('a comment reads and sets nothing, a string with // in it still does', () => {
+    const script = "// 读 var(--a)，设 '--b'\n/* var(--c) */ el.style.setProperty('--d', 'url(//x)'); // '--e'\nconst f = `var(--f) // ${g}`;";
+    expect([...reads(code('a.ts', script))]).toEqual(['--f']);
+    expect([...named(code('a.ts', script))]).toEqual(['--d']);
+    expect([...declared(code('a.css', '/* --a: 1; */ .x { --b: url(//y); }'))]).toEqual(['--b']);
+  });
+
   test('only a skin reads or sets its raw tokens', () => {
     expect(rawAstray(texts)).toEqual([]);
   });

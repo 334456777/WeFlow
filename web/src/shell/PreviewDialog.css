@@ -44,7 +44,6 @@
 /* 通过飞行打开时关掉框自己的放大动画，直到不经过飞行地关闭为止；背景照常淡入 */
 .preview-dialog[data-flown] .preview-content { animation: none; }
 .preview-content header { display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); padding: var(--space-2) var(--space-2) var(--space-2) var(--space-4); font-size: var(--text-sm); }
-.preview-content > img { width: auto; max-height: calc(100dvh - var(--preview-room-y)); margin: 0 auto; object-fit: contain; }
 /*
  * 图片放在框里的凹陷中；下方左边是「原图」，中间是扁长的箭头，右边是「下载」（#341）。
  */

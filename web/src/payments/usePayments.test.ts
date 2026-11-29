@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from '#test';
 import { emitLive, LIVE_COMMAND_MS } from '../api/live';
 import type { Payment } from '../api/pay';
 import { exportPayments } from './payExport';
-import { ALL_PAYMENTS, matches, merchantsOf, totalsOf, usePayments, withinDays } from './usePayments';
+import { merchantsOf, totalsOf, usePayments, withinDays } from './usePayments';
 
 const at = (day: number) => Math.floor(new Date(2026, 9, day, 9).getTime() / 1000);
 const pay = (id: string, merchant: string, amount: number | null, day: number, refund = false): Payment =>
@@ -60,10 +60,9 @@ describe('payments', () => {
     expect(urls).toHaveLength(4);
   });
 
-  it('narrows them by days and payee', () => {
+  it('narrows them by days', () => {
     expect(withinDays(payments, { from: '2026-10-02', to: '2026-10-11' }).map(p => p.id)).toEqual(['b', 'c']);
     expect(withinDays(payments, { from: '2026-10-11', to: '' }).map(p => p.id)).toEqual(['a', 'b']);
-    expect(matches(payments, { ...ALL_PAYMENTS, merchant: '出行' }).map(p => p.id)).toEqual(['c', 'd']);
   });
 
   it('adds them up per payee and in all, refunds apart', () => {
@@ -76,7 +75,7 @@ describe('payments', () => {
     vi.spyOn(URL, 'createObjectURL').mockImplementation(blob => { saved.push(blob as Blob); return 'blob:x'; });
     vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
     const filter = { merchant: '咖啡', from: '2026-10-01', to: '' };
-    const chosen = matches(payments, filter);
+    const chosen = withinDays(payments, filter).filter(p => p.merchant === filter.merchant);
 
     expect((await exportPayments(chosen, filter, 'Excel')).fileName).toBe('微信支付_咖啡_2026-10-01_最近.xlsx');
     const sheet = strFromU8(unzipSync(new Uint8Array(await saved[0].arrayBuffer()))['xl/worksheets/sheet1.xml']);

@@ -71,7 +71,6 @@ function openTag(text: string, from: number): OpenTag {
   let i = from + 1;
   while (i < text.length && /[\w$]/.test(text[i])) i++;
   const nameEnd = i;
-  const start = i;
   let brace = 0;
   try {
     while (i < text.length) {
@@ -84,7 +83,7 @@ function openTag(text: string, from: number): OpenTag {
         i++;
         continue;
       }
-      if (c === '>' && brace === 0) return { attrs: text.slice(start, i), closed: true, next: i + 1 };
+      if (c === '>' && brace === 0) return { attrs: text.slice(nameEnd, i), closed: true, next: i + 1 };
       i++;
     }
   } catch { /* 字符串没有结束：读不出这个标签 */ }

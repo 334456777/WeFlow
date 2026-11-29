@@ -3,14 +3,10 @@
 import { useEffect, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import { ArrowRight, CircleNotch } from '@phosphor-icons/react';
-import { ApiError } from '../api/client';
 import { getSetting, setSetting, unsetSetting } from '../api/settings';
 import { GridSkeleton } from '../Skeleton';
-import { SaveBar, SettingRow, SettingsGroup, Toggle, wholeIn, wholeWarning } from './layout';
+import { NoteLine, reason, SaveBar, SettingRow, SettingsGroup, Toggle, wholeIn, wholeWarning, type Note } from './layout';
 import { msg, t } from '../i18n';
-
-const reason = (problem: unknown, fallback: string) => (problem instanceof ApiError && problem.message) || fallback;
-type Note = { text: string; error?: boolean } | null;
 
 /** 整数选项，带标签和没有保存时服务端使用的值；显示时经过 t()。 */
 const NUMBERS = [
@@ -89,7 +85,7 @@ export function ServeOptions({ onAi }: { onAi(): void }) {
   };
 
   if (!form) {
-    return <SettingsGroup>{note ? <p className="account-note setting-warning" role="alert">{note.text}</p> : <GridSkeleton label={t('正在读取启动选项')} cells={4} />}</SettingsGroup>;
+    return <SettingsGroup>{note ? <NoteLine note={note} /> : <GridSkeleton label={t('正在读取启动选项')} cells={4} />}</SettingsGroup>;
   }
   const number = (n: (typeof NUMBERS)[number]) => <label key={n.key} className="console-field"><span className="console-field-name">{t(n.label)}</span>
     <input className="console-input" type="text" inputMode="numeric" placeholder={t(n.fallback)} value={form[n.key]} onChange={e => set(n.key, e.target.value)} />
@@ -126,7 +122,7 @@ export function ServeOptions({ onAi }: { onAi(): void }) {
         <small>{t('留空表示不为任何会话下载原图。')}</small></label>
     </SettingsGroup>
     <SaveBar note={note
-      ? <p className={'account-note' + (note.error ? ' setting-warning' : '')} role={note.error ? 'alert' : undefined} aria-live="polite">{note.text}</p>
+      ? <NoteLine note={note} />
       : changed && <p className="account-note">{t('有未保存的修改，重启 weflow serve 后生效。')}</p>}>
       <button type="submit" className="primary-button" disabled={busy || !changed || bad.length > 0}>{busy ? <CircleNotch size={14} className="spin" /> : null}{t('保存')}</button>
     </SaveBar>
