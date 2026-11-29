@@ -175,6 +175,21 @@ async fn request_json(
     serde_json::from_str(&text).map_err(|_| "Weibo API returned a non-JSON response".to_string())
 }
 
+/// 读微博用的两个主机：有 cookie 时读网页版的接口，没有时读移动版的接口。
+#[derive(Clone, Copy)]
+struct Hosts<'a> {
+    /// 网页版，即 `https://weibo.com`。
+    desktop: &'a str,
+    /// 移动版，即 `https://m.weibo.cn`。
+    mobile: &'a str,
+}
+
+/// 微博自己的主机（测试换成本机的服务）。
+const WEIBO: Hosts<'static> = Hosts {
+    desktop: "https://weibo.com",
+    mobile: "https://m.weibo.cn",
+};
+
 /// 与 JavaScript 的 `encodeURIComponent` 一样编码 `s`。
 fn enc(s: &str) -> String {
     let mut out = String::new();
@@ -198,14 +213,15 @@ fn enc(s: &str) -> String {
     out
 }
 
-async fn fetch_timeline(uid: &str, cookie: &str) -> Result<Vec<Value>, String> {
+async fn fetch_timeline(hosts: Hosts<'_>, uid: &str, cookie: &str) -> Result<Vec<Value>, String> {
     let v = request_json(
         &format!(
-            "https://weibo.com/ajax/profile/getWaterFallContent?uid={}",
+            "{}/ajax/profile/getWaterFallContent?uid={}",
+            hosts.desktop,
             enc(uid)
         ),
         Some(cookie),
-        &format!("https://weibo.com/u/{}", enc(uid)),
+        &format!("{}/u/{}", hosts.desktop, enc(uid)),
         USER_AGENT,
     )
     .await?;
@@ -219,16 +235,17 @@ async fn fetch_timeline(uid: &str, cookie: &str) -> Result<Vec<Value>, String> {
 }
 
 /// 没有 cookie 时从移动版 `m.weibo.cn` 的接口读取 `uid` 的微博列表（容器 ID 为 `107603<uid>`）。
-async fn fetch_mobile_timeline(uid: &str) -> Result<Vec<Value>, String> {
+async fn fetch_mobile_timeline(hosts: Hosts<'_>, uid: &str) -> Result<Vec<Value>, String> {
     let container = format!("107603{uid}");
     let v = request_json(
         &format!(
-            "https://m.weibo.cn/api/container/getIndex?type=uid&value={}&containerid={}",
+            "{}/api/container/getIndex?type=uid&value={}&containerid={}",
+            hosts.mobile,
             enc(uid),
             enc(&container)
         ),
         None,
-        &format!("https://m.weibo.cn/u/{}", enc(uid)),
+        &format!("{}/u/{}", hosts.mobile, enc(uid)),
         MOBILE_USER_AGENT,
     )
     .await?;
@@ -260,14 +277,15 @@ async fn fetch_mobile_timeline(uid: &str) -> Result<Vec<Value>, String> {
     Ok(rows)
 }
 
-async fn fetch_detail(id: &str, cookie: &str) -> Result<Value, String> {
+async fn fetch_detail(hosts: Hosts<'_>, id: &str, cookie: &str) -> Result<Value, String> {
     let v = request_json(
         &format!(
-            "https://weibo.com/ajax/statuses/show?id={}&isGetLongText=true",
+            "{}/ajax/statuses/show?id={}&isGetLongText=true",
+            hosts.desktop,
             enc(id)
         ),
         Some(cookie),
-        &format!("https://weibo.com/detail/{}", enc(id)),
+        &format!("{}/detail/{}", hosts.desktop, enc(id)),
         USER_AGENT,
     )
     .await?;
@@ -297,6 +315,16 @@ pub async fn fetch_recent_posts(
     cookie_input: &str,
     requested_count: i64,
 ) -> Result<Vec<WeiboPost>, String> {
+    fetch_recent_posts_from(WEIBO, uid_input, cookie_input, requested_count).await
+}
+
+/// 同 [`fetch_recent_posts`]，从 `hosts` 读取。
+async fn fetch_recent_posts_from(
+    hosts: Hosts<'_>,
+    uid_input: &str,
+    cookie_input: &str,
+    requested_count: i64,
+) -> Result<Vec<WeiboPost>, String> {
     let uid = normalize_uid(uid_input)?;
     let cookie = normalize_cookie_input(cookie_input)?;
     let has_cookie = !cookie.is_empty();
@@ -318,9 +346,9 @@ pub async fn fetch_recent_posts(
         }
     }
     let raw = if has_cookie {
-        fetch_timeline(&uid, &cookie).await?
+        fetch_timeline(hosts, &uid, &cookie).await?
     } else {
-        fetch_mobile_timeline(&uid).await?
+        fetch_mobile_timeline(hosts, &uid).await?
     };
     let mut posts = Vec::new();
     for item in &raw {
@@ -342,7 +370,7 @@ pub async fn fetch_recent_posts(
         }
         let mut text = merge_retweet_text(item);
         if item.get("isLongText").and_then(Value::as_bool) == Some(true) && has_cookie {
-            if let Ok(detail) = fetch_detail(&id, &cookie).await {
+            if let Ok(detail) = fetch_detail(hosts, &id, &cookie).await {
                 text = merge_retweet_text(&detail);
             }
         }
@@ -406,5 +434,181 @@ mod tests {
             merge_retweet_text(&serde_json::json!({ "text_raw": "solo" })),
             "solo"
         );
+    }
+
+    /// 本机服务上的两个「微博」：`base` 同时充当网页版和移动版。
+    fn hosts(base: &str) -> Hosts<'_> {
+        Hosts {
+            desktop: base,
+            mobile: base,
+        }
+    }
+
+    /// 有 cookie 时读网页版的接口，带着 cookie 和网页的请求头；长微博另取全文，取不到时用列表里的文字；
+    /// 没有 ID 或没有文字的跳过，最多 5 条；结果缓存起来，同样的请求只访问一次微博。
+    #[tokio::test]
+    async fn posts_come_from_the_web_api_with_the_cookie_and_long_texts_in_full() {
+        let list = serde_json::json!({ "ok": 1, "data": { "list": [
+            { "idstr": "100", "text_raw": "first\u{200b} http://t.cn/AbC12", "created_at": "Mon Nov 27 10:00:00 +0800 2023" },
+            { "id": 200, "isLongText": true, "text_raw": "cut sho" },
+            { "idstr": "", "text_raw": "no id" },
+            { "idstr": "300", "isLongText": true, "text_raw": "kept short" },
+            { "idstr": "400", "text_raw": "转发微博", "retweeted_status": { "text_raw": "the original" } },
+            { "idstr": "500", "text_raw": "   " },
+            { "idstr": "600", "text_raw": "sixth" },
+            { "idstr": "700", "text_raw": "seventh" }
+        ] } });
+        let (base, seen) = crate::test_http::serve(vec![
+            (
+                "/ajax/profile/getWaterFallContent?uid=1234567",
+                "200 OK",
+                list.to_string().into_bytes(),
+            ),
+            (
+                "/ajax/statuses/show?id=200&",
+                "200 OK",
+                br#"{"id":200,"text_raw":"the whole long text"}"#.to_vec(),
+            ),
+        ]);
+        let cookie = r#"[{"domain":".weibo.com","name":"SUB","value":"abc"}]"#;
+        let posts = fetch_recent_posts_from(hosts(&base), "weibo.com/u/1234567", cookie, 99)
+            .await
+            .unwrap();
+        let texts: Vec<&str> = posts.iter().map(|p| p.text.as_str()).collect();
+        assert_eq!(
+            texts,
+            [
+                "first",
+                "the whole long text",
+                "kept short",
+                "转发：the original",
+                "sixth"
+            ]
+        );
+        assert_eq!(posts[0].created_at, "Mon Nov 27 10:00:00 +0800 2023");
+        let first = seen.lock().unwrap()[0].clone();
+        assert_eq!(first.header("cookie"), Some("SUB=abc"));
+        assert_eq!(
+            first.header("referer"),
+            Some(format!("{base}/u/1234567").as_str())
+        );
+        assert_eq!(first.header("x-requested-with"), Some("XMLHttpRequest"));
+        assert!(first.header("user-agent").unwrap().contains("Windows NT"));
+        let asked = seen.lock().unwrap().len();
+        assert_eq!(asked, 3, "the list and the two long posts");
+
+        let again = fetch_recent_posts_from(hosts(&base), "1234567", "Cookie: SUB=abc", 99)
+            .await
+            .unwrap();
+        assert_eq!(again, posts);
+        assert_eq!(seen.lock().unwrap().len(), asked, "from the cache");
+        let one = fetch_recent_posts_from(hosts(&base), "1234567", "SUB=abc", 0)
+            .await
+            .unwrap();
+        assert_eq!(one.len(), 1, "at least one post is asked for");
+    }
+
+    /// 没有 cookie 时读移动版的接口：容器 ID 为 `107603<uid>`，卡片和卡片组里的微博都算，不带 cookie。
+    #[tokio::test]
+    async fn without_a_cookie_posts_come_from_the_mobile_api() {
+        let cards = serde_json::json!({ "ok": 1, "data": { "cards": [
+            { "mblog": { "id": "m1", "text_raw": "from the phone", "isLongText": true } },
+            { "card_group": [ { "mblog": { "idstr": "m2", "text_raw": "in a group" } }, { "mblog": null } ] },
+            { "mblog": null }
+        ] } });
+        let (base, seen) = crate::test_http::serve(vec![(
+            "/api/container/getIndex?type=uid&value=7654321&containerid=1076037654321",
+            "200 OK",
+            cards.to_string().into_bytes(),
+        )]);
+        let posts = fetch_recent_posts_from(hosts(&base), "7654321", "", 5)
+            .await
+            .unwrap();
+        let texts: Vec<&str> = posts.iter().map(|p| p.text.as_str()).collect();
+        assert_eq!(texts, ["from the phone", "in a group"]);
+        let request = seen.lock().unwrap()[0].clone();
+        assert_eq!(request.header("cookie"), None);
+        assert!(request.header("user-agent").unwrap().contains("iPhone"));
+        assert_eq!(
+            seen.lock().unwrap().len(),
+            1,
+            "no full text without a cookie"
+        );
+    }
+
+    /// 微博回答错误、不是 JSON、说读取失败或没有可读的微博时，报告的原因各不相同；UID 和 cookie 不对时不发请求。
+    #[tokio::test]
+    async fn each_way_of_failing_says_why() {
+        let (base, seen) = crate::test_http::serve(vec![
+            (
+                "/ajax/profile/getWaterFallContent?uid=5555501",
+                "500 Internal Server Error",
+                Vec::new(),
+            ),
+            (
+                "/ajax/profile/getWaterFallContent?uid=6666601",
+                "200 OK",
+                b"<html>login</html>".to_vec(),
+            ),
+            (
+                "/ajax/profile/getWaterFallContent?uid=7777701",
+                "200 OK",
+                br#"{"ok":0}"#.to_vec(),
+            ),
+            (
+                "/api/container/getIndex?type=uid&value=8888801&",
+                "200 OK",
+                br#"{"ok":1,"data":{"cards":[{"card_type":11}]}}"#.to_vec(),
+            ),
+            (
+                "/api/container/getIndex?type=uid&value=9999901&",
+                "200 OK",
+                br#"{"ok":0}"#.to_vec(),
+            ),
+        ]);
+        let fails = |uid: &'static str, cookie: &'static str| {
+            let base = base.clone();
+            async move {
+                fetch_recent_posts_from(hosts(&base), uid, cookie, 3)
+                    .await
+                    .unwrap_err()
+            }
+        };
+        assert_eq!(
+            fails("5555501", "SUB=a").await,
+            "Weibo API returned an unexpected status 500"
+        );
+        assert_eq!(
+            fails("6666601", "SUB=a").await,
+            "Weibo API returned a non-JSON response"
+        );
+        assert_eq!(
+            fails("7777701", "SUB=a").await,
+            "failed to load the Weibo timeline, check that the cookie is still valid"
+        );
+        assert_eq!(
+            fails("8888801", "").await,
+            "this Weibo account has no recent public posts to read"
+        );
+        assert_eq!(
+            fails("9999901", "").await,
+            "failed to load the Weibo timeline, try again later"
+        );
+        let asked = seen.lock().unwrap().len();
+        assert!(fails("abc", "").await.starts_with("not a Weibo UID"));
+        let no_entries = r#"[{"domain":"example.com","name":"a","value":"b"}]"#;
+        assert!(fails("1111101", no_entries)
+            .await
+            .contains("no usable Weibo cookie"));
+        assert_eq!(seen.lock().unwrap().len(), asked);
+
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = closed.local_addr().unwrap().port();
+        drop(closed);
+        let gone = format!("http://127.0.0.1:{port}");
+        let refused = fetch_recent_posts_from(hosts(&gone), "2222201", "", 3)
+            .await
+            .unwrap_err();
+        assert!(refused.starts_with("error sending request"), "{refused}");
     }
 }

@@ -1211,4 +1211,206 @@ mod tests {
         assert_eq!(lenient_base64("aGVsbG8="), b"hello");
         assert_eq!(lenient_base64("aGVs bG8"), b"hello");
     }
+
+    /// 评论表情的密钥：32 个十六进制字符，与动态 XML 的 `<aes_key>` 一样。
+    const EMOJI_KEY: &str = "00112233445566778899aabbccddeeff";
+
+    /// [`EMOJI_KEY`] 按十六进制解码出的 16 字节。
+    fn emoji_key() -> [u8; 16] {
+        std::array::from_fn(|i| u8::from_str_radix(&EMOJI_KEY[i * 2..i * 2 + 2], 16).unwrap())
+    }
+
+    /// 一个表情的明文：GIF 文件头，后面是 `len` 个字节。
+    fn sticker(len: usize) -> Vec<u8> {
+        let mut gif = b"GIF89a".to_vec();
+        gif.extend((0..len).map(|i| u8::try_from(i % 7).unwrap()));
+        gif
+    }
+
+    /// 用 `key`（16 或 32 字节）和 `nonce` 做 AES-GCM 加密，返回（密文，16 字节的 tag）。
+    fn gcm(key: &[u8], nonce: [u8; 12], plain: &[u8]) -> (Vec<u8>, Vec<u8>) {
+        let sealed = match key.len() {
+            16 => Aes128Gcm::new_from_slice(key)
+                .unwrap()
+                .encrypt(&Nonce::from(nonce), plain),
+            _ => Aes256Gcm::new_from_slice(key)
+                .unwrap()
+                .encrypt(&Nonce::from(nonce), plain),
+        }
+        .unwrap();
+        let (ct, tag) = sealed.split_at(sealed.len() - 16);
+        (ct.to_vec(), tag.to_vec())
+    }
+
+    /// 微信最常见的布局：密文、12 字节的 nonce、16 字节的 tag。
+    fn nonce_at_the_tail(key: &[u8], plain: &[u8]) -> Vec<u8> {
+        let nonce = [9u8; 12];
+        let (mut enc, tag) = gcm(key, nonce, plain);
+        enc.extend_from_slice(&nonce);
+        enc.extend_from_slice(&tag);
+        enc
+    }
+
+    /// PKCS7 填充的 AES-128：给了 `iv` 时用 CBC，否则用 ECB。
+    fn aes128(key: &[u8; 16], iv: Option<&[u8; 16]>, plain: &[u8]) -> Vec<u8> {
+        use aes::cipher::BlockModeEncrypt;
+        let mut buf = plain.to_vec();
+        buf.resize(plain.len() / 16 * 16 + 16, 0);
+        match iv {
+            Some(iv) => cbc::Encryptor::<aes::Aes128>::new_from_slices(key, iv)
+                .unwrap()
+                .encrypt_padded::<Pkcs7>(&mut buf, plain.len())
+                .unwrap()
+                .to_vec(),
+            None => ecb::Encryptor::<aes::Aes128>::new_from_slice(key)
+                .unwrap()
+                .encrypt_padded::<Pkcs7>(&mut buf, plain.len())
+                .unwrap()
+                .to_vec(),
+        }
+    }
+
+    fn zlib(data: &[u8]) -> Vec<u8> {
+        use std::io::Write;
+        let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+        z.write_all(data).unwrap();
+        z.finish().unwrap()
+    }
+
+    fn gzip(data: &[u8]) -> Vec<u8> {
+        use std::io::Write;
+        let mut z = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        z.write_all(data).unwrap();
+        z.finish().unwrap()
+    }
+
+    /// 桌面版依次尝试的几种 AES-GCM 布局和密钥写法都解得开：32 个十六进制字符本身作 AES-256 的密钥，
+    /// 以及文件头写明载荷位置的布局（`0xab` 开头，nonce 在第 19～31 字节）。
+    #[test]
+    fn an_emoji_decrypts_in_each_gcm_layout_and_key_form() {
+        let plain = sticker(80);
+        let wide = nonce_at_the_tail(EMOJI_KEY.as_bytes(), &plain);
+        assert_eq!(
+            decrypt_emoji_aes(&wide, EMOJI_KEY).as_deref(),
+            Some(plain.as_slice())
+        );
+
+        let nonce = [4u8; 12];
+        let (ct, tag) = gcm(&emoji_key(), nonce, &plain);
+        let payload: Vec<u8> = ct.into_iter().chain(tag).collect();
+        let mut headed = vec![0u8; 63];
+        headed[0] = 0xab;
+        headed[8] = 0xab;
+        headed[10..14].copy_from_slice(&u32::try_from(payload.len()).unwrap().to_le_bytes());
+        headed[19..31].copy_from_slice(&nonce);
+        headed.extend_from_slice(&payload);
+        assert_eq!(
+            decrypt_emoji_aes(&headed, EMOJI_KEY).as_deref(),
+            Some(plain.as_slice())
+        );
+    }
+
+    /// 解密出的数据不是图片时先按 zlib 和 gzip 解压，解压后是图片就用解压的；都不是时仍给出解密出的数据。
+    #[test]
+    fn a_compressed_emoji_is_inflated_after_it_is_decrypted() {
+        let plain = sticker(200);
+        for packed in [zlib(&plain), gzip(&plain)] {
+            let enc = nonce_at_the_tail(&emoji_key(), &packed);
+            assert_eq!(
+                decrypt_emoji_aes(&enc, EMOJI_KEY).as_deref(),
+                Some(plain.as_slice())
+            );
+        }
+        let text = b"no picture here, only some words".to_vec();
+        let enc = nonce_at_the_tail(&emoji_key(), &text);
+        assert_eq!(decrypt_emoji_aes(&enc, EMOJI_KEY), Some(text));
+    }
+
+    /// AES-GCM 都解不开时退回 CBC（以密钥作 IV，或者 IV 写在开头的 16 字节）和 ECB，CBC 的明文也可能是压缩的。
+    #[test]
+    fn an_emoji_falls_back_to_cbc_and_ecb() {
+        let key = emoji_key();
+        let plain = sticker(100);
+        let cbc_key_iv = aes128(&key, Some(&key), &plain);
+        assert_eq!(
+            decrypt_emoji_aes(&cbc_key_iv, EMOJI_KEY).as_deref(),
+            Some(plain.as_slice())
+        );
+        let packed = aes128(&key, Some(&key), &zlib(&plain));
+        assert_eq!(
+            decrypt_emoji_aes(&packed, EMOJI_KEY).as_deref(),
+            Some(plain.as_slice())
+        );
+        let iv = [0x5au8; 16];
+        let mut iv_first = iv.to_vec();
+        iv_first.extend(aes128(&key, Some(&iv), &plain));
+        assert_eq!(
+            decrypt_emoji_aes(&iv_first, EMOJI_KEY).as_deref(),
+            Some(plain.as_slice())
+        );
+        let ecb = aes128(&key, None, &plain);
+        assert_eq!(
+            decrypt_emoji_aes(&ecb, EMOJI_KEY).as_deref(),
+            Some(plain.as_slice())
+        );
+        assert_eq!(decrypt_emoji_aes(&ecb, "another key, another key"), None);
+        assert_eq!(decrypt_emoji_aes(&ecb[..16], EMOJI_KEY), None, "too short");
+    }
+
+    /// 按开头的字节判断的类型：BMP、AVIF、HEIC，其他 ISO 媒体文件为视频，认不出时用调用方给的类型。
+    #[test]
+    fn media_types_are_told_by_their_first_bytes() {
+        let iso = |brand: &[u8]| -> Vec<u8> {
+            let mut b = vec![0, 0, 0, 0x18];
+            b.extend_from_slice(b"ftyp");
+            b.extend_from_slice(brand);
+            b.extend_from_slice(&[0; 8]);
+            b
+        };
+        assert_eq!(detect_image_mime(b"BM\x36\x00\x00\x00", ""), "image/bmp");
+        assert_eq!(detect_image_mime(&iso(b"avif"), ""), "image/avif");
+        assert_eq!(detect_image_mime(&iso(b"mif1heic"), ""), "image/heic");
+        assert_eq!(detect_image_mime(&iso(b"isom"), ""), "video/mp4");
+        assert_eq!(detect_image_mime(b"abc", "image/jpeg"), "image/jpeg");
+        assert_eq!(
+            detect_image_mime(b"plain text", "application/mp4"),
+            "video/mp4"
+        );
+        assert_eq!(detect_image_mime(b"plain text", "text/plain"), "text/plain");
+
+        assert!(is_valid_image_buffer(&iso(b"heix")));
+        assert!(is_valid_image_buffer(&iso(b"avis")));
+        assert!(
+            !is_valid_image_buffer(&iso(b"isom")),
+            "a video is no sticker"
+        );
+        assert!(!is_valid_image_buffer(b"GIF8"), "too short");
+        assert_eq!(image_ext_from_buffer(&iso(b"avif")), ".gif");
+    }
+
+    /// 点赞者的名字也可以写在 `<nickName>` 里；既没有用户名也没有名字的项不算。
+    #[test]
+    fn likers_named_in_nick_name_are_read_and_empty_items_left_out() {
+        let xml = "<LikeUserList><LikeUser><username>wxid_a</username><nickName>A&amp;B</nickName></LikeUser>\
+            <LikeUser><username> </username></LikeUser></LikeUserList>";
+        let likes = parse_like_users_from_xml(xml);
+        assert_eq!(likes.len(), 1);
+        assert_eq!(likes[0].username.as_deref(), Some("wxid_a"));
+        assert_eq!(likes[0].nickname.as_deref(), Some("A&B"));
+        assert!(parse_like_users_from_xml("").is_empty());
+        assert!(parse_like_users_from_xml("<TimelineObject/>").is_empty());
+    }
+
+    /// 只写了国家和城市的位置在页面上只显示它们；空的属性和元素都不算写了位置。
+    #[test]
+    fn a_location_of_only_a_region_shows_the_region() {
+        let xml = r#"<location country="中国" city="上海" poiName=""/>"#;
+        let location = parse_location_from_xml(xml).unwrap();
+        assert_eq!(location.poi_name, None);
+        assert_eq!(resolve_location_text(Some(&location)), "中国 上海");
+        assert!(
+            parse_location_from_xml(r#"<location city=""><label></label></location>"#).is_none()
+        );
+        assert_eq!(resolve_location_text(None), "");
+    }
 }

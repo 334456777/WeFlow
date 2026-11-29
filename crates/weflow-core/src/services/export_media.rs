@@ -1213,4 +1213,55 @@ mod tests {
         let names: Vec<_> = std::fs::read_dir(dir.join("images")).unwrap().collect();
         assert_eq!(names.len(), 1, "no temporary file or marker is left behind");
     }
+
+    /// 导出的媒体放在导出文件旁边的 `media/<文件名去掉扩展名>`，文件名中不能用的字符换成 `_`；
+    /// 导出文件不带文件夹时放在当前文件夹，页面引用它时用 `media/<名称>`。
+    #[test]
+    fn exported_media_goes_beside_the_export_under_its_name() {
+        let out = Path::new("exports").join("Bob: chat.html");
+        assert_eq!(
+            super::media_dir(&out),
+            (
+                Path::new("exports").join("media").join("Bob_ chat"),
+                "media/Bob_ chat".to_string()
+            )
+        );
+        assert_eq!(
+            super::media_dir(Path::new("chat.json")),
+            (
+                Path::new(".").join("media").join("chat"),
+                "media/chat".to_string()
+            )
+        );
+        assert_eq!(super::media_dir(Path::new("...")).1, "media/export");
+    }
+
+    /// 头像地址可以是 `data:` 地址，直接解码；其他地址下载。内容不是图片、下载失败或服务器拒绝时没有头像。
+    #[tokio::test]
+    async fn an_avatar_comes_from_a_data_url_or_its_address() {
+        use base64::Engine as _;
+        let png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+        let (base, _seen) = crate::test_http::serve(vec![
+            ("/avatar.png", "200 OK", png.clone()),
+            ("/page", "200 OK", b"<html></html>".to_vec()),
+        ]);
+        let inline = format!(
+            "data:image/png;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(&png)
+        );
+        assert_eq!(avatar_picture(&inline).await, Some(png.clone()));
+        assert_eq!(
+            avatar_picture(&format!("{base}/avatar.png")).await,
+            Some(png)
+        );
+        assert_eq!(avatar_picture("data:image/png,plain").await, None);
+        assert_eq!(
+            avatar_picture(&format!("{base}/page")).await,
+            None,
+            "not a picture"
+        );
+        assert_eq!(avatar_picture(&format!("{base}/gone")).await, None, "a 404");
+        assert_eq!(api_detect_image_ext(b"BM\x36\0\0\0"), ".bmp");
+        assert_eq!(api_detect_image_ext(b"\0\0\0\0"), ".jpg");
+    }
 }

@@ -287,3 +287,123 @@ async fn a_service_without_a_model_list_says_so() {
         );
     }
 }
+
+/// 在本机起一个总是回答 `status` 和 `body`（JSON）的服务，返回它的基础地址：代替假模型服务回答不了的情形。
+fn answering(status: &'static str, body: &'static str) -> String {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}/v1", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            // 读完请求再回答，客户端发着请求体时连接不会被重置
+            let mut request = Vec::new();
+            let mut buf = [0u8; 4096];
+            let complete = |r: &[u8]| {
+                let Some(end) = r.windows(4).position(|w| w == b"\r\n\r\n") else {
+                    return false;
+                };
+                let head = String::from_utf8_lossy(&r[..end]).to_ascii_lowercase();
+                let length = head
+                    .lines()
+                    .find_map(|l| l.strip_prefix("content-length:"))
+                    .and_then(|v| v.trim().parse::<usize>().ok())
+                    .unwrap_or(0);
+                r.len() >= end + 4 + length
+            };
+            while !complete(&request) {
+                match stream.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => request.extend_from_slice(&buf[..n]),
+                }
+            }
+            let _ = stream.write_all(
+                format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .as_bytes(),
+            );
+        }
+    });
+    base
+}
+
+/// 每种失败都说明该检查什么：402、403、413 各有提示；回答不是这种格式的、回答为空的、地址无效的、
+/// 超时的和模型拒绝回答的，都说出是哪一种。
+#[tokio::test]
+async fn each_failure_says_what_to_check() {
+    weflow_core::locale::set(weflow_core::locale::Lang::En);
+    let openai = |base_url: String| ModelApi {
+        base_url,
+        key: KEY.into(),
+        model: "m".into(),
+        max_tokens: 10,
+        ..ModelApi::default()
+    };
+    for (status, hint) in [
+        ("402 Payment Required", "Check the account's billing."),
+        (
+            "403 Forbidden",
+            "The key may not use this model or address.",
+        ),
+        ("413 Payload Too Large", "The prompt is too long."),
+    ] {
+        let err = openai(answering(status, r#"{"error":{"message":"refused."}}"#))
+            .complete(&PROMPT, TIMEOUT)
+            .await
+            .unwrap_err();
+        let text = err.to_string();
+        assert!(
+            text.ends_with(&format!("refused. {hint}")),
+            "{status}: {text}"
+        );
+    }
+
+    let html = openai(answering("200 OK", "<html>a login page</html>"))
+        .complete(&PROMPT, TIMEOUT)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        html.to_string(),
+        "The answer is not an OpenAI answer; check the API format and address: <html>a login page</html>"
+    );
+    let empty = openai(answering(
+        "200 OK",
+        r#"{"choices":[{"message":{"role":"assistant","content":""},"finish_reason":"stop"}]}"#,
+    ))
+    .complete(&PROMPT, TIMEOUT)
+    .await
+    .unwrap_err();
+    assert_eq!(empty, ModelApiError::Empty);
+    assert_eq!(empty.to_string(), "The model answered nothing.");
+
+    let invalid = openai("not an address".into())
+        .complete(&PROMPT, TIMEOUT)
+        .await
+        .unwrap_err();
+    assert!(
+        invalid.to_string().starts_with("Invalid API address: "),
+        "{invalid}"
+    );
+
+    let fake = FakeModel::start().unwrap();
+    let slow = api(&fake, ModelApiFormat::OpenAi, "fake-slow")
+        .complete(&PROMPT, Duration::from_secs(1))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        slow.to_string(),
+        "The model API did not answer within 1 seconds."
+    );
+    let refused = api(&fake, ModelApiFormat::Anthropic, "fake-refusal")
+        .complete(&PROMPT, TIMEOUT)
+        .await
+        .unwrap_err();
+    assert!(
+        refused
+            .to_string()
+            .starts_with("The model declined to answer"),
+        "{refused}"
+    );
+}

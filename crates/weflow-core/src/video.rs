@@ -485,4 +485,26 @@ mod tests {
         assert!(url.starts_with("file:///"), "{url}");
         assert!(url.ends_with("/a%20b/c%23d/%C3%A9.mp4"), "{url}");
     }
+
+    /// 相对路径与 Node.js 一样先接在当前目录后面。
+    #[test]
+    fn a_relative_path_is_taken_from_the_current_folder() {
+        let url = path_to_file_url(Path::new("clips/a b.mp4"));
+        let here = path_to_file_url(&std::env::current_dir().unwrap());
+        assert_eq!(url, format!("{here}/clips/a%20b.mp4"));
+    }
+
+    /// 视频旁边的封面和小缩略图按去掉 `_raw` 的名称命名，所以原画的视频与压缩的视频共用它们。
+    #[test]
+    fn a_videos_cover_and_thumbnail_sit_beside_it_without_raw() {
+        let dir = Path::new("msg/video/2024-01");
+        let raw = files_beside(dir.join("abc_raw.mp4"));
+        assert_eq!(raw.video, dir.join("abc_raw.mp4"));
+        assert_eq!(raw.cover.as_deref(), Some(dir.join("abc.jpg").as_path()));
+        assert_eq!(
+            raw.thumb.as_deref(),
+            Some(dir.join("abc_thumb.jpg").as_path())
+        );
+        assert_eq!(files_beside(dir.join("abc.mp4")).cover, raw.cover);
+    }
 }

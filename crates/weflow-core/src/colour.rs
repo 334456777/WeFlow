@@ -247,6 +247,23 @@ mod tests {
         );
     }
 
+    /// `TERM` 含 `direct` 时为 256 种以上的颜色；没有 `TERM` 的终端没有颜色，强制打开时用 16 种，
+    /// `TERM=dumb` 也不例外。Windows 控制台总是 256 种以上。
+    #[test]
+    fn term_says_how_many_colours_a_terminal_has() {
+        let elsewhere = |d| if cfg!(windows) { Depth::Extended } else { d };
+        assert_eq!(depth(&[("TERM", "xterm-direct")], true), Depth::Extended);
+        assert_eq!(depth(&[], true), elsewhere(Depth::Plain));
+        assert_eq!(
+            depth(&[("FORCE_COLOR", "1")], false),
+            elsewhere(Depth::Basic)
+        );
+        assert_eq!(
+            depth(&[("CLICOLOR_FORCE", "1"), ("TERM", "dumb")], false),
+            elsewhere(Depth::Basic)
+        );
+    }
+
     #[test]
     fn plain_paint_leaves_text_alone() {
         let paint = Paint::plain();

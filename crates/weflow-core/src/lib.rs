@@ -46,6 +46,8 @@ pub mod sns;
 pub mod status;
 pub mod sudo_caller;
 pub mod sync;
+#[cfg(test)]
+mod test_http;
 pub mod video;
 pub mod webui;
 pub mod weibo;

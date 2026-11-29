@@ -519,3 +519,354 @@ async fn footprint_summary_formats_the_prompt() {
     );
     assert!(user.contains("1. Team (@-mentioned me 2 times)"), "{user}");
 }
+
+/// 没有开启足迹总结时不请求模型，报错说明在哪里开启。
+#[tokio::test]
+async fn a_footprint_summary_needs_it_turned_on() {
+    let fake = FakeModel::start().unwrap();
+    let (_root, hub) = common::mock_hub_with("ins-foot-off", |p| {
+        ai_settings(&fake, "openai", "fake-chat", &[])(p);
+        p.extra.insert("ai_footprint_enabled".into(), json!(false));
+    });
+    let err = hub.insight_footprint_summary(&json!({})).await.unwrap_err();
+    assert!(
+        err.message.contains("AI Footprint summary"),
+        "{}",
+        err.message
+    );
+    assert!(fake.requests().is_empty());
+}
+
+/// `insight models` 列出服务提供的模型，两种接口格式都从 `/v1/models` 读（Anthropic 格式一次要 1000 个）；
+/// 既没有密钥也没有基础地址时报配置错误。
+#[tokio::test]
+async fn the_models_the_service_offers_are_listed_in_either_format() {
+    let fake = FakeModel::start().unwrap();
+    for (format, path) in [
+        ("openai", "/v1/models"),
+        ("anthropic", "/v1/models?limit=1000"),
+    ] {
+        let (_root, hub) = hub_with_ai(
+            &format!("ins-models-{format}"),
+            &fake,
+            format,
+            "fake-chat",
+            &[],
+        );
+        let list = hub.insight_models().await.unwrap();
+        assert!(list.endpoint.ends_with(path), "{format}: {}", list.endpoint);
+        let ids: Vec<&str> = list.models.iter().map(|m| m.id.as_str()).collect();
+        assert!(
+            ids.contains(&"fake-chat") && ids.contains(&"fake-claude"),
+            "{format}: {ids:?}"
+        );
+    }
+    let (_root, hub) = common::mock_hub("ins-models-unset");
+    let err = hub.insight_models().await.unwrap_err();
+    assert_eq!(err.code, "config_error", "{}", err.message);
+}
+
+/// 连接测试在请求之前说明缺了什么设置；服务回答错误时说明失败的原因。
+#[tokio::test]
+async fn the_connection_test_says_what_is_missing_or_what_went_wrong() {
+    let fake = FakeModel::start().unwrap();
+    let (_root, no_model) = hub_with_ai("ins-test-no-model", &fake, "openai", "", &[]);
+    let err = no_model.insight_test_connection().await.unwrap_err();
+    assert!(err.message.contains("model name"), "{}", err.message);
+    assert!(fake.requests().is_empty());
+    let (_root, quota) = hub_with_ai("ins-test-quota", &fake, "openai", "fake-quota", &[]);
+    let err = quota.insight_test_connection().await.unwrap_err();
+    assert!(
+        err.message.starts_with("Connection failed: ") && err.message.contains("429"),
+        "{}",
+        err.message
+    );
+}
+
+/// `serve --insight` 两次静默扫描的间隔每次从设置读出；没有设置时为 4 小时。
+#[test]
+fn the_scan_interval_is_read_from_the_settings() {
+    let (_root, set) = common::mock_hub_with("ins-interval", |p| {
+        p.extra
+            .insert("ai_insight_scan_interval_hours".into(), json!(0.5));
+    });
+    assert_eq!(
+        set.insight_scan_interval(),
+        std::time::Duration::from_secs(1800)
+    );
+    let (_root, unset) = common::mock_hub("ins-interval-unset");
+    assert_eq!(
+        unset.insight_scan_interval(),
+        std::time::Duration::from_secs(4 * 3600)
+    );
+}
+
+/// 为绑定了朋友圈的人提问时带上他最近的几条动态：每条写明时间，太长的截到 180 个字，没有时间的只写文字，
+/// 没有文字的不算；没有绑定的人不带。系统提示词可以在设置中换成自己的。
+#[tokio::test]
+async fn a_prompt_carries_the_moments_of_the_person_it_is_bound_to() {
+    use weflow_native::fixture::{ContactSpec, MsgSpec, SessionSpec, SnsPostSpec, T0};
+    let fake = FakeModel::start().unwrap();
+    let root = common::temp_dir("ins-moments");
+    let fixture = weflow_native::fixture::Fixture::new(&root.join("data"), "wxid_me_ab12");
+    fixture.contact_db(
+        &[
+            ContactSpec::new("wxid_me", 1, "Me Nick"),
+            ContactSpec::new("wxid_bob", 1, "Bob"),
+            ContactSpec::new("wxid_carol", 1, "Carol"),
+        ],
+        &[],
+    );
+    fixture.session_db(&[
+        SessionSpec {
+            username: "wxid_bob",
+            summary: "hi",
+            last_timestamp: T0,
+            unread: 0,
+            last_msg_type: 1,
+            ..Default::default()
+        },
+        SessionSpec {
+            username: "wxid_carol",
+            summary: "hi",
+            last_timestamp: T0,
+            unread: 0,
+            last_msg_type: 1,
+            ..Default::default()
+        },
+    ]);
+    fixture.message_shard(
+        0,
+        &[
+            ("wxid_bob", vec![MsgSpec::text(1, "wxid_bob", T0, "hi")]),
+            ("wxid_carol", vec![MsgSpec::text(1, "wxid_carol", T0, "hi")]),
+        ],
+    );
+    let long = "a".repeat(200);
+    fn post<'a>(tid: i64, user: &'a str, create_time: i64, desc: &'a str) -> SnsPostSpec<'a> {
+        SnsPostSpec {
+            tid,
+            user,
+            create_time,
+            desc,
+            kind: 1,
+            media: 0,
+            likes: &[],
+            extra: "",
+        }
+    }
+    fixture.sns_db(&[
+        post(1, "wxid_bob", T0 + 300, &long),
+        post(2, "wxid_bob", T0 + 200, ""),
+        post(3, "wxid_bob", 0, "undated"),
+        post(4, "wxid_carol", T0 + 100, "carol's post"),
+    ]);
+    let hub = hub_over(&root, &fixture, |p| {
+        ai_settings(&fake, "openai", "fake-chat", &[])(p);
+        p.extra
+            .insert("ai_insight_allow_moments_context".into(), json!(true));
+        p.extra.insert(
+            "ai_insight_moments_bindings".into(),
+            json!({ "wxid_bob": { "enabled": true }, "wxid_carol": { "enabled": false } }),
+        );
+        p.extra
+            .insert("ai_insight_system_prompt".into(), json!("Be brief."));
+    });
+    hub.insight_trigger_session("wxid_bob").await.unwrap();
+    hub.insight_trigger_session("wxid_carol").await.unwrap();
+    let requests = fake.requests();
+    let body = requests[0].json().unwrap();
+    assert_eq!(body["messages"][0]["content"], "Be brief.");
+    let user = body["messages"][1]["content"].as_str().unwrap();
+    assert!(
+        user.contains("Recent Moments (latest 2 posts):\n"),
+        "{user}"
+    );
+    assert!(
+        user.contains(&format!("] {}...\n", "a".repeat(180))),
+        "cut at 180 characters: {user}"
+    );
+    assert!(user.contains("[Moments] undated"), "{user}");
+    let carol = requests[1].json().unwrap();
+    assert!(
+        !carol["messages"][1]["content"]
+            .as_str()
+            .unwrap()
+            .contains("Moments"),
+        "{carol}"
+    );
+}
+
+/// 绑定的微博读不出来时，这次提问不带微博，照样写下见解；开启了 Telegram 推送却缺少令牌时只警告，不发推送。
+#[tokio::test]
+async fn an_insight_is_written_when_its_weibo_or_telegram_settings_are_unusable() {
+    let fake = FakeModel::start().unwrap();
+    let (_root, hub) = common::mock_hub_with("ins-weibo-telegram", |p| {
+        ai_settings(&fake, "openai", "fake-chat", &["wxid_bob"])(p);
+        p.extra
+            .insert("ai_insight_allow_social_context".into(), json!(true));
+        p.extra.insert(
+            "ai_insight_weibo_bindings".into(),
+            json!({ "wxid_bob": { "uid": "not a uid" } }),
+        );
+        p.extra
+            .insert("ai_insight_telegram_enabled".into(), json!(true));
+        p.extra
+            .insert("ai_insight_telegram_chat_ids".into(), json!(12345));
+    });
+    let reply = hub.insight_trigger_session("wxid_bob").await.unwrap();
+    assert!(reply.record.is_some());
+    let body = fake.requests()[0].json().unwrap();
+    let user = body["messages"][1]["content"].as_str().unwrap();
+    assert!(!user.contains("Weibo"), "{user}");
+    assert_eq!(fake.requests().len(), 1, "nothing else is asked");
+}
+
+/// 测试触发找不到名单允许的私聊时报错；模型回答 SKIP 而又没有发送聊天记录时，提示怎样开启发送。
+#[tokio::test]
+async fn a_test_trigger_says_why_it_wrote_nothing() {
+    let fake = FakeModel::start().unwrap();
+    let (_root, nobody) = hub_with_ai(
+        "ins-test-nobody",
+        &fake,
+        "openai",
+        "fake-chat",
+        &["wxid_nobody"],
+    );
+    let err = nobody.insight_trigger_test().await.unwrap_err();
+    assert!(
+        err.message
+            .starts_with("No private chat that can be triggered was found"),
+        "{}",
+        err.message
+    );
+    assert!(fake.requests().is_empty());
+
+    let (_root, skip) = common::mock_hub_with("ins-test-skip", |p| {
+        ai_settings(&fake, "openai", "fake-skip", &["wxid_bob"])(p);
+        p.extra
+            .insert("ai_insight_allow_context".into(), json!(false));
+    });
+    let err = skip.insight_trigger_test().await.unwrap_err();
+    assert!(err.message.contains("SKIP"), "{}", err.message);
+    assert!(
+        err.message.contains("ai_insight_allow_context"),
+        "says how to send the chat: {}",
+        err.message
+    );
+    let err = skip.insight_trigger_session("wxid_bob").await.unwrap_err();
+    assert!(
+        err.message.contains("ai_insight_allow_context"),
+        "{}",
+        err.message
+    );
+}
+
+/// 静默扫描中请求失败的会话跳过，接着扫描其余的会话；缺少模型的设置时第一个失败后就停下，因为其余的也会失败。
+#[tokio::test]
+async fn a_silence_scan_goes_on_after_a_failure_and_stops_when_settings_are_missing() {
+    use weflow_native::fixture::{ContactSpec, MsgSpec, SessionSpec};
+    let fake = FakeModel::start().unwrap();
+    let root = common::temp_dir("ins-silence-fail");
+    let fixture = weflow_native::fixture::Fixture::new(&root.join("data"), "wxid_me_ab12");
+    let silent = chrono::Utc::now().timestamp() - 10 * 86_400;
+    let ids = ["wxid_ann", "wxid_bob"];
+    fixture.contact_db(
+        &[
+            ContactSpec::new("wxid_me", 1, "Me Nick"),
+            ContactSpec::new("wxid_ann", 1, "Ann"),
+            ContactSpec::new("wxid_bob", 1, "Bob"),
+        ],
+        &[],
+    );
+    let sessions: Vec<SessionSpec<'_>> = ids
+        .iter()
+        .map(|&id| SessionSpec {
+            username: id,
+            summary: "hi",
+            last_timestamp: silent,
+            unread: 0,
+            last_msg_type: 1,
+            ..Default::default()
+        })
+        .collect();
+    fixture.session_db(&sessions);
+    let messages: Vec<_> = ids
+        .iter()
+        .map(|&id| (id, vec![MsgSpec::text(1, id, silent, "hi")]))
+        .collect();
+    fixture.message_shard(0, &messages);
+
+    let quota = hub_over(
+        &root,
+        &fixture,
+        ai_settings(&fake, "openai", "fake-quota", &ids),
+    );
+    assert_eq!(quota.insight_silence_scan(&mut |_| {}).await, 0);
+    assert_eq!(fake.requests().len(), 2, "both chats were asked about");
+    assert_eq!(
+        quota.insight_list_records(&RecordFilters::default()).total,
+        0
+    );
+
+    let unset = hub_over(&root, &fixture, ai_settings(&fake, "openai", "", &ids));
+    assert_eq!(unset.insight_silence_scan(&mut |_| {}).await, 0);
+    assert_eq!(
+        fake.requests().len(),
+        2,
+        "no model is asked without a model name"
+    );
+}
+
+/// 活动见解的请求失败时不写见解，两种名单模式都是；之后不在这一轮里再试别的会话。
+#[tokio::test]
+async fn a_failed_activity_insight_writes_nothing_in_either_list_mode() {
+    use weflow_native::fixture::{ContactSpec, MsgSpec, SessionSpec};
+    for mode in ["whitelist", "blacklist"] {
+        let fake = FakeModel::start().unwrap();
+        let root = common::temp_dir(&format!("ins-activity-fail-{mode}"));
+        let fixture = weflow_native::fixture::Fixture::new(&root.join("data"), "wxid_me_ab12");
+        let later = chrono::Utc::now().timestamp() + 600;
+        fixture.contact_db(
+            &[
+                ContactSpec::new("wxid_me", 1, "Me Nick"),
+                ContactSpec::new("wxid_bob", 1, "Bob"),
+            ],
+            &[],
+        );
+        fixture.session_db(&[SessionSpec {
+            username: "wxid_bob",
+            summary: "news",
+            last_timestamp: later,
+            unread: 1,
+            last_msg_type: 1,
+            ..Default::default()
+        }]);
+        fixture.message_shard(
+            0,
+            &[(
+                "wxid_bob",
+                vec![MsgSpec::text(1, "wxid_bob", later, "news")],
+            )],
+        );
+        let list: &[&str] = if mode == "whitelist" {
+            &["wxid_bob"]
+        } else {
+            &[]
+        };
+        let hub = hub_over(&root, &fixture, |p| {
+            ai_settings(&fake, "openai", "fake-quota", list)(p);
+            p.extra.insert("ai_insight_filter_mode".into(), json!(mode));
+        });
+        let mut got = Vec::new();
+        hub.insight_analyze_activity(&mut |r| got.push(r.clone()))
+            .await;
+        assert!(got.is_empty(), "{mode}: {got:?}");
+        assert_eq!(fake.requests().len(), 1, "{mode}");
+        assert_eq!(
+            hub.insight_list_records(&RecordFilters::default()).total,
+            0,
+            "{mode}"
+        );
+    }
+}

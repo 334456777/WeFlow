@@ -55,7 +55,8 @@ impl Isaac64 {
         s
     }
 
-    /// 解析十进制的密钥：与 `strtoull(key, NULL, 10)` 一样只取开头的数字。
+    /// 解析十进制的密钥：与 `strtoull(key, NULL, 10)` 一样只取开头的数字；开头不是数字时为 0。
+    /// 数字超出 `u64` 时为 0，而 `strtoull` 得 `u64::MAX`：微信的密钥是 64 位整数，写不出更大的数。
     fn from_key(key: &str) -> Self {
         let digits: String = key
             .trim()
@@ -184,6 +185,27 @@ mod tests {
             hex(&ks[4168..4200]),
             "20870d6e9921d2121cd4d13ed157ed55bf8b35498cb696fdcb19d6227f3a120c"
         );
+    }
+
+    /// 密钥只取开头的数字（前面的空白跳过）；开头不是数字或超出 `u64` 时与密钥 0 相同。
+    #[test]
+    fn a_key_is_read_from_its_leading_digits() {
+        let stream = |key: &str| Isaac64::from_key(key).keystream(24);
+        assert_eq!(stream(" 2105122989abc"), stream("2105122989"));
+        assert_eq!(
+            stream("18446744073709551615"),
+            Isaac64::new(u64::MAX).keystream(24)
+        );
+        for zero in [
+            "",
+            "abc",
+            "-5",
+            "18446744073709551616",
+            "99999999999999999999999",
+        ] {
+            assert_eq!(stream(zero), Isaac64::new(0).keystream(24), "{zero:?}");
+        }
+        assert_ne!(stream("1"), stream("0"));
     }
 
     #[test]
