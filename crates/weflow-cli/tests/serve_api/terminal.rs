@@ -372,21 +372,21 @@ fn statistics_read_as_tables_and_bars() {
     // 各类消息：数量和占比，行宽放得下时画条形图，`--ascii` 只用 ASCII 字符
     let (stdout, _) = read(&home, &["group", "media", "room1@chatroom"]);
     assert!(stdout.starts_with("8 messages\n"), "{stdout}");
-    let text = line_with(&stdout, "文本");
+    let text = line_with(&stdout, "Text");
     assert!(
         text.contains('4') && text.contains('█') && text.ends_with("50%"),
         "{stdout}"
     );
     let (ascii, _) = read(&home, &["--ascii", "group", "media", "room1@chatroom"]);
     assert!(
-        line_with(&ascii, "文本").contains('#') && !ascii.contains('█'),
+        line_with(&ascii, "Text").contains('#') && !ascii.contains('█'),
         "{ascii}"
     );
     // 窄的终端只写数字；再窄也按最小的行宽（40 列）排
     let (exit, narrow, _) = shown(&home, 40, &["group", "media", "room1@chatroom"]);
     assert_eq!(exit, 0);
     assert!(
-        !narrow.contains('█') && line_with(&narrow, "文本").ends_with("50%"),
+        !narrow.contains('█') && line_with(&narrow, "Text").ends_with("50%"),
         "{narrow}"
     );
     assert_eq!(

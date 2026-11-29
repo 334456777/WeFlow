@@ -399,6 +399,50 @@ fn account_commands() {
     assert!(!r.json()["data"].as_array().unwrap().is_empty());
 }
 
+/// 服务层写出的文字随语言（#1389）：群聊各类消息的名字，以及微信列出、但没有会话的公众号的摘要
+/// （这里清空会话表，`gh_news` 就成了这样的公众号）。
+#[test]
+fn service_labels_follow_the_language() {
+    let root = temp_root("labels-language");
+    let home = account_home_with(&root, |f| f.session_db(&[]));
+    let json = |lang: &str, args: &[&str]| -> Value {
+        let out = weflow(&home)
+            .env("WEFLOW_LANG", lang)
+            .arg("--json")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{lang} {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+    for (lang, summary, text) in [
+        ("en", "View the official account's past messages", "Text"),
+        ("zh", "查看公众号历史消息", "文本"),
+    ] {
+        let sessions = json(lang, &["chat", "sessions"]);
+        let news = sessions["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["username"] == "gh_news")
+            .unwrap_or_else(|| panic!("{lang}: no gh_news in {sessions}"));
+        assert_eq!(news["summary"], summary, "{lang}");
+
+        let media = json(lang, &["group", "media", "room1@chatroom"]);
+        let names: Vec<&str> = media["data"]["typeCounts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|kind| kind["name"].as_str())
+            .collect();
+        assert!(names.contains(&text), "{lang}: {media}");
+    }
+}
+
 /// 经 `serve` 运行的 `image auto-download status` 报告服务自己的挂钩（这里没有：测试关掉了它），
 /// 回答与命令打印的文档相同。
 #[test]
