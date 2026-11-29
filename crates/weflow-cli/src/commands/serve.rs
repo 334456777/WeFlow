@@ -222,6 +222,8 @@ pub(crate) async fn handle_serve(command: ServeCommand, hub: &ServiceHub) -> App
             weflow_core::locale::tr("cannot clear ", "无法清除 ")
         ));
     }
+    // 在建文件夹、说 `server_started` 之前接管停止的请求：之后不论何时请服务退出，它都先清理再退出（#1390）
+    let stop_requested = crate::stop::listen();
     // 一直持有到服务停止，然后连同其中的文件一起删除
     let serve_files = weflow_core::serve_files::ServeFiles::hold(&files_root)
         .map_err(|err| {
@@ -389,7 +391,7 @@ pub(crate) async fn handle_serve(command: ServeCommand, hub: &ServiceHub) -> App
     // 服务被丢弃时作业的进程随之结束，见解引擎和原图自动下载的钩子在下面停止
     let outcome = tokio::select! {
         result = server => result,
-        stop = crate::stop::requested() => {
+        stop = stop_requested => {
             // 打开着的事件流以 `bye` 结束，网页才能分辨服务是停止了还是断开了连接
             farewell.say(std::time::Duration::from_millis(500)).await;
             match stop {

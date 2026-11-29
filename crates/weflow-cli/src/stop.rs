@@ -18,32 +18,36 @@ pub(crate) enum Stop {
     End,
 }
 
-/// 等待第一个停止的请求。无法监听的请求保持系统默认的处理。
+/// 开始监听停止的请求，返回等待第一个请求的 future。调用时就接管这些请求（#1390）：
+/// 命令在说自己已经开始（如 `server_started`）之前调用它，之后来的请求都会被处理，而不按系统的默认动作结束进程。
+/// 无法监听的请求保持系统默认的处理。要在 tokio 运行时里调用。
 #[cfg(unix)]
-pub(crate) async fn requested() -> Stop {
-    use tokio::signal::unix::{signal, SignalKind};
+pub(crate) fn listen() -> impl std::future::Future<Output = Stop> {
+    use tokio::signal::unix::{signal, Signal, SignalKind};
 
-    async fn next(kind: SignalKind) {
-        match signal(kind) {
-            Ok(mut signals) => {
+    async fn next(signals: Option<Signal>) {
+        match signals {
+            Some(mut signals) => {
                 signals.recv().await;
             }
-            Err(_) => std::future::pending().await,
+            None => std::future::pending().await,
         }
     }
+    let interrupt = signal(SignalKind::interrupt()).ok();
+    let terminate = signal(SignalKind::terminate()).ok();
     // `nohup` 要求忽略终端的关闭：监听 SIGHUP 会抵消它
-    let hangup = async {
-        if hangup_ignored() {
-            std::future::pending::<()>().await;
-        } else {
-            next(SignalKind::hangup()).await;
-        }
+    let hangup = if hangup_ignored() {
+        None
+    } else {
+        signal(SignalKind::hangup()).ok()
     };
-    tokio::select! {
-        () = next(SignalKind::interrupt()) => Stop::Interrupt,
-        () = next(SignalKind::terminate()) => Stop::End,
-        () = hangup => Stop::End,
-        () = stdin_ends() => Stop::End,
+    async move {
+        tokio::select! {
+            () = next(interrupt) => Stop::Interrupt,
+            () = next(terminate) => Stop::End,
+            () = next(hangup) => Stop::End,
+            () = stdin_ends() => Stop::End,
+        }
     }
 }
 
@@ -74,29 +78,39 @@ fn hangup_ignored() -> bool {
     }
 }
 
-/// 等待第一个停止的请求。无法监听的请求保持系统默认的处理。
+/// 开始监听停止的请求，返回等待第一个请求的 future。调用时就接管这些请求（#1390）：
+/// 命令在说自己已经开始（如 `server_started`）之前调用它，之后来的请求都会被处理，而不按系统的默认动作结束进程。
+/// 无法监听的请求保持系统默认的处理。要在 tokio 运行时里调用。
 #[cfg(windows)]
-pub(crate) async fn requested() -> Stop {
+pub(crate) fn listen() -> impl std::future::Future<Output = Stop> {
     use tokio::signal::windows;
 
+    // 各种请求的监听器类型不同，都有 `recv`；监听不了的（`None`）永远等不到
     macro_rules! next {
-        ($listen:path) => {
+        ($events:expr) => {
             async {
-                match $listen() {
-                    Ok(mut events) => {
+                match $events {
+                    Some(mut events) => {
                         events.recv().await;
                     }
-                    Err(_) => std::future::pending::<()>().await,
+                    None => std::future::pending::<()>().await,
                 }
             }
         };
     }
-    tokio::select! {
-        () = next!(windows::ctrl_c) => Stop::Interrupt,
-        () = next!(windows::ctrl_break) => Stop::End,
-        () = next!(windows::ctrl_close) => Stop::End,
-        () = next!(windows::ctrl_logoff) => Stop::End,
-        () = next!(windows::ctrl_shutdown) => Stop::End,
-        () = stdin_ends() => Stop::End,
+    let ctrl_c = windows::ctrl_c().ok();
+    let ctrl_break = windows::ctrl_break().ok();
+    let ctrl_close = windows::ctrl_close().ok();
+    let ctrl_logoff = windows::ctrl_logoff().ok();
+    let ctrl_shutdown = windows::ctrl_shutdown().ok();
+    async move {
+        tokio::select! {
+            () = next!(ctrl_c) => Stop::Interrupt,
+            () = next!(ctrl_break) => Stop::End,
+            () = next!(ctrl_close) => Stop::End,
+            () = next!(ctrl_logoff) => Stop::End,
+            () = next!(ctrl_shutdown) => Stop::End,
+            () = stdin_ends() => Stop::End,
+        }
     }
 }
