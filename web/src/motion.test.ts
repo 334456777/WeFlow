@@ -1,6 +1,6 @@
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from '#test';
-import { contentIn, durationMs, pageIn, timing, usePresence } from './motion';
+import { contentIn, durationMs, pageIn, prefersReducedMotion, timing, usePresence } from './motion';
 import { type PageTurns, usePageTurn } from './pageTurn';
 
 afterEach(() => {
@@ -110,6 +110,24 @@ describe('timing', () => {
     expect(timing('--duration-panel', '--ease-missing').easing).toBe('ease');
     root.setProperty('--duration-panel', '0ms');
     expect(timing('--duration-panel', '--ease-snap').duration).toBe(0);
+  });
+});
+
+describe('prefersReducedMotion', () => {
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  it('asks for less motion when the page\'s switch is on or the system asks for it', () => {
+    const asked: string[] = [];
+    const system = (reduce: boolean) => vi.stubGlobal('matchMedia', (query: string) => { asked.push(query); return { matches: reduce, media: query }; });
+    system(false);
+    expect(prefersReducedMotion(false)).toBe(false);
+    expect(asked).toEqual(['(prefers-reduced-motion: reduce)']);
+    expect(prefersReducedMotion(true)).toBe(true);
+    system(true);
+    expect(prefersReducedMotion(false)).toBe(true);
+    // 没有 matchMedia 的环境只看开关
+    vi.stubGlobal('matchMedia', undefined);
+    expect(prefersReducedMotion(false)).toBe(false);
   });
 });
 
