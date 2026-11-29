@@ -151,7 +151,7 @@ fn a_process_that_is_gone_is_not_running() {
         .unwrap_err();
     assert_eq!(
         (read.code.as_str(), read.exit_code, read.message.as_str()),
-        ("runtime_error", 1, gone.as_str())
+        ("native_error", 4, gone.as_str())
     );
     // Intel 上 `key db` 用 DTrace 读密钥，不经过 `task_for_pid`
     if cfg!(target_arch = "aarch64") {
@@ -162,7 +162,7 @@ fn a_process_that_is_gone_is_not_running() {
                 hooked.exit_code,
                 hooked.message.as_str()
             ),
-            ("runtime_error", 1, gone.as_str())
+            ("native_error", 4, gone.as_str())
         );
     }
 }

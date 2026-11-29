@@ -16,8 +16,8 @@ impl ServiceHub {
     ///
     /// # Errors
     ///
-    /// 平台不支持、没有权限挂钩微信、超时、找不到取密钥的位置或挂钩失败时返回 `native_error`；
-    /// 被中断时返回 `user_interrupt`；macOS 上找不到微信进程、或者要挂钩的进程不存在时返回 `runtime_error`。
+    /// 平台不支持、要挂钩的进程不存在（macOS）、没有权限挂钩微信、超时、找不到取密钥的位置或挂钩失败时返回
+    /// `native_error`；被中断时返回 `user_interrupt`；macOS 上找不到微信进程时返回 `runtime_error`。
     pub fn key_db(
         &self,
         pid_override: Option<u32>,
@@ -256,8 +256,9 @@ impl ServiceHub {
     /// # Errors
     ///
     /// `ciphertext` 不是 32 个十六进制字符时返回用法错误；没有 `ciphertext` 时，账号没有配置好返回配置错误，
-    /// 没有缩略图返回 `image_key_no_template`；平台不支持或系统不让 weflow 读微信的内存时返回 `native_error`，
-    /// 找不到微信进程、或者 macOS 上 `pid` 的进程不存在时返回 `runtime_error`。
+    /// 没有缩略图返回 `image_key_no_template`；
+    /// 平台不支持、`pid` 的进程不存在或系统不让 weflow 读微信的内存时返回 `native_error`，找不到微信进程时返回
+    /// `runtime_error`。
     pub fn key_image_mem(
         &self,
         pid: Option<u32>,
@@ -347,7 +348,7 @@ fn unsupported_wechat(detail: &str) -> String {
 
 /// 要读的进程 `pid` 不存在（macOS 上微信已经退出，#1466）时的报错：与没有权限分开，不提示用 `sudo` 运行。
 fn no_such_process(pid: u32) -> AppError {
-    AppError::runtime(format!(
+    AppError::native(format!(
         "WeChat is not running: there is no process with pid {pid}\nOpen WeChat, then run the command again; `weflow key processes` lists WeChat's processes."
     ))
 }
