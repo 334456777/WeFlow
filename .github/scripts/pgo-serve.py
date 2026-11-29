@@ -98,6 +98,9 @@ def get(base, path, params=None, raw=False, quiet=False):
         with urllib.request.urlopen(request, timeout=120) as reply:
             body = reply.read()
     except (urllib.error.URLError, TimeoutError) as err:
+        # 404、500 等回答（HTTPError）带着打开的连接，不关闭时回收它要出 ResourceWarning
+        if isinstance(err, urllib.error.HTTPError):
+            err.close()
         if not quiet:
             FAILED.add(path)
             warn(f"{path}: {err}")

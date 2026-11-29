@@ -128,7 +128,8 @@ jq -r --argjson new "$NEW_JSON" --arg repo "$REPO" --arg prev "$PREV" --arg tag 
     | map(if .key % 2 == 0 or .key == $n - 1
           then .value | gsub("(?<m>(?<![A-Za-z0-9_])@[A-Za-z0-9][A-Za-z0-9-]*(?:/[A-Za-z0-9][A-Za-z0-9_.-]*)?)"; "`\(.m)`")
           else .value end)
-    | join("`");
+    # 反引号是奇数个时最后一个没有配对：转义它，免得它与给 @name 加的反引号配成一对（#1449）
+    | if $n % 2 == 0 then (.[:-1] | join("`")) + "\\`" + .[-1] else join("`") end;
   def line: "- #\(.number) \(.title | unmention)";
 
   ([$prs[] | .number as $pr | .issues[] | . + {pr: $pr}]
