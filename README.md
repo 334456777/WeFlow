@@ -6,7 +6,7 @@
 
 **English** | [简体中文](README.zh-CN.md)
 
-`weflow` is a Rust command-line version of the [WeFlow](https://github.com/hicccc77/WeFlow) backend. It reads, analyzes, and exports local WeChat chat history (WeChat 4.0 and later) right in the terminal.
+`weflow` is a command-line tool that reads, analyzes, and exports local WeChat chat history (WeChat 4.0 and later) right in the terminal.
 
 - Prints human-readable text by default; add `--json` to get JSON for scripts.
 - Supports [sessions and messages](https://github.com/334456777/WeFlow/wiki/聊天与媒体命令#会话与消息), [contacts](https://github.com/334456777/WeFlow/wiki/聊天与媒体命令#联系人与群), [Moments](https://github.com/334456777/WeFlow/wiki/朋友圈), [private and group chat analytics](https://github.com/334456777/WeFlow/wiki/统计与报告), [annual reports](https://github.com/334456777/WeFlow/wiki/统计与报告#年度报告), and [dual reports](https://github.com/334456777/WeFlow/wiki/统计与报告#双人报告).
