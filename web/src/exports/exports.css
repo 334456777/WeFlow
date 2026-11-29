@@ -1,4 +1,4 @@
-/* 导出页（#211）：列表里勾选的会话、旁边的已选会话，以及同时写出几种格式时的进度条。 */
+/* 导出页（#211）：列表里勾选的会话和旁边的已选会话。 */
 @layer pages {
 .pick-row { cursor: pointer; }
 .pick-row > .checkbox { flex-shrink: 0; }
@@ -9,19 +9,4 @@
 .picked-copy strong { font-size: var(--text-sm); font-weight: var(--weight-medium); }
 
 .picked-copy small { color: var(--fg-subtle); font-size: var(--text-xs); }
-
-/* 同时写出的几种导出格式（#628）：每种一条进度条，一起闪动，写完后变成实心。 */
-.format-lanes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-1) var(--space-3); margin: var(--space-1) 0 0; padding: 0; color: var(--fg-muted); font-size: var(--text-xs); list-style: none; }
-.format-lane-bar {
-  display: block; height: 4px; margin-top: 2px; border-radius: var(--radius-full); box-shadow: var(--track-shadow);
-  background: linear-gradient(90deg, transparent 30%, var(--fg-muted) 50%, transparent 70%) 0 0 / 300% 100%;
-  animation: shimmer var(--loop-sweep) linear infinite; animation-play-state: var(--sweep);
-}
-.format-lanes .done { color: var(--fg); }
-.format-lanes .done .format-lane-bar { background: var(--fg-muted); animation: none; }
-/* 减少动画时停止闪动，与加载时的占位骨架屏（app.css）一样 */
-@media (prefers-reduced-motion: reduce) {
-  .format-lane-bar { animation: none; }
-}
-:root.reduced-motion .format-lane-bar { animation: none; }
 }

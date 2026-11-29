@@ -4,7 +4,7 @@ import { useState } from 'react';
 import { Check, Circle, CircleNotch, DownloadSimple, X } from '@phosphor-icons/react';
 import { describeCommand, isFinished, jobFileUrl, jobLine, type Job } from '../api/jobs';
 import { formatClock } from '../format';
-import { FormatLanes } from '../exports/FormatLanes';
+import { FormatLanes } from '../FormatLanes';
 import { removeJob, type JobsState } from './useJobs';
 import { t } from '../i18n';
 

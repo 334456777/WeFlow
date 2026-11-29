@@ -555,6 +555,20 @@ time, .num { font-variant-numeric: tabular-nums; }
 .jobs .task:last-child { padding-bottom: 0; }
 .job-bar { display: block; height: 6px; margin-top: var(--space-1); overflow: hidden; border-radius: var(--radius-full); box-shadow: var(--track-shadow); }
 .job-bar > span { display: block; height: 100%; border-radius: inherit; background: var(--fg-muted); transition: width var(--duration-base) var(--ease-out); }
+/* 同时写出的几种导出格式（#628，FormatLanes.tsx）：每种一条进度条，一起闪动，写完后变成实心。 */
+.format-lanes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-1) var(--space-3); margin: var(--space-1) 0 0; padding: 0; color: var(--fg-muted); font-size: var(--text-xs); list-style: none; }
+.format-lane-bar {
+  display: block; height: 4px; margin-top: 2px; border-radius: var(--radius-full); box-shadow: var(--track-shadow);
+  background: linear-gradient(90deg, transparent 30%, var(--fg-muted) 50%, transparent 70%) 0 0 / 300% 100%;
+  animation: shimmer var(--loop-sweep) linear infinite; animation-play-state: var(--sweep);
+}
+.format-lanes .done { color: var(--fg); }
+.format-lanes .done .format-lane-bar { background: var(--fg-muted); animation: none; }
+/* 减少动画时停止闪动，与加载占位的扫光一样 */
+@media (prefers-reduced-motion: reduce) {
+  .format-lane-bar { animation: none; }
+}
+:root.reduced-motion .format-lane-bar { animation: none; }
 .job-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); margin-top: 2px; }
 .job-actions .download-link { display: inline-flex; align-items: center; gap: 4px; margin-top: 0; }
 .job-actions .text-button { font-size: var(--text-xs); }
