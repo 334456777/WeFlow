@@ -67,17 +67,27 @@ export const vi = Object.assign(bunVi, {
     await settle();
     return vi;
   },
-  /** 反复调用 `callback` 直到它不再抛出异常（或 reject），返回它的结果；每 `interval` 毫秒一次，最多 `timeout` 毫秒 */
+  /**
+   * 反复调用 `callback` 直到它不再抛出异常（或 reject），返回它的结果；每 `interval` 毫秒一次，最多 `timeout` 毫秒。
+   * 全部定时器都是假的时，每一轮把假时钟推进 `interval`，超时按推进的总时长计算：这时 `setTimeout`（连同上面存下的）
+   * 不推进就不会到期，`performance.now()` 也停着（#1436）。
+   */
   async waitFor<T>(callback: () => T | Promise<T>, options: { timeout?: number; interval?: number } = {}): Promise<T> {
     const { timeout = 1000, interval = 50 } = options;
+    const faked = !dateOnly && bunVi.isFakeTimers();
     const end = performance.now() + timeout;
+    let advanced = 0;
     for (;;) {
       try {
         return await callback();
       } catch (error) {
-        if (performance.now() >= end) throw error;
-        if (!dateOnly && bunVi.isFakeTimers()) bunVi.advanceTimersByTime(interval);
-        await new Promise(resolve => realSetTimeout(resolve, interval));
+        if (faked ? advanced >= timeout : performance.now() >= end) throw error;
+        if (faked) {
+          await vi.advanceTimersByTimeAsync(interval);
+          advanced += interval;
+        } else {
+          await new Promise(resolve => realSetTimeout(resolve, interval));
+        }
       }
     }
   },
