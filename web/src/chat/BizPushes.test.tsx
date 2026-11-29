@@ -1,9 +1,10 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from '#test';
 import { getBizAccounts } from '../api/biz';
 import { emitLive, LIVE_READ_MS } from '../api/live';
 import { BizPushes } from './BizPushes';
 import { sessionRows, withOfficials } from './sessions';
+import { useBizAccounts } from './useBizAccounts';
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.useRealTimers(); });
 
@@ -145,6 +146,99 @@ describe('BizPushes (#203)', () => {
     render(<BizPushes session={session} />);
     expect(await screen.findByText('标题 1')).toBeTruthy();
     expect(screen.queryByRole('link')).toBeNull();
+  });
+
+  it('says why the pushes could not be read, and reads them when asked again', async () => {
+    const answers = [
+      new Response(JSON.stringify({ success: false, error: { code: 'runtime_error', message: '公众号消息库被微信占用' } }), { status: 500 }),
+      json({ success: true, data: { messages: [push(1)] } }),
+    ];
+    vi.stubGlobal('fetch', vi.fn(async () => answers.shift()!));
+    render(<BizPushes session={session} />);
+    expect(screen.getByLabelText('正在读取推送').getAttribute('aria-busy')).toBe('true');
+    const failure = await screen.findByRole('alert');
+    expect(failure.textContent).toContain('公众号消息库被微信占用');
+    fireEvent.click(screen.getByRole('button', { name: '重试' }));
+    expect(await screen.findByRole('link', { name: '标题 1' })).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('keeps the pushes shown when an older page cannot be read, says why, and tries that page again', async () => {
+    let failOlder = true;
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      const offset = Number(new URL(url, 'http://x').searchParams.get('offset'));
+      if (offset && failOlder) { failOlder = false; return new Response(JSON.stringify({ success: false, error: { code: 'runtime_error', message: '连接中断' } }), { status: 502 }); }
+      return json({ success: true, data: { messages: Array.from({ length: offset ? 1 : 20 }, (_, i) => push(offset + i)) } });
+    }));
+    render(<BizPushes session={session} />);
+    await screen.findByRole('link', { name: '标题 0' });
+    fireEvent.click(screen.getByRole('button', { name: '加载更早的推送' }));
+    expect((await screen.findByRole('alert')).textContent).toBe('连接中断');
+    expect(document.querySelectorAll('.biz-push')).toHaveLength(20);
+    fireEvent.click(screen.getByRole('button', { name: '加载更早的推送' }));
+    await waitFor(() => expect(document.querySelectorAll('.biz-push')).toHaveLength(21));
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('puts a mark in place of a cover that is missing or does not load, without telling WeChat where from', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => json({ success: true, data: { messages: [
+      push(1, { cover: 'https://mmbiz.qpic.cn/cover1.jpg', contentList: [
+        { title: '标题 1', url: 'https://mp.example/1', cover: 'https://mmbiz.qpic.cn/cover1.jpg', summary: '' },
+        { title: '第二篇', url: 'https://mp.example/1b', cover: '', summary: '' },
+      ] }),
+    ] } })));
+    render(<BizPushes session={session} />);
+    const lead = await screen.findByRole('link', { name: '标题 1' });
+    const cover = lead.querySelector('img')!;
+    expect([cover.getAttribute('referrerpolicy'), cover.getAttribute('loading')]).toEqual(['no-referrer', 'lazy']);
+    // 第二篇没有封面
+    expect(screen.getByRole('link', { name: '第二篇' }).querySelector('.biz-cover-missing')).not.toBeNull();
+    fireEvent.error(cover);
+    expect(lead.querySelector('img')).toBeNull();
+    expect(lead.querySelector('.biz-lead-cover.biz-cover-missing')).not.toBeNull();
+  });
+});
+
+describe('useBizAccounts (#203)', () => {
+  const accounts = (rows: object[]) => json({ success: true, data: { accounts: rows } });
+
+  it('reads the accounts once the filter is chosen, newest first as conversations, and again for another account', async () => {
+    const answers = [
+      accounts([{ username: 'gh_old', nick_name: '旧闻', lastTime: 1_700_000_000 }, { username: 'gh_new', nick_name: '新闻', small_head_url: 'https://wx.example/n.jpg', lastTime: 1_760_000_000 }]),
+      accounts([{ username: 'gh_b', nick_name: '乙', lastTime: 1 }]),
+    ];
+    const fetch = vi.fn(async () => answers.shift()!);
+    vi.stubGlobal('fetch', fetch);
+    const { result, rerender } = renderHook(({ enabled, scope }) => useBizAccounts(enabled, scope), { initialProps: { enabled: false, scope: 1 } });
+    await act(async () => {});
+    expect(result.current).toEqual([]);
+    expect(fetch).not.toHaveBeenCalled();
+    rerender({ enabled: true, scope: 1 });
+    await act(async () => {});
+    expect(result.current.map(s => [s.username, s.displayName, s.sortTimestamp, s.avatarUrl])).toEqual([
+      ['gh_new', '新闻', 1_760_000_000, 'https://wx.example/n.jpg'], ['gh_old', '旧闻', 1_700_000_000, undefined],
+    ]);
+    // 读过之后来回切换筛选不再读取
+    rerender({ enabled: false, scope: 1 });
+    rerender({ enabled: true, scope: 1 });
+    expect(fetch).toHaveBeenCalledTimes(1);
+    // 换了账号：之前的公众号不再列出，读到新的为止
+    rerender({ enabled: true, scope: 2 });
+    expect(result.current).toEqual([]);
+    await act(async () => {});
+    expect(result.current.map(s => s.username)).toEqual(['gh_b']);
+  });
+
+  it('lists none when they cannot be read, and reads them when the filter is chosen again', async () => {
+    const answers = [new Response('{}', { status: 500 }), accounts([{ username: 'gh_a', nick_name: '甲', lastTime: 1 }])];
+    vi.stubGlobal('fetch', vi.fn(async () => answers.shift()!));
+    const { result, rerender } = renderHook(({ enabled }) => useBizAccounts(enabled, 1), { initialProps: { enabled: true } });
+    await act(async () => {});
+    expect(result.current).toEqual([]);
+    rerender({ enabled: false });
+    rerender({ enabled: true });
+    await act(async () => {});
+    expect(result.current.map(s => s.username)).toEqual(['gh_a']);
   });
 });
 
