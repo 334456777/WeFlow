@@ -472,3 +472,386 @@ impl<'c> Lazy<'c> {
         bail!("a varint runs past the page")
     }
 }
+
+#[cfg(test)]
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "测试数据的字节、长度和页号都放得下"
+)]
+mod tests {
+    use super::*;
+    use std::sync::{Arc, LazyLock};
+
+    use proptest::prelude::*;
+    use rusqlite::types::Value;
+    use rusqlite::{params, Connection};
+
+    use crate::cipher_vfs::open_connection;
+    use crate::fixture::TestDir;
+    use crate::sqlcipher::testutil::{encrypt_db, plain_connection, plain_image, KEY, SALT};
+
+    /// 测试数据库共用的密钥：派生较慢，只派生一次。
+    static CIPHER: LazyLock<Arc<PageCipher>> =
+        LazyLock::new(|| Arc::new(PageCipher::derive(&KEY, &SALT)));
+
+    /// 把明文映像 `plain` 加密写进 `dir`，打开它的快照和一个连接。
+    fn snapshot(dir: &TestDir, plain: &[u8]) -> (Arc<CipherFile>, Connection) {
+        let path = dir.join("a.db");
+        std::fs::write(&path, encrypt_db(plain, &CIPHER)).unwrap();
+        let file = Arc::new(CipherFile::open(&path, &KEY, Some(CIPHER.clone())).unwrap());
+        let conn = open_connection(file.clone()).unwrap();
+        (file, conn)
+    }
+
+    /// 只有带 rowid、含有要读的每一列的表才由扫描读取：给出它的根页和各列在记录中的位置。表不存在、缺少某一列，
+    /// 或者是 WITHOUT ROWID 的表时为 `None`，调用方改用 SQL。一列也不读的扫描是调用方的错误。
+    #[test]
+    fn only_rowid_tables_with_every_column_are_scanned() {
+        let conn = plain_connection();
+        conn.execute_batch(
+            "create table a(x, y, z);
+             create table b(k integer primary key, y) without rowid;
+             insert into a values (1, 2, 3);",
+        )
+        .unwrap();
+        let root: u32 = conn
+            .query_row(
+                "select rootpage from sqlite_master where name = 'a'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            target(&conn, "a", &["z", "x"]).unwrap(),
+            Some((root, vec![2, 0]))
+        );
+        assert_eq!(target(&conn, "a", &["x", "w"]).unwrap(), None);
+        assert_eq!(target(&conn, "missing", &["x"]).unwrap(), None);
+        assert_eq!(target(&conn, "b", &["y"]).unwrap(), None);
+
+        let dir = TestDir::new("weflow-scan-target");
+        let (file, _conn) = snapshot(&dir, &plain_image(&conn));
+        let err = rows(&file, root, &[], None, || 0u8, |_, _| {}).unwrap_err();
+        assert!(err.to_string().contains("no column"), "{err}");
+    }
+
+    /// 文本列中的一个值。
+    #[derive(Clone, Debug)]
+    enum Cell {
+        Null,
+        Int(i64),
+        /// 按 TEXT 存储的字节，不一定是合法的 UTF-8。
+        Text(Vec<u8>),
+        Blob(Vec<u8>),
+    }
+
+    /// 扫描交出的文本单元（[`Text`]），换成自己持有的值。
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    enum Seen {
+        Null,
+        Short(String),
+        Other,
+    }
+
+    /// 扫描解密的文本的最大字节数。
+    const LONGEST: usize = 400;
+
+    /// 整数单元：空值、0 和 1（在记录中都不占字节）、各种字节数的补码的边界，以及任意的值。
+    fn int_cell() -> impl Strategy<Value = Option<i64>> {
+        let edges = vec![
+            127,
+            128,
+            -128,
+            -129,
+            32_767,
+            32_768,
+            -32_769,
+            8_388_607,
+            8_388_608,
+            -8_388_609,
+            2_147_483_647,
+            2_147_483_648,
+            -2_147_483_649,
+            140_737_488_355_327,
+            140_737_488_355_328,
+            -140_737_488_355_329,
+            i64::MAX,
+            i64::MIN,
+        ];
+        prop_oneof![
+            Just(None),
+            Just(Some(0)),
+            Just(Some(1)),
+            (-300i64..300).prop_map(Some),
+            prop::sample::select(edges).prop_map(Some),
+            any::<i64>().prop_map(Some),
+        ]
+    }
+
+    /// 文本列的单元：空值、整数、长短不一的文字（含中文）、不是 UTF-8 的字节和 blob。
+    fn text_cell() -> impl Strategy<Value = Cell> {
+        prop_oneof![
+            Just(Cell::Null),
+            any::<i64>().prop_map(Cell::Int),
+            "[a-z0-9 中文消息]{0,150}".prop_map(|s| Cell::Text(s.into_bytes())),
+            prop::collection::vec(any::<u8>(), 0..450).prop_map(Cell::Text),
+            prop::collection::vec(any::<u8>(), 0..40).prop_map(Cell::Blob),
+        ]
+    }
+
+    /// 表 `t` 的各行，按 rowid（任意的 i64，各不相同）排列：三个整数列、一列文本，
+    /// 以及有时很大、要用溢出页的 blob 的字节数。
+    type Rows = std::collections::BTreeMap<i64, ([Option<i64>; 3], Cell, Option<usize>)>;
+
+    fn table_rows() -> impl Strategy<Value = Rows> {
+        prop::collection::btree_map(
+            any::<i64>(),
+            (
+                prop::array::uniform3(int_cell()),
+                text_cell(),
+                prop::option::weighted(0.15, 0usize..12_000),
+            ),
+            0..150,
+        )
+    }
+
+    /// 写入 `rows` 的明文映像：表 `t(a, b, c, txt, big)` 的列都没有类型亲和性（affinity），存入的值保持原样。
+    fn plain_of(rows: &Rows) -> Vec<u8> {
+        let conn = plain_connection();
+        conn.execute_batch("create table t(a, b, c, txt, big)")
+            .unwrap();
+        let mut insert = conn
+            .prepare(
+                "insert into t(rowid, a, b, c, txt, big) values (?1, ?2, ?3, ?4,
+                     case when ?6 then cast(?5 as text) else ?5 end,
+                     case when ?7 is null then null else zeroblob(?7) end)",
+            )
+            .unwrap();
+        for (rowid, (ints, txt, big)) in rows {
+            let (value, as_text) = match txt {
+                Cell::Null => (Value::Null, false),
+                Cell::Int(i) => (Value::Integer(*i), false),
+                Cell::Text(bytes) => (Value::Blob(bytes.clone()), true),
+                Cell::Blob(bytes) => (Value::Blob(bytes.clone()), false),
+            };
+            insert
+                .execute(params![
+                    rowid,
+                    ints[0],
+                    ints[1],
+                    ints[2],
+                    value,
+                    as_text,
+                    big.map(|n| i64::try_from(n).unwrap())
+                ])
+                .unwrap();
+        }
+        drop(insert);
+        plain_image(&conn)
+    }
+
+    /// 读出的一行：rowid、`a, b, c` 三个整数和文本。
+    type ReadRow = (i64, [Option<i64>; 3], Seen);
+
+    /// 写入 `rows` 之后应当读出的各行：rowid、三个整数，以及不超过 [`LONGEST`] 字节、合法 UTF-8 的文本。
+    fn written(rows: &Rows) -> Vec<ReadRow> {
+        rows.iter()
+            .map(|(&rowid, (ints, txt, _))| {
+                let seen = match txt {
+                    Cell::Null => Seen::Null,
+                    Cell::Text(bytes) if bytes.len() <= LONGEST => std::str::from_utf8(bytes)
+                        .map_or(Seen::Other, |text| Seen::Short(text.to_string())),
+                    _ => Seen::Other,
+                };
+                (rowid, *ints, seen)
+            })
+            .collect()
+    }
+
+    /// 扫描读出的各行，按 rowid 排列；要读的整数列故意按 `c, a, b` 的顺序给出，读出后换回 `a, b, c`。
+    fn scanned(file: &CipherFile, conn: &Connection) -> Option<Vec<ReadRow>> {
+        let (root, places) = target(conn, "t", &["c", "a", "b", "txt"])
+            .unwrap()
+            .expect("a rowid table with these columns");
+        let parts = rows(
+            file,
+            root,
+            &places[..3],
+            Some((places[3], LONGEST)),
+            Vec::new,
+            |acc, row| {
+                let seen = match row.text {
+                    Text::Null => Seen::Null,
+                    Text::Short(text) => Seen::Short(text.to_string()),
+                    Text::Other => Seen::Other,
+                };
+                acc.push((row.rowid, [row.ints[1], row.ints[2], row.ints[0]], seen));
+            },
+        )
+        .unwrap()?;
+        let mut all: Vec<_> = parts.into_iter().flatten().collect();
+        all.sort_by_key(|row| row.0);
+        Some(all)
+    }
+
+    /// SQLite 记录用的 varint（这里的值都小于 2^56）。
+    fn varint(mut v: u64) -> Vec<u8> {
+        let mut out = vec![(v & 0x7f) as u8];
+        v >>= 7;
+        while v > 0 {
+            out.push((v & 0x7f) as u8 | 0x80);
+            v >>= 7;
+        }
+        out.reverse();
+        out
+    }
+
+    proptest! {
+        #![proptest_config(crate::property_cases(32))]
+
+        /// 任何行都读出写入的 rowid、整数和文本：rowid 和整数覆盖各种字节数的补码（rowid 为负数或很大时是 9 字节的
+        /// varint），文本有中文、不是 UTF-8 的字节、空值和其他类型的值，有的行还带着要用溢出页的 blob；
+        /// 行多时表有内部页。
+        #[test]
+        fn any_rows_are_read_as_they_were_written(table in table_rows()) {
+            let dir = TestDir::new("weflow-scan-any");
+            let (file, conn) = snapshot(&dir, &plain_of(&table));
+            prop_assert_eq!(scanned(&file, &conn), Some(written(&table)));
+        }
+
+        /// 任何长度的记录，[`local_payload`] 算出的页内字节数都与 SQLite 写下的相同：页内是记录的开头，
+        /// 单元正好占到页的可用空间的末尾；放不下的部分依次在溢出页里，每个溢出页先是下一个溢出页的页号。
+        #[test]
+        fn any_record_is_split_where_sqlite_splits_it(
+            n in prop_oneof![0usize..3 * USABLE, 3960usize..4000, 7960usize..8020],
+        ) {
+            let conn = plain_connection();
+            conn.execute_batch("create table t(v blob)").unwrap();
+            let blob: Vec<u8> = (0..n).map(|i| (i * 7 + 3) as u8).collect();
+            conn.execute("insert into t(rowid, v) values (1, ?1)", [&blob]).unwrap();
+            let image = plain_image(&conn);
+            let page = |pgno: u32| &image[(pgno as usize - 1) * PAGE_SIZE..pgno as usize * PAGE_SIZE];
+            // 记录：头（头的长度和这一列的序列类型），然后是 blob
+            let serial = varint(12 + 2 * n as u64);
+            let mut record = vec![(1 + serial.len()) as u8];
+            record.extend(&serial);
+            record.extend(&blob);
+            let leaf = page(2);
+            prop_assert_eq!(leaf[0], LEAF_TABLE);
+            let cell = usize::from(u16::from_be_bytes([leaf[8], leaf[9]]));
+            // 单元：负载的字节数、rowid，然后是负载中存放在页内的部分
+            let mut head = varint(record.len() as u64);
+            head.push(1);
+            prop_assert_eq!(&leaf[cell..cell + head.len()], &head[..]);
+            let body = cell + head.len();
+            let local = local_payload(record.len() as u64);
+            prop_assert_eq!(&leaf[body..body + local], &record[..local]);
+            if local == record.len() {
+                prop_assert_eq!(body + local, USABLE);
+            } else {
+                prop_assert_eq!(body + local + 4, USABLE);
+                let mut next = u32::from_be_bytes(leaf[body + local..USABLE].try_into().unwrap());
+                let mut done = local;
+                while next != 0 {
+                    let overflow = page(next);
+                    let take = (record.len() - done).min(USABLE - 4);
+                    prop_assert_eq!(&overflow[4..4 + take], &record[done..done + take]);
+                    done += take;
+                    next = u32::from_be_bytes(overflow[..4].try_into().unwrap());
+                }
+                prop_assert_eq!(done, record.len());
+            }
+        }
+    }
+
+    /// 叶子页多到要分给几个线程读的表（真实的大会话就是这样）：各线程交出的行合起来正是 SQL 读出的行，
+    /// 不重复也不遗漏。
+    #[test]
+    fn a_table_read_by_several_threads_gives_every_row_once() {
+        let plain = plain_connection();
+        plain
+            .execute_batch(
+                "create table t(id integer primary key, kind integer, time integer, v text);
+                 with recursive n(i) as (select 1 union all select i + 1 from n where i < 14000)
+                 insert into t select i, i % 7, 1700000000 + i * 37, printf('%.330c', 'v') from n;",
+            )
+            .unwrap();
+        let dir = TestDir::new("weflow-scan-threads");
+        let (file, conn) = snapshot(&dir, &plain_image(&plain));
+        let (root, places) = target(&conn, "t", &["time", "kind"]).unwrap().unwrap();
+        let leaves = leaf_pages(&file, root).unwrap().unwrap().len();
+        assert!(leaves >= 2 * PAGES_PER_PART, "{leaves} leaf pages");
+        let parts = rows(&file, root, &places, None, Vec::new, |acc, row| {
+            acc.push((row.rowid, row.ints[0], row.ints[1]));
+        })
+        .unwrap()
+        .unwrap();
+        if std::thread::available_parallelism().map_or(1, usize::from) > 1 {
+            assert!(parts.len() > 1, "read by {} threads", parts.len());
+        }
+        let mut got: Vec<_> = parts.into_iter().flatten().collect();
+        got.sort_unstable();
+        let mut stmt = conn
+            .prepare("select id, time, kind from t order by id")
+            .unwrap();
+        let want: Vec<(i64, Option<i64>, Option<i64>)> = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(got, want);
+    }
+
+    /// B 树损坏（写坏了的页，HMAC 仍然有效）时扫描就此结束，不会无限循环，也不会读到页外：子页指回根页、
+    /// 指向第 1 页或文件之外时以「不寻常」结束（调用方改用 SQL），单元指针越出页面时报错。
+    #[test]
+    fn a_damaged_tree_ends_the_scan() {
+        let conn = plain_connection();
+        conn.execute_batch(
+            "create table t(id integer primary key, time integer, v text);
+             with recursive n(i) as (select 1 union all select i + 1 from n where i < 3000)
+             insert into t select i, 1700000000 + i, printf('%.200c', 'd') from n;",
+        )
+        .unwrap();
+        let plain = plain_image(&conn);
+        let pages = (plain.len() / PAGE_SIZE) as u32;
+        let at = |pgno: u32| (pgno as usize - 1) * PAGE_SIZE;
+        // 表 `t` 的根页是第 2 页，有两层
+        let root = at(2);
+        assert_eq!(plain[root], INTERIOR_TABLE);
+        let scan = |plain: &[u8]| -> Result<Option<usize>> {
+            let dir = TestDir::new("weflow-scan-damaged");
+            let (file, _conn) = snapshot(&dir, plain);
+            let parts = rows(&file, 2, &[1], None, || 0usize, |n, _| *n += 1)?;
+            Ok(parts.map(|parts| parts.iter().sum()))
+        };
+        assert_eq!(scan(&plain).unwrap(), Some(3000));
+
+        // 根页最右边的子页（页头的第 8 到 11 字节）改指向根页自己、第 1 页和文件之外
+        for (tag, child) in [("root", 2u32), ("page 1", 1), ("past the end", pages + 5)] {
+            let mut damaged = plain.clone();
+            damaged[root + 8..root + 12].copy_from_slice(&child.to_be_bytes());
+            assert_eq!(scan(&damaged).unwrap(), None, "{tag}");
+        }
+        // 每个子页都指回根页：每一层要读的页成倍增加，超过文件的页数时停下
+        let mut cyclic = plain.clone();
+        let cells = usize::from(u16::from_be_bytes([plain[root + 3], plain[root + 4]]));
+        cyclic[root + 8..root + 12].copy_from_slice(&2u32.to_be_bytes());
+        for i in 0..cells {
+            let p = root + 12 + 2 * i;
+            let cell = root + usize::from(u16::from_be_bytes([plain[p], plain[p + 1]]));
+            cyclic[cell..cell + 4].copy_from_slice(&2u32.to_be_bytes());
+        }
+        assert_eq!(scan(&cyclic).unwrap(), None, "a cycle");
+        // 第一个叶子页的第一个单元指针指到页的可用空间之后
+        let first = root + usize::from(u16::from_be_bytes([plain[root + 12], plain[root + 13]]));
+        let leaf = at(u32::from_be_bytes(
+            plain[first..first + 4].try_into().unwrap(),
+        ));
+        assert_eq!(plain[leaf], LEAF_TABLE);
+        let mut damaged = plain;
+        damaged[leaf + 8..leaf + 10].copy_from_slice(&4090u16.to_be_bytes());
+        let err = scan(&damaged).unwrap_err();
+        assert!(err.to_string().contains("runs past the page"), "{err}");
+    }
+}

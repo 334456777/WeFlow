@@ -764,6 +764,48 @@ mod tests {
         );
     }
 
+    /// 按顺序一批一批地读导出游标时，同样用读到的行核对键：不符合规则的表重读键并被记住，顺序没变时照常交出；
+    /// 重读改变了分页时通知导出从头开始（#39）。
+    #[test]
+    fn batches_read_in_order_check_the_keys_too() {
+        use crate::fixture::{MsgSpec, T0};
+        let text = |id: i64, at: i64| MsgSpec::text(id, "wxid_bob", at, "x");
+        let ids = |rows: &[MsgRow]| rows.iter().map(|r| r.local_id).collect::<Vec<_>>();
+        // 消息 2 的 `sort_seq` 表示 `T0 + 50`，但它在 `T0 + 1` 发送：顺序不变
+        let (_dir, acct) = export_world(
+            "batch-off",
+            &[vec![
+                text(1, T0),
+                text(2, T0 + 1).with_sort_seq((T0 + 50) * 1000),
+                text(3, T0 + 60),
+            ]],
+        );
+        let id = acct.open_export_cursor("wxid_bob", 2, 0, 0).unwrap();
+        let (rows, more) = acct.fetch_message_batch(id).unwrap();
+        assert_eq!((ids(&rows), more), (vec![1, 2], true));
+        assert_eq!(
+            cursor_state(&acct, id).1,
+            vec![false],
+            "the table was read again"
+        );
+        let (rows, more) = acct.fetch_message_batch(id).unwrap();
+        assert_eq!((ids(&rows), more), (vec![3], false));
+
+        // `sort_seq` 相同，但消息 2 先发送：按行排是 2、1，按索引排是 1、2
+        let seq = (T0 + 1) * 1000;
+        let (_moved, acct) = export_world(
+            "batch-pages",
+            &[vec![
+                text(1, T0 + 9).with_sort_seq(seq),
+                text(2, T0 + 1).with_sort_seq(seq),
+                text(3, T0 + 20),
+            ]],
+        );
+        let id = acct.open_export_cursor("wxid_bob", 2, 0, 0).unwrap();
+        let err = acct.fetch_message_batch(id).unwrap_err();
+        assert!(err.to_string().contains(KEYS_CHANGED), "{err}");
+    }
+
     #[test]
     fn a_table_off_the_rule_that_changes_the_pages_tells_the_export_to_start_over() {
         use crate::fixture::{MsgSpec, T0};
