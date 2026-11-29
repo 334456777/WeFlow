@@ -13,6 +13,7 @@ import {
 } from '../api/setup';
 import { SteadyLabel } from '../Chip';
 import { findJob, removeJob, runJob, type JobsState } from '../jobs/useJobs';
+import { reason } from './layout';
 import { msg, t } from '../i18n';
 
 /** 配置的各步，按顺序；名称用 `msg()` 标出。 */
@@ -22,9 +23,6 @@ export const STEPS = [
   { id: 'image', label: msg('图片密钥') }, { id: 'test', label: msg('验证') },
 ] as const;
 type Step = typeof STEPS[number]['id'];
-
-const reason = (problem: unknown, fallback: string) =>
-  problem instanceof ApiError && problem.message ? problem.message : fallback;
 
 /** 列表里的一个选项：选中时的样子与页面上其他可选项相同（`as-option` 角色）。 */
 function Choice({ on, onClick, children }: { on: boolean; onClick(): void; children: ReactNode }) {
@@ -237,7 +235,7 @@ async function fromCache(): Promise<{ text: string; error?: boolean }> {
   return { text: saved.verified === false ? t('已获取图片密钥（只验证了 AES，XOR 尚未验证）。') : t('已获取图片密钥，并用本机的图片验证过。') };
 }
 
-/** 第 3 步：从微信的缓存取得图片密钥（`fromCache`）；在其他系统上只能跳过这一步。 */
+/** 第 3 步：从微信的缓存取得图片密钥（`fromCache`）。 */
 function ImageStep({ profile, platform, onSaved, onNext }: {
   profile: Profile | undefined; platform: Health['platform']; onSaved(): void; onNext(): void;
 }) {
@@ -254,14 +252,12 @@ function ImageStep({ profile, platform, onSaved, onNext }: {
       setBusy(false);
     }
   };
-  const supported = platform === 'windows' || platform === 'linux' || platform === 'macos';
   return <>
-    <p className="setup-lead">{t('图片密钥用来解密聊天里的图片。没有它也能浏览文字记录，图片会显示为无法解密。')}</p>    <p className="setup-state"><span className={'status-dot' + (profile?.imageKeys ? ' done' : '')} />{profile?.imageKeys ? t('当前档案已有图片密钥。') : t('当前档案还没有图片密钥。')}</p>
+    <p className="setup-lead">{t('图片密钥用来解密聊天里的图片。没有它也能浏览文字记录，图片会显示为无法解密。')}</p>
+    <p className="setup-state"><span className={'status-dot' + (profile?.imageKeys ? ' done' : '')} />{profile?.imageKeys ? t('当前档案已有图片密钥。') : t('当前档案还没有图片密钥。')}</p>
     {platform === undefined
       ? <p className="setup-note" aria-busy="true"><CircleNotch size={14} className="spin" /> {t('正在检查…')}</p>
-      : supported
-        ? <div className="setup-actions start"><button type="button" className="primary-button" disabled={busy} onClick={fetchKeys}><Key size={16} />{busy ? t('正在获取…') : profile?.imageKeys ? t('重新获取') : t('获取图片密钥')}</button></div>
-        : <p className="setup-note">{t('这个平台不能获取图片密钥，可以跳过这一步。')}</p>}
+      : <div className="setup-actions start"><button type="button" className="primary-button" disabled={busy} onClick={fetchKeys}><Key size={16} />{busy ? t('正在获取…') : profile?.imageKeys ? t('重新获取') : t('获取图片密钥')}</button></div>}
     {note && <Note error={note.error}>{note.text}</Note>}
     <div className="setup-actions">
       <button type="button" className={profile?.imageKeys ? 'primary-button' : 'secondary-button'} disabled={busy} onClick={onNext}>{profile?.imageKeys ? t('下一步') : t('跳过')}</button>

@@ -29,7 +29,7 @@ export function useLive(listener: (event: LiveEvent) => void): void {
   useEffect(() => onLive(event => latest.current(event)), []);
 }
 
-/** 一阵实时消息在触发要启动命令的读取（`chat resources` 等）之前汇集的时长。 */
+/** 一阵实时消息在触发要启动命令的读取（`chat detail --extra` 等）之前汇集的时长。 */
 export const LIVE_COMMAND_MS = 2000;
 
 /** 一阵实时消息在触发服务进程内的读取（`/api/chat/sessions` 等）之前汇集的时长。 */

@@ -66,7 +66,8 @@ describe('the options weflow serve starts with (#406)', () => {
     expect(calls.filter(c => c.method !== 'GET').at(-1)).toEqual({ method: 'DELETE', url: '/config/unset?key=auto_download_whitelist', body: undefined });
   });
 
-  it('checks the numbers, and shows what the server refused', async () => {    serve({}, 'serve_host');
+  it('checks the numbers, and shows what the server refused', async () => {
+    serve({}, 'serve_host');
     render(<ServeOptions onAi={() => {}} />);
     await act(async () => {});
     const save = screen.getByRole('button', { name: '保存' }) as HTMLButtonElement;

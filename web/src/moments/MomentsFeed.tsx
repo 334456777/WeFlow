@@ -81,7 +81,7 @@ export function MomentsFeed({ filter, scroller, onPreview }: {
   }
   return <div className="moments" aria-label={t('朋友圈')}>
     {state.posts.map(post => <MomentPost key={post.id} post={post} onPreview={onPreview} />)}
-    <div ref={end} className="moments-end">
+    <div ref={end} className="feed-end">
       {state.error && <p role="alert">{state.error}</p>}
       {state.hasMore
         ? <button type="button" className="secondary-button" onClick={more} disabled={state.more}>{state.more ? <><CircleNotch size={14} className="spin" />{t('正在读取')}</> : t('加载更早的朋友圈')}</button>

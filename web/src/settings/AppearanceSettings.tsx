@@ -1,6 +1,6 @@
 // 这个浏览器为网页保存的设置（#776）：外观有皮肤（#830）、颜色主题（#252）和减少动画（#193），浏览有实时消息
 // （#201）和导出时附带的媒体（#342）。
-import { MediaChips } from '../exports/ExportCards';
+import { MediaChips } from '../exportOptions';
 import { Segmented } from '../Segmented';
 import type { Preferences } from '../shell/preferences';
 import { SKINS, type Skin } from '../skin';
@@ -52,7 +52,7 @@ export function AppearanceSettings({ prefs, theme, setTheme, skin, setSkin }: {
         <Toggle label={t('实时消息')} checked={prefs.realtime} onChange={prefs.setRealtime} />
       </SettingRow>
       {/* 与会话页导出卡片里的选择是同一个设置，没有保存时一个都不选；选中的媒体放进 media 文件夹，
-          和导出文件一起打包成 zip（exports/ExportCards.tsx 的 `packed`） */}
+          和导出文件一起打包成 zip（exportOptions.tsx 的 `packed`） */}
       <SettingRow name={t('默认附带的媒体')} text={t('会话页导出时附带选中的媒体。')} wide>
         <MediaChips kinds={prefs.media} label={t('默认附带的媒体')} onChange={prefs.setMedia} />
       </SettingRow>

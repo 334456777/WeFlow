@@ -12,6 +12,8 @@
 
 .member-head { display: flex; align-items: center; gap: var(--space-3); }
 .member-head strong { font-size: var(--text-md); font-weight: var(--weight-semibold); }
+.member-messages { display: flex; flex-direction: column; gap: var(--space-2); margin: 0; padding: 0; list-style: none; }
+.member-messages li { display: flex; flex-direction: column; gap: 2px; padding: var(--space-2) var(--space-3); border-radius: var(--radius-md); box-shadow: var(--well-shadow); font-size: var(--text-sm); overflow-wrap: anywhere; }
 
 .range-clear { margin-top: var(--space-3); }
 }

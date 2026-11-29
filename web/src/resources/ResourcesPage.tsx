@@ -205,7 +205,7 @@ export function ResourceFilterCard({ sessions, filter, onChange }: { sessions: r
     <SessionPicker sessions={sessions} selected={filter.session} onSelect={session => onChange({ ...filter, session })} />
     <div className="search-date-row"><span className="field-label">{t('时间范围')}</span>
       <DateRange label={t('资源的时间范围')} from={filter.from} to={filter.to} onChange={range => onChange({ ...filter, ...range })} /></div>
-    {narrowed(filter) && <button type="button" className="text-button moments-clear" onClick={() => onChange(ALL_RESOURCES)}><X size={12} />{t('清除筛选')}</button>}
+    {narrowed(filter) && <button type="button" className="text-button filter-clear" onClick={() => onChange(ALL_RESOURCES)}><X size={12} />{t('清除筛选')}</button>}
   </div>;
 }
 

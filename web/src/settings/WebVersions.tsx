@@ -3,15 +3,11 @@
 import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 import { ArrowsClockwise, CircleNotch, Trash } from '@phosphor-icons/react';
-import { ApiError } from '../api/client';
 import { WEB, type Health } from '../api/backend';
 import { listKept, listPublished, pickVersion, pruneVersions, shownVersion, type KeptVersion, type PublishedVersion } from '../api/webVersions';
 import { formatSize } from '../format';
-import { SettingRow, SettingsGroup } from './layout';
+import { NoteLine, reason, SettingRow, SettingsGroup, type Note } from './layout';
 import { t } from '../i18n';
-
-const reason = (problem: unknown, fallback: string) => (problem instanceof ApiError && problem.message) || fallback;
-type Note = { text: string; error?: boolean } | null;
 
 /** 一个版本的一行：本机保存的信息和发布源给出的信息，至少有其中之一。 */
 type Row = { version: string; kept?: KeptVersion; published?: PublishedVersion };
@@ -143,7 +139,7 @@ export function WebVersions({ health, onReload = () => window.location.reload() 
         })}
       </ul>}
       {list.length > FIRST && <button type="button" className="secondary-button web-versions-more" onClick={() => setAll(v => !v)}>{all ? t('收起') : t('显示全部 {n} 个版本', { n: list.length })}</button>}
-      {note && <p className={'account-note' + (note.error ? ' setting-warning' : '')} role={note.error ? 'alert' : undefined} aria-live="polite">{note.text}</p>}
+      <NoteLine note={note} />
     </SettingsGroup>
   </>;
 }

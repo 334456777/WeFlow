@@ -47,6 +47,21 @@
 .settings-group-actions { display: flex; flex-shrink: 0; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-2); }
 .settings-group.danger .settings-group-head h3, .settings-group.danger .secondary-button:not(:disabled) { color: var(--state-danger); }
 
+.toggle { position: relative; display: inline-flex; flex-shrink: 0; cursor: pointer; }
+.toggle input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+/* 开关（layout.tsx 的 Toggle，命令控制台的开关参数也用）：轨道和旋钮；打开时旋钮滑到右边，中间亮起一个圆点。 */
+.toggle span { display: block; width: 40px; height: 22px; padding: 3px; border-radius: var(--radius-full); box-shadow: var(--track-shadow); pointer-events: none; }
+.toggle span::after {
+  content: ''; display: block; width: 16px; height: 16px; border-radius: 50%;
+  background: radial-gradient(circle, var(--thumb-fg) 0 2.5px, transparent 3px) center / 0 0 no-repeat, var(--thumb-bg);
+  box-shadow: var(--thumb-shadow); transition: transform var(--duration-snap) var(--ease-snap), background-size var(--duration-snap) var(--ease-snap), box-shadow var(--duration-micro) var(--ease-out);
+}
+.toggle input:checked + span::after { transform: translateX(18px); background-size: 100% 100%, auto; }
+/* 按住时旋钮显示按下的样子，在原处稍微缩小。 */
+.toggle:active span::after { box-shadow: var(--thumb-shadow-pressed); transform: scale(var(--press-scale-sm)); }
+.toggle:active input:checked + span::after { transform: translateX(18px) scale(var(--press-scale-sm)); }
+.toggle input:focus-visible + span { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+
 /* 一行：设置的名称和用途，控件在它们旁边。 */
 .setting-row { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2) var(--space-4); min-height: 44px; padding: var(--space-2) 0; }
 .setting-copy { flex: 1; min-width: 0; }
@@ -92,8 +107,13 @@
   .settings-section-head:not(:has(> p)) { display: none; }
 }
 
-/* token（#214）和账号（#215）。 */
+/* token（#214）和账号（#215）：每个档案一张卡片，当前的档案加上标记。 */
 .settings-group .token-form { margin: var(--space-1) 0 var(--space-2); }
+.accounts { display: flex; flex-direction: column; gap: var(--space-3); margin-top: var(--space-3); }
+.account { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); padding: var(--space-2) var(--space-3); border-radius: var(--radius-md); box-shadow: var(--card-shadow); }
+.account.current { background: var(--card-bg-marked); box-shadow: var(--card-shadow-marked); }
+/* 与账号的一行一样高：名称、wxid 和文件夹 */
+.accounts[aria-busy] .account-copy { gap: 9px; padding: 4px 0; }
 .account-list { display: flex; flex-direction: column; gap: var(--space-2); margin: var(--space-1) 0 var(--space-2); padding: 0; list-style: none; }
 .account-id { font-family: var(--font-mono); font-size: var(--text-xs); }
 .account-path { overflow: hidden; color: var(--fg-subtle); font-family: var(--font-mono); font-size: var(--text-2xs); text-overflow: ellipsis; white-space: nowrap; }

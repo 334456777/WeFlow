@@ -12,10 +12,8 @@ const ROW_HEIGHT = 58;
 const ALL = '@all';
 
 /** 发布者列表，「全部朋友圈」在最前（搜索时不列出），每人显示条数；读完之前显示读取的状态。 */
-export function MomentPeople({ state, total, selected, onSelect, onRetry }: {
+export function MomentPeople({ state, selected, onSelect, onRetry }: {
   state: PeopleState;
-  /** 全部朋友圈的条数，来自 `sns stats`；还没读到时为 null，这时按各发布者的条数相加。 */
-  total: number | null;
   selected: string | null;
   onSelect(username: string | null): void;
   onRetry(): void;
@@ -25,9 +23,9 @@ export function MomentPeople({ state, total, selected, onSelect, onRetry }: {
     if (state.status !== 'ready') return [];
     const needle = query.trim().toLocaleLowerCase();
     const people = needle ? state.people.filter(p => p.name.toLocaleLowerCase().includes(needle) || p.username.toLocaleLowerCase().includes(needle)) : state.people;
-    const all: MomentPerson = { username: ALL, name: t('全部朋友圈'), posts: total ?? state.people.reduce((n, p) => n + p.posts, 0) };
+    const all: MomentPerson = { username: ALL, name: t('全部朋友圈'), posts: state.people.reduce((n, p) => n + p.posts, 0) };
     return needle ? people : [all, ...people];
-  }, [state, query, total]);
+  }, [state, query]);
 
   let body;
   if (state.status === 'loading') body = <ListSkeleton label={t('正在读取发布者')} />;

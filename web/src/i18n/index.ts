@@ -101,8 +101,8 @@ export function msg(text: string): string {
 }
 
 /**
- * 用网页的语言写出的 `text`，其中的 `{name}` 换成 `vars` 里的值。英文用同样的变量名：`t('共 {n} 个群聊', { n })`
- * 在 `en.ts` 里是 `'{n} {n|group|groups}'`，`{n|one|other}` 分别是数目为 1 和其他数目时的词。
+ * 用网页的语言写出的 `text`，其中的 `{name}` 换成 `vars` 里的值。英文用同样的变量名：`t('{n} 个会话', { n })`
+ * 在 `en.ts` 里是 `'{n} {n|conversation|conversations}'`，`{n|one|other}` 分别是数目为 1 和其他数目时的词。
  */
 export function t(text: string, vars?: Record<string, string | number>): string {
   const said = current === 'en' ? (en[text] ?? text) : text;

@@ -90,10 +90,6 @@ export function withinDays(payments: Payment[], { from, to }: Pick<PayFilter, 'f
   });
 }
 
-/** 符合筛选的日期范围和收款方的支付记录。 */
-export const matches = (payments: Payment[], filter: PayFilter) =>
-  withinDays(payments, filter).filter(p => filter.merchant === null || p.merchant === filter.merchant);
-
 /** 一个收款方，以及在那里支付的次数和金额。 */
 export interface Merchant {
   name: string;

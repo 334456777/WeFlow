@@ -1,13 +1,8 @@
 import { cleanup, fireEvent, render } from '@testing-library/react';
 import { afterEach, describe, expect, it } from '#test';
-import type { ParsedMessage } from '../api/messages';
-import { withGallery } from '../chat/MessageView';
 import { FIT, keep, zoomAt, ZoomImage } from './ZoomImage';
 
 afterEach(cleanup);
-
-const message = (n: number, localType: number): ParsedMessage =>
-  ({ _cursor: 'c' + n, localId: n, localType, createTime: 1_700_000_000 + n, isSend: 0, senderUsername: 'wxid_a', parsedContent: '' }) as ParsedMessage;
 
 // happy-dom 没有布局：让图片在 1 倍时为 400 × 300
 function sized() {
@@ -54,18 +49,5 @@ describe('zooming a picture', () => {
       fireEvent.doubleClick(frame, { clientX: 0, clientY: 0 });
       expect(img.style.transform).toBe('translate(0px, 0px) scale(1)');
     } finally { restore(); }
-  });
-});
-
-describe('the gallery of a conversation', () => {
-  it('goes through the pictures and videos read so far, from the one opened', () => {
-    const messages = [message(1, 3), message(2, 1), message(3, 43), message(4, 3)];
-    const preview = withGallery('wxid_a', messages, messages[2])!;
-    expect(preview.type).toBe('video');
-    expect(preview.gallery?.index).toBe(1);
-    expect(preview.gallery?.items.map(p => p.type)).toEqual(['image', 'video', 'image']);
-    // 只有一张图片时没有可翻看的，文字消息没有预览
-    expect(withGallery('wxid_a', [message(1, 3)], message(1, 3))).not.toHaveProperty('gallery');
-    expect(withGallery('wxid_a', messages, messages[1])).toBeNull();
   });
 });

@@ -1,5 +1,6 @@
 /* 我的足迹（#209）：上面是时间范围，下面是按天分组的私聊和 @我 的消息的时间线。 */
 @layer pages {
+.footprint { margin-top: var(--space-6); }
 .footprint-ranges { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); margin-top: var(--space-4); }
 
 .footprint-search { width: min(240px, 50%); }

@@ -1,10 +1,12 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from '#test';
 import type { ParsedMessage } from '../api/messages';
-import { MessageView } from './MessageView';
+import { MessageView, withGallery } from './MessageView';
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
+const message = (n: number, localType: number): ParsedMessage =>
+  ({ _cursor: 'c' + n, localId: n, localType, createTime: 1_700_000_000 + n, isSend: 0, senderUsername: 'wxid_a', parsedContent: '' }) as ParsedMessage;
 const video = (localId: number) => ({ _cursor: 'c' + localId, localId, localType: 43, createTime: 1_700_000_000, isSend: 0, parsedContent: '' }) as ParsedMessage;
 const failed = (message: string) => new Response(JSON.stringify({ success: false, error: { code: 'runtime_error', message, details: { failureKind: 'not_found' } } }), { status: 404 });
 
@@ -39,5 +41,18 @@ describe('a video message whose thumbnail fails (#1073)', () => {
     expect(await screen.findByText('缩略图无法显示')).toBeTruthy();
     expect(button.querySelector('.media-missing')?.firstElementChild?.className).toBe('play-badge');
     expect(badgeOver()).toBe(false);
+  });
+});
+
+describe('the gallery of a conversation', () => {
+  it('goes through the pictures and videos read so far, from the one opened', () => {
+    const messages = [message(1, 3), message(2, 1), message(3, 43), message(4, 3)];
+    const preview = withGallery('wxid_a', messages, messages[2])!;
+    expect(preview.type).toBe('video');
+    expect(preview.gallery?.index).toBe(1);
+    expect(preview.gallery?.items.map(p => p.type)).toEqual(['image', 'video', 'image']);
+    // 只有一张图片时没有可翻看的，文字消息没有预览
+    expect(withGallery('wxid_a', [message(1, 3)], message(1, 3))).not.toHaveProperty('gallery');
+    expect(withGallery('wxid_a', messages, messages[1])).toBeNull();
   });
 });

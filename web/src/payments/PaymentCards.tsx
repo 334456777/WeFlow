@@ -21,12 +21,12 @@ export function payFilterSummary(filter: PayFilter): string {
 /** 设置日期范围的卡片，并显示选中的收款方。 */
 export function PaymentsFilter({ filter, onChange }: { filter: PayFilter; onChange(filter: PayFilter): void }) {
   const narrowed = Boolean(filter.merchant || filter.from || filter.to);
-  return <div className="moments-filter">
+  return <div className="filter-card">
     <div className="search-date-row"><span className="field-label">{t('时间范围')}</span>
       <DateRange label={t('支付记录的时间范围')} from={filter.from} to={filter.to} onChange={range => onChange({ ...filter, ...range })} /></div>
     {/* 商户在页面的商户列表里选（选「全部商户」不按商户筛选），这里只显示选中的那个，和时间范围排在一起 */}
     {filter.merchant && <div className="search-date-row"><span className="field-label">{t('商户')}</span><span className="pay-filter-merchant clamp-1">{filter.merchant}</span></div>}
-    {narrowed && <button type="button" className="text-button moments-clear" onClick={() => onChange({ merchant: null, from: '', to: '' })}>
+    {narrowed && <button type="button" className="text-button filter-clear" onClick={() => onChange({ merchant: null, from: '', to: '' })}>
       <X size={12} />{t('清除筛选')}</button>}
   </div>;
 }

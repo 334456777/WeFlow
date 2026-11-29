@@ -1,7 +1,7 @@
 // 设置里为整个网页选择、各自保存在这个浏览器里的偏好：实时消息（#201）、导出时附带的媒体（#342，不选就没有）、
 // 减少动画（#193）。浏览器里没有保存时用默认值。
 import { useEffect, useState } from 'react';
-import { MEDIA_KINDS, type MediaKind } from '../exports/ExportCards';
+import { MEDIA_KINDS, type MediaKind } from '../exportOptions';
 
 const LIVE_KEY = 'weflow.live';
 const MEDIA_KEY = 'weflow.media';

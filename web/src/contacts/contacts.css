@@ -1,4 +1,4 @@
-/* 通讯录（#205）：联系人列表上方的种类按钮，以及列表旁边一个联系人的资料卡片。 */
+/* 通讯录（#205）：联系人列表上方的种类按钮、列表旁边一个联系人的资料卡片，以及导出卡片里选项下面的说明。 */
 @layer pages {
 .contact-kinds > button { display: inline-flex; align-items: baseline; justify-content: center; gap: 3px; }
 .contact-kinds small { color: var(--fg-subtle); font-size: var(--text-2xs); font-weight: var(--weight-regular); }
@@ -15,4 +15,10 @@
 .contact-labels .badge { box-shadow: var(--tag-shadow); }
 .contact-actions { display: flex; flex-direction: column; align-items: flex-start; }
 .contact-actions .card-note { margin-top: var(--space-2); }
+
+/* 一行选项下面的说明，与选项对齐（标签的宽度见 app.css 的 `.field-label`）；窄的卡片里标签在上，说明顶格。 */
+.field-note { flex-basis: 100%; padding-left: calc(56px + var(--space-3)); color: var(--fg-subtle); font-size: var(--text-xs); }
+@container (max-width: 340px) {
+  .field-note { padding-left: 0; }
+}
 }
