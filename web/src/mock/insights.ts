@@ -1,6 +1,6 @@
 // 示例数据的 AI 见解：见解引擎在聊天里注意到的事，关于 WeFlow，也关于账号本人的生活，以及每条见解的由来。
 // 页面打开期间可以在页面里标为已读、清除和重新生成（#896）。
-import type { InsightClearPlan, InsightCleared, InsightContact, InsightMarked, InsightRecord, InsightReply, InsightSummary, ModelList } from '../api/contract.gen';
+import type { InsightCleared, InsightContact, InsightMarked, InsightRecord, InsightReply, InsightSummary, ModelList } from '../api/contract.gen';
 import { threads } from './chats';
 import { ago, at, dayOf, NOW } from './clock';
 import { getSetting } from './config';
@@ -79,11 +79,6 @@ export function clearInsights(session: string): InsightCleared {
   const before = written.length;
   for (let i = written.length - 1; i >= 0; i--) if (!session || written[i].session === session) written.splice(i, 1);
   return { removed: before - written.length };
-}
-
-/** `insight clear [session] --dry-run`：`clearInsights` 会删除多少条记录。 */
-export function planClearInsights(session: string): InsightClearPlan {
-  return { dryRun: true, records: written.filter(r => !session || r.session === session).length };
 }
 
 let made = 0;
