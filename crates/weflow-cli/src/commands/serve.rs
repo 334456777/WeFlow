@@ -76,7 +76,7 @@ impl ServeCommand {
     }
 }
 
-/// `serve --insight` 的后台引擎：轮询新消息（桌面版是响应数据库变化的事件），并按自己的周期运行沉默扫描。
+/// `serve --insight` 的后台引擎：轮询新消息（桌面版是响应数据库变化的事件），并按自己的周期运行静默扫描。
 /// 每 5 秒检查一次新消息；启动 3 分钟后第一次扫描，之后按 `insight_scan_interval` 的间隔扫描。
 fn spawn_insight_engine(hub: ServiceHub, stop: std::sync::Arc<std::sync::atomic::AtomicBool>) {
     use std::sync::atomic::Ordering;
