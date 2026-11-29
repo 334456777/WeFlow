@@ -154,10 +154,10 @@ fn locate(pid: u32) -> Result<KeyLocation> {
         base,
         layout.text,
         signature.bytes.len(),
-        |bytes, rva, owned| {
+        |bytes, owned| {
             matches.extend(
                 locator::matches(bytes, signature)
-                    .map(|offset| rva + offset)
+                    .map(|offset| owned.start + offset)
                     .filter(|point| owned.contains(point)),
             );
         },
@@ -224,26 +224,24 @@ fn file_version(path: &[u16]) -> Result<[u16; 4]> {
     ])
 }
 
-/// 把微信进程中 `section` 的内容（`base` 是模块的基址）按 1 MiB 分块读出，对每块调用 `visit`，参数依次是块的字节、
-/// 第一个字节的 RVA，以及这一块负责的 RVA 范围（不含前后多读的部分）。
+/// 把微信进程中 `section` 的内容（`base` 是模块的基址）按 1 MiB 分块读出，对每块调用 `visit`，参数依次是块的字节，
+/// 以及这一块负责的 RVA 范围：块的第一个字节在这个范围的起点，后面多读的部分不在范围内。
 fn scan_section(
     process: HANDLE,
     base: usize,
     section: Section,
     overlap: usize,
-    mut visit: impl FnMut(&[u8], usize, std::ops::Range<usize>),
+    mut visit: impl FnMut(&[u8], std::ops::Range<usize>),
 ) -> Result<()> {
     const CHUNK: usize = 1024 * 1024;
-    let mut buffer = vec![0; CHUNK + overlap + 7];
+    let mut buffer = vec![0; CHUNK + overlap - 1];
     for offset in (0..section.size).step_by(CHUNK) {
         // 往后多读 `overlap - 1` 个字节，跨两块的匹配也能读全。
-        let start = offset.saturating_sub(7);
         let end = (offset + CHUNK + overlap - 1).min(section.size);
-        let bytes = &mut buffer[..end - start];
-        read(process, base + section.rva + start, bytes)?;
+        let bytes = &mut buffer[..end - offset];
+        read(process, base + section.rva + offset, bytes)?;
         visit(
             bytes,
-            section.rva + start,
             section.rva + offset..section.rva + (offset + CHUNK).min(section.size),
         );
     }
