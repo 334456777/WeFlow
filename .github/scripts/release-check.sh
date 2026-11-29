@@ -30,7 +30,7 @@ case "${1:-}" in
       } >> "$GITHUB_OUTPUT"
       exit 0
     fi
-    if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-.+][0-9A-Za-z.-]+)?$ ]]; then
+    if [[ ! "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]]; then
       echo "::error::'$TAG' is not a release tag such as v1.2.3 or v1.2.3-beta.1, nor a test tag such as test.1"
       exit 1
     fi

@@ -138,12 +138,14 @@ class Training(unittest.TestCase):
         self.addCleanup(self.server.shutdown)
         pgo_serve.FAILED.clear()
         printed = io.StringIO()
-        # `get` 不关闭 404、500 的回答（HTTPError），回收时 Python 给出 ResourceWarning：不让它们挤满测试的输出
-        with contextlib.redirect_stdout(printed), warnings.catch_warnings():
-            warnings.simplefilter("ignore", ResourceWarning)
+        # `get` 关闭 404、500 的回答（HTTPError）：回收时没有 ResourceWarning（#1449）
+        with contextlib.redirect_stdout(printed), warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always", ResourceWarning)
             pgo_serve.train(self.server.base, GROUP, FRIEND)
             gc.collect()
         self.lines = printed.getvalue().splitlines()
+        leaked = [str(w.message) for w in caught if issubclass(w.category, ResourceWarning)]
+        self.assertEqual(leaked, [])
 
     def calls(self, path):
         return [query for asked, query in self.server.asked if asked == path]

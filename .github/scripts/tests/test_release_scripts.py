@@ -126,7 +126,8 @@ class CheckTag(Scripts):
         return done, out, summary
 
     def test_a_new_release_tag_is_tagged_at_the_commit_of_the_run(self):
-        for tag in ("v1.2.3", "v1.2.3-rc.1", "v1.2.3-beta.2", "v1.2.3+build.5", "v10.20.30", "v1.0.3"):
+        for tag in ("v1.2.3", "v1.2.3-rc.1", "v1.2.3-beta.2", "v1.2.3+build.5", "v1.2.3-rc.1+build.5", "v10.20.30",
+                    "v1.0.3"):
             done, out, summary = self.check(tag)
             self.assertEqual(done.returncode, 0, (tag, done.stdout))
             self.assertEqual(out, {"tag": tag, "sha": "f" * 40, "new": "true", "test": "false"}, tag)
@@ -134,7 +135,7 @@ class CheckTag(Scripts):
 
     def test_what_is_not_a_release_tag_is_refused(self):
         for tag in ("1.2.3", "v1.2", "v1.2.3-", "v1.2.3 ", " v1.2.3", "v1.2.3-rc_1", "v1.2.3/x", "web-v0.6.0",
-                    "test.", "test.a/b", "Test.1", ""):
+                    "v1.2.3.4", "v1.2.3.rc1", "v01.2.3", "v1.2.3+", "v1.2.3-rc..1", "test.", "test.a/b", "Test.1", ""):
             done, out, _ = self.check(tag)
             self.assertEqual(done.returncode, 1, repr(tag))
             self.assertEqual(done.stdout.strip(), f"::error::'{tag}' is not a release tag such as v1.2.3 or "
@@ -242,6 +243,8 @@ class Changelog(Scripts):
             {**issue(21, "补文档", "文档"), "state": "open", "createdAt": "2026-02-02T00:00:00Z"},
             {**issue(22, "已经关闭的", "bug"), "state": "closed", "createdAt": "2026-02-03T00:00:00Z"},
             {**issue(23, "没有标签的"), "state": "open", "createdAt": "2026-02-05T00:00:00Z"},
+            # 没配对的反引号：后面的 @name 照样放进代码格式，不与它配对（#1449）
+            {**issue(24, "A ` B @x", "反常"), "state": "open", "createdAt": "2026-02-06T00:00:00Z"},
             {**issue(1, "上一个版本之前开的", "增强"), "state": "open", "createdAt": "2025-11-01T00:00:00Z"},
         ]
         self.world(releases=[release("v1.1.0-rc.1", "2026-03-01T00:00:00Z"), release("v1.0.0", "2026-01-01T00:00:00Z"),
@@ -276,6 +279,7 @@ class Changelog(Scripts):
         "### 新登记的 issue",
         "- #20 搜索变慢",
         "- #23 没有标签的",
+        "- #24 A \\` B `@x`",
         "",
         "**完整对比**：[v1.0.0...v1.1.0](https://github.com/owner/repo/compare/v1.0.0...v1.1.0)",
     ]) + "\n"
