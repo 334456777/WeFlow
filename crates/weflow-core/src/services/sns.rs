@@ -745,8 +745,10 @@ impl ServiceHub {
                 image if image.starts_with("image/") => image,
                 _ => "video/mp4".into(),
             };
+            // 视频只留在磁盘上，不把整段视频留在内存里返回（#1457）；封面是图片，与其他图片一样返回内容
+            let data = content_type.starts_with("image/").then_some(raw);
             return Ok(SnsMediaFetch {
-                data: Some(raw),
+                data,
                 content_type,
                 cache_path: Some(cache_path),
             });

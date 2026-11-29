@@ -349,7 +349,12 @@ fn image_and_video_media_are_decrypted_and_cached() {
             .await
             .unwrap();
         assert_eq!(vid.content_type, "video/mp4");
-        assert_eq!(vid.data.as_deref(), Some(video_plain.as_slice()));
+        // 刚下载的视频与缓存里的一样只在磁盘上，内容不随回答留在内存里（#1457）
+        assert_eq!(vid.data, None);
+        assert_eq!(
+            std::fs::read(vid.cache_path.as_ref().unwrap()).unwrap(),
+            video_plain
+        );
 
         match hub
             .sns_proxy_image(&format!("{base}/img"), Some("123456"))
