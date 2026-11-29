@@ -331,31 +331,23 @@ impl<'a> MsgXml<'a> {
         })
     }
 
-    /// 内容所回复的消息，用来写回复的文字：回复本身的文字、被引用的人和被引用内容的预览；没有引用，
-    /// 或者回复和预览都为空时为 `None`。
+    /// 内容所回复的消息，用来写回复的文字：回复本身的文字、被引用的人和被引用内容的预览；没有引用时为 `None`。
     pub fn quoted_display(&self) -> Option<&QuotedDisplay> {
         self.display
             .get_or_init(|| {
                 let refer = self.refer_once()?;
                 let info = self.quote_twice();
-                let reply_text = strip_sender_prefix(&xml_text(self.once(), "title"));
-                let preview = info.content.clone().unwrap_or_else(|| {
+                // 预览不会是空的：`quote_info_of` 写不出时为 `None`，按类型写的预览没有内容时写「[消息]」
+                let quoted_preview = info.content.clone().unwrap_or_else(|| {
                     format_quoted_reference_preview(
                         &extract_xml_value(refer, "content"),
                         &extract_xml_value(refer, "type"),
                     )
                 });
-                if reply_text.is_empty() && preview.is_empty() {
-                    return None;
-                }
                 Some(QuotedDisplay {
-                    reply_text,
+                    reply_text: strip_sender_prefix(&xml_text(self.once(), "title")),
                     quoted_sender: info.sender.clone(),
-                    quoted_preview: if preview.is_empty() {
-                        "[消息]".into()
-                    } else {
-                        preview
-                    },
+                    quoted_preview,
                 })
             })
             .as_ref()

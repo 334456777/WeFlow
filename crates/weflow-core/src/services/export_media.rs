@@ -427,17 +427,9 @@ impl ServiceHub {
                             .local_path?
                         }
                     };
-                    let thumbnail =
-                        !path.starts_with("data:") && crate::image::is_thumbnail_path(&path);
-                    let bytes = match path.strip_prefix("data:") {
-                        Some(rest) => {
-                            use base64::Engine;
-                            let b64 = rest.split_once(";base64,")?.1;
-                            base64::engine::general_purpose::STANDARD.decode(b64).ok()?
-                        }
-                        None => std::fs::read(&path).ok()?,
-                    };
-                    (bytes, thumbnail)
+                    // `prefer_file_path` 的回答是文件路径
+                    let thumbnail = crate::image::is_thumbnail_path(&path);
+                    (std::fs::read(&path).ok()?, thumbnail)
                 }
             };
             let ext = api_detect_image_ext(&bytes);
@@ -803,21 +795,17 @@ pub(super) struct ExportMedia {
     pub avatars: HashMap<String, String>,
 }
 
-/// 头像地址上的图片：`data:image/…;base64,` 地址直接解码，其他地址下载。地址里不是图片或取不到时为 `None`。
+/// 下载联系人表中的头像地址 `url` 上的图片；下载的不是图片或取不到时为 `None`。
 async fn avatar_picture(url: &str) -> Option<Vec<u8>> {
-    let bytes = if let Some(rest) = url.strip_prefix("data:image/") {
-        crate::sns::lenient_base64(rest.split_once(";base64,")?.1)
-    } else {
-        let client = crate::http_client::builder()
-            .timeout(std::time::Duration::from_secs(30))
-            .build()
-            .ok()?;
-        let resp = client.get(url).send().await.ok()?;
-        if !resp.status().is_success() {
-            return None;
-        }
-        resp.bytes().await.ok()?.to_vec()
-    };
+    let client = crate::http_client::builder()
+        .timeout(std::time::Duration::from_secs(30))
+        .build()
+        .ok()?;
+    let resp = client.get(url).send().await.ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let bytes = resp.bytes().await.ok()?.to_vec();
     crate::image::ImageFormat::of(&bytes)
         .is_some()
         .then_some(bytes)
@@ -1236,25 +1224,18 @@ mod tests {
         assert_eq!(super::media_dir(Path::new("...")).1, "media/export");
     }
 
-    /// 头像地址可以是 `data:` 地址，直接解码；其他地址下载。内容不是图片、下载失败或服务器拒绝时没有头像。
+    /// 头像从它的地址下载；内容不是图片、下载失败或服务器拒绝时没有头像。
     #[tokio::test]
-    async fn an_avatar_comes_from_a_data_url_or_its_address() {
-        use base64::Engine as _;
+    async fn an_avatar_is_downloaded_from_its_address() {
         let png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
         let (base, _seen) = crate::test_http::serve(vec![
             ("/avatar.png", "200 OK", png.clone()),
             ("/page", "200 OK", b"<html></html>".to_vec()),
         ]);
-        let inline = format!(
-            "data:image/png;base64,{}",
-            base64::engine::general_purpose::STANDARD.encode(&png)
-        );
-        assert_eq!(avatar_picture(&inline).await, Some(png.clone()));
         assert_eq!(
             avatar_picture(&format!("{base}/avatar.png")).await,
             Some(png)
         );
-        assert_eq!(avatar_picture("data:image/png,plain").await, None);
         assert_eq!(
             avatar_picture(&format!("{base}/page")).await,
             None,

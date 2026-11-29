@@ -92,8 +92,7 @@ impl ServiceHub {
         let avatar = wcdb
             .avatar_urls(&[username])
             .ok()
-            .and_then(|m| m.get(username).and_then(Value::as_str).map(str::to_string))
-            .filter(|a| !a.is_empty() && !a.contains("base64,ffd8"));
+            .and_then(|m| m.get(username).and_then(Value::as_str).map(str::to_string));
         let pick = |key: &str| {
             contact
                 .as_ref()

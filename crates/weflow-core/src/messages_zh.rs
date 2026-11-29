@@ -73,9 +73,7 @@ const CATALOG: &[(&str, &str)] = &[
     ("`key image` does not know where WeChat keeps its kvcomm cache on this platform; pass --kvcomm-dir", "`key image` 不知道这个平台上微信的 kvcomm 缓存在哪里；请用 --kvcomm-dir 指定"),
     ("cannot locate the weflow executable: {}", "找不到 weflow 可执行文件：{}"),
     ("the command failed: {}", "命令执行失败：{}"),
-    ("the media came back empty", "取回的媒体为空"),
     ("url must be an https address of WeChat's Moments media servers", "url 必须是微信朋友圈媒体服务器的 https 地址"),
-    ("the media could not be read", "无法读取该媒体"),
     // 网页的版本
     ("WebUI {} cannot run with this weflow: it needs API {}, this weflow serves API {}", "网页 {} 无法在这个 weflow 上运行：它需要 API {}，这个 weflow 提供 API {}"),
     ("WebUI {} cannot run with this weflow: it needs weflow {} or newer, this is {}", "网页 {} 无法在这个 weflow 上运行：它需要 weflow {} 或更新的版本，当前是 {}"),
@@ -207,8 +205,6 @@ const CATALOG: &[(&str, &str)] = &[
     ("url must not be empty", "url 不能为空"),
     ("HTTP {}", "HTTP {}"),
     ("image decryption failed: unrecognized image format", "图片解密失败：无法识别的图片格式"),
-    ("empty image data", "图片数据为空"),
-    ("invalid image data: wrong key or corrupt cache", "图片数据无效：密钥错误或缓存已损坏"),
     ("failed to download the emoji", "下载表情失败"),
     ("SILK decode failed: {}", "SILK 解码失败：{}"),
     ("message timestamp not found", "未找到消息时间戳"),

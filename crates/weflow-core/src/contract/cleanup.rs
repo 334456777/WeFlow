@@ -19,8 +19,8 @@ pub enum CachePart {
     Sns,
     /// 保存的统计结果（`analytics_cache.json`）。
     Analytics,
-    /// `weflow serve` 和消息推送为客户端写的文件（`api-media`、`push-avatar-files` 和 `serve-files`），
-    /// 运行中的 `weflow serve` 正在用的文件夹除外。
+    /// `weflow serve` 为客户端写的文件（`serve-files`），运行中的 `weflow serve` 正在用的文件夹除外；以及桌面版的
+    /// HTTP API 和消息推送写的 `api-media`、`push-avatar-files`，`cache_path` 指向桌面版的缓存目录时会有。
     Api,
     /// 校验通过的密钥的指纹（`verified-keys`）。
     Keys,

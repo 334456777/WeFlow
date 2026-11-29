@@ -1639,7 +1639,7 @@ impl ServiceHub {
             .collect()
     }
 
-    /// 把 `p` 的图片的一个文件 `dat` 解密进缓存（按 `cache` 的规定），或者在缓存中找到它。
+    /// 把 `p` 的图片的一个 `.dat` 文件 `dat` 解密进缓存（按 `cache` 的规定），或者在缓存中找到它。
     fn decrypt_rendition(
         &self,
         p: &ImagePayload,
@@ -1660,23 +1660,6 @@ impl ServiceHub {
             )
         };
         let done = |result: ImageResult| Attempt::Done(result.into());
-        if !Path::new(dat)
-            .extension()
-            .map(|e| e.to_string_lossy().to_lowercase().contains("dat"))
-            .unwrap_or(false)
-        {
-            self.cache_resolved_paths(
-                cache_key,
-                p.image_md5.as_deref(),
-                p.image_dat_name.as_deref(),
-                dat,
-            );
-            return done(ImageResult::ok(
-                local_path_for_payload(dat, p.prefer_file_path),
-                Some(img::is_thumbnail_path(dat)),
-            ));
-        }
-
         let prefer_hd = p.force && Rendition::of(dat) == Rendition::Hd;
         let month = self.dat_month(dat, since);
         if let Some(existing) =

@@ -189,7 +189,7 @@ pub(crate) async fn handle_sns(command: SnsCommand, hub: &ServiceHub) -> AppResu
                 out: out.map(|path| path.to_string_lossy().into_owned()),
                 content_type: fetched.content_type,
                 bytes,
-                cache_path: fetched.cache_path,
+                cache_path: Some(fetched.cache_path),
             }))
         }
         SnsSubcommand::DownloadEmoji {
@@ -206,8 +206,8 @@ pub(crate) async fn handle_sns(command: SnsCommand, hub: &ServiceHub) -> AppResu
     }
 }
 
-/// 把 `sns media` 取得的内容写进 `path`：有字节时写入字节；只留下了缓存中的文件时（如在缓存中找到的视频），
-/// 复制这个文件。返回写出的大小。
+/// 把 `sns media` 取得的内容写进 `path`：有字节时写入字节；视频只留下了缓存中的文件，复制这个文件。
+/// 返回写出的大小。
 fn save_media(fetched: &SnsMediaFetch, path: &Path) -> AppResult<usize> {
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent).map_err(|e| {
@@ -216,24 +216,24 @@ fn save_media(fetched: &SnsMediaFetch, path: &Path) -> AppResult<usize> {
     }
     let written =
         |e: std::io::Error| AppError::runtime(format!("failed to write {}: {e}", path.display()));
-    match (&fetched.data, &fetched.cache_path) {
-        (Some(data), _) => {
+    match &fetched.data {
+        Some(data) => {
             std::fs::write(path, data).map_err(written)?;
             Ok(data.len())
         }
-        (None, Some(cached)) => {
-            let copied = std::fs::copy(cached, path).map_err(written)?;
+        None => {
+            let copied = std::fs::copy(&fetched.cache_path, path).map_err(written)?;
             Ok(usize::try_from(copied).unwrap_or(usize::MAX))
         }
-        (None, None) => Err(AppError::runtime("the media came back empty")),
     }
 }
 
 /// `sns media` 取得的内容的大小：取得的字节数，或缓存中文件的大小。
 fn media_size(fetched: &SnsMediaFetch) -> AppResult<usize> {
-    match (&fetched.data, &fetched.cache_path) {
-        (Some(data), _) => Ok(data.len()),
-        (None, Some(cached)) => {
+    match &fetched.data {
+        Some(data) => Ok(data.len()),
+        None => {
+            let cached = &fetched.cache_path;
             let len = std::fs::metadata(cached)
                 .map_err(|e| {
                     AppError::runtime(format!("failed to read {}: {e}", cached.display()))
@@ -241,6 +241,5 @@ fn media_size(fetched: &SnsMediaFetch) -> AppResult<usize> {
                 .len();
             Ok(usize::try_from(len).unwrap_or(usize::MAX))
         }
-        (None, None) => Ok(0),
     }
 }

@@ -61,7 +61,7 @@ pub(crate) struct CacheClearArgs {
     /// The analytics aggregate earlier versions kept
     #[arg(long)]
     analytics: bool,
-    /// Media exported and avatars pushed by the HTTP API, and files `serve` returns for `?return=file`
+    /// Files `serve` returns for `?return=file`, and the desktop app's `api-media` and `push-avatar-files`
     #[arg(long)]
     api: bool,
     /// Fingerprints of keys that worked; the next command checks the key again

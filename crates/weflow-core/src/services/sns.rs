@@ -139,10 +139,9 @@ fn save_fetched(dir: &Path, stem: &str, fetched: SnsMediaFetch, is_video: bool) 
         media_extension(&fetched.content_type, is_video)
     );
     let path = dir.join(&name);
-    let written = match (fetched.data, fetched.cache_path) {
-        (Some(data), _) => write_atomically(&path, &data).is_ok(),
-        (None, Some(cached)) => copy_atomically(&cached, &path).is_ok(),
-        (None, None) => false,
+    let written = match fetched.data {
+        Some(data) => write_atomically(&path, &data).is_ok(),
+        None => copy_atomically(&fetched.cache_path, &path).is_ok(),
     };
     written.then_some(name)
 }
@@ -154,8 +153,8 @@ pub struct SnsMediaFetch {
     pub data: Option<Vec<u8>>,
     /// 它的 MIME 类型。
     pub content_type: String,
-    /// WeFlow 保存它的位置；没有保存时为 `None`。
-    pub cache_path: Option<PathBuf>,
+    /// WeFlow 保存它的位置。
+    pub cache_path: PathBuf,
 }
 
 /// 朋友圈媒体代理对一个地址的回答。
@@ -163,8 +162,8 @@ pub struct SnsMediaFetch {
 pub enum SnsProxyResult {
     /// 图片，写成 data URL。
     DataUrl(String),
-    /// 视频，即 WeFlow 保存它的文件；没有保存时为 `None`。
-    VideoPath(Option<PathBuf>),
+    /// 视频，即 WeFlow 保存它的文件。
+    VideoPath(PathBuf),
 }
 
 fn md5_hex(data: &[u8]) -> String {
@@ -682,7 +681,7 @@ impl ServiceHub {
                 return Ok(SnsMediaFetch {
                     data: None,
                     content_type: "video/mp4".into(),
-                    cache_path: Some(cache_path),
+                    cache_path,
                 });
             }
             match std::fs::read(&cache_path) {
@@ -691,7 +690,7 @@ impl ServiceHub {
                     return Ok(SnsMediaFetch {
                         data: Some(data),
                         content_type: ct,
-                        cache_path: Some(cache_path),
+                        cache_path,
                     });
                 }
                 Ok(_) => {
@@ -759,7 +758,7 @@ impl ServiceHub {
             return Ok(SnsMediaFetch {
                 data,
                 content_type,
-                cache_path: Some(cache_path),
+                cache_path,
             });
         }
 
@@ -785,7 +784,7 @@ impl ServiceHub {
         Ok(SnsMediaFetch {
             data: Some(decoded),
             content_type: ct,
-            cache_path: Some(cache_path),
+            cache_path,
         })
     }
 
@@ -793,7 +792,7 @@ impl ServiceHub {
     ///
     /// # Errors
     ///
-    /// 同 [`Self::sns_fetch_media`]；取到的不是图片（密钥不对或缓存损坏）时返回运行时错误。
+    /// 同 [`Self::sns_fetch_media`]。
     pub async fn sns_proxy_image(&self, url: &str, key: Option<&str>) -> AppResult<SnsProxyResult> {
         if url.is_empty() {
             return Err(AppError::usage("url must not be empty"));
@@ -802,12 +801,7 @@ impl ServiceHub {
         {
             let mut st = self.sns_state.lock_or_panic();
             if let Some((data_url, at)) = st.image_cache.get(&cache_key).cloned() {
-                let valid = at.elapsed() <= IMAGE_CACHE_TTL
-                    && data_url.split(',').nth(1).is_some_and(|b64| {
-                        let bytes = sns::lenient_base64(b64);
-                        sns::detect_image_mime(&bytes, "").starts_with("image/")
-                    });
-                if valid {
+                if at.elapsed() <= IMAGE_CACHE_TTL {
                     st.image_order.retain(|k| k != &cache_key);
                     st.image_order.push_back(cache_key.clone());
                     st.image_cache
@@ -819,17 +813,10 @@ impl ServiceHub {
             }
         }
         let fetched = self.sns_fetch_media(url, key).await?;
-        if fetched.content_type.starts_with("video/") {
+        // 视频没有内容，只保存在磁盘上；取到的图片总能认出格式
+        let Some(data) = fetched.data else {
             return Ok(SnsProxyResult::VideoPath(fetched.cache_path));
-        }
-        let data = fetched
-            .data
-            .ok_or_else(|| AppError::runtime("empty image data"))?;
-        if !sns::detect_image_mime(&data, "").starts_with("image/") {
-            return Err(AppError::runtime(
-                "invalid image data: wrong key or corrupt cache",
-            ));
-        }
+        };
         use base64::Engine;
         let data_url = format!(
             "data:{};base64,{}",

@@ -2153,13 +2153,32 @@ async fn file_messages_copy_their_files() {
 /// 两者都没有的保留页面上的首字母。
 #[tokio::test]
 async fn html_pages_carry_the_avatars() {
-    use base64::Engine as _;
+    use std::io::{Read, Write};
     use weflow_native::fixture::{ContactSpec, MsgSpec, SessionSpec, T0};
     let (local, remote) = (jpeg(200, 1), jpeg(300, 2));
-    let address = format!(
-        "data:image/jpeg;base64,{}",
-        base64::engine::general_purpose::STANDARD.encode(&remote)
-    );
+    // 联系人表中的头像地址指向这个服务器，它对每个请求都回答 `remote`
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}/avatar.jpg", listener.local_addr().unwrap());
+    let served = remote.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let mut request = Vec::new();
+            let mut buf = [0u8; 1024];
+            while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                match stream.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => request.extend_from_slice(&buf[..n]),
+                }
+            }
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                served.len()
+            );
+            let _ = stream.write_all(head.as_bytes());
+            let _ = stream.write_all(&served);
+        }
+    });
     let (root, hub, fixture) = common::custom_hub_with(
         "avatars",
         |f| {

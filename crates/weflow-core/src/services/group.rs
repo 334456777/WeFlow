@@ -230,25 +230,6 @@ impl MemberTable {
     }
 }
 
-fn worksheet_name(name: &str) -> String {
-    let cleaned: String = name
-        .chars()
-        .map(|c| {
-            if matches!(c, '*' | '?' | ':' | '\\' | '/' | '[' | ']') {
-                '_'
-            } else {
-                c
-            }
-        })
-        .collect();
-    let limited: String = cleaned.trim().chars().take(31).collect();
-    if limited.is_empty() {
-        "Sheet1".into()
-    } else {
-        limited
-    }
-}
-
 impl ServiceHub {
     fn members_of(
         &self,
@@ -823,26 +804,15 @@ impl ServiceHub {
         let (b, e) = (norm(start), norm(end));
         let ok = |name: &str| is_same_wxid(member, name);
         let mine = is_same_wxid(member, &self.my_wxid_cleaned());
-        match wcdb.open_message_cursor_for_senders(
+        wcdb.open_message_cursor_for_senders(
             chatroom_id,
             batch,
             order,
             (b, e),
             Columns::Lite,
             (&ok, mine),
-        ) {
-            Ok(c) if c != 0 => Ok(c),
-            _ => wcdb
-                .open_message_cursor_for_senders(
-                    chatroom_id,
-                    batch,
-                    order,
-                    (b, e),
-                    Columns::All,
-                    (&ok, mine),
-                )
-                .map_err(AppError::from_native),
-        }
+        )
+        .map_err(AppError::from_native)
     }
 
     /// `start` 到 `end` 之间一个成员在群里的消息：计数、时段、常用语和表情（`group member`）。
@@ -1330,7 +1300,7 @@ impl ServiceHub {
             let mut wb = Workbook::new();
             let ws = wb.add_worksheet();
             let x = |e: rust_xlsxwriter::XlsxError| AppError::runtime(format!("{e:#}"));
-            ws.set_name(worksheet_name("成员消息记录")).map_err(x)?;
+            ws.set_name("成员消息记录").map_err(x)?;
             ws.write_with_format(0, 0, "会话信息", &bold).map_err(x)?;
             ws.set_row_height(0, 24).map_err(x)?;
             ws.write_with_format(1, 0, "群聊ID", &bold).map_err(x)?;
@@ -1491,7 +1461,7 @@ impl ServiceHub {
             let mut wb = Workbook::new();
             let ws = wb.add_worksheet();
             let x = |e: rust_xlsxwriter::XlsxError| AppError::runtime(format!("{e:#}"));
-            ws.set_name(worksheet_name("群成员列表")).map_err(x)?;
+            ws.set_name("群成员列表").map_err(x)?;
             ws.write_with_format(0, 0, "会话信息", &bold).map_err(x)?;
             ws.set_row_height(0, 25).map_err(x)?;
             ws.write_with_format(1, 0, "微信ID", &bold).map_err(x)?;

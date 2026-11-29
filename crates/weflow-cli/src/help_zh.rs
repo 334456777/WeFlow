@@ -311,7 +311,7 @@ The account's cached images, voices, stickers, Moments, analytics, group hints a
     ("Stickers", "表情"),
     ("Images and videos of Moments", "朋友圈的图片和视频"),
     ("The analytics aggregate earlier versions kept", "旧版本留下的统计汇总"),
-    ("Media exported and avatars pushed by the HTTP API, and files `serve` returns for `?return=file`", "HTTP API 导出的媒体和推送的头像，以及 `serve` 为 `?return=file` 返回的文件"),
+    ("Files `serve` returns for `?return=file`, and the desktop app's `api-media` and `push-avatar-files`", "`serve` 为 `?return=file` 返回的文件，以及桌面版的 `api-media` 和 `push-avatar-files`"),
     ("Fingerprints of keys that worked; the next command checks the key again", "校验通过的密钥指纹；下一条命令会重新校验密钥"),
     ("Runtime directories earlier versions unpacked, and the ffmpeg builds they installed in ffmpeg/", "旧版本释放的运行时目录，以及旧版本安装在 ffmpeg/ 下的 ffmpeg"),
     ("Every part above", "以上全部"),
