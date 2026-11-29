@@ -1081,7 +1081,7 @@ mod tests {
     }
 
     /// 普通用户也能取得本进程自己的 task 端口：经它读得到自己的内存，C 字符串读到 NUL 为止；
-    /// 读没有映射的第 0 页时，报错写明 Mach 的错误码和说明。
+    /// 读不了的第 0 页（`__PAGEZERO`）报错写明 Mach 的错误码和说明。
     #[test]
     fn the_test_process_reads_its_own_memory_through_its_task_port() {
         let task = task_port(std::process::id()).unwrap();

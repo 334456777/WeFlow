@@ -116,10 +116,31 @@ mod tests {
         }
     }
 
-    /// 在进程可读写的内存里找图片密钥：本进程堆上的一个密钥能把缩略图的第一个块解密成 JPEG 的开头。
-    /// 被拒绝的候选不结束搜索：一个也不接受时搜完全部内存，没有找到，这个密钥被提出过；接受它时找到的就是它。
+    /// 在进程可读写的内存里找图片密钥。普通用户只能读本进程的内存，测试进程里同时运行的其他测试占着很多内存，
+    /// 搜一遍要几十秒：在只运行 `searches_its_own_memory_for_the_thumbnail_key` 的子进程里搜，由它检查找到的密钥。
     #[test]
     fn finds_the_key_that_decrypts_a_thumbnail_in_the_memory_of_a_process() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "macos_key_helper::image_mem::tests::searches_its_own_memory_for_the_thumbnail_key",
+                "--ignored",
+            ])
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && said.contains("test result: ok. 1 passed"),
+            "{said}{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    /// 本进程堆上的一个密钥能把缩略图的第一个块解密成 JPEG 的开头。被拒绝的候选不结束搜索：
+    /// 一个也不接受时搜完全部内存，没有找到，这个密钥被提出过；接受它时找到的就是它。
+    #[test]
+    #[ignore = "在只运行它的子进程里搜索自己的内存，由 finds_the_key_that_decrypts_a_thumbnail_in_the_memory_of_a_process 启动"]
+    fn searches_its_own_memory_for_the_thumbnail_key() {
         let key: Box<Block> = Box::new(*b"weflow image key");
         let mut block = Array::from(JFIF);
         aes::Aes128::new((&*key).into()).encrypt_block(&mut block);
