@@ -218,12 +218,21 @@ pub mod testenc {
         ) -> i32;
     }
 
-    /// 用内置的编码器把一秒的 440 Hz 音调编码成 `.silk` 格式。
+    /// 用内置的编码器把一秒的 440 Hz 音调编码成 `.silk` 格式，每个数据包一帧（20 毫秒），与微信的语音一样。
     ///
     /// # Panics
     ///
     /// 编码器失败时：`rate` 必须是 SILK 能编码的采样率（8、12、16 或 24 kHz）。
     pub fn encode_tone(rate: i32) -> Vec<u8> {
+        encode_tone_in_packets(rate, 1)
+    }
+
+    /// 同 [`encode_tone`]，每个数据包有 `frames` 帧。
+    ///
+    /// # Panics
+    ///
+    /// 编码器失败时：`rate` 必须是 SILK 能编码的采样率（8、12、16 或 24 kHz），`frames` 必须在 1 到 5 之间。
+    pub fn encode_tone_in_packets(rate: i32, frames: i32) -> Vec<u8> {
         let mut size = 0;
         // SAFETY: `size` 是存活的局部变量，SDK 把编码器的大小写到这里。
         assert_eq!(unsafe { SKP_Silk_SDK_Get_Encoder_Size(&raw mut size) }, 0);
@@ -245,7 +254,7 @@ pub mod testenc {
         ctl = EncControl {
             api_sample_rate: rate,
             max_internal_sample_rate: 24000,
-            packet_size: rate / 50,
+            packet_size: rate / 50 * frames,
             bit_rate: 25000,
             packet_loss_percentage: 0,
             complexity: 1,
@@ -290,13 +299,36 @@ pub mod testenc {
 
 #[cfg(test)]
 mod tests {
-    use super::testenc::encode_tone;
+    use super::testenc::{encode_tone, encode_tone_in_packets};
     use super::*;
 
     #[test]
     fn rejects_non_silk_input() {
         assert_eq!(decode(b"RIFF....", 24000), Err(SilkError::InvalidHeader));
         assert_eq!(decode(b"", 24000), Err(SilkError::InvalidHeader));
+        assert_eq!(SilkError::InvalidHeader.to_string(), "not a SILK v3 stream");
+    }
+
+    /// 超过 1024 字节的数据包、SDK 解不了的数据包都是错误，报错写明是哪一种；SDK 的错误带着它的错误码。
+    #[test]
+    fn oversized_and_undecodable_packets_are_errors() {
+        let mut large = b"#!SILK_V3".to_vec();
+        large.extend_from_slice(&1025i16.to_le_bytes());
+        large.extend_from_slice(&[0u8; 1025]);
+        let err = decode(&large, 24000).unwrap_err();
+        assert_eq!(err, SilkError::PayloadTooLarge);
+        assert_eq!(err.to_string(), "SILK packet too large");
+        // 只有一个字节的数据包放不下一帧
+        let err = decode(b"#!SILK_V3\x01\x00\x00", 24000).unwrap_err();
+        let SilkError::Sdk(code) = err else {
+            panic!("not an SDK error: {err:?}");
+        };
+        assert!(code < 0, "{code}");
+        assert_eq!(err.to_string(), format!("SILK decoder error {code}"));
+        assert_eq!(
+            SilkError::TooManyInternalFrames.to_string(),
+            "too many SILK internal frames"
+        );
     }
 
     #[test]
@@ -322,6 +354,39 @@ mod tests {
             decode(b"#!SILK_V3\xfe\xff", 24000),
             Err(SilkError::InvalidPacketLength)
         );
+        assert_eq!(
+            SilkError::TruncatedPayload.to_string(),
+            "truncated SILK payload"
+        );
+        assert_eq!(
+            SilkError::InvalidPacketLength.to_string(),
+            "invalid SILK packet length"
+        );
+    }
+
+    /// 一个数据包里有几帧（SILK 允许最多 5 帧）时，每一帧都解码出来：与一帧一包时一样约一秒的声音。
+    #[test]
+    fn a_packet_of_several_frames_decodes_to_each_of_them() {
+        for frames in [2, 5] {
+            let silk = encode_tone_in_packets(24000, frames);
+            // 数一数数据包：每个包以它的长度开头，最后是 -1
+            let mut packets = 0;
+            let mut rest = &silk[HEADER.len()..];
+            while let [low, high, tail @ ..] = rest {
+                let len = i16::from_le_bytes([*low, *high]);
+                if len == -1 {
+                    break;
+                }
+                packets += 1;
+                rest = &tail[usize::try_from(len).unwrap()..];
+            }
+            assert_eq!(packets, 50 / frames, "{frames} frames a packet");
+            let samples = decode(&silk, 24000).unwrap().len() / 2;
+            assert!(
+                samples.abs_diff(24000) <= 2400,
+                "{frames} frames a packet: {samples} samples"
+            );
+        }
     }
 
     #[test]

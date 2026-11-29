@@ -11,6 +11,8 @@ mod git_status;
 mod git_watch;
 #[path = "build/utc.rs"]
 mod utc;
+#[path = "build/versions.rs"]
+mod versions;
 
 fn run(cmd: &str, args: &[&str]) -> Option<String> {
     Command::new(cmd)
@@ -21,32 +23,11 @@ fn run(cmd: &str, args: &[&str]) -> Option<String> {
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
 }
 
-/// 取自 git tag 的版本号（`v1.2.3` 得到 `1.2.3`，两个 tag 之间的提交得到 `1.2.3-4-gabc` 这样的版本），
-/// 取不到时用 Cargo.toml 的版本。
-fn tag_version() -> String {
-    run("git", &["describe", "--tags", "--match", "v[0-9]*"])
-        .and_then(|t| t.strip_prefix('v').map(str::to_string))
-        .unwrap_or_else(|| std::env::var("CARGO_PKG_VERSION").unwrap_or_default())
-}
-
-/// web/package.json 的 `"version"`（取第一个以它开头的行），没有这个文件或字段时为空。
-fn web_version() -> String {
-    let text = std::fs::read_to_string("../../web/package.json").unwrap_or_default();
-    text.lines()
-        .find_map(|line| {
-            let rest = line.trim().strip_prefix("\"version\":")?;
-            Some(
-                rest.trim()
-                    .trim_end_matches(',')
-                    .trim_matches('"')
-                    .to_string(),
-            )
-        })
-        .unwrap_or_default()
-}
-
 fn main() {
-    println!("cargo:rustc-env=WEFLOW_VERSION={}", tag_version());
+    // 取不到 tag 的版本时用 Cargo.toml 的版本
+    let version = versions::tag_version(Path::new("."))
+        .unwrap_or_else(|| std::env::var("CARGO_PKG_VERSION").unwrap_or_default());
+    println!("cargo:rustc-env=WEFLOW_VERSION={version}");
     let commit = run("git", &["rev-parse", "--short", "HEAD"]).unwrap_or_else(|| "unknown".into());
     let dirty = run("git", &git_status::DIRTY_CHECK).is_some_and(|s| !s.is_empty());
     let stamp = utc::utc_stamp(SystemTime::now()).unwrap_or_else(|| "unknown".into());
@@ -63,8 +44,12 @@ fn main() {
             _ => {}
         }
     }
-    // `serve` 默认显示的网页版本（#148）：同一提交中 web/ 的版本，与这个二进制一起测试
-    println!("cargo:rustc-env=WEFLOW_WEB_VERSION={}", web_version());
+    // `serve` 默认显示的网页版本（#148）：同一提交中 web/ 的版本，与这个二进制一起测试；没有这个文件时为空
+    let package = std::fs::read_to_string("../../web/package.json").unwrap_or_default();
+    println!(
+        "cargo:rustc-env=WEFLOW_WEB_VERSION={}",
+        versions::web_version(&package)
+    );
     println!("cargo:rerun-if-changed=../../web/package.json");
     for path in git_watch::watched_paths(Path::new(".")) {
         println!("cargo:rerun-if-changed={}", path.display());

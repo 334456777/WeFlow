@@ -1,6 +1,6 @@
 //! `build.rs` 中不只是输出 cargo 指令的部分（#1054、#1065）：
 //! 在普通的工作副本和 `.git` 是文件的链接 worktree 中让 cargo 监视的 git 文件，
-//! 判断工作副本有没有未提交修改的 `git status`，以及脚本自己算出的构建时间。
+//! 判断工作副本有没有未提交修改的 `git status`，脚本自己算出的构建时间，以及写进二进制的两个版本号。
 //! `cargo test` 不测试构建脚本，所以在这里引入这些模块。
 #![expect(clippy::unwrap_used, reason = "测试辅助函数用 panic 让测试失败")]
 
@@ -17,6 +17,8 @@ mod git_status;
 mod git_watch;
 #[path = "../build/utc.rs"]
 mod utc;
+#[path = "../build/versions.rs"]
+mod versions;
 
 /// 在 `dir` 中运行 git，用测试自己的提交者、不签名，不受开发者本机配置的影响。
 fn git(dir: &Path, args: &[&str]) {
@@ -374,4 +376,68 @@ fn the_build_time_of_now_has_the_shape_of_the_stamp() {
 #[test]
 fn there_is_no_build_time_before_the_epoch() {
     assert_eq!(utc::utc_stamp(UNIX_EPOCH - Duration::from_secs(1)), None);
+}
+
+/// weflow 的版本号取自最近的一个以 `v` 和数字开头的 tag：tag 所在的提交就是 tag 的版本，之后的提交带上距离和提交号；
+/// 网页的 tag（`web-v…`）不算。没有这样的 tag 或不在仓库里时为 `None`，构建脚本改用 Cargo.toml 的版本。
+#[test]
+fn the_version_comes_from_the_latest_release_tag() {
+    let root = TestDir::new("build-version");
+    let repo = repo(&root);
+    let tag = |name: &str| {
+        git(
+            &repo,
+            &[
+                "-c",
+                "tag.gpgsign=false",
+                "tag",
+                "--annotate",
+                name,
+                "--message",
+                name,
+            ],
+        );
+    };
+    assert_eq!(versions::tag_version(&repo), None);
+    tag("web-v0.6.0");
+    assert_eq!(versions::tag_version(&repo), None);
+    tag("v1.2.3");
+    assert_eq!(versions::tag_version(&repo).as_deref(), Some("1.2.3"));
+    fs::write(repo.join("README"), "a file to track, changed").unwrap();
+    git(
+        &repo,
+        &["commit", "--quiet", "--all", "--message", "second"],
+    );
+    let between = versions::tag_version(&repo).unwrap();
+    let commit = between
+        .strip_prefix("1.2.3-1-g")
+        .unwrap_or_else(|| panic!("{between}"));
+    assert!(
+        commit.len() >= 7 && commit.chars().all(|c| c.is_ascii_hexdigit()),
+        "{between}"
+    );
+    // 构建脚本在 crate 的文件夹里运行，也看得到仓库的 tag
+    assert_eq!(
+        versions::tag_version(&repo.join("crates/weflow-cli")),
+        Some(between)
+    );
+    let outside = TestDir::new("build-version-outside");
+    assert_eq!(versions::tag_version(&outside), None);
+}
+
+/// 网页的版本取自 `web/package.json` 中第一个 `"version":` 行，没有这一行时为空；
+/// 写进这个 crate 的 `WEFLOW_WEB_VERSION` 就是这样从仓库里的文件读出的。
+#[test]
+fn the_webui_version_is_read_from_its_package_file() {
+    let package =
+        "{\n  \"name\": \"weflow-web\",\n  \"version\": \"0.6.1\",\n  \"private\": true\n}\n";
+    assert_eq!(versions::web_version(package), "0.6.1");
+    assert_eq!(versions::web_version("{ \"name\": \"weflow-web\" }"), "");
+    assert_eq!(versions::web_version(""), "");
+    let ours = fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../web/package.json"
+    ))
+    .unwrap();
+    assert_eq!(versions::web_version(&ours), env!("WEFLOW_WEB_VERSION"));
 }

@@ -38,7 +38,20 @@ pub(crate) fn run_cli(home: &Path, args: &[&str]) -> (i32, String, String) {
     )
 }
 
-/// 运行中的 `weflow serve`，丢弃时结束它的进程。
+/// 运行 `weflow serve` 的命令：结束时能先请服务退出（见 [`crate::stop`]）。先在 `home` 的配置里关掉原图自动下载：
+/// 否则 Windows 上的服务会去挂钩本机上正在运行的、真正的微信。
+pub(crate) fn serve_command(home: &Path) -> Command {
+    let (exit, _, stderr) = run_cli(
+        home,
+        &["config", "set", "serve_image_auto_download", "false"],
+    );
+    assert_eq!(exit, 0, "{stderr}");
+    let mut cmd = weflow(home);
+    crate::stop::prepare(&mut cmd);
+    cmd
+}
+
+/// 运行中的 `weflow serve`，丢弃时请它退出，等不到再强杀（见 [`crate::stop::end`]）。
 pub(crate) struct Server {
     pub(crate) child: Child,
     pub(crate) addr: String,
@@ -49,8 +62,7 @@ pub(crate) struct Server {
 
 impl Drop for Server {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        crate::stop::end(&mut self.child);
     }
 }
 
@@ -69,7 +81,7 @@ pub(crate) fn start(home: &Path, extra: &[&str]) -> Server {
 
 /// 同 [`start`]，另给服务进程设上 `env` 中的环境变量。
 pub(crate) fn start_env(home: &Path, extra: &[&str], env: &[(&str, &str)]) -> Server {
-    let mut child = weflow(home)
+    let mut child = serve_command(home)
         .envs(env.iter().copied())
         .args(["--json", "serve", "--port", "0"])
         .args(extra)

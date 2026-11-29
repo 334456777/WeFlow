@@ -3,6 +3,8 @@
 //! 什么版本也没有时只运行命令 API，版本的安装、选定和清理，以及别的 weflow 留下的、用不了的版本被跳过。
 #![expect(clippy::unwrap_used, reason = "测试辅助函数用 panic 让测试失败")]
 
+mod stop;
+
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -186,7 +188,7 @@ fn keep(home: &Path, version: &str, api_version: &str, min_backend_version: &str
     std::fs::write(dir.join("weflow-web.json"), meta.to_string()).unwrap();
 }
 
-/// 运行中的 `weflow serve`，以及它在 stderr 上打印的事件。
+/// 运行中的 `weflow serve`，以及它在 stderr 上打印的事件；丢弃时请它退出，等不到再强杀（见 [`stop::end`]）。
 struct Server {
     child: Child,
     events: mpsc::Receiver<Value>,
@@ -195,8 +197,7 @@ struct Server {
 
 impl Drop for Server {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        stop::end(&mut self.child);
     }
 }
 
@@ -206,7 +207,14 @@ impl Server {
     }
 
     fn start_with(home: &Path, registry: &str, token: &str, extra: &[&str]) -> Self {
-        let mut child = weflow(home, registry)
+        // 关掉原图自动下载：否则 Windows 上的服务会去挂钩本机上正在运行的、真正的微信
+        cli(
+            home,
+            registry,
+            &["config", "set", "serve_image_auto_download", "false"],
+        );
+        let mut command = weflow(home, registry);
+        let mut child = stop::prepare(&mut command)
             .args(["--json", "serve", "--port", "0", "--api-token", token])
             .args(extra)
             .stdout(Stdio::null())

@@ -22,4 +22,7 @@ mod in_process;
 mod jobs;
 mod media;
 mod server;
+#[path = "../stop/mod.rs"]
+mod stop;
+mod terminal;
 mod usage;

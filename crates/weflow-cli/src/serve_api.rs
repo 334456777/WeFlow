@@ -1083,6 +1083,30 @@ mod tests {
         assert!(limit.enter(Duration::ZERO).await.is_some());
     }
 
+    /// 在服务进程内执行的读取 panic 时，请求得到 500 的 `runtime_error`，说明命令失败及原因，读取占的空位随之交还：
+    /// 服务不会因为一个出错的读取而少一个空位。
+    #[tokio::test]
+    async fn a_read_that_panics_is_answered_and_gives_its_place_back() {
+        use std::time::Duration;
+        let limit = Line::new(Arc::new(Semaphore::new(1)), 1);
+        let place = limit.enter(Duration::ZERO).await.expect("a free place");
+        let done = in_process::held(place, async { panic!("the read went wrong") }).await;
+        let answer = failed_in_process(&done.expect_err("the read panicked"));
+        assert_eq!(answer.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(answer.headers()["x-weflow-error-code"], "runtime_error");
+        let body = to_bytes(answer.into_body(), MAX_BODY).await.unwrap();
+        let doc: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(doc["success"], false);
+        assert_eq!(doc["error"]["code"], "runtime_error");
+        // 报错按服务端的语言写，其中带着 panic 的原因
+        let message = doc["error"]["message"].as_str().unwrap();
+        assert!(message.contains("the read went wrong"), "{message}");
+        assert!(
+            limit.enter(Duration::ZERO).await.is_some(),
+            "the place of the read was not given back"
+        );
+    }
+
     /// 客户端断开的读取一直占着空位，直到读取结束（#396 的风险 2），同时运行的读取因此不会超过上限。
     #[tokio::test]
     async fn a_read_keeps_its_place_after_its_client_is_gone() {

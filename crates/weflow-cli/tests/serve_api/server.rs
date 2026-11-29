@@ -8,7 +8,10 @@ use std::process::Stdio;
 use serde_json::{json, Value};
 use weflow_core::contract::API_VERSION;
 
-use super::common::{account_home, run_cli, start, start_env, temp_root, weflow, Server, TOKEN};
+use super::common::{
+    account_home, run_cli, serve_command, start, start_env, temp_root, weflow, Server, TOKEN,
+};
+use super::stop;
 
 #[test]
 fn options_saved_in_the_config_apply_where_the_command_line_gives_none() {
@@ -394,7 +397,7 @@ fn a_link_out_of_the_webui_folder_is_not_followed() {
 #[test]
 fn without_a_webui_the_api_runs_alone() {
     let root = temp_root("no-webui");
-    let mut child = weflow(&root)
+    let mut child = serve_command(&root)
         .args(["--json", "serve", "--port", "0", "--api-token", TOKEN])
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
@@ -407,8 +410,7 @@ fn without_a_webui_the_api_runs_alone() {
             break v;
         }
     };
-    let _ = child.kill();
-    let _ = child.wait();
+    stop::end(&mut child);
     assert_eq!(event["ui"], false);
     assert!(event["uiUrl"].is_null());
 
@@ -447,7 +449,7 @@ fn without_a_webui_the_api_runs_alone() {
 fn the_startup_message_gives_the_webui_address_with_the_token() {
     let root = temp_root("webui-url");
     let dist = webui(&root);
-    let mut child = weflow(&root)
+    let mut child = serve_command(&root)
         .args([
             "--json",
             "serve",
@@ -469,12 +471,138 @@ fn the_startup_message_gives_the_webui_address_with_the_token() {
             break v;
         }
     };
-    let _ = child.kill();
-    let _ = child.wait();
+    stop::end(&mut child);
     assert_eq!(event["ui"], true);
     let url = event["uiUrl"].as_str().unwrap();
     assert!(url.starts_with("http://127.0.0.1:"), "{url}");
     assert!(url.ends_with(&format!("/ui/?token={TOKEN}")), "{url}");
+}
+
+/// 在终端上启动的 `serve` 在默认浏览器中打开网页，地址带着令牌（#146）；带 `--no-browser` 时不打开。
+/// 浏览器换成测试自己的 `xdg-open`，它只记下要打开的地址。只在 Linux 上测：服务的 stderr 要是一个伪终端。
+#[cfg(target_os = "linux")]
+#[test]
+fn a_server_started_in_a_terminal_opens_the_webui_in_the_browser() {
+    use std::io::Read;
+    use std::os::fd::{FromRawFd, OwnedFd};
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::{Duration, Instant};
+
+    let root = temp_root("browser");
+    let dist = webui(&root);
+    let bin = root.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let opener = bin.join("xdg-open");
+    std::fs::write(
+        &opener,
+        "#!/bin/sh\nprintf '%s\\n' \"$1\" >> \"$WEFLOW_TEST_OPENED\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&opener, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!(
+        "{}:{}",
+        bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    for no_browser in [false, true] {
+        let opened = root.join(format!("opened-{no_browser}.txt"));
+        let (mut master, mut slave) = (0, 0);
+        // SAFETY: `openpty` 把新打开的主设备和从设备的描述符写进两个局部变量；名字、终端设置和窗口大小都不要，
+        // 传空指针。
+        let made = unsafe {
+            libc::openpty(
+                &raw mut master,
+                &raw mut slave,
+                std::ptr::null_mut(),
+                std::ptr::null(),
+                std::ptr::null(),
+            )
+        };
+        assert_eq!(made, 0, "{}", std::io::Error::last_os_error());
+        // SAFETY: 两个描述符刚由 `openpty` 打开，只归这里所有，各交给一个值管理。
+        let (mut master, slave) = unsafe {
+            (
+                std::fs::File::from_raw_fd(master),
+                OwnedFd::from_raw_fd(slave),
+            )
+        };
+        let mut cmd = serve_command(&root);
+        cmd.env("PATH", &path)
+            .env("WEFLOW_TEST_OPENED", &opened)
+            .args([
+                "--json",
+                "serve",
+                "--port",
+                "0",
+                "--api-token",
+                TOKEN,
+                "--ui-dir",
+            ])
+            .arg(&dist)
+            .stdout(Stdio::null())
+            .stderr(Stdio::from(slave));
+        if no_browser {
+            cmd.arg("--no-browser");
+        }
+        let mut child = cmd.spawn().unwrap();
+        // 这里留着的从设备的副本随命令丢弃，服务结束后读主设备才会结束
+        drop(cmd);
+        let (tx, rx) = std::sync::mpsc::channel::<String>();
+        std::thread::spawn(move || {
+            let mut text = String::new();
+            let mut buf = [0u8; 4096];
+            while let Ok(n) = master.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                text.push_str(&String::from_utf8_lossy(&buf[..n]));
+                while let Some(end) = text.find('\n') {
+                    let line: String = text.drain(..=end).collect();
+                    let _ = tx.send(line.trim_end().to_string());
+                }
+            }
+        });
+        let started: Value = loop {
+            let line = rx
+                .recv_timeout(Duration::from_secs(60))
+                .expect("serve started");
+            if let Ok(event) = serde_json::from_str::<Value>(&line) {
+                if event["type"] == "server_started" {
+                    break event;
+                }
+            }
+        };
+        let page = started["uiUrl"].as_str().unwrap().to_string();
+        assert!(page.ends_with(&format!("/ui/?token={TOKEN}")), "{page}");
+        if no_browser {
+            // 服务在开始回答请求之前就会打开浏览器；回答了之后再稍等，也没有打开
+            let server = Server {
+                child,
+                addr: page
+                    .trim_start_matches("http://")
+                    .split('/')
+                    .next()
+                    .unwrap()
+                    .to_string(),
+                home: root.to_path_buf(),
+                stderr: std::sync::Arc::default(),
+            };
+            assert_eq!(server.request("GET", "/health", &[], "").status, 200);
+            std::thread::sleep(Duration::from_secs(1));
+            assert!(!opened.exists(), "opened with --no-browser");
+        } else {
+            let deadline = Instant::now() + Duration::from_secs(60);
+            while !opened.exists() {
+                assert!(Instant::now() < deadline, "the browser was not opened");
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            stop::end(&mut child);
+            assert_eq!(
+                std::fs::read_to_string(&opened).unwrap(),
+                format!("{page}\n")
+            );
+        }
+    }
 }
 
 /// `serve --help` 写出令牌可以取自的环境变量名，从不写出变量里的令牌。
@@ -510,7 +638,7 @@ fn a_token_is_made_up_when_none_is_configured() {
     .enumerate()
     {
         let root = temp_root(&format!("gen-token-{n}"));
-        let mut cmd = weflow(&root);
+        let mut cmd = serve_command(&root);
         if let Some(value) = env {
             cmd.env("WEFLOW_HTTP_TOKEN", value);
         }

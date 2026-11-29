@@ -42,6 +42,8 @@ terminal_size.workspace = true
 weflow-core = { path = "../weflow-core" }
 
 [dev-dependencies]
+# tests/serve_api/commands.rs 用它按微信 V2 缩略图的格式加密 `key image` 验证密钥用的样本
+aes.workspace = true
 # examples/ 下的工具用它报告失败
 anyhow.workspace = true
 brotli-decompressor = "5"

@@ -433,6 +433,30 @@ mod tests {
         }
     }
 
+    /// 原图自动下载的白名单（`serve` 与 `image auto-download start` 共用）：配置文件里的每项去掉首尾的空白，
+    /// 略去空的和不是文字的项；没有这个键时为空。
+    #[test]
+    fn the_whitelist_is_trimmed_and_skips_what_is_not_an_id() {
+        use weflow_core::config::{AppContext, ConfigStore};
+        let dir = weflow_native::fixture::TestDir::new("weflow-whitelist");
+        let hub = |config: ConfigStore| {
+            let ctx = AppContext {
+                home_dir: dir.to_path_buf(),
+                config_path: dir.join("config.json"),
+                version: "test".into(),
+            };
+            ServiceHub::new(ctx, config)
+        };
+        assert!(config_whitelist(&hub(ConfigStore::default())).is_empty());
+        // 手写进配置文件的列表：`config set` 会检查，手写的不会
+        let mut config = ConfigStore::default();
+        config.profiles.get_mut("default").unwrap().extra.insert(
+            "auto_download_whitelist".into(),
+            json!([" 123@chatroom ", "", "   ", "wxid_b", 7, null]),
+        );
+        assert_eq!(config_whitelist(&hub(config)), ["123@chatroom", "wxid_b"]);
+    }
+
     #[test]
     fn api_only_goes_with_no_browser() {
         use clap::Parser;
