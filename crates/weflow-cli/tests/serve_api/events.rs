@@ -295,6 +295,27 @@ fn a_server_asked_to_end_says_bye_cleans_up_and_exits_with_0() {
     }
 }
 
+/// 一看到 `server_started` 就请服务退出（像启动后不久就停止服务的服务管理器那样），服务同样清理后以 0 退出：
+/// 它在说开始之前就接管了停止的请求（#1390）。Windows 上测试没有控制台、发不出请求时跳过。
+#[test]
+fn a_server_asked_to_end_right_after_it_starts_cleans_up_and_exits_with_0() {
+    for round in 0..3 {
+        let root = temp_root("asked-to-end-at-once");
+        let mut server = start(&root, &["--api-token", TOKEN, "--api-only"]);
+        if !stop::ask_to_end(&mut server.child) {
+            return;
+        }
+        let ended = stop::wait_for_exit(&mut server.child, stop::PATIENCE)
+            .unwrap_or_else(|| panic!("round {round}: the server did not end by itself"));
+        assert_eq!(ended.code(), Some(0), "round {round}: {ended:?}");
+        let files = root.join("cache").join("serve-files");
+        let left: Vec<_> = std::fs::read_dir(&files)
+            .map(|dir| dir.flatten().map(|e| e.file_name()).collect())
+            .unwrap_or_default();
+        assert!(left.is_empty(), "round {round}: {left:?}");
+    }
+}
+
 /// `text` 中第一个含 `needle` 的事件的 ID：含 `needle` 的那一行之前最近的 `id:` 行。
 fn id_of(text: &str, needle: &str) -> Option<u64> {
     let mut id = None;

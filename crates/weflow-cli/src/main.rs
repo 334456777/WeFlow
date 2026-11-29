@@ -259,6 +259,8 @@ async fn run_command(
                         "image auto download is only supported on Windows x64",
                     ));
                 }
+                // 挂钩之前接管停止的请求：之后来的请求都先摘掉钩子再退出（#1390）
+                let stop_requested = stop::listen();
                 if let Err(reason) = svc.start(list) {
                     // 钩子自己给出的无法挂钩微信的原因
                     return Err(AppError::runtime(reason));
@@ -270,7 +272,7 @@ async fn run_command(
                     "Image auto download is running; press Ctrl+C to stop it…",
                     "原图自动下载运行中，按 Ctrl+C 停止…",
                 ));
-                stop::requested().await;
+                stop_requested.await;
                 svc.stop();
                 running.finish(weflow_core::locale::tr("stopped", "已停止"), Role::Success);
                 Ok(json!(weflow_core::contract::AutoDownloadStopped {
