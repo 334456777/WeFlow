@@ -331,8 +331,8 @@ mod tests {
         );
     }
 
-    /// 挂钩失败的进程在等待时间内不再试：轮询直接给出上次的原因，换了进程才立即试；手动启动立即再试，
-    /// 失败时停止轮询；微信退出后清除失败的记录。
+    /// 挂钩失败的进程等过一段时间才重试：在此之前轮询直接给出上次的原因，换了进程才立即尝试；
+    /// 手动启动立即重试，失败时停止轮询；微信退出后清除失败的记录。
     #[test]
     fn a_process_that_could_not_be_hooked_is_not_tried_again_until_its_wait_ends() {
         let svc = ImageAutoDownload::new();

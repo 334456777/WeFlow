@@ -399,8 +399,8 @@ fn a_member_messages_limit_outside_1_to_100_is_a_usage_error() {
     assert_eq!(read(100).unwrap()["messages"].as_array().unwrap().len(), 1);
 }
 
-/// 群昵称以成员的 `encrypt_username` 为键记在群里时（成员不是好友时会这样），成员面板、成员列表和导出的成员表
-/// 都按它找到这个成员的群昵称。
+/// 群昵称以成员的 `encrypt_username` 为键记在群里时，
+/// 成员面板、成员列表和导出的成员表都按它找到这个成员的群昵称。
 #[test]
 fn a_group_nickname_kept_under_the_encrypted_username_is_found() {
     use weflow_native::fixture::{ContactSpec, MsgSpec, RoomSpec, SessionSpec, T0};

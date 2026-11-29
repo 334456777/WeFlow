@@ -529,7 +529,7 @@ fn an_own_voice_kept_under_the_own_name_is_found_in_the_second_round() {
     assert!(wav.len() > 44 + 24_000, "about a second of audio");
 }
 
-/// 预先解码一批语音时，缓存中已有的不再解码，同一条只算一次，没有本地 ID 或时间的跳过；
+/// 预先解码一批语音时，缓存中已有的不解码，同一条只算一次，没有本地 ID 或时间的跳过；
 /// 会话为空或没有消息时什么也不做。
 #[test]
 fn preloading_counts_each_voice_already_in_the_cache_once() {

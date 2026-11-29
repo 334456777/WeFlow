@@ -2162,8 +2162,8 @@ mod tests {
     /// 只在子进程中运行的测试：父测试把 `WEFLOW_HOME` 指向自己的临时文件夹，并设上这个变量。
     const CHILD: &str = "WEFLOW_TEST_CONFIG_CHILD";
 
-    /// 记住 `config set config_path` 选的配置文件：默认的主文件夹中的 `config_path` 记下它，之后的运行在它旁边存放文件；
-    /// 选回默认位置或清除这项设置都删掉记录；只有空白的记录等于没有设置。
+    /// 记住 `config set config_path` 选的配置文件：默认的主文件夹中的 `config_path` 记下它，
+    /// 之后的运行在它旁边存放文件；选回默认位置或清除这项设置都删掉记录；只有空白的记录等于没有设置。
     #[test]
     fn the_chosen_config_file_is_remembered_in_the_default_home() {
         let home = temp_dir("weflow-config-pointer");

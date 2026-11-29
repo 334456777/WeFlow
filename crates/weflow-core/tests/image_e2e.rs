@@ -1607,7 +1607,7 @@ async fn a_redirected_sticker_takes_its_extension_from_the_final_address() {
 }
 
 /// 导出的表情按下载到的内容取扩展名；消息里没有 md5 的表情以地址的 md5 缓存，文件按消息命名；
-/// 下载过的表情下次从缓存复制，不再下载；服务器拒绝或回答为空的表情算作缺少。
+/// 下载过的表情下次从缓存复制；服务器拒绝或回答为空的表情算作缺少。
 #[tokio::test]
 async fn exported_stickers_are_named_by_what_they_hold_and_downloaded_once() {
     use std::io::{Read, Write};

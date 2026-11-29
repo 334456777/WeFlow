@@ -1836,7 +1836,7 @@ mod tests {
     proptest! {
         #![proptest_config(crate::property_cases(256))]
 
-        /// 代理地址中的参数（媒体的地址和密钥）只含不保留的字符和 `%XX`，解码后就是原来的字节，
+        /// 代理地址中的参数（媒体的地址和密钥）只含不保留的字符和 `%XX`，解码后与参数的字节相同，
         /// 所以 `&`、`=`、`#` 和非 ASCII 的文字都不会改变路由读到的参数。
         #[test]
         fn any_text_encodes_to_safe_characters_that_decode_back(text in "\\PC{0,40}") {

@@ -445,7 +445,7 @@ mod tests {
     }
 
     /// 有 cookie 时读网页版的接口，带着 cookie 和网页的请求头；长微博另取全文，取不到时用列表里的文字；
-    /// 没有 ID 或没有文字的跳过，最多 5 条；结果缓存起来，同样的请求不再访问微博。
+    /// 没有 ID 或没有文字的跳过，最多 5 条；结果缓存起来，同样的请求只访问一次微博。
     #[tokio::test]
     async fn posts_come_from_the_web_api_with_the_cookie_and_long_texts_in_full() {
         let list = serde_json::json!({ "ok": 1, "data": { "list": [

@@ -132,7 +132,7 @@ fn stats_usernames_and_caches() {
 }
 
 /// 行的 `user_name` 列为空、发布者只写在 XML 的 `<username>` 里时，表里数不出发过动态的人：
-/// 发过动态的人和朋友圈的数字改为逐页（每页 500 条）遍历时间线得出，发布者取自每条动态的 XML。
+/// 发过动态的人和朋友圈的数字由逐页（每页 500 条）遍历时间线得出，发布者取自每条动态的 XML。
 #[test]
 fn moments_whose_rows_name_no_poster_are_counted_from_the_timeline() {
     use weflow_native::fixture::{SnsPostSpec, T0};
@@ -512,7 +512,7 @@ fn sealed_emoji(plain: &[u8]) -> (Vec<u8>, String) {
     (enc, key.iter().map(|b| format!("{b:02x}")).collect())
 }
 
-/// 评论表情按地址缓存，同一个地址第二次直接取缓存、不再下载。加密地址上其实是没加密的图片时原样保存；
+/// 评论表情按地址缓存，同一个地址第二次直接取缓存，不下载。加密地址上其实是没加密的图片时原样保存；
 /// 普通地址上是加密的数据、又给了密钥时解密后保存；解密出的数据认不出格式时存成 `.gif`。
 #[test]
 fn emojis_are_cached_by_address_and_saved_as_what_they_hold() {
@@ -1123,7 +1123,7 @@ fn live_photos_are_saved_beside_their_pictures_and_missing_media_left_out() {
     );
 }
 
-/// 写进同一个文件夹的第二次 HTML 导出用上次保存的头像，不再下载；下载不到的头像页面上不显示，导出照常完成。
+/// 写进同一个文件夹的第二次 HTML 导出用上次保存的头像，不下载；下载不到的头像页面上不显示，导出照常完成。
 /// 没有动态符合条件时什么也不写。
 #[test]
 fn an_html_export_reuses_the_avatars_saved_beside_it() {

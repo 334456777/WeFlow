@@ -120,8 +120,8 @@ fn a_years_report_names_the_mutual_friend_the_reply_speed_and_the_friend_who_dri
     assert_eq!(lost.period_desc, "2023年上半年");
 }
 
-/// 所有年份的报告以有消息的第一天和最后一天的中点分成前后两段，前一段聊了 100 条以上、后一段不到五分之一的好友
-/// 是渐渐不联系的。
+/// 所有年份的报告以有消息的第一天和最后一天的中点分成前后两段，
+/// 前一段聊了 100 条以上、后一段不到五分之一的好友是渐渐不联系的。
 #[test]
 fn an_all_years_report_compares_the_halves_of_the_whole_chat_history() {
     let (_root, hub, _f) = common::custom_hub("report-all-years", year_with_two_friends);
@@ -209,8 +209,8 @@ fn report_years_are_those_of_the_private_chats_in_every_shard() {
     assert_eq!(err.message, "no message sessions found");
 }
 
-/// 双人报告中双方最常用的表情：同一个表情有的消息带地址、有的不带时用带的那个；消息里都没有地址时用表情数据库为它
-/// 记的地址；没有 md5 的表情和其他消息不算。
+/// 双人报告中双方最常用的表情：同一个表情有的消息带地址、有的不带时用带的那个；
+/// 消息里都没有地址时用表情数据库为它记的地址；没有 md5 的表情和其他消息不算。
 #[test]
 fn the_top_stickers_of_a_dual_report_take_an_address_wherever_one_is_known() {
     const MINE: &str = "11111111111111111111111111111111";

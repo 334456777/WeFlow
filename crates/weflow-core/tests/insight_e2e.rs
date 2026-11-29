@@ -537,11 +537,15 @@ async fn a_footprint_summary_needs_it_turned_on() {
     assert!(fake.requests().is_empty());
 }
 
-/// `insight models` 列出服务提供的模型，两种接口格式都从 `/v1/models` 读；既没有密钥也没有基础地址时报配置错误。
+/// `insight models` 列出服务提供的模型，两种接口格式都从 `/v1/models` 读（Anthropic 格式一次要 1000 个）；
+/// 既没有密钥也没有基础地址时报配置错误。
 #[tokio::test]
 async fn the_models_the_service_offers_are_listed_in_either_format() {
     let fake = FakeModel::start().unwrap();
-    for format in ["openai", "anthropic"] {
+    for (format, path) in [
+        ("openai", "/v1/models"),
+        ("anthropic", "/v1/models?limit=1000"),
+    ] {
         let (_root, hub) = hub_with_ai(
             &format!("ins-models-{format}"),
             &fake,
@@ -550,11 +554,7 @@ async fn the_models_the_service_offers_are_listed_in_either_format() {
             &[],
         );
         let list = hub.insight_models().await.unwrap();
-        assert!(
-            list.endpoint.ends_with("/v1/models"),
-            "{format}: {}",
-            list.endpoint
-        );
+        assert!(list.endpoint.ends_with(path), "{format}: {}", list.endpoint);
         let ids: Vec<&str> = list.models.iter().map(|m| m.id.as_str()).collect();
         assert!(
             ids.contains(&"fake-chat") && ids.contains(&"fake-claude"),
