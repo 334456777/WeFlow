@@ -443,9 +443,6 @@ fn again_if_keys_changed<T>(mut export: impl FnMut() -> AppResult<T>) -> AppResu
     }
 }
 
-/// `--sender` 只接受裸 wxid：它是每条消息都有、唯一且不变的标识。
-///
-/// 账号目录名（账号所有者的 wxid 加 `_xxxx` 后缀）按身份规则也能匹配，所以拒绝它，并在报错里给出应使用的裸 wxid。
 /// 导出 `req` 时读哪些消息：它的会话、时间范围和发送者。
 fn collect_options<'a>(
     req: &'a MessageExportRequest,
@@ -460,6 +457,9 @@ fn collect_options<'a>(
     }
 }
 
+/// `--sender` 只接受裸 wxid：它是每条消息都有、唯一且不变的标识。
+///
+/// 账号目录名（账号所有者的 wxid 加 `_xxxx` 后缀）按身份规则也能匹配，所以拒绝它，并在报错里给出应使用的裸 wxid。
 fn check_sender(sender: Option<&str>, my_wxid: &str) -> AppResult<()> {
     let Some(sender) = sender.map(str::trim).filter(|s| !s.is_empty()) else {
         return Ok(());
