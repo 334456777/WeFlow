@@ -784,6 +784,62 @@ fn comments_and_likes_show_decoded_entities_in_the_timeline_and_every_export() {
     assert_eq!(post["commentsDetail"][1]["refNickname"], "A&B");
 }
 
+/// 没有 `comment_id` 的评论在 Arkme JSON 的 `commentsDetail` 里只出现一次，每次读取得到的 ID 相同（#1454）。
+#[test]
+fn comments_without_an_id_are_exported_once_with_the_same_id() {
+    use weflow_native::fixture::{ContactSpec, SessionSpec, SnsPostSpec, T0};
+    const COMMENTS: &str = "<comment_user_list>        <user_comment><username>wxid_carol</username><nickname>Carol</nickname><content>first</content></user_comment>        <user_comment><username>wxid_bob</username><nickname>Bob</nickname><content>second</content></user_comment>        </comment_user_list>";
+    let (root, hub, _f) = common::custom_hub("sns-comment-no-id", |f| {
+        f.session_db(&[SessionSpec {
+            username: "wxid_bob",
+            last_timestamp: T0,
+            last_msg_type: 1,
+            ..Default::default()
+        }]);
+        f.contact_db(&[ContactSpec::new("wxid_bob", 1, "Bob")], &[]);
+        f.sns_db(&[SnsPostSpec {
+            tid: 2002,
+            user: "wxid_bob",
+            create_time: T0 + 500,
+            desc: "no ids",
+            kind: 1,
+            media: 0,
+            likes: &[],
+            extra: COMMENTS,
+        }]);
+    });
+    let query = SnsTimelineQuery {
+        limit: 10,
+        ..SnsTimelineQuery::default()
+    };
+    let ids = || -> Vec<String> {
+        let posts = hub.sns_timeline_query(&query).unwrap();
+        posts[0].comments.iter().map(|c| c.id.clone()).collect()
+    };
+    let first = ids();
+    assert_eq!(first.len(), 2);
+    assert_eq!(first, ids());
+
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let opts = SnsExportOptions {
+        output_dir: root.join("out"),
+        format: "arkmejson".into(),
+        ..Default::default()
+    };
+    let file = rt
+        .block_on(hub.sns_export_timeline(&opts))
+        .unwrap()
+        .file_path;
+    let ark: Value = serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
+    let detail = ark["posts"][0]["commentsDetail"].as_array().unwrap();
+    let contents: Vec<&str> = detail
+        .iter()
+        .map(|c| c["content"].as_str().unwrap())
+        .collect();
+    assert_eq!(contents, ["first", "second"], "{detail:?}");
+    assert!(detail.iter().all(|c| c["source"] == "xml"), "{detail:?}");
+}
+
 /// 把朋友圈为 `times` 中各条 `(tid, create_time)` 的账号导出成 JSON，返回导出的动态 ID。
 fn export_posts_with_times(tag: &str, times: &[(i64, i64)]) -> Vec<String> {
     use weflow_native::fixture::SnsPostSpec;
