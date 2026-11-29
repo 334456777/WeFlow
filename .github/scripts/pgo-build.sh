@@ -1,19 +1,18 @@
 #!/usr/bin/env bash
-# Profile-guided release build of `weflow` for one target (#500), run on a runner of that target:
-#   1. an instrumented `weflow` and `bench_account`, built in target/pgo-gen;
-#   2. a small synthetic account from `bench_account` (fixed seed, with media; no real data ever reaches CI);
-#   3. a training run of that `weflow` on it: exports in every format and with media, the reads of the CLI, and
-#      every read of `weflow serve`'s command API (pgo-serve.py);
-#   4. the merged profile, and `weflow` built with it at target/<target>/release, where an ordinary release build
-#      would put it.
-# Code the training does not run is optimised as rarely used. aarch64-pc-windows-msvc gets an ordinary release
-# build: its instrumented program crashes as it starts (rustc's profiler runtime there).
-# usage: pgo-build.sh <target triple> <executable suffix: "" or .exe>
+# 为一个目标平台做 `weflow` 的 PGO 发布版构建（#500），在该平台的 runner 上运行：
+#   1. 在 target/pgo-gen 编译插桩的 `weflow` 和 `bench_account`；
+#   2. 用 `bench_account` 生成一个小的合成账号（固定种子，带媒体；真实数据从不进入 CI）；
+#   3. 用插桩的 `weflow` 在这个账号上训练：各种格式和带媒体的导出、CLI 的读取，以及 `weflow serve`
+#      命令 API 的每种读取（pgo-serve.py）；
+#   4. 合并 profile，用它编译 `weflow`，放在 target/<target>/release，与普通 release 构建的位置相同。
+# 训练没有运行到的代码按很少用到来优化。aarch64-pc-windows-msvc 只做普通的 release 构建：
+# 那里插桩的程序一启动就崩溃（rustc 在那个平台上的 profiler 运行时）。
+# 用法：pgo-build.sh <目标三元组> <可执行文件的后缀："" 或 .exe>
 set -euo pipefail
 TARGET=$1
 EXT=$2
-# The PGO flag goes in as `--config`, which adds it to the rustflags of .cargo/config.toml (a RUSTFLAGS variable would
-# replace them). A TOML literal string keeps the backslashes of a Windows path.
+# PGO 的参数用 `--config` 传入，追加到 .cargo/config.toml 的 rustflags 后面（环境变量 RUSTFLAGS 会替换它们）。
+# TOML 的字面量字符串保留 Windows 路径里的反斜杠。
 rustflag() { printf "target.%s.rustflags=['%s']" "$TARGET" "$1"; }
 if [ "$TARGET" = aarch64-pc-windows-msvc ]; then
   cargo build --release -p weflow-cli --bin weflow --target "$TARGET"
@@ -23,7 +22,7 @@ GEN=target/pgo-gen
 WORK=target/pgo-work
 rm -rf "$WORK"
 mkdir -p "$WORK"
-# absolute paths: rustc and the trained program run in other directories
+# 用绝对路径：rustc 和训练的程序在别的目录里运行
 abs() { if command -v cygpath >/dev/null; then cygpath -aw "$1"; else realpath "$1"; fi; }
 RAW=$(abs "$WORK")/raw
 if [ -n "$EXT" ]; then PYTHON=python; else PYTHON=python3; fi
@@ -38,7 +37,7 @@ cargo build --release -p weflow-cli --bin weflow --target "$TARGET" --target-dir
 cargo build --release -p weflow-cli --example bench_account --target "$TARGET" --target-dir "$GEN" --config "$GEN_FLAG"
 WEFLOW="$GEN/$TARGET/release/weflow$EXT"
 
-# the account is written by the instrumented programs too: what they count meanwhile is thrown away
+# 生成账号时用的也是插桩的程序：这期间记下的计数丢掉
 HOME_DIR=$(LLVM_PROFILE_FILE="$(abs "$WORK")/discard-%p.profraw" \
   "$GEN/$TARGET/release/examples/bench_account$EXT" "$WORK/account" --weflow "$WEFLOW" --seed 7 \
   --group-messages 30000 --conversations 60 | tail -n 1 | tr -d '\r')
@@ -47,12 +46,12 @@ export WEFLOW_HOME=$HOME_DIR WEFLOW_LANG=en
 manifest="$WORK/account/manifest.json"
 GROUP=$(sed -n 's/.*"username": *"\([^"]*@chatroom\)".*/\1/p' "$manifest" | head -n 1)
 FRIEND=$(sed -n 's/.*"username": *"\([^"@]*\)".*/\1/p' "$manifest" | head -n 1)
-# an official account other than WeChat Pay: every one has messages (#1068)
+# 选一个不是微信支付的公众号：微信支付以外的公众号都有消息（#1068）
 BIZ=$(sed -n 's/.*"username": *"\(gh_[^"]*\)".*/\1/p' "$manifest" | grep -vx gh_3dfda90e39d6 | head -n 1)
 test -n "$GROUP" && test -n "$FRIEND" && test -n "$BIZ"
 
-# Nothing here goes to the network: no `--media` with emoji, no Moments media or HTML (avatars), no AI. A failed run
-# only leaves its code out of the profile: the build goes on.
+# 这里的命令都不联网：`--media` 里不含 emoji，不导出朋友圈的媒体和 HTML（头像），不用 AI。
+# 一次运行失败只是让它的代码不进 profile，构建继续进行。
 run() { "$WEFLOW" --json "$@" > /dev/null || echo "::warning::PGO training run failed: $*"; }
 OUT=$WORK/out
 for format in json chatlab chatlab-jsonl txt html excel sql weclone arkme-json; do
@@ -77,7 +76,7 @@ run chat date-counts "$GROUP"
 run chat images "$GROUP"
 run chat voice-messages "$GROUP"
 run chat resources --limit 2000
-# without a conversation these three answer `{}` and read nothing
+# 不给会话时这三条命令回答 `{}`，什么也不读
 run chat export-stats "$GROUP" "$FRIEND"
 run chat counts "$GROUP" "$FRIEND"
 run chat statuses "$GROUP" "$FRIEND"
@@ -102,5 +101,5 @@ run biz pay-records --limit 0
 "$PROFDATA" merge -o "$WORK/weflow.profdata" "$RAW"
 cargo build --release -p weflow-cli --bin weflow --target "$TARGET" \
   --config "$(rustflag "-Cprofile-use=$(abs "$WORK")/weflow.profdata")"
-# target/pgo-gen stays: rust-cache saves it, so the next run's instrumented build only compiles the workspace crates
+# 保留 target/pgo-gen：rust-cache 会保存它，下一次运行的插桩构建只需编译 workspace 里的 crate
 rm -rf "$WORK"

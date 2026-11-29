@@ -1,51 +1,43 @@
-"""Measure the commits of a list of requests one by one on the benchmark runner (#601, #603, #688), skipping those
-already measured.
+"""在基准 runner 上逐个测量一组请求里的提交（#601、#603、#688），跳过已经测过的。
 
-usage: python bench-commits.py --requests FILE --bench-dir DIR --tools DIR --index FILE --out DIR [--night]
-                               [--backfill]
+用法：python bench-commits.py --requests FILE --bench-dir DIR --tools DIR --index FILE --out DIR [--night]
+          [--backfill]
 
-Run from a checkout of the commit whose tools measure (the workflow's), with the tools already built in `--tools`
-(`weflow.exe`, `bench_account.exe`, `serve_bench.exe`). `--bench-dir` is the runner's own folder that outlives a
-job, so nothing is installed, downloaded or written again that a run before already has: the accounts
-(`accounts/`), the weflow binaries of the commits measured (`bin/<sha>/`), a clone to build them in (`src/`), the
-build cache (`target/`), Rust and the Python packages (set up by bench-runner.sh); `profile/profile.json`, when
-there, is the account's profile calibrated on this machine (#605), which the account is built from instead of the
-default one. `--index` is `bench/data/index.json` of the gh-pages branch (missing: nothing measured yet), which says
-which commits each environment already holds and which is its anchor.
+在测量工具所属的提交（即工作流的提交）的检出中运行，工具已经编译到 `--tools` 里（`weflow.exe`、
+`bench_account.exe`、`serve_bench.exe`）。`--bench-dir` 是 runner 自己的、比作业保留得更久的文件夹，
+之前的运行已经有的东西不再安装、下载或重写：账号（`accounts/`）、测过的各提交的 weflow 二进制（`bin/<sha>/`）、
+编译它们用的 clone（`src/`）、编译缓存（`target/`）、Rust 和 Python 的包（由 bench-runner.sh 准备）；
+`profile/profile.json` 存在时，是在这台机器上校准出的账号 profile（#605），账号按它而不是默认的 profile 生成。
+`--index` 是 gh-pages 分支的 `bench/data/index.json`（没有时表示还没有测过任何东西），说明每个环境已有哪些提交、
+哪个是锚点。
 
-`--requests` is a JSON object whose `requests` are what bench_queue.py makes of a run of bench.yml: its commits and
-its options (`runs`, `seed`, `group_messages`, `conversations`, `load_seconds`, `only`, `force`), measured in turn.
-A commit is a ref (a SHA, a tag, a branch, `abc123^`), or `NAME=REF` to give it a name the viewer shows (such as
-`#424前=c054035f^`). For each: resolved to its full SHA; skipped when the environment holds a full result of it (a
-result of `only` some parts is measured again by a full run), unless `force`; else built (unless its binary is kept)
-and measured by bench.py next to the anchor. An environment with no anchor yet takes the first commit measured. A
-commit asked for twice (by two names) is measured once and keeps both names.
+`--requests` 是一个 JSON 对象，其中的 `requests` 是 bench_queue.py 由 bench.yml 的运行整理出的请求：
+提交和选项（`runs`、`seed`、`group_messages`、`conversations`、`load_seconds`、`only`、`force`），依次测量。
+提交写成 ref（SHA、tag、分支、`abc123^`），或者写成 `NAME=REF`，给它一个查看页上显示的名称（如
+`#424前=c054035f^`）。对每个提交：解析成完整的 SHA；环境里已有它的完整结果时跳过（只测了 `only`
+部分的结果会被完整的运行重测），除非带了 `force`；否则编译（保留了二进制时不编译），由 bench.py 与锚点一起测量。
+还没有锚点的环境以第一个测量的提交为锚点。用两个名称请求两次的提交只测一次，两个名称都保留。
 
-Each result is also kept in `<bench dir>/pending/<env key>/<sha>/` as soon as it is measured, until gh-pages holds it:
-a run whose results never reached gh-pages (its upload or its publishing failed) loses nothing, and the next run of the
-same environment publishes them along with its own, without measuring them again; a later request of the same run
-takes them from there too. A commit that does not build or whose measuring stops is left out with a warning (an old
-commit may not build with today's tools), and the others go on; only an anchor's failing stops the run.
+每份结果一测完就同时保存在 `<bench dir>/pending/<env key>/<sha>/`，直到 gh-pages 上有了它：
+结果没能推到 gh-pages 的运行（上传或发布失败）不会丢失任何东西，同一环境的下一次运行把它们与自己的结果一起发布，
+不再重测；同一次运行中之后的请求也从这里取用。编译不过或测量中断的提交被略过并给出警告
+（旧提交可能无法用现在的工具编译），其余的继续；只有锚点失败才会停止运行。
 
-With `--backfill` (the run at 23:30), a new environment of the default options, which holds no result yet (a new
-profile from the calibration of #605, a new machine, measuring method or generator layout), is measured first on the
-releases, their release notes and the PRs (bench_queue.py's `backfill_requests`, through the API with GITHUB_TOKEN),
-so it holds results to compare at once. The requests are listed once and kept in `<bench dir>/backfill/` until each
-was measured through, ahead of the queue every night until then: the releases and PRs that came after are measured by
-the queue, and a run that stopped before its publishing (the machine went off) loses none of the list.
+带 `--backfill` 时（23:30 的那次运行），默认选项的新环境（还没有任何结果：#605 的校准得出了新的 profile，
+或者换了机器、测法或生成器的布局）先测量正式版、它们的发布说明和 PR（bench_queue.py 的 `backfill_requests`，
+用 GITHUB_TOKEN 通过 API 列出），让它立即有可以比较的结果。这些请求只列一次，保存在 `<bench dir>/backfill/` 里，
+直到各自测完；在此之前每晚都排在队列前面：之后才出现的正式版和 PR 由队列测量，在发布之前中断的运行（机器关了）
+也不会丢掉清单里的任何一项。
 
-With `--night` (the queue taken at night), a commit is built and measured only during bench_queue.py's NIGHT: once it
-is over, no further commit starts (the one under way runs to its end). The commits a request has left are postponed:
-its run.json says what to ask next (`next`), which the queue keeps for the next night, and the requests after it are
-not begun.
+带 `--night` 时（夜间接手队列），只在 bench_queue.py 的 NIGHT 时段内编译和测量提交：时段结束后不再开始新的提交
+（正在测的会测完）。请求里剩下的提交被推迟：它的 run.json 写明下一次要请求的内容（`next`），队列把它留到下一晚，
+排在它后面的请求不开始。
 
-Writes, for the i-th request begun, `<out>/<i>/<sha>/result.json` (and its logs) for each commit measured,
-`<out>/<i>/run.json`: the request, the environment, the anchor, every commit asked for with its SHA, its name, whether
-it was measured, and why not (it failed, it is the same as another, it was postponed), and `<out>/<i>/summary.md`, how
-it went (each commit's outcome, how long it took to build and to measure, how busy the machine was, what the version
-lacked or failed); `<out>/summary.md` says how many requests were begun. The summaries are also printed to the log;
-the publish job puts them on the run's Summary page, whose network is steadier than the runner's (an upload from the
-runner that fails is not tried again).
+对开始的第 i 个请求，写出：每个测过的提交的 `<out>/<i>/<sha>/result.json`（及其日志）；`<out>/<i>/run.json`，
+记下请求、环境、锚点、请求的每个提交及其 SHA、名称、是否测过以及没测的原因（失败了、与另一个相同、被推迟）；
+`<out>/<i>/summary.md`，记下运行情况（每个提交的结果、编译和测量的用时、机器有多忙、这个版本缺什么或什么失败了）。
+`<out>/summary.md` 写明开始了多少个请求。这些摘要也打印到日志里；publish 作业把它们放到运行的 Summary 页面，
+那里的网络比 runner 的稳定（runner 上失败的上传不会重试）。
 """
 
 import argparse
@@ -62,7 +54,7 @@ from bench_queue import (NIGHT, OPTIONS, at_night, backfill_requests, new_reques
                          spec)
 
 TARGET = "x86_64-pc-windows-msvc"
-# the account a run uses when it is given no size, kept whatever the run used
+# 不指定大小时运行使用的账号，不论这次运行用了哪个都保留
 DEFAULT_SIZE = "s1-g200000-c300"
 
 
@@ -71,13 +63,13 @@ def git(*args, cwd=None):
 
 
 def build(sha, bench_dir):
-    """The weflow binary of `sha` (and its alloc-stats build when it has the feature), built once and kept."""
+    """`sha` 的 weflow 二进制（有 alloc-stats feature 时还有带它的构建），只编译一次并保留。"""
     kept = os.path.join(bench_dir, "bin", sha)
     exe, alloc = os.path.join(kept, "weflow.exe"), os.path.join(kept, "weflow-alloc.exe")
     if os.path.exists(exe):
         os.utime(kept)
         return exe, alloc if os.path.exists(alloc) else None
-    # a clone of its own, so it outlives the job's checkout; the repository is public, so no token goes in it
+    # 单独的 clone，比作业的检出保留得更久；仓库是公开的，因此其中不放令牌
     src = os.path.join(bench_dir, "src")
     if not os.path.isdir(os.path.join(src, ".git")):
         shutil.rmtree(src, ignore_errors=True)
@@ -87,7 +79,7 @@ def build(sha, bench_dir):
     git("checkout", "-q", "--detach", "--force", sha, cwd=src)
     git("clean", "-q", "-fdx", cwd=src)
     env = dict(os.environ, CARGO_TARGET_DIR=os.path.join(bench_dir, "target"))
-    # a commit older than rust-toolchain.toml builds with the tools' own toolchain (rustup has no default here)
+    # 比 rust-toolchain.toml 还早的提交用测量工具自己的工具链编译（这里的 rustup 没有默认工具链）
     if not os.path.exists(os.path.join(src, "rust-toolchain.toml")):
         env["RUSTUP_TOOLCHAIN"] = channel_of(os.getcwd())
     note_toolchain(bench_dir, env.get("RUSTUP_TOOLCHAIN") or channel_of(src))
@@ -99,7 +91,7 @@ def build(sha, bench_dir):
     shutil.copy2(built, exe)
     with open(os.path.join(src, "crates", "weflow-cli", "Cargo.toml"), encoding="utf-8") as f:
         has_alloc = any(line.startswith("alloc-stats") for line in f)
-    # the same commit counting its allocations (#513), when it has the feature; only weflow-cli is rebuilt
+    # 有这个 feature 时，再编译同一提交统计分配次数的版本（#513）；只重编 weflow-cli
     if has_alloc:
         subprocess.run([*cargo, "--features", "alloc-stats"], cwd=src, env=env, check=True)
         shutil.copy2(built, alloc)
@@ -107,7 +99,7 @@ def build(sha, bench_dir):
 
 
 def channel_of(root):
-    """The Rust channel the checkout at `root` names in its rust-toolchain.toml, or None."""
+    """`root` 处检出的 rust-toolchain.toml 写的 Rust channel；没有时为 None。"""
     try:
         with open(os.path.join(root, "rust-toolchain.toml"), encoding="utf-8") as f:
             return next(line.split("=", 1)[1].strip().strip('"') for line in f if line.strip().startswith("channel"))
@@ -116,8 +108,8 @@ def channel_of(root):
 
 
 def note_toolchain(bench_dir, channel):
-    """Notes when the Rust toolchain `channel` was last used, in `toolchains-used.txt`, so that the clean-up of
-    bench-runner.sh keeps the ones used lately: a backfill spread over several runs downloads each once."""
+    """在 `toolchains-used.txt` 里记下 Rust 工具链 `channel` 最近一次使用的时间，
+    让 bench-runner.sh 的清理保留最近用过的工具链：分散在几次运行里的补测，每个工具链只下载一次。"""
     if not channel:
         return
     with open(os.path.join(bench_dir, "toolchains-used.txt"), "a", encoding="utf-8") as f:
@@ -134,8 +126,7 @@ def minutes(seconds):
 
 
 def load_outcome(result):
-    """Whether the sustained load of a result ran: 有, 还没有 (the version's serve refuses what the load asks of it)
-    or 没跑成."""
+    """结果里的持续负载有没有运行：「有」、「还没有」（这个版本的 serve 拒绝负载测量要求的参数）或「没跑成」。"""
     if result.get("load"):
         return "有"
     said = result.get("load_failed") or ""
@@ -143,7 +134,7 @@ def load_outcome(result):
 
 
 def request_summary(run, out, elapsed):
-    """How a request went, in Chinese for the one who asked: the environment, then a row per commit."""
+    """一个请求的运行情况，用中文写给请求的人：先是环境，然后每个提交一行。"""
     env, anchor, commits, request = run["env"], run["anchor"], run["commits"], run["request"]
     m, acc = env["machine"], env["account"]
     profile = acc.get("profile") or {}
@@ -170,13 +161,13 @@ def request_summary(run, out, elapsed):
             unsupported = str(sum(1 for e in entries if e.get("unsupported")))
             failed_runs = str(sum(e.get("failed_runs", 0) for e in entries))
             load = load_outcome(r)
-        # a commit asked for by its SHA (HEAD is queued as one) has no name to show but the start of it
+        # 用 SHA 请求的提交（HEAD 以 SHA 排队）没有别的名称可显示，只显示 SHA 的开头
         name = c["ref"][:10] if c["sha"].startswith(c["ref"]) else c["ref"]
         rows.append(f"| {name} | `{c['sha'][:10]}` | {outcome[kind]} | {minutes(c.get('build_s'))} | "
                     f"{minutes(c.get('measure_s'))} | {quiet} | {cmds} | {unsupported} | {failed_runs} | {load} |")
     tally = "，".join(f"{short[k]} {counts[k]}" for k in short)
     postponed = counts["postponed"]
-    # what a backfill request is for: the releases, a release's notes or a PR
+    # 补测请求测的是什么：正式版、某个版本的发布说明，或者一个 PR
     part = (f"{request['release_tag']} 的发布说明" if request.get("release_tag")
             else f"#{request['pr']}" if request.get("pr") else "正式版")
     lines = [
@@ -205,8 +196,7 @@ def request_summary(run, out, elapsed):
 
 
 def clean_up(bench_dir, anchors, accounts):
-    """What the next run will not use: the binaries but the anchors' (a commit measured is not measured again), and
-    the accounts but this run's and the one of the default size."""
+    """删除下一次运行用不到的东西：锚点以外的二进制（测过的提交不会再测），以及这次运行用过的和默认大小以外的账号。"""
     root = os.path.join(bench_dir, "bin")
     for d in os.listdir(root) if os.path.isdir(root) else []:
         if d not in anchors:
@@ -218,9 +208,8 @@ def clean_up(bench_dir, anchors, accounts):
 
 
 def load_pending(pending_dir, index):
-    """{env key: {sha: (folder, result)}} of the results measured before but not published yet, in
-    `pending/<env key>/<sha>/`; those gh-pages holds now are removed. A result's own environment says where it
-    belongs, whatever folder it sits in."""
+    """`pending/<env key>/<sha>/` 里之前测过、还没有发布的结果，写成 `{环境键: {sha: (文件夹, 结果)}}`；
+    gh-pages 上已经有的删掉。结果属于哪个环境以结果自己记的环境为准，不看它放在哪个文件夹里。"""
     pending = {}
     os.makedirs(pending_dir, exist_ok=True)
     folders = []
@@ -246,27 +235,27 @@ def load_pending(pending_dir, index):
 
 
 class Run:
-    """What the requests of one run share: the night being over, the results not published yet, and what to keep."""
+    """一次运行的各个请求共用的状态：夜间是否已过、还没发布的结果，以及要保留的东西。"""
 
     def __init__(self, args, index):
         self.args, self.index = args, index
         self.bench_dir, self.tools = os.path.abspath(args.bench_dir), os.path.abspath(args.tools)
         self.pending_dir = os.path.join(self.bench_dir, "pending")
         self.pending = load_pending(self.pending_dir, index)
-        # the pending results some request of this run already carries, which the others do not carry again
+        # 这次运行中已经由某个请求带上的待发布结果，其他请求不再重复带
         self.carried = set()
         self.late = False
         self.accounts, self.anchors = set(), set()
 
     def account(self, req):
-        """The benchmark account of a request's size, built when needed, and the environment it measures in."""
+        """请求大小的基准账号（需要时生成），以及在它上面测量的环境。"""
         seed, group_messages, conversations = (int(req[k]) for k in ("seed", "group_messages", "conversations"))
-        # an account per size, kept between runs (about 1.5 GB to write): bench_account builds it again only when its
-        # generator's layout, its size or its profile changed
+        # 每种大小一个账号，在两次运行之间保留（光是图片、视频和文件就要写约 2 GB）：
+        # 只有生成器的布局、大小或 profile 变了，bench_account 才重新生成
         size = f"s{seed}-g{group_messages}-c{conversations}"
         account = os.path.join(self.bench_dir, "accounts", size)
         self.accounts.add(size)
-        # a profile calibrated on this machine (#605), else the default one
+        # 在这台机器上校准出的 profile（#605），没有时用默认的
         profile = os.path.join(self.bench_dir, "profile", "profile.json")
         subprocess.run([os.path.join(self.tools, "bench_account.exe"), account, "--weflow",
                         os.path.join(self.tools, "weflow.exe"), "--seed", str(seed), "--group-messages",
@@ -276,18 +265,16 @@ class Run:
         return account, bench.environment_of(account, int(req["load_seconds"]), self.args.load_workers)
 
     def backfill(self, queued):
-        """The requests a new environment of the default options is measured on first (bench_queue.backfill_requests,
-        which leaves out the PRs `queued` measures), or [] when it needs none. A new profile from the calibration of
-        #605 makes a new environment; so do a new machine, measuring method or generator layout. They are listed once,
-        while the environment holds no result yet here or in pending/, and kept in `backfill/backfill-<key>.json`
-        until a run measured each through (`request`): every night until then goes on with what is left of the list,
-        also after a run that stopped before its publishing put the rest into the queue, while the releases and PRs
-        labeled `bench` that came since are the queue's."""
+        """默认选项的新环境先测量的请求（bench_queue.backfill_requests，其中不含 `queued` 里要测的 PR），
+        不需要时为 []。#605 的校准得出新的 profile 时就是新环境，换了机器、测法或生成器的布局也是。
+        只在这个环境在这里和 pending/ 里都还没有结果时列一次，保存在 `backfill/backfill-<key>.json` 里，
+        直到某次运行把每个请求都测完（`request`）：在此之前每晚接着测清单里剩下的，在发布之前中断、
+        没能把剩下的放回队列的运行之后也一样；之后才出现的正式版和带 `bench` 标签的 PR 归队列测量。"""
         req = {**OPTIONS, "force": False, "release_tag": ""}
         key = self.account(req)[1]["key"]
         notes = os.path.join(self.bench_dir, "backfill")
         note = os.path.join(notes, f"backfill-{key}.json")
-        # the list of an environment measured no more, which another one took the place of
+        # 删掉已经不再测量的环境（被另一个环境取代）的清单
         for name in os.listdir(notes) if os.path.isdir(notes) else []:
             if name != os.path.basename(note):
                 os.remove(os.path.join(notes, name))
@@ -296,8 +283,8 @@ class Run:
                 return json.load(f)
         if self.index.get("envs", {}).get(key, {}).get("results") or self.pending.get(key):
             return []
-        # the API out of reach costs the backfill, not the night: the queue is measured, and the backfill is looked for
-        # again by the next run of the queue (bench-runner.sh keeps profile-seen as it was)
+        # 连不上 API 只影响补测，不影响整晚：照常测量队列，下一次队列运行再找补测（bench-runner.sh 不更新
+        # profile-seen）
         try:
             items = backfill_requests(self.index, key, queued)
         except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as e:
@@ -317,7 +304,7 @@ class Run:
         return first
 
     def let_go(self, key, req):
-        """Takes a backfill request measured through out of its environment's list, and the list once it is empty."""
+        """把测完的补测请求从它所在环境的清单里去掉，清单空了就删掉清单。"""
         note = os.path.join(self.bench_dir, "backfill", f"backfill-{key}.json")
         if not os.path.exists(note):
             return
@@ -336,7 +323,7 @@ class Run:
         return self.late
 
     def request(self, req, out):
-        """Measures one request into `out`: what its run.json holds."""
+        """测量一个请求，写进 `out`：run.json 记下的内容。"""
         started = time.time()
         os.makedirs(out, exist_ok=True)
         args, bench_dir, tools = self.args, self.bench_dir, self.tools
@@ -348,7 +335,7 @@ class Run:
         anchor = held.get("anchor")
         results = held.get("results", {})
         waiting = self.pending.setdefault(key, {})
-        # what the environment held before, which a backfill over several nights goes on from
+        # 环境此前是否已有结果；跨几个夜晚的补测从这里接着测
         continued = bool(results or waiting)
         if waiting:
             anchor = anchor or next(iter(waiting.values()))[1]["anchor"]["commit"]
@@ -358,7 +345,7 @@ class Run:
         asked_specs = [spec(c) for c in commits]
         first_name = {}
         for c in commits:
-            # the same commit by another name: measured once, the publish gives it both names
+            # 换了名称的同一个提交：只测一次，发布时两个名称都给它
             if c["sha"] in first_name:
                 c.update(measured=False, same_as=first_name[c["sha"]])
                 print(f"== {c['ref']} ({c['sha'][:10]}): the same commit as {c['same_as']}", flush=True)
@@ -370,7 +357,7 @@ class Run:
                 print(f"== {c['ref']} ({c['sha'][:10]}): already measured in {key}", flush=True)
             elif c["sha"] in waiting and not force:
                 c["reused"] = True
-        # the pending results nobody asked for go along with the first request of their environment
+        # 没有请求要测的待发布结果，跟着同一环境的第一个请求一起发布
         asked_shas = {c["sha"] for c in commits}
         extra = [{"ref": r.get("ref") or sha[:10], "sha": sha, "measured": True, "reused": True}
                  for sha, (_, r) in waiting.items() if sha not in asked_shas and (key, sha) not in self.carried]
@@ -437,17 +424,16 @@ class Run:
                 waiting[c["sha"]] = (keep, json.load(f))
             self.carried.add((key, c["sha"]))
         postponed = [c for c in commits if c.get("postponed")]
-        # a new anchor that was postponed is no anchor yet: a later run picks it again, as the first commit it measures
+        # 被推迟的新锚点还不算锚点：之后的运行重新以它测量的第一个提交为锚点
         if new_anchor and any(c["sha"] == anchor for c in postponed):
             anchor, new_anchor = None, False
         if anchor:
             self.anchors.add(anchor)
-        # a backfill request measured through is let go of (backfill); its results wait in pending/ until they are
-        # published
+        # 测完的补测请求从清单里去掉（backfill）；它的结果留在 pending/ 里等待发布
         if req.get("backfill") and not postponed:
             self.let_go(key, req)
-        # What the queue asks next: every commit asked for (those measured now are held by then, and two commits stay a
-        # base and a head); with `force`, the postponed ones alone, which are measured again whatever is held.
+        # 队列下一次请求的内容：请求的全部提交（这次测完的到时已经有结果，两个提交仍是 base 和 head）；
+        # 带 `force` 时只有被推迟的提交，它们不论已有什么结果都会重测。
         following = None
         if postponed:
             following = {"commits": ",".join(spec(c) for c in postponed) if force else ",".join(asked_specs),
@@ -460,6 +446,7 @@ class Run:
 
 
 def main():
+    sys.stdout.reconfigure(encoding="utf-8")
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--requests", required=True)
     p.add_argument("--bench-dir", required=True)
@@ -471,9 +458,7 @@ def main():
     p.add_argument("--backfill", action="store_true",
                    help="a new environment of the default options is measured first on the releases and bench PRs")
     args = p.parse_args()
-    sys.stdout.reconfigure(encoding="utf-8")
-    # The machine must not go to sleep on its own while it measures: a commit timed across a sleep has its wall times
-    # off by the time asleep. Held until this process ends.
+    # 测量期间机器不能自己进入睡眠：跨过睡眠计时的提交，墙钟时间会多出睡眠的时长。这个设置一直保持到进程结束。
     if sys.platform == "win32":
         import ctypes
         es_continuous, es_system_required = 0x80000000, 0x00000001
@@ -488,8 +473,7 @@ def main():
             index = json.load(f)
 
     run = Run(args, index)
-    # a backfill goes ahead of all the queue's requests; those of it the queue holds no copy of, the queue job did not
-    # count
+    # 补测排在队列所有请求之前；其中队列里没有副本的，queue 作业排队时没有算进去
     ahead = 0
     if args.backfill and not run.night_over():
         first = run.backfill({r["pr"] for r in requests if r.get("pr")})
@@ -499,7 +483,7 @@ def main():
             requests = first + [r for r in requests if r.get("id") not in ids]
     begun = 0
     for i, req in enumerate(requests):
-        # a request is begun only during the night; one cut short by its end leaves those after it as they are
+        # 只在夜间开始请求；被夜间结束打断的请求之后的请求保持原样
         if run.night_over():
             break
         run.request(req, os.path.join(out, str(i)))

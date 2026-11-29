@@ -1,24 +1,22 @@
 name: CI
 
-# Code changes run `make ci` (rustfmt, clippy and rustdoc with warnings as errors, the whole test suite) on Linux and
-# macOS, plus `make docs-check`. Changes to the READMEs, CLAUDE.md or the skills alone run docs-check.yml instead, and
-# changes to the HTML export's templates alone run html-template.yml (on main, the copies it commits run CI). Windows
-# x64 (MSVC, a release target) builds the CLI, checks the API documentation, runs the test suite and runs the CLI once,
-# since some code (the allocator setup, the platform helpers) only compiles there; Windows arm64 is left to
-# release.yml, so CI covers the three main platforms. The tests use the dev profile like Linux and macOS: the release
-# profile (thin LTO, one codegen unit) took ~13 minutes to compile the ~20 test binaries and ~1 minute to run them.
+# 代码改动在 Linux 和 macOS 上运行 `make ci`（rustfmt、clippy 和 rustdoc，警告视为错误；全部测试），
+# 另外运行 `make docs-check`。只改 README、CLAUDE.md 或 skill 时改为运行 docs-check.yml；
+# 只改 HTML 导出的模板时运行 html-template.yml（在 main 上，它提交的副本会触发 CI）。
+# Windows x64（MSVC，发布的目标平台之一）编译 CLI、检查 API 文档、运行全部测试并运行一次 CLI，
+# 因为有些代码（分配器的设置、平台辅助程序）只在那里编译；Windows arm64 留给 release.yml，CI 因此覆盖三个主要平台。
+# 测试与 Linux、macOS 一样用 dev profile：release profile（thin LTO、一个 codegen unit）编译约
+# 20 个测试二进制要约 13 分钟，运行只要约 1 分钟。
 #
-# Every pull request runs this workflow, so `CI passed`, the check of it the ruleset of main requires, always reports:
-# the `changes` job reads the files the pull request changes, and the jobs run only when they include the code (the
-# paths of `on.push`). A pull request that changes none of it skips them, and `CI passed` passes.
+# 每个 PR 都运行这个工作流，main 的 ruleset 要求的检查 `CI passed` 因此总有结果：`changes` 作业读取 PR 改动的文件，
+# 其中包含代码（`on.push` 的路径）时才运行其余作业。不改代码的 PR 跳过它们，`CI passed` 照样通过。
 on:
   pull_request:
   push:
     branches: [main]
     paths:
       - "crates/**"
-      # the HTML export's templates and the script that makes them small: the program embeds what html-template.yml
-      # builds from them, not these files
+      # HTML 导出的模板和压缩它们的脚本：程序嵌入的是 html-template.yml 用它们生成的副本，不是这些文件
       - "!crates/weflow-core/src/export_msg/template.html"
       - "!crates/weflow-core/src/export_msg/list.html"
       - "!crates/weflow-core/src/export_msg/moments.html"
@@ -30,9 +28,9 @@ on:
       - "clippy.toml"
       - ".cargo/**"
       - "Makefile"
-      # the contract the tests keep equal to the answers (#399)
+      # 测试保证与回答一致的契约（#399）
       - "web/contract/**"
-      # the API version the page asks for, which a test keeps equal to the server's
+      # 网页要求的 API 版本，有测试保证它与服务端的相同
       - "web/package.json"
       - ".github/workflows/ci.yml"
   workflow_dispatch:
@@ -48,9 +46,8 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  # Whether a pull request changes the code, by the paths of its files (a renamed file's old path too): those of
-  # `on.push`, but not the HTML export's templates, their colours, the script that makes them small or the copies
-  # html-template.yml commits from them, which are tested on main. A push or a run by hand runs every job.
+  # 按 PR 的文件路径（改名的文件也看旧路径）判断它是否改了代码：即 `on.push` 的路径，但不包括 HTML 导出的模板、
+  # 配色、压缩它们的脚本和 html-template.yml 由它们提交的副本，这些在 main 上测试。推送和手动运行时运行全部作业。
   changes:
     name: changes
     runs-on: ubuntu-latest
@@ -98,9 +95,8 @@ jobs:
           rustup show active-toolchain || rustup toolchain install
           rustc --version
 
-      # Only main saves: the cache quota is 10 GB and every pull request's merge ref saved its own copy of each
-      # cache, which evicted the ones main reads. A failed run saves too, so a retry after a clippy or test failure
-      # does not compile everything again.
+      # 只有 main 保存缓存：缓存配额是 10 GB，每个 PR 的合并 ref 都会各存一份缓存，挤掉 main 要读的缓存。
+      # 失败的运行也保存，clippy 或测试失败后重试时不必全部重新编译。
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -130,8 +126,8 @@ jobs:
           rustup target add ${{ matrix.target }}
           rustc --version
 
-      # rust-cache does not save again after an exact hit, so the key changes whenever the cached profiles do;
-      # `release-dev-doc` holds the dependencies of the release build, the dev-profile tests and the documentation.
+      # rust-cache 在完全命中后不再保存，因此缓存的 profile 变了，key 也要跟着变；
+      # `release-dev-doc` 里是 release 构建、dev profile 的测试和文档的依赖。
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.target }}-release-dev-doc
@@ -142,7 +138,7 @@ jobs:
         shell: bash
         run: cargo build --release -p weflow-cli --target ${{ matrix.target }}
 
-      # the documentation of the code only Windows compiles, as `make rustdoc` checks it on Linux and macOS
+      # 只在 Windows 上编译的代码的文档，检查方法与 `make rustdoc` 在 Linux 和 macOS 上的相同
       - name: Documentation
         shell: bash
         env:
@@ -174,9 +170,8 @@ jobs:
           rustup show active-toolchain || rustup toolchain install
           rustc --version
 
-      # Its own cache, which docs-check.yml's job (same job id) shares: `-p weflow-native` builds the dependencies with
-      # other features than `make ci`'s `--workspace`, so the `ci` job's cache does not fit (the job took three times
-      # as long on it). Only main saves.
+      # 单独的缓存，docs-check.yml 里同名的作业（作业 ID 相同）共用它：`-p weflow-native` 编译依赖时的 feature 与
+      # `make ci` 的 `--workspace` 不同，`ci` 作业的缓存用不上（用它时这个作业的耗时是三倍）。只有 main 保存。
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -184,8 +179,8 @@ jobs:
       - name: make docs-check
         run: make docs-check
 
-  # The check of this workflow the ruleset of main requires: every job above passed, or was skipped as the pull
-  # request changes no code. Re-running the failed jobs runs it again.
+  # main 的 ruleset 要求的本工作流的检查：上面每个作业都通过，或者因 PR 没有改代码而跳过。
+  # 重新运行失败的作业时它也会重新运行。
   passed:
     name: CI passed
     needs: [changes, ci, windows, docs-check]

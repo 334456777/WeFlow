@@ -1,6 +1,6 @@
-# Windows builds link the C runtime statically, so `weflow.exe` starts on a computer without the Visual C++
-# Redistributable (#676). A RUSTFLAGS environment variable replaces these flags instead of adding to them, so a build
-# that needs more flags passes them with `cargo --config` (.github/scripts/pgo-build.sh).
+# Windows 的构建静态链接 C 运行时，`weflow.exe` 在没有安装 Visual C++ Redistributable 的电脑上也能启动（#676）。
+# 环境变量 `RUSTFLAGS` 会替换这里的参数而不是追加，因此需要更多参数的构建用 `cargo --config` 传入
+# （.github/scripts/pgo-build.sh）。
 [target.x86_64-pc-windows-msvc]
 rustflags = ["-C", "target-feature=+crt-static"]
 

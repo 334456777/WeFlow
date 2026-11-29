@@ -1,16 +1,20 @@
 #!/usr/bin/env bash
-# The checks of release.yml. They are kept here, not in the workflow, because Actions prints each step's script
-# before it runs it: a refusal written in the step showed in every log, as if it had happened.
-# usage: release-check.sh tag <tag>                  (in a clone with `origin`; writes tag/sha/new to GITHUB_OUTPUT)
-#        release-check.sh package <tag> <name> <ext>  (in the folder holding the downloaded package)
-#        release-check.sh bench-base <tag> [<base>]   (needs gh; writes bench_base to GITHUB_OUTPUT)
+# release.yml 的检查。它们放在这里而不是工作流里，是因为 Actions 在运行每个步骤之前会打印步骤的脚本：
+# 写在步骤里的拒绝信息会出现在每一次的日志里，看起来就像真的被拒绝了一样。
+# 用法：
+#   release-check.sh tag <tag>
+#     在有 `origin` 的 clone 里运行；把 tag、sha、new、test 写进 GITHUB_OUTPUT
+#   release-check.sh package <tag> <名称> <ext>
+#     在放着下载的发布包的文件夹里运行
+#   release-check.sh bench-base <tag> [<base>]
+#     需要 gh；把 bench_base 写进 GITHUB_OUTPUT
 set -euo pipefail
 
 case "${1:-}" in
   tag)
     TAG="$2"
-    # A test tag (test.<name>) builds and tests the commit like a release and publishes nothing. A pushed one, of
-    # either kind, names its commit; a manual run with a test tag that does not exist uses the branch it runs from.
+    # 测试 tag（test.<名称>）像发版一样构建和测试提交，但不发布任何东西。已推送的 tag（两种都一样）指定它的提交；
+    # 用不存在的测试 tag 手动运行时，用运行所在的分支。
     if [[ "$TAG" =~ ^test\.[0-9A-Za-z._-]+$ ]]; then
       REFS="$(git ls-remote origin "refs/tags/$TAG" "refs/tags/$TAG^{}")"
       SHA="$(grep -F "refs/tags/$TAG^{}" <<< "$REFS" | cut -f1 || true)"
@@ -30,8 +34,8 @@ case "${1:-}" in
       echo "::error::'$TAG' is not a release tag such as v1.2.3 or v1.2.3-beta.1, nor a test tag such as test.1"
       exit 1
     fi
-    # Releases use annotated tags only. An existing one keeps its commit, the `<tag>^{}` line (the line without it
-    # is the tag object); a lightweight tag has no such line and is refused.
+    # 发版只用附注 tag。已有的 tag 保留它的提交，即 `<tag>^{}` 那一行（不带 `^{}` 的那一行是 tag 对象）；
+    # 轻量 tag 没有这一行，拒绝。
     REFS="$(git ls-remote origin "refs/tags/$TAG" "refs/tags/$TAG^{}")"
     if [ -z "$REFS" ]; then
       NEW=true
@@ -77,8 +81,8 @@ case "${1:-}" in
     fi
     "$BIN" config path
     if [ "${RUNNER_OS:-}" = "Windows" ]; then
-      # The C runtime is linked statically (#676); a RUSTFLAGS set around the build replaces the flags of
-      # .cargo/config.toml without a word, and the program then needs the Visual C++ Redistributable to start.
+      # C 运行时是静态链接的（#676）；构建时设置的 RUSTFLAGS 会悄悄替换 .cargo/config.toml 里的参数，
+      # 程序就要装了 Visual C++ Redistributable 才能启动。
       rustup component add llvm-tools > /dev/null
       HOST="$(rustc -vV | sed -n 's/^host: //p')"
       OBJDUMP="$(rustc --print sysroot)/lib/rustlib/$HOST/bin/llvm-objdump.exe"
@@ -91,8 +95,8 @@ case "${1:-}" in
     fi
     ;;
   bench-base)
-    # The base of the benchmark run after the release (#516): the one asked for, else the previous release, as
-    # release-previous.sh picks it. None (a first release): no benchmark.
+    # 发版后基准测试的 base（#516）：指定了就用指定的，否则用上一个版本（由 release-previous.sh 选出）。
+    # 没有上一个版本（第一次发版）时不做基准测试。
     TAG="$2" BASE="${3:-}"
     if [ -z "$BASE" ]; then
       PREV="$(bash "$(dirname "$0")/release-previous.sh" "$TAG")"

@@ -1,14 +1,12 @@
-"""Lists the comments of the repository's tracked source files in numbered chunk files, to be read one after another.
+"""把仓库中受版本控制的源文件的注释列进几个编了号的分块文件，供逐个读完。
 
-Usage: list_comments.py <out dir> [<chunk KiB>]
+用法：list_comments.py <输出目录> [<每块的 KiB 数>]
 
-Each chunk (64 KiB by default) holds a `== <path>` line for each file, then one line for each comment: the line it
-starts on and its text, the lines of a comment joined into one. Line, doc, block and HTML comments, Python docstrings
-and comments after code are listed. Markdown is not, since those files are read whole, and vendored and generated
-files are left out. The chunk files already in <out dir> are removed first.
+每个分块（默认 64 KiB）里，每个文件先有一行 `== <路径>`，然后每条注释一行：注释开始的行号和它的文字，
+一条注释的多行合成一行。列出的有行注释、文档注释、块注释、HTML 注释、Python 的 docstring 和代码后面的注释。
+不列 Markdown，这些文件要整篇读；也跳过第三方和生成的文件。先删除 <输出目录> 里已有的分块文件。
 
-The parsing goes line by line and is not a tokenizer: a comment marker inside a string can slip in, and a comment
-after code is missed when the code before it holds an odd number of quotes.
+解析逐行进行，不是词法分析器：字符串里的注释标记可能被当成注释；代码后面的注释，在它前面的代码含奇数个引号时会漏掉。
 """
 from __future__ import annotations
 
@@ -25,7 +23,7 @@ BLOCKS = {".py": [('"""', '"""')], ".ps1": [("<#", "#>")], ".html": [("<!--", "-
 
 
 def after_code(line: str, marker: str, quotes: str) -> str | None:
-    """The text of a comment that follows code on this line, if there is one."""
+    """这一行里跟在代码后面的注释的文字；没有时为 None。"""
     start = 0
     while (i := line.find(marker, start)) > 0:
         before = line[:i]
@@ -36,7 +34,7 @@ def after_code(line: str, marker: str, quotes: str) -> str | None:
 
 
 def comments(path: str, text: str) -> list[tuple[int, str]]:
-    """Every comment of one file: the line it starts on and its text."""
+    """一个文件的全部注释：每条注释开始的行号和它的文字。"""
     ext = Path(path).suffix
     hashed = ext in HASH
     marker = "#" if hashed else "//"
@@ -92,6 +90,7 @@ def comments(path: str, text: str) -> list[tuple[int, str]]:
 
 def main() -> None:
     if len(sys.argv) not in (2, 3):
+        sys.stderr.reconfigure(encoding="utf-8")
         sys.exit(__doc__)
     out = Path(sys.argv[1])
     limit = int(sys.argv[2] if len(sys.argv) == 3 else 64) * 1024

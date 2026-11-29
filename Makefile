@@ -1,7 +1,7 @@
 # ─────────────────────────────────────────────────────────────────────────────
-# WeFlow CLI — Cross-platform Makefile
-# 支持平台: macOS · Linux · Windows (Git Bash / WSL)
-# 用法: make help
+# WeFlow CLI 的跨平台 Makefile
+# 支持的平台：macOS、Linux、Windows（Git Bash 或 WSL）
+# 用法：`make help`
 # ─────────────────────────────────────────────────────────────────────────────
 
 # ── 平台检测 ──────────────────────────────────────────────────────────────────
@@ -9,7 +9,7 @@ ifeq ($(OS),Windows_NT)
   PLATFORM     := windows
   BIN          := target/release/weflow.exe
   DEBUG_BIN    := target/debug/weflow.exe
-  # Forward slashes: printf would read the backslashes of a Windows path as escapes (\U of C:\Users).
+  # 用正斜杠：printf 会把 Windows 路径里的反斜杠当作转义（如 C:\Users 中的 \U）。
   INSTALL_DIR  := $(subst \,/,$(USERPROFILE))/.cargo/bin
   GIT_INSTALL  := winget install -e --id Git.Git --accept-package-agreements --accept-source-agreements
   RUST_INSTALL := powershell -NoProfile -Command \
@@ -41,7 +41,7 @@ endif
 # ── 版本 ──────────────────────────────────────────────────────────────────────
 VERSION := $(shell grep '^version' Cargo.toml | head -1 | sed 's/.*= *"\(.*\)"/\1/' 2>/dev/null || echo "unknown")
 
-# ── 颜色（TTY 自动降级）────────────────────────────────────────────────────────
+# ── 颜色（NO_COLOR=1 时不用颜色）──────────────────────────────────────────────
 ifneq ($(NO_COLOR),1)
   BOLD   := \033[1m
   GREEN  := \033[0;32m
@@ -57,7 +57,7 @@ TARGET_MACOS_ARM  := aarch64-apple-darwin
 TARGET_LINUX_X64  := x86_64-unknown-linux-gnu
 TARGET_WIN_X64    := x86_64-pc-windows-gnu
 TARGET_WIN_X64_MS := x86_64-pc-windows-msvc
-# cross-windows builds the GNU target on macOS/Linux (linked by MinGW) and the MSVC target on Windows itself
+# cross-windows 在 macOS、Linux 上构建 GNU 目标（由 MinGW 链接），在 Windows 上构建 MSVC 目标
 ifeq ($(PLATFORM),windows)
   WIN_TARGET := $(TARGET_WIN_X64_MS)
   CROSS_WINDOWS_ENV :=
@@ -65,12 +65,12 @@ else
   WIN_TARGET := $(TARGET_WIN_X64)
   CROSS_WINDOWS_ENV := CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc
 endif
-# cross-linux needs a cross linker (and C compiler for the vendored C code) unless the host already is x86_64 Linux:
-# without CARGO_TARGET_*_LINKER rustc links with the host's `cc`, which fails for another architecture.
-# On Windows it builds inside WSL instead, whose own toolchain is that linker and C compiler; the build cache stays
-# on WSL's disk (WSL_TARGET_DIR, a path inside WSL), far faster than one under /mnt/c. A WSL that is x86_64 Linux
-# itself builds for its host, in the folders its other builds use. `wsl.exe -e` hands the script to bash as it is:
-# without it WSL's default shell expands the script's variables first, in a shell that has no cargo.
+# 主机不是 x86_64 Linux 时，cross-linux 需要交叉链接器（以及编译内置 C 代码的 C 编译器）：
+# 没有 CARGO_TARGET_*_LINKER 时 rustc 用主机的 `cc` 链接，目标是另一种架构时会失败。
+# 在 Windows 上改在 WSL 里构建，WSL 自带的工具链就是所需的链接器和 C 编译器；编译缓存留在 WSL 自己的磁盘上
+# （WSL_TARGET_DIR，WSL 里的路径），比放在 /mnt/c 下快得多。本身是 x86_64 Linux 的 WSL 直接为主机构建，
+# 产物放在它其他构建所用的目录里。`wsl.exe -e` 把脚本原样交给 bash：不加它时，WSL 的默认 shell
+# 会先在一个没有 cargo 的 shell 里展开脚本中的变量。
 WSL_TARGET_DIR ?= $$HOME/wf-target
 CROSS_LINUX_ENV :=
 ifeq ($(PLATFORM),macos)
@@ -215,8 +215,7 @@ fmt: check-rust
 	@printf "$(BOLD)cargo fmt$(RESET)\n"
 	cargo fmt --all
 
-# The code follows rustfmt's default style. rustfmt is a rustup component: install it when it is missing, so the
-# check cannot pass by not running.
+# 代码按 rustfmt 的默认风格格式化。rustfmt 是 rustup 的组件：缺少时先安装，检查不会因为没有运行而通过。
 fmt-check: check-rust
 	@printf "$(BOLD)cargo fmt --check$(RESET)\n"
 	@cargo fmt --version >/dev/null 2>&1 || rustup component add rustfmt
@@ -227,8 +226,8 @@ lint: check-rust
 	@cargo clippy --version >/dev/null 2>&1 || rustup component add clippy
 	cargo clippy --workspace --all-targets -- -D warnings
 
-# The API documentation with rustdoc's warnings as errors: a link to a private or unknown item, or a doc comment
-# read as an unclosed HTML tag, fails the check.
+# 生成 API 文档，rustdoc 的警告视为错误：链接到私有或不存在的项，或者文档注释被读成没有闭合的 HTML 标签，
+# 都会让检查失败。
 rustdoc: check-rust
 	@printf "$(BOLD)cargo doc$(RESET)\n"
 	RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
@@ -256,7 +255,7 @@ else
 	@printf "$(GREEN)成功安装 weflow 到 $(INSTALL_DIR)/weflow$(RESET)\n"
 endif
 
-# A missing binary is not an error; a binary that cannot be removed is, after rm's own message says why.
+# 没有安装过不算错误；删不掉才算错误，rm 自己会先输出原因。
 uninstall:
 ifeq ($(PLATFORM),windows)
 	@f="$(INSTALL_DIR)/weflow.exe"; \

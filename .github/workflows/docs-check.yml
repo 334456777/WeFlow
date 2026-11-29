@@ -1,13 +1,12 @@
 name: Docs check
 
-# Changes to the READMEs, CLAUDE.md, the skills (.agents/skills) or the symlinks to them (AGENTS.md, .claude/skills)
-# only run `make docs-check`: the links and anchors of the READMEs and the skills resolve, commas next to Chinese text
-# are full-width, every skill has the front matter of the Agent Skills format, and the symlinks are checked out as
-# links. Code changes are covered by ci.yml, which runs this check as well.
+# 只改 README、CLAUDE.md、skill（.agents/skills）或指向它们的符号链接（AGENTS.md、.claude/skills）时，
+# 只运行 `make docs-check`：README、CLAUDE.md 和 skill 中的相对链接和锚点都有效，汉字旁的逗号是全角的，
+# 每个 skill 都有 Agent Skills 格式的 front matter，符号链接检出为链接。代码的改动由 ci.yml 负责，它也运行这项检查。
 #
-# Every pull request runs this workflow, so `Docs check passed`, the check of it the ruleset of main requires, always
-# reports: the `changes` job reads the files the pull request changes, and `make docs-check` runs only when they include
-# the paths of `on.push`. A pull request that changes none of them skips it, and `Docs check passed` passes.
+# 每个 PR 都运行这个工作流，main 的 ruleset 要求的检查 `Docs check passed` 因此总有结果：
+# `changes` 作业读取 PR 改动的文件，其中包含 `on.push` 的路径时才运行 `make docs-check`。
+# 这些路径都没改的 PR 跳过它，`Docs check passed` 照样通过。
 on:
   pull_request:
   push:
@@ -33,8 +32,8 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  # Whether a pull request changes the READMEs, CLAUDE.md or the skills, by the paths of its files (a renamed file's
-  # old path too), those of `on.push`. A push or a run by hand runs the check.
+  # 按 PR 的文件路径（改名的文件也看旧路径）判断它是否改了 README、CLAUDE.md 或 skill，即 `on.push` 的路径。
+  # 推送和手动运行时都运行检查。
   changes:
     name: changes
     runs-on: ubuntu-latest
@@ -76,7 +75,7 @@ jobs:
           rustup show active-toolchain || rustup toolchain install
           rustc --version
 
-      # the cache of ci.yml's docs-check job (same job id, so the same key); only main saves
+      # 用 ci.yml 的 docs-check 作业的缓存（作业 ID 相同，key 也就相同）；只有 main 保存
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -84,8 +83,8 @@ jobs:
       - name: make docs-check
         run: make docs-check
 
-  # The check of this workflow the ruleset of main requires: `make docs-check` passed, or was skipped as the pull
-  # request changes none of the READMEs, CLAUDE.md and the skills. Re-running the failed jobs runs it again.
+  # main 的 ruleset 要求的本工作流的检查：`make docs-check` 通过，或者因 PR 没有改 README、CLAUDE.md 和 skill
+  # 而跳过。重新运行失败的作业时它也会重新运行。
   passed:
     name: Docs check passed
     needs: [changes, docs-check]

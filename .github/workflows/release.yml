@@ -1,23 +1,19 @@
 name: Release
 
-# Build the `weflow` CLI for Windows, Linux and macOS, test it and publish a GitHub Release. Two ways to start it:
-# - push a tag such as v0.0.1;
-# - run it by hand (Actions → Release → Run workflow) with a tag: an existing tag is released as is, a new one is
-#   created as an annotated tag on the latest commit of the branch picked in "Use workflow from" just before the
-#   release is published.
-# Releases use annotated tags only (git tag -a); a lightweight tag is refused.
-# The jobs run in order: prepare (resolve the tag to a commit), licenses (the third-party licenses every package
-# carries, .github/scripts/third-party-licenses.sh), build (profile-guided release binaries for every
-# target, .github/scripts/pgo-build.sh), test (on
-# every target: the test suite, and the packaged binary run once and checked against the tag), release (only after
-# every build and test passed). v1.2.3 is published as a stable release; any tag with letters (v1.2.3-beta.1,
-# v1.2.3-rc1, ...) is a pre-release.
-# A test tag (test.<name>, pushed or given to a manual run) runs prepare, build and test the same way and publishes
-# nothing: no release, no tag, no benchmark. Its packages stay on the run as artifacts.
-# A manual run with `bench` also runs bench.yml after the release (#516, #601): `bench_base` and the tag, by default
-# the previous release, each measured on the benchmark runner unless already measured; the link to their comparison
-# in the viewer on GitHub Pages, with a few lines, goes into the release notes. bench.yml queues them for the night in
-# Japan, so the section comes once they are measured, after 23:30 there.
+# 为 Windows、Linux 和 macOS 编译 `weflow` CLI，测试后发布 GitHub Release。两种启动方式：
+# - 推送 v0.0.1 这样的 tag；
+# - 手动运行（Actions → Release → Run workflow）并给出 tag：已有的 tag 原样发布；新的 tag 在发布之前，
+#   以附注 tag 打在「Use workflow from」所选分支的最新提交上。
+# 发版只用附注 tag（git tag -a），拒绝轻量 tag。
+# 作业按顺序运行：prepare（把 tag 解析成提交）、licenses（每个发布包附带的第三方许可，
+# .github/scripts/third-party-licenses.sh）、build（每个目标平台的 PGO 发布版二进制，.github/scripts/pgo-build.sh）、
+# test（在每个目标平台上运行全部测试，并运行一次打包的二进制、与 tag 核对）、release（所有构建和测试都通过后才运行）。
+# v1.2.3 作为正式版发布；带字母的 tag（v1.2.3-beta.1、v1.2.3-rc1 等）是预发布版。
+# 测试 tag（test.<名称>，推送的或者交给手动运行的）同样运行 prepare、licenses、build 和 test，但不发布任何东西：
+# 没有 release、没有 tag、不做基准测试。它的发布包作为 artifact 留在这次运行上。
+# 带 `bench` 手动运行时，发版后还运行 bench.yml（#516、#601）：在基准 runner 上分别测量 `bench_base`
+# （默认是上一个版本）和这个 tag，已经测过的不重测；GitHub Pages 查看页上两者对比的链接和几行要点写进发布说明。
+# bench.yml 把它们排进日本时间的夜间队列，因此这一节要等测完、即日本时间 23:30 之后才出现。
 on:
   push:
     tags:
@@ -72,8 +68,7 @@ jobs:
         shell: bash
         env:
           TAG: ${{ inputs.tag || github.ref_name }}
-        # the checks (a release tag, annotated) and their messages are in the script, which Actions does not print
-        # as it does a step's own lines
+        # 检查（是发版的 tag、是附注 tag）及其消息写在脚本里：Actions 会打印步骤自己的脚本行，但不打印脚本文件的内容
         run: bash .github/scripts/release-check.sh tag "$TAG"
 
       - id: bench
@@ -86,8 +81,7 @@ jobs:
           BASE: ${{ inputs.bench_base }}
         run: bash .github/scripts/release-check.sh bench-base "$TAG" "$BASE"
 
-  # What each package carries beside the program (#1111): the licenses of the crates, C libraries and other projects'
-  # code it is built from.
+  # 每个发布包在程序之外附带的东西（#1111）：构建它所用的 crate、C 库和其他项目的代码的许可。
   licenses:
     name: Third-party licenses
     needs: prepare
@@ -154,7 +148,7 @@ jobs:
         with:
           ref: ${{ needs.prepare.outputs.sha }}
 
-      # build.rs takes the version from `git describe`; a manual run may release a tag that does not exist yet.
+      # build.rs 从 `git describe` 取版本号；手动运行可能要发布一个还不存在的 tag。
       - name: Tag the checkout
         shell: bash
         run: git tag -f "$TAG"
@@ -169,11 +163,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.target }}
-          # a tag's cache is visible to that tag only and would evict the caches of main (10 GB quota): only a
-          # manual run on main saves
+          # tag 的缓存只对这个 tag 可见，还会挤掉 main 的缓存（配额 10 GB）：只有在 main 上手动运行时才保存
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      # Profile-guided (#500): an instrumented build trained on a synthetic account, then the build with its profile
+      # PGO（#500）：先在合成账号上训练插桩的构建，再用得到的 profile 构建
       - name: Build
         shell: bash
         run: bash .github/scripts/pgo-build.sh ${{ matrix.target }} "${{ matrix.ext }}"
@@ -195,7 +188,7 @@ jobs:
             7z a "$DIR.zip" "$DIR" > /dev/null
             echo "ASSET=$DIR.zip" >> "$GITHUB_ENV"
           else
-            # Owner 0:0 instead of the runner's account, so extracting as root does not restore an unrelated UID.
+            # 所有者设为 0:0 而不是 runner 的账户，以 root 解压时就不会还原成一个无关的 UID。
             if [ "${{ runner.os }}" = "macOS" ]; then
               tar --uid 0 --gid 0 --numeric-owner -czf "$DIR.tar.gz" "$DIR"
             else
@@ -216,8 +209,7 @@ jobs:
           path: |
             ${{ env.ASSET }}
             ${{ env.ASSET }}.sha256
-          # what the test and release jobs download; a published release has its own copy, and a test tag's packages
-          # stay downloadable for a week
+          # test 和 release 作业下载这些文件；已发布的 release 有自己的副本，测试 tag 的发布包可以下载一周
           retention-days: 7
 
   test:
@@ -229,7 +221,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Every release target, while ci.yml only tests the three main platforms.
+        # 每个发布的目标平台都测，而 ci.yml 只测三个主要平台。
         include:
           - os: windows-latest
             target: x86_64-pc-windows-msvc
@@ -260,7 +252,7 @@ jobs:
         with:
           ref: ${{ needs.prepare.outputs.sha }}
 
-      # the checks as this workflow has them: the release's commit may be older than the script (an existing tag)
+      # 用这个工作流所在提交的检查脚本：要发布的提交可能比脚本旧（已有的 tag）
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
@@ -273,14 +265,13 @@ jobs:
           name: weflow-${{ matrix.name }}
           path: dist
 
-      # build.rs takes the version from the tag and falls back to Cargo.toml, so a mismatch means the release was
-      # started without aligning the version first.
+      # build.rs 从 tag 取版本号，取不到时用 Cargo.toml 的，因此对不上说明发版前没有先对齐版本号。
       - name: Run the packaged binary
         shell: bash
         working-directory: dist
         env:
           WEFLOW_HOME: ${{ runner.temp }}/weflow-home
-        # checksums, the files of the package, --version against the tag: in the script, as above
+        # 校验和、发布包里的文件、--version 与 tag 是否一致：与上面一样写在脚本里
         run: bash ../workflow/.github/scripts/release-check.sh package "$TAG" "${{ matrix.name }}" "${{ matrix.ext }}"
 
       - name: Install Rust (version from rust-toolchain.toml)
@@ -300,7 +291,7 @@ jobs:
         shell: bash
         run: cargo fmt --all -- --check
 
-      # Run Clippy on Linux, macOS and Windows to cover platform-specific code.
+      # 在 Linux、macOS 和 Windows 上运行 Clippy，覆盖平台相关的代码。
       - name: Clippy
         if: matrix.name == 'linux-x64' || matrix.name == 'macos-arm64' || matrix.name == 'windows-x64'
         shell: bash
@@ -320,22 +311,22 @@ jobs:
       SHA: ${{ needs.prepare.outputs.sha }}
     permissions:
       contents: write
-      id-token: write       # sign the attestation
-      attestations: write   # store the attestation
-      issues: read          # the changelog lists issues
-      pull-requests: read   # and pull requests
+      id-token: write       # 给证明签名
+      attestations: write   # 保存证明
+      issues: read          # 更新日志要列出 issue
+      pull-requests: read   # 以及 PR
     steps:
       - uses: actions/checkout@v7
         with:
           ref: ${{ needs.prepare.outputs.sha }}
-          fetch-depth: 0    # the changelog reads the history since the previous release
+          fetch-depth: 0    # 更新日志要读上一个版本以来的历史
 
-      # The binaries take their version from the tag; Cargo.toml's version only shows in builds without git (the
-      # "Source code" archives), so a stale one is a warning, not a reason to stop the release.
+      # 二进制从 tag 取版本号；Cargo.toml 的版本只出现在没有 git 的构建里（「Source code」压缩包），
+      # 因此它过时只给出警告，不中止发版。
       - name: Compare Cargo.toml with the tag
         shell: bash
         run: |
-          # Only stable releases (plain vX.Y.Z, the same rule as below); pre-releases are expected to differ.
+          # 只比较正式版（纯 vX.Y.Z，规则与下面相同）；预发布版本来就可能不同。
           if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             echo "$TAG is a pre-release, not compared"
             exit 0
@@ -351,8 +342,8 @@ jobs:
             echo "Cargo.toml matches the tag ($CARGO_VERSION)"
           fi
 
-      # The 更新日志 section: the optional `notes` input, then what .github/scripts/release-changelog.sh lists
-      # since the previous release (closed issues by label, pull requests without an issue, new open issues).
+      # 「更新日志」一节：可选的 `notes` 输入，然后是 .github/scripts/release-changelog.sh 列出的上一个版本以来的内容
+      # （按标签分组的已关闭 issue、没有关闭 issue 的 PR、新建且仍开着的 issue）。
       - name: Write the changelog
         shell: bash
         env:
@@ -365,7 +356,7 @@ jobs:
           } > "$RUNNER_TEMP/changelog.md"
           cat "$RUNNER_TEMP/changelog.md"
 
-      # the packages and their checksums, not the licenses (already in every package)
+      # 下载发布包和校验和，不下载许可（每个发布包里都有）
       - uses: actions/download-artifact@v8
         with:
           pattern: weflow-*
@@ -379,9 +370,8 @@ jobs:
             dist/*.tar.gz
             dist/*.zip
 
-      # A manual run with a new tag: create it as an annotated tag by github-actions[bot] (its user id and noreply
-      # address). A push with GITHUB_TOKEN does not start another run. On a re-run the tag may already be there from
-      # the earlier attempt.
+      # 用新 tag 手动运行时，以 github-actions[bot]（它的用户 ID 和 noreply 地址）创建附注 tag。
+      # 用 GITHUB_TOKEN 推送不会触发新的运行。重新运行时，tag 可能已经在之前的尝试中创建了。
       - name: Create the annotated tag
         if: needs.prepare.outputs.new == 'true'
         shell: bash
@@ -401,38 +391,38 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           ls -l dist
-          # Stable only when the tag is plain vX.Y.Z; anything with letters is a pre-release.
+          # tag 是纯 vX.Y.Z 时才是正式版；带字母的都是预发布版。
           FLAGS=()
           if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             FLAGS+=(--prerelease)
           fi
-          # The release text comes from .github/release-notes.md; {{TAG}} and {{REPO}} are filled in, and the
-          # {{CHANGELOG}} line is replaced with the changelog written above.
+          # 发布说明的文字来自 .github/release-notes.md：填入 {{TAG}} 和 {{REPO}}，
+          # {{CHANGELOG}} 那一行换成上面写好的更新日志。
           sed -e "s|{{TAG}}|$TAG|g" -e "s|{{REPO}}|$GITHUB_REPOSITORY|g" .github/release-notes.md |
             awk -v f="$RUNNER_TEMP/changelog.md" '$0 == "{{CHANGELOG}}" { while ((getline l < f) > 0) print l; next } { print }' \
             > release-notes.md
-          # The tag exists by now (pushed, or created above); --verify-tag keeps GitHub from making a lightweight one.
+          # 这时 tag 已经存在（推送的，或者上面创建的）；--verify-tag 防止 GitHub 自己创建轻量 tag。
           gh release create "$TAG" dist/* \
             --repo "$GITHUB_REPOSITORY" \
             --title "$TAG" \
             --verify-tag \
             --notes-file release-notes.md \
             "${FLAGS[@]}"
-          # the summary said "not published yet" when the run started
+          # 运行开始时摘要里只写了 tag 和提交，这里补上发布后的地址
           echo "Published: $(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json url -q .url), the annotated tag $TAG at $SHA" >> "$GITHUB_STEP_SUMMARY"
 
-  # With `bench` (#516, #601): bench.yml once the release is out, so the release never waits for it and a failed
-  # benchmark leaves it as it is. It measures the base and the tag as a manual run of bench.yml does (a commit already
-  # measured is not measured again), publishes the results to GitHub Pages and adds the 性能基准 section to the notes.
+  # 带 `bench` 时（#516、#601）：发布之后才运行 bench.yml，发版因此从不等待它，基准测试失败也不影响已发布的版本。
+  # 它像手动运行 bench.yml 那样测量 base 和这个 tag（已经测过的提交不重测），把结果发布到 GitHub Pages，
+  # 并在发布说明里加上「性能基准」一节。
   bench:
     name: Benchmark
     needs: [prepare, release]
     if: needs.prepare.outputs.bench_base != ''
-    # what bench.yml's jobs ask for, at least: a called workflow asking for more than its caller grants is an invalid
-    # workflow file, which fails every run of this one as it starts, whatever its inputs
+    # 至少给出 bench.yml 各作业要求的权限：被调用的工作流要求的权限比调用方给的多时，工作流文件无效，
+    # 这个工作流的每次运行一开始就失败，不论输入是什么
     permissions:
-      contents: write       # the queue and the results are pushed to the gh-pages branch and the release notes edited
-      issues: read          # bench.yml lists the PRs labeled bench (its night's run and the backfill)
+      contents: write       # 把队列和结果推到 gh-pages 分支，并修改发布说明
+      issues: read          # bench.yml 要列出带 bench 标签的 PR（夜间运行和补测）
       pull-requests: read
     uses: ./.github/workflows/bench.yml
     with:

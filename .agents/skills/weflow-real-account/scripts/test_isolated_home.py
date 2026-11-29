@@ -1,8 +1,7 @@
-"""Tests of isolated_home.py with made-up configs, never a real one: `python -m unittest` in this folder.
+"""用编造的配置测试 isolated_home.py，不用真实的配置：在这个文件夹里运行 `python -m unittest`。
 
-Every run gets its own environment (WEFLOW_HOME, the platform's config folder), so what the script picks is the file
-the test put there. Set WEFLOW_BIN to a weflow binary to also check that --weflow agrees with the script's own rules
-and takes a relative path.
+每次运行都有自己的环境（WEFLOW_HOME、平台配置目录），脚本选中的就是测试放进去的文件。把 WEFLOW_BIN 设为一个 weflow
+二进制时，还检查 --weflow 的结果与脚本自己的规则一致，以及 --weflow 接受相对路径。
 """
 import json
 import os
@@ -23,7 +22,7 @@ POSIX = os.name == "posix"
 
 
 def config(marker, **serve):
-    """A config whose `current_profile` says which file it is; the key and the other values are made up."""
+    """一份配置，`current_profile` 表明它是哪个文件；密钥和其他值都是编造的。"""
     return {
         "current_profile": marker,
         "serve": {"host": "127.0.0.1", **serve},
@@ -36,7 +35,7 @@ def config(marker, **serve):
 
 
 class Case(unittest.TestCase):
-    """A scratch folder with its own platform config folder, and a way to run the script in it."""
+    """一个临时文件夹，带自己的平台配置目录，并能在其中运行脚本。"""
 
     def setUp(self):
         scratch = tempfile.TemporaryDirectory()
@@ -107,7 +106,7 @@ class WhichConfig(Case):
         self.assertEqual(self.copied()["current_profile"], "custom pointer")
 
     def test_weflow_does_not_look_in_the_platform_folder_when_weflow_home_is_set(self):
-        # a pointer in the platform folder is not weflow's when WEFLOW_HOME is set
+        # 设置了 WEFLOW_HOME 时，平台配置目录里的 `config_path` 文件不是 weflow 的
         chosen = self.write(self.root / "elsewhere" / "chosen.json", config("platform pointer"))
         self.write(self.platform / "config_path", None, str(chosen))
         self.write(self.root / "custom" / "config.json", config("custom"))
@@ -213,7 +212,7 @@ class AskWeflow(Case):
         binary = Path(os.environ["WEFLOW_BIN"]).resolve()
         home = self.root / "bin-home"
         self.write(home / "config.json", config("asked"))
-        # run from the folder above the binary's, so that the path to it is relative with a `/` between its parts
+        # 在二进制所在文件夹的上一级运行，让它的路径是中间带 `/` 的相对路径
         relative = f"{binary.parent.name}/{binary.name}"
         done = self.run_script("--weflow", relative, self.out, home=home, cwd=binary.parent.parent)
         self.assertIn("named by weflow", done.stdout)
@@ -233,11 +232,11 @@ class WhatIsCopied(Case):
         self.assertIs(copied["profiles"]["b"]["extra"]["aiInsightEnabled"], False)
         self.assertEqual(copied["profiles"]["b"]["extra"]["keep"], 1)
         self.assertEqual(copied["profiles"]["b"]["wxid"], "w中")
-        # the caches go beside the copy, and the rest is as it was
+        # 缓存放在副本旁边，其余的保持原样
         self.assertIsNone(copied["profiles"]["a"]["cache_path"])
         self.assertIsNone(copied["profiles"]["b"]["extra"]["cachePath"])
         self.assertEqual(copied["profiles"]["a"]["decrypt_key"], source["profiles"]["a"]["decrypt_key"])
-        # the report names the keys and carries no value of the config
+        # 输出的报告列出键名，不含配置里的值
         for key in ("serve.image_auto_download", "serve.insight", "ai_insight_enabled"):
             self.assertIn(key, done.stdout)
         self.assertNotIn("decrypt_key", done.stdout)

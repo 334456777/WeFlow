@@ -1,30 +1,27 @@
 #!/usr/bin/env bash
-# The measure job of bench.yml on the benchmark runner (#601, #603), run by Git's bash from the root of the job's
-# checkout. The runner keeps $WEFLOW_BENCH_DIR (from its .env) between runs, so what a run before set up is used again
-# instead of being installed, downloaded or written again: Rust (cargo/, rustup/), the build cache (target/), uv with
-# the Python it installs and a venv with psutil (no PowerShell, which the runner's account may not run scripts in),
-# and what bench-commits.py keeps there (the accounts, the binaries, the clone the commits are built in).
+# bench.yml 在基准 runner 上的 measure 作业（#601、#603），由 Git 的 bash 在作业检出的根目录运行。
+# runner 在两次运行之间保留 $WEFLOW_BENCH_DIR（来自它的 .env），之前的运行准备好的东西直接复用，不再安装、下载或重写：
+# Rust（cargo/、rustup/）、编译缓存（target/）、uv 和它安装的 Python、装有 psutil 的 venv（不用 PowerShell：
+# runner 的账户可能不允许运行脚本），以及 bench-commits.py 放在那里的东西（账号、二进制、编译各个提交用的 clone）。
 #
-# usage: bench-runner.sh measure   (env: MODE and REQUEST as the queue job of bench.yml gives them) MODE=now measures
-#                                   REQUEST, a request as bench_queue.py writes it, at once; MODE=drain measures the
-#                                   requests of the queue on the gh-pages branch, in order, during the night only
-#                                   (bench_queue.py's NIGHT, 23:30 to 05:00 in Japan): after it, nothing is set up or
-#                                   built, and results/summary.md says so; first, a new profile's environment is
-#                                   measured on the releases and bench PRs (bench-commits.py --backfill), which an
-#                                   empty queue goes through only when the profile is not the one noted in
-#                                   profile-seen or a backfill begun before is not measured through
-#        bench-runner.sh clean     what the next run will not use: the Rust toolchains neither this commit's nor used
-#                                   in the last TOOLCHAIN_DAYS days (an older commit built here brings its own, and a
-#                                   backfill over several runs keeps it; bench-commits.py notes in
-#                                   toolchains-used.txt when each was used), the build cache once it passes
-#                                   TARGET_LIMIT_MIB, what the clone no longer reaches, and this run's files in the
-#                                   checkout (bench-commits.py already removed the binaries and accounts)
+# 用法：
+#   bench-runner.sh measure
+#     环境变量 MODE 和 REQUEST 由 bench.yml 的 queue 作业给出。MODE=now 时立即测量 REQUEST（bench_queue.py
+#     写出的一个请求）。MODE=drain 时按顺序测量 gh-pages 分支上队列里的请求，只在夜间（bench_queue.py 的 NIGHT，
+#     日本时间 23:30 到 05:00）进行：过了夜间就什么也不准备、不编译，并在 results/summary.md 里说明；
+#     开始前先在新 profile 的环境里补测正式版和带 bench 标签的 PR（bench-commits.py --backfill）。队列为空时，
+#     只有 profile 与 profile-seen 记下的不同，或者之前开始的补测还没测完，才会补测。
+#   bench-runner.sh clean
+#     删除下一次运行用不到的东西：既不是这个提交用的、最近 TOOLCHAIN_DAYS 天里也没用过的 Rust 工具链
+#     （在这里编译的旧提交带着自己的工具链，跨几次运行的补测期间会保留它；bench-commits.py 在
+#     toolchains-used.txt 里记下每个工具链用过的时间）、超过 TARGET_LIMIT_MIB 的编译缓存、
+#     clone 里已经不可达的对象，以及这次运行留在检出目录里的文件（二进制和账号已由 bench-commits.py 删掉）。
 set -euo pipefail
 
 : "${WEFLOW_BENCH_DIR:?the runner has no WEFLOW_BENCH_DIR in its .env}"
 dir=$(cygpath -m "$WEFLOW_BENCH_DIR")
 export CARGO_HOME="$dir/cargo" RUSTUP_HOME="$dir/rustup" CARGO_TARGET_DIR="$dir/target"
-# a POSIX path: PATH is split at colons, and a drive path (X:/...) has one
+# 用 POSIX 路径：PATH 按冒号分割，而盘符路径（X:/...）里有冒号
 export PATH="$(cygpath -u "$CARGO_HOME/bin"):$PATH"
 target=x86_64-pc-windows-msvc
 tmp=$(cygpath -m "$RUNNER_TEMP")
@@ -44,16 +41,15 @@ case "${1:-}" in
       git show origin/gh-pages:bench/queue.json > requests.json 2>/dev/null || echo '{"requests": []}' > requests.json
       night="--night --backfill"
       mkdir -p results
-      # a run of the queue that got the runner after the night (another run held it till then) leaves it as it is
-      now=$(( ($(date -u +%s) + 9 * 3600) % 86400 ))  # seconds into the day in Japan, which keeps no summer time
+      # 过了夜间才拿到 runner 的队列运行（之前 runner 被另一个运行占着）不测量，队列保持原样
+      now=$(( ($(date -u +%s) + 9 * 3600) % 86400 ))  # 日本时间当天已过的秒数（日本没有夏令时）
       if [ "$now" -ge $(( 5 * 3600 )) ] && [ "$now" -lt $(( 23 * 3600 + 30 * 60 )) ]; then
         printf '## 运行情况\n\n- 拿到 runner 时夜间时段已过，没有测量，队列留到下一个夜间时段\n' > results/summary.md
         exit 0
       fi
-      # An empty queue: only a new profile (the calibration of #605) has something to measure, a backfill of its new
-      # environment (bench-commits.py --backfill), or a backfill a run before did not measure through, whose list
-      # bench-commits.py keeps in backfill/. profile-seen holds the hash of the profile the last run of the queue went
-      # through; the same one again with no such list needs no tools built.
+      # 队列为空时，只有两种情况要测量：新的 profile（#605 的校准）要补测新环境（bench-commits.py --backfill），
+      # 或者之前的运行没测完的补测，bench-commits.py 把它的清单保存在 backfill/ 里。
+      # profile-seen 保存上一次队列运行处理过的 profile 的哈希；profile 还是那一个、也没有这样的清单时，不必编译工具。
       profile_sha=$( { cat "$dir/profile/profile.json" 2>/dev/null || true; } | sha256sum | cut -d' ' -f1)
       if ! grep -q '"id"' requests.json && [ "$profile_sha" = "$(cat "$dir/profile-seen" 2>/dev/null || true)" ] \
         && ! ls "$dir"/backfill/*.json > /dev/null 2>&1; then
@@ -90,8 +86,8 @@ case "${1:-}" in
 
     "$venv/Scripts/python.exe" .github/scripts/bench-commits.py --requests requests.json --bench-dir "$dir" \
       --tools tools --index index.json --out results $night
-    # the profile this run of the queue went through, the backfill of its environment begun or not needed; one whose
-    # backfill could not be listed is looked at again by the next run
+    # 记下这次队列运行处理过的 profile（它的环境的补测已经开始或者不需要）；
+    # 补测清单没能列出时不记，留给下一次运行再看
     if [ "$MODE" = drain ] && [ ! -f results/backfill-unlisted ]; then echo "$profile_sha" > "$dir/profile-seen"; fi
     ;;
   clean)
@@ -102,12 +98,12 @@ case "${1:-}" in
     if [ -n "$keep" ]; then
       for t in $(rustup toolchain list | cut -d' ' -f1); do
         [ "$t" = "$keep" ] && continue
-        # a channel such as 1.95.0 names the toolchain 1.95.0-x86_64-pc-windows-msvc
+        # 1.95.0 这样的 channel 对应的工具链名为 1.95.0-x86_64-pc-windows-msvc
         if printf '%s\n' $recent | grep -qxF "${t%-x86_64-pc-windows-msvc}"; then continue; fi
         rustup toolchain uninstall "$t"
       done
     fi
-    # only what is still recent stays noted
+    # 只留下最近用过的记录
     if [ -f "$used" ]; then
       awk -v s="$since" '$2 >= s' "$used" > "$used.tmp" && mv "$used.tmp" "$used"
     fi

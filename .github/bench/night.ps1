@@ -1,24 +1,22 @@
-<#
+﻿<#
 .SYNOPSIS
-  Starts the night's run of bench.yml from the benchmark runner's computer (#1001); with -Register, sets itself up to
-  run every day at 23:25 in Japan.
+  从基准 runner 所在的电脑发起 bench.yml 的夜间运行（#1001）；带 -Register 时把自己设成计划任务，
+  每天日本时间 23:25 运行。
 
 .DESCRIPTION
-  Starts a run of bench.yml by hand on the default branch with no commits, which is the night's run: its queue job
-  waits until 23:30 in Japan, then queues the PRs labeled bench and measures the queue (.github/scripts/bench_queue.py).
-  A night's run that comes later that night leaves the runner alone.
+  在默认分支上手动发起一次不带提交的 bench.yml 运行，也就是夜间运行：它的 queue 作业等到日本时间 23:30，
+  把带 bench 标签的 PR 排进队列，然后测量队列（.github/scripts/bench_queue.py）。
+  同一晚稍后再发起的夜间运行不占用 runner。
 
-  It uses the GitHub CLI as you are logged in to it (gh auth login), whose token is in your Windows credentials, so the
-  task runs only while you are logged on to Windows: Task Scheduler does not start it otherwise. A night it does not
-  run (you are not logged on, or the computer is off) is not made up for when you log on or the computer comes back;
-  the queue waits for the next night. It starts nothing when gh is not there, holds no login, or when GitHub refuses
-  gh's login. What each run did, an error that stopped it included, is appended to -Log, the only record of a run of
-  the task: conhost --headless hands Task Scheduler 0 whatever the script exits with, so the task's last result tells
-  only whether pwsh started at all.
+  它以你登录 GitHub CLI 的身份（gh auth login）使用 gh，令牌保存在你的 Windows 凭据里，因此计划任务只在你登录
+  Windows 时运行，否则任务计划程序不会启动它。没有运行的夜晚（你没有登录，或者电脑关着）不会在你登录或开机后补上，
+  队列等到下一晚。没有 gh、gh 没有登录，或者 GitHub 拒绝 gh 的登录时，它什么也不发起。每次运行做了什么
+  （包括中断它的错误）都追加到 -Log，这是计划任务的运行留下的唯一记录：conhost --headless 不论脚本怎样退出，
+  交给任务计划程序的都是 0，任务的「上次运行结果」只说明 pwsh 有没有启动。
 
 .EXAMPLE
-  .\night.ps1             # once, now
-  .\night.ps1 -Register   # every day at 23:25 in Japan, while you are logged on, waking the computer
+  .\night.ps1             # 立即运行一次
+  .\night.ps1 -Register   # 每天日本时间 23:25，在你登录时运行，并唤醒电脑
 #>
 param(
   [string] $Repository = '334456777/WeFlow',
@@ -30,17 +28,17 @@ $ErrorActionPreference = 'Stop'
 
 if ($Register) {
   if (-not $Gh) { throw 'no gh on PATH: install the GitHub CLI and run gh auth login first' }
-  # 23:25 in Japan, which keeps no summer time, in this computer's own time zone
+  # 日本时间 23:25（日本没有夏令时）换算成这台电脑的时区
   $at = [DateTime]::SpecifyKind([DateTime]::UtcNow.Date.AddHours(14).AddMinutes(25), 'Utc').ToLocalTime()
-  # conhost --headless: no console window comes up over what you are doing at the time
+  # conhost --headless：不弹出控制台窗口打断你正在做的事
   $run = "`"$((Get-Command pwsh).Source)`" -NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`"" +
     " -Repository $Repository -Log `"$Log`" -Gh `"$Gh`""
   $action = New-ScheduledTaskAction -Execute (Join-Path $env:WINDIR 'System32\conhost.exe') -Argument "--headless $run"
   $trigger = New-ScheduledTaskTrigger -Daily -At $at
-  # Interactive: only while you are logged on, the only time your Windows credentials, and gh's login, can be read
+  # Interactive：只在你登录时运行，只有这时才读得到你的 Windows 凭据和 gh 的登录
   $principal = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" -LogonType Interactive `
     -RunLevel Limited
-  # wakes the computer from sleep; no -StartWhenAvailable, so a night missed is not run once the computer is back
+  # 把电脑从睡眠中唤醒；不加 -StartWhenAvailable，错过的夜晚不会在电脑恢复后补跑
   $settings = New-ScheduledTaskSettingsSet -WakeToRun -ExecutionTimeLimit (New-TimeSpan -Minutes 30)
   Register-ScheduledTask -TaskName 'WeFlow benchmark night run' -Action $action -Trigger $trigger `
     -Principal $principal -Settings $settings -Force | Out-Null
@@ -56,28 +54,28 @@ function Say([string] $line) {
 }
 
 try {
-  # the task passes the gh it was registered with, which an update or another install may have moved
+  # 计划任务传来的是注册时的 gh，更新或重新安装后它可能已经换了位置
   if (-not $Gh -or -not (Test-Path -LiteralPath $Gh -PathType Leaf)) {
     Say "nothing started: no gh$(if ($Gh) { " at $Gh" })"
     exit 1
   }
-  # whether gh holds a login, without the network, which may not be up yet; the token itself goes nowhere
+  # 不用网络（网络可能还没恢复）检查 gh 有没有登录；令牌本身不输出到任何地方
   & $Gh auth token --hostname github.com *> $null
   if ($LASTEXITCODE -ne 0) {
     Say 'nothing started: gh holds no login to github.com'
     exit 1
   }
 
-  # no commits: the night's run; no prompt for the inputs
+  # 不带提交就是夜间运行；不提示输入参数
   $env:GH_PROMPT_DISABLED = '1'
-  # the network may take a while to come back after the computer wakes
+  # 电脑唤醒后，网络可能要过一会儿才恢复
   foreach ($attempt in 1..6) {
     $out = (& $Gh workflow run bench.yml --repo $Repository -f commits= 2>&1 | Out-String).Trim()
     if ($LASTEXITCODE -eq 0) {
       Say "started the night's run of bench.yml"
       exit 0
     }
-    # a login GitHub refuses (expired or revoked) is refused again
+    # GitHub 拒绝的登录（过期或被撤销）再试也会被拒绝
     if ($out -match 'HTTP 401|Bad credentials') {
       Say "nothing started: GitHub refused gh's login ($out)"
       exit 1

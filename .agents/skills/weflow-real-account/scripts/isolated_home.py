@@ -1,19 +1,17 @@
-"""Copies a WeFlow config into an isolated WEFLOW_HOME: every profile's cache path is cleared and what reaches beyond
-the account's own files is switched off.
+"""把 WeFlow 的配置复制到一个隔离的 WEFLOW_HOME：清空每个档案的缓存路径，关掉会访问账号文件以外资源的设置。
 
-Usage: isolated_home.py [--weflow <weflow binary>] <new home> [<config file>]
+用法：isolated_home.py [--weflow <weflow 二进制>] <新的目录> [<配置文件>]
 
-Without <config file> it reads the config that weflow reads (`config.rs` in weflow-core): in the home folder, the file
-that the `config_path` pointer names when it holds a path, else `config.json`. The home folder is WEFLOW_HOME when
-that is not blank, else `weflow` in the platform's config folder (%APPDATA% on Windows, ~/Library/Application Support
-on macOS, $XDG_CONFIG_HOME or ~/.config elsewhere). With --weflow the binary is asked (`weflow --json config path`)
-and these rules apply only when it cannot answer. The config may be JSON or TOML, like weflow's.
+不给 <配置文件> 时，读取 weflow 自己读的那份配置（weflow-core 的 `config.rs`）：weflow 的目录里的 `config_path`
+文件写了路径时，读它指向的文件，否则读 `config.json`。WEFLOW_HOME 不为空时，weflow 的目录就是它，否则是平台配置目录
+（Windows 上为 %APPDATA%，macOS 上为 ~/Library/Application Support，其他平台为 $XDG_CONFIG_HOME 或 ~/.config）
+下的 `weflow`。给了 --weflow 时先问这个二进制（`weflow --json config path`），它答不出来时才用上面的规则。
+配置可以是 JSON 或 TOML，与 weflow 相同。
 
-Commands run with WEFLOW_HOME=<new home> then read the same accounts, while the real config and caches stay
-untouched: the caches go beside the copied config. The copy is readable by its owner only on Linux and macOS (it
-holds the keys), and has the settings that reach outside the account's files switched off: `serve.image_auto_download`
-(hooks the running WeChat), `serve.insight` and every profile's `ai_insight_enabled` (call a model API). A check
-that needs one of them turns it on in the copy.
+之后带 WEFLOW_HOME=<新的目录> 运行的命令读的是同样的账号，真实的配置和缓存不受影响：缓存放在复制出的配置旁边。
+副本在 Linux 和 macOS 上只有所有者能读（其中有密钥），并关掉了会访问账号文件以外资源的设置：
+`serve.image_auto_download`（挂钩正在运行的微信）、`serve.insight` 和每个档案的 `ai_insight_enabled`（调用模型接口）。
+需要其中某项的检查自己在副本里打开它。
 """
 import argparse
 import json
@@ -26,7 +24,7 @@ POSIX = os.name == "posix"
 
 
 def platform_folder():
-    """`weflow` in the platform's config folder, where weflow keeps its files unless WEFLOW_HOME says otherwise."""
+    """平台配置目录下的 `weflow`：没有设置 WEFLOW_HOME 时，weflow 把文件放在这里。"""
     if sys.platform == "win32":
         base = Path(os.environ["APPDATA"])
     elif sys.platform == "darwin":
@@ -37,7 +35,7 @@ def platform_folder():
 
 
 def read_pointer(pointer):
-    """The path a `config_path` pointer file holds once trimmed; None when there is no file or nothing in it."""
+    """`config_path` 文件里去掉首尾空白后的路径；没有这个文件或文件为空时为 None。"""
     try:
         text = pointer.read_text(encoding="utf-8").strip()
     except (OSError, ValueError):
@@ -46,9 +44,9 @@ def read_pointer(pointer):
 
 
 def ask_weflow(binary):
-    """The config file `weflow --json config path` names; None when the binary cannot say."""
+    """`weflow --json config path` 给出的配置文件；这个二进制答不出来时为 None。"""
     if os.path.dirname(binary):
-        # Windows looks a relative path with `/` up nowhere; a bare name is left to the search of PATH
+        # Windows 上带 `/` 的相对路径在哪里都找不到，因此转成绝对路径；只有名字时交给 PATH 的搜索
         binary = os.path.abspath(binary)
     try:
         done = subprocess.run([binary, "--json", "config", "path"], capture_output=True, timeout=60)
@@ -60,7 +58,7 @@ def ask_weflow(binary):
 
 
 def default_config(weflow=None):
-    """The config file weflow reads, and a few words on how it was found (no path in them)."""
+    """weflow 读的配置文件，以及说明怎样找到它的几个词（其中不含路径）。"""
     if weflow:
         asked = ask_weflow(weflow)
         if asked:
@@ -78,7 +76,7 @@ def default_config(weflow=None):
 
 
 def read_config(path):
-    """The config in `path`, JSON when it starts with `{` and else TOML, as weflow reads it."""
+    """读取 `path` 里的配置：以 `{` 开头时按 JSON，否则按 TOML，与 weflow 的读法相同。"""
     text = path.read_text(encoding="utf-8-sig")
     if text.lstrip().startswith("{"):
         return json.loads(text)
@@ -90,7 +88,7 @@ def read_config(path):
 
 
 def clear_caches(node):
-    """Sets every `cache_path` (or `cachePath`) to null, so each profile keeps its cache beside the new config."""
+    """把每个 `cache_path`（或 `cachePath`）设为 null，让每个档案的缓存放在新配置的旁边。"""
     if isinstance(node, dict):
         for key in list(node):
             if key in ("cache_path", "cachePath"):
@@ -103,10 +101,9 @@ def clear_caches(node):
 
 
 def switch_off(config):
-    """Sets to false what makes `weflow serve` hook WeChat or call a model API; returns the keys it set, for the report.
+    """把会让 `weflow serve` 挂钩微信或调用模型接口的设置设为 false，返回设置了的键，用于输出的报告。
 
-    The profiles' `ai_insight_enabled` is also set under the name the desktop app gave it, which a profile may still
-    hold in `extra`.
+    档案的 `extra` 里还留着桌面版的键名 `aiInsightEnabled` 时，也把它设为 false。
     """
     serve = config.get("serve")
     if serve is None:
@@ -128,9 +125,8 @@ def switch_off(config):
 
 
 def make_private_dir(path):
-    """Creates `path` and its missing parents, each its owner's only on Linux and macOS like the folders weflow
-    makes; `path` itself is tightened when it is there already. On Windows the folders take the access of where they
-    are made."""
+    """创建 `path` 和缺少的上级目录，在 Linux 和 macOS 上与 weflow 建的目录一样只有所有者能访问；`path`
+    已经存在时收紧它的权限。在 Windows 上，目录沿用所在位置的访问权限。"""
     for folder in reversed([p for p in (path, *path.parents) if not p.exists()]):
         folder.mkdir(mode=0o700, exist_ok=True)
     if POSIX:
@@ -138,8 +134,7 @@ def make_private_dir(path):
 
 
 def write_private(target, config):
-    """Writes `config` to `target`, its owner's only on Linux and macOS: a file that is there already is tightened
-    before it gets the keys."""
+    """把 `config` 写到 `target`，在 Linux 和 macOS 上只有所有者能读写：文件已经存在时，先收紧权限再写入密钥。"""
     fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         if POSIX:
@@ -148,6 +143,7 @@ def write_private(target, config):
 
 
 def main():
+    sys.stdout.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(usage="%(prog)s [--weflow BINARY] home [config]", description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--weflow", metavar="BINARY", help="ask this weflow which config it reads")

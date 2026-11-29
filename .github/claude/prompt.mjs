@@ -1,12 +1,9 @@
-// What Claude is told: the rules of answering on GitHub (appended to Claude Code's system prompt) and the thread
-// with the question (the prompt).
+// 告诉 Claude 的内容：在 GitHub 上回答的规则（追加到 Claude Code 的系统提示词后面），以及带着提问的讨论串
+// （提示词）。
 
 const REPO = process.env.GITHUB_REPOSITORY;
 
-/**
- * Instructions appended to Claude Code's system prompt. `checkout` is the commit of the working directory, `pr` the
- * pull request asked in, if any.
- */
+/** 追加到 Claude Code 系统提示词后面的说明。`checkout` 是工作目录的提交，`pr` 是提问所在的 PR（不在 PR 里时为空）。 */
 export function instructions(checkout, pr) {
   const lines = [
     `你在 GitHub Actions 里回答 ${REPO} 的 issue 和 pull request 里 @claude 的提问。`,
@@ -38,7 +35,7 @@ function comment(c, tag = 'comment') {
   return `<${tag}${attr('author', c.user?.login)}${attr('at', c.created_at)}${where}>\n${hunk}${c.body ?? ''}\n</${tag}>`;
 }
 
-/** The prompt: the issue or pull request, its comments, the review asked in, then the question. */
+/** 提示词：issue 或 PR、它的评论、提问所在的评审，最后是提问。 */
 export function prompt(ask, { issue, comments, pr, review }) {
   const kind = pr ? 'pull request' : 'issue';
   const labels = issue.labels.map((l) => l.name).join(', ');

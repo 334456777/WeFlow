@@ -1,40 +1,40 @@
-"""Put the results of one request of a benchmark run into the gh-pages branch (#601, #603, #688).
+"""把一次基准运行中一个请求的结果放进 gh-pages 分支（#601、#603、#688）。
 
-usage: python bench-publish.py --pages DIR --results DIR --viewer DIR --outputs FILE --summary FILE
+用法：python bench-publish.py --pages DIR --results DIR --viewer DIR --outputs FILE --summary FILE
 
-`--pages` is a checkout of the gh-pages branch, `--results` a request's folder of bench-commits.py (its run.json and
-`<sha>/result.json`), `--viewer` the folder of the viewer's files (`.github/bench`). Writes, under `<pages>/bench/`:
-  - `data/<env key>/<sha>.json`: each result measured, replacing an older one of the same commit
-  - `data/index.json`: every environment (what it is, its anchor) and the commits it holds, with the names they
-    were asked by (a tag or a branch; a commit asked again by another name gains that name) and when they were
-    measured; the viewer lists them from here. An environment new to it is added only once it holds a result.
-  - `index.html` and `compare.mjs`, the viewer, as they are in `--viewer`
-Prints the environment key, for the commit message, and writes to `--summary` what reached gh-pages: how many results,
-the viewer and, for each commit, the `BENCH-<anchor>-<commit>` reference to its comparison with the anchor. When the
-request asked for exactly two commits and the environment holds both, they are a base and a head: the summary adds the
-reference and the viewer's address of their comparison, and `--outputs` gets `key`, `url`, `base` and `head` (full
-SHAs), `base_name` and the request's `release_tag` and `pr`, for the release notes and the comment on the PR. Both files
-are replaced on every call: the workflow calls it again when its push lost a race with another one.
+`--pages` 是 gh-pages 分支的检出，`--results` 是 bench-commits.py 为一个请求写出的文件夹（其中有 run.json 和
+`<sha>/result.json`），`--viewer` 是查看页的文件所在的文件夹（`.github/bench`）。在 `<pages>/bench/` 下写出：
+  - `data/<环境键>/<sha>.json`：测得的每份结果，替换同一提交的旧结果
+  - `data/index.json`：每个环境（是什么、它的锚点）和其中的提交，带着请求测量时用的名称（tag 或分支；
+    同一提交以别的名称再次请求时加上那个名称）和测量的时间；查看页从这里列出它们。新的环境有了结果才加进来。
+  - 查看页 `index.html` 和 `compare.mjs`，与 `--viewer` 里的相同
+输出环境键，用于提交信息；并把推到 gh-pages 的内容写进 `--summary`：多少份结果、查看页，以及每个提交与锚点对比的
+`BENCH-<anchor>-<commit>` 引用。请求恰好指定了两个提交、环境里两者都有时，它们是 base 和 head：
+摘要里加上两者对比的引用和查看页的地址，`--outputs` 写入 `key`、`url`、`base` 和 `head`（完整的 SHA）、
+`base_name`，以及请求的 `release_tag` 和 `pr`，供发布说明和 PR 下的评论使用。每次调用都替换这两个文件：
+推送与另一次推送冲突时，工作流会再调用一次。
 """
 
 import argparse
 import json
 import os
 import shutil
+import sys
 from urllib.parse import quote
 
 
 def says_more(c):
-    """Whether the name a commit was asked by says more than the commit itself (a SHA, or its start, or HEAD)."""
+    """请求测量时给提交起的名称是否比提交本身（SHA、SHA 的开头或 HEAD）更有信息。"""
     return c["ref"] != "HEAD" and not c["sha"].startswith(c["ref"])
 
 
 def link_name(c):
-    """How the viewer's address names a commit: by its name when that says more, else by its SHA."""
+    """查看页的地址里怎样写一个提交：名称更有信息时写名称，否则写 SHA。"""
     return quote(c["ref"] if says_more(c) else c["sha"][:12], safe="")
 
 
 def main():
+    sys.stdout.reconfigure(encoding="utf-8")
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--pages", required=True)
     p.add_argument("--results", required=True)
@@ -54,7 +54,7 @@ def main():
     if os.path.exists(index_path):
         with open(index_path, encoding="utf-8") as f:
             index = json.load(f)
-    # an environment nothing was measured in yet (every commit postponed) is not listed until it holds a result
+    # 还没有测过任何提交的环境（每个提交都推迟了）在有结果之前不列出
     if key in index["envs"] or any(c["measured"] for c in run["commits"]):
         held = index["envs"].setdefault(key, {k: v for k, v in env.items() if k != "key"})
     else:
@@ -94,8 +94,8 @@ def main():
     if refs:
         lines += ["- 和锚点的对比（在 issue、PR 和提交说明里写这个引用，会自动链接到查看页）："] + refs
     outputs = {}
-    # a request that asked for exactly two commits names them as its pair (bench_queue.py), a base and a head, compared
-    # once the environment holds both, whatever part of them this run measured
+    # 恰好指定了两个提交的请求把它们记为 pair（bench_queue.py）：base 和 head。环境里两者都有结果时就比较，
+    # 不论这次运行测了其中的哪些
     pair = []
     for item in run["request"].get("pair") or []:
         name, _, sha = item.rpartition("=")

@@ -1,13 +1,12 @@
 name: WebUI
 
-# The WebUI under web/ (React + TypeScript + Vite) is built on its own, apart from the Rust workspace: changes to it
-# type-check it, run its tests and build it. The build is uploaded so a run's output can be tried with
-# `weflow serve --ui-dir`; web-release.yml publishes it (#148). Beside that, the smoke test tries the build in headless
-# Chrome over a `weflow serve` of the synthetic account (#789), which a change to that account runs too.
+# web/ 下的 WebUI（React + TypeScript + Vite）与 Rust workspace 分开构建：改了它时做类型检查、运行测试并构建。
+# 构建产物会上传，可以用 `weflow serve --ui-dir` 试用一次运行的产物；由 web-release.yml 发布（#148）。
+# 另外，冒烟测试在无头 Chrome 里通过读合成账号的 `weflow serve` 试用构建产物（#789），改了那个合成账号也会运行。
 #
-# Every pull request runs this workflow, so `WebUI passed`, the check of it the ruleset of main requires, always
-# reports: the `changes` job reads the files the pull request changes, and the jobs run only when they include the
-# paths of `on.push`. A pull request that changes none of them skips them, and `WebUI passed` passes.
+# 每个 PR 都运行这个工作流，main 的 ruleset 要求的检查 `WebUI passed` 因此总有结果：
+# `changes` 作业读取 PR 改动的文件，其中包含 `on.push` 的路径时才运行其余作业。
+# 这些路径都没改的 PR 跳过它们，`WebUI passed` 照样通过。
 on:
   pull_request:
   push:
@@ -26,8 +25,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # Whether a pull request changes the WebUI, by the paths of its files (a renamed file's old path too), those of
-  # `on.push`. A push or a run by hand runs every job.
+  # 按 PR 的文件路径（改名的文件也看旧路径）判断它是否改了 WebUI，即 `on.push` 的路径。
+  # 推送和手动运行时运行全部作业。
   changes:
     name: changes
     runs-on: ubuntu-latest
@@ -66,13 +65,12 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      # Bun (the version in packageManager of web/package.json) installs the packages and runs everything: the
-      # scripts, tsc, Vite and the tests (bun test, #361)
+      # Bun（版本见 web/package.json 的 packageManager）安装依赖并运行一切：脚本、tsc、Vite 和测试（bun test，#361）
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version-file: web/package.json
 
-      # the packages Bun downloads, by the lockfile (a few tens of MB)
+      # 按锁文件缓存 Bun 下载的包（几十 MB）
       - uses: actions/cache@v4
         with:
           path: ~/.bun/install/cache
@@ -81,15 +79,14 @@ jobs:
 
       - run: bun install --frozen-lockfile
 
-      # src/api/contract.gen.ts is generated from contract/openapi.json, which a test of weflow-cli keeps equal to
-      # what the server answers with (#399): a contract changed without regenerating the types fails here
+      # src/api/contract.gen.ts 由 contract/openapi.json 生成，weflow-cli 的测试保证后者与服务端的回答一致（#399）：
+      # 改了契约却没有重新生成类型时，这里失败
       - name: Types of the contract
         run: bun run contract --check
 
-      # a change of the contract the clients of a released API would read wrong raises the API version (#400):
-      # compared with the contract of the latest release of weflow (every release since v6.0.0 keeps it), so an API
-      # version no release has yet may still change. The latest release always has one, so not reading it (the API or
-      # the fetch failed) fails the check rather than passing it unchecked.
+      # 会让已发布的 API 的客户端读错的契约改动要提升 API 版本（#400）：与 weflow 最新发布版的契约比较
+      # （v6.0.0 以来的每个发布版都带着它），还没有发布的 API 版本因此仍可以改动。最新发布版一定有契约，
+      # 读不到时（API 或 fetch 失败）检查失败，而不是不检查就通过。
       - name: Compatibility of the contract
         env:
           GH_TOKEN: ${{ github.token }}
@@ -104,11 +101,11 @@ jobs:
           echo "compared with the contract of $tag"
           bun scripts/contract-compat.ts "$earlier"
 
-      # every text the page passes through t() has its English (#439)
+      # 页面里每个经过 t() 的文字都有英文（#439）
       - name: English of the page
         run: bun run i18n --check
 
-      # every export of src/ has a JSDoc comment right above it (#915)
+      # src/ 的每个导出项正上方都有 JSDoc 注释（#915）
       - name: Comments of the exports
         run: bun run jsdoc
 
@@ -139,8 +136,8 @@ jobs:
           path: web/dist
           retention-days: 14
 
-  # The build as it is released (rendered by Preact, while bun test runs React) in headless Chrome, the one the runner
-  # has, over a `weflow serve --ui-dir web/dist` of the synthetic account (#789): web/smoke/checks.ts
+  # 在 runner 自带的无头 Chrome 里，通过读合成账号的 `weflow serve --ui-dir web/dist` 检查与发布时相同的构建
+  # （由 Preact 渲染，而 bun test 用的是 React，#789）：web/smoke/checks.ts
   smoke:
     name: smoke test of the build
     needs: changes
@@ -157,7 +154,7 @@ jobs:
           rustup show active-toolchain || rustup toolchain install
           rustc --version
 
-      # the debug build of weflow and of the account's generator, a cache of this job's own; only main saves
+      # weflow 和账号生成器的 debug 构建，用这个作业自己的缓存；只有 main 保存
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -174,11 +171,11 @@ jobs:
 
       - run: bun install --frozen-lockfile
 
-      # the check job type-checks it
+      # 类型检查由 check 作业做
       - name: Build
         run: bun --bun vite build
 
-      # builds weflow and the synthetic account first (cargo build)
+      # 先编译 weflow 并生成合成账号（cargo build）
       - name: Smoke test
         run: bun run smoke
 
@@ -191,8 +188,8 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
-  # The check of this workflow the ruleset of main requires: every job above passed, or was skipped as the pull
-  # request changes nothing of the WebUI. Re-running the failed jobs runs it again.
+  # main 的 ruleset 要求的本工作流的检查：上面每个作业都通过，或者因 PR 没有改 WebUI 而跳过。
+  # 重新运行失败的作业时它也会重新运行。
   passed:
     name: WebUI passed
     needs: [changes, check, smoke]

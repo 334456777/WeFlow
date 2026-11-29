@@ -1,42 +1,40 @@
-"""Benchmark one weflow binary on the benchmark account of #488, for the results of one commit (#601, #602).
+"""在 #488 的基准账号上测量一个 weflow 二进制，得出一个提交的结果（#601、#602）。
 
-usage: python bench.py measure --exe EXE --commit SHA --account DIR --out DIR
-                               [--ref NAME] [--alloc EXE] [--anchor EXE --anchor-commit SHA [--anchor-alloc EXE]]
-                               [--runs N] [--load-seconds S] [--serve-bench EXE] [--only NAME[,NAME...]]
-       python bench.py env --account DIR [--load-seconds S]
+用法：
+  python bench.py measure --exe EXE --commit SHA --account DIR --out DIR
+      [--ref NAME] [--alloc EXE] [--anchor EXE --anchor-commit SHA [--anchor-alloc EXE]]
+      [--runs N] [--load-seconds S] [--serve-bench EXE] [--only NAME[,NAME...]]
+  python bench.py env --account DIR [--load-seconds S]
 
-Each commit is measured on its own and its `result.json` kept; any two results of the same environment are compared
-later by `.github/bench/compare.mjs`. The environment (`env`, printed by the `env` mode) is what must stay the same
-for two results to be compared, and only that, so that a long history stays one environment: the machine (CPU,
-logical CPUs, memory), [`METHOD`] (how this script measures), the account (the hash of its `manifest.json`, which
-names its profile, and the generator's layout from `spec.json`) and the length of the sustained load; its `key` names
-it. The Windows build is kept with each result but not in the key: what an update changes shows in the anchor.
+每个提交单独测量，保存它的 `result.json`；同一环境的任意两份结果之后由 `.github/bench/compare.mjs` 比较。
+环境（`env`，由 `env` 模式打印）是两份结果要能比较必须保持相同的东西，而且只包括这些，长期的历史因此留在同一个环境里：
+机器（CPU、逻辑 CPU 数、内存）、[`METHOD`]（这个脚本的测法）、账号（`manifest.json` 的哈希，其中写明了 profile；
+以及 `spec.json` 里生成器的布局）和持续负载的时长；`key` 是环境的名称。每份结果都记下 Windows 的版本号，
+但它不进环境键：系统更新带来的变化反映在锚点上。
 
-Two commits measured at different times lose what measuring them in turns gave: the machine drifts in between
-(updates, heat, other work). So the `--anchor` binary, the same commit for every result of an environment, is measured
-in turns with the target, through the same commands, load and `serve_bench`, and its numbers are kept next to the
-target's: two results whose anchors differ have drifted by that much. When the target is the anchor itself its own
-numbers are the anchor's. The CPU the machine's other processes use while measuring is sampled too (`quiet`).
+在不同时间测量的两个提交，得不到交替测量带来的好处：两次测量之间机器会漂移（更新、温度、其他工作）。
+因此 `--anchor` 二进制（同一环境的每份结果都用同一个提交）与目标交替测量，用同样的命令、负载和 `serve_bench`，
+它的数字与目标的数字保存在一起：两份结果的锚点相差多少，机器就漂移了多少。目标就是锚点本身时，
+它自己的数字就是锚点的数字。测量期间机器上其他进程占用的 CPU 也会采样（`quiet`）。
 
-`--account` is the work folder of `bench_account` (its `home` and `manifest.json`). Each binary gets a home of its
-own, a copy of that configuration; its caches are removed before every run, so each run starts from the same state
-(the files of the account stay in the system's file cache: a first, untimed run of every command fills it).
+`--account` 是 `bench_account` 的工作目录（其中有 `home` 和 `manifest.json`）。每个二进制有自己的 home，
+是那份配置的副本；每次运行前删除它的缓存，让每次运行都从同样的状态开始（账号的文件留在系统的文件缓存里：
+每条命令先不计时地运行一次，把缓存填满）。
 
-Measured, for the heaviest commands, each `--runs` times, target and anchor taking turns:
-  - wall time, the time to the first progress event and to the first batch of work (`--progress`)
-  - user and kernel CPU time, logical bytes read and written, page faults: the process and its children, from a job
-    object; disk I/O apart from the system's file cache is not counted per process by Windows
-  - peak working set of the process and peak committed memory of the job; a memory and thread-count curve sampled
-    every 20 ms (the curve of the median run is kept), and the peak thread count
-  - the size of what the command wrote and of the caches it left
-  - with `--alloc` / `--anchor-alloc` (builds with the `alloc-stats` feature, #513), one more untimed run counting
-    the allocations, the bytes allocated and the peak of live heap
-Then, for each binary: a sustained load on `weflow serve` (`--load-seconds`, default 90) with the latency, the
-throughput and the memory curve of the server, whose median by quarter of the time says whether it stays stable; and
-`serve_bench` (when given), the latency of each route. Last, the size of the binary.
+对最重的几条命令，目标和锚点交替，各测 `--runs` 次：
+  - 墙钟时间，到第一个进度事件和到第一批工作完成的时间（`--progress`）
+  - 用户态和内核态 CPU 时间、读写的逻辑字节数、页错误：来自 job object，包括进程及其子进程；
+    Windows 不按进程统计系统文件缓存之外的磁盘读写
+  - 进程的峰值工作集和 job 的峰值提交内存；每 20 ms 采样一次的内存和线程数曲线（保留耗时居中的那次运行的曲线），
+    以及峰值线程数
+  - 命令写出的内容和留下的缓存的大小
+  - 带 `--alloc` / `--anchor-alloc`（带 `alloc-stats` feature 的构建，#513）时，再不计时地运行一次，
+    统计分配次数、分配的字节数和存活堆的峰值
+然后对每个二进制：`weflow serve` 上的持续负载（`--load-seconds`，默认 90），记下服务的延迟、吞吐量和内存曲线，
+按时间分成四段取中位数，看内存是否稳定；以及 `serve_bench`（给出时），记下每个路由的延迟。最后是二进制的大小。
 
-Writes `result.json` (field names in English, for compare.mjs and scripts) and the output of every command under
-`logs/`. Nothing is judged here: nothing fails because a commit is slower.
+写出 `result.json`（字段名用英文，供 compare.mjs 和脚本读取），每条命令的输出放在 `logs/` 下。
+这里不做判断：提交变慢不会让任何东西失败。
 """
 
 import argparse
@@ -60,19 +58,18 @@ import urllib.request
 
 import psutil
 
-# The version of the way a commit is measured: bump it when what is measured changes (the commands and their options,
-# the load, how serve_bench is run or what it times, the numbers kept), so that results measured differently are
-# never compared. A change that measures the same (a comment, a name in the report) keeps it, and with it the history.
-#   1  the first version (#611)
-#   2  serve_bench starts serve with --api-only, so the server downloads no web page while it is timed (#948)
+# 测量提交的方法的版本：测量的内容变了（命令和选项、负载、serve_bench 的运行方式或计时的内容、保存的数字）
+# 就加一，用不同方法测得的结果因此不会互相比较。测得的东西不变的改动（注释、报告里的名称）不加，历史也就接得上。
+#   1  第一个版本（#611）
+#   2  serve_bench 以 --api-only 启动 serve，计时期间服务不下载网页（#948）
 METHOD = 2
-# the commit measured and the one every result of its environment is measured next to
+# 被测的提交，以及同一环境的每份结果都与之一起测量的提交
 ROLES = ("target", "anchor")
 TOKEN = "bench"
 SAMPLE_SECONDS = 0.02
 MIB = 1024 * 1024
 
-# ---- Windows job objects: CPU, I/O and peak memory of a process and its children ----
+# ---- Windows 的 job object：进程及其子进程的 CPU、读写和峰值内存 ----
 
 kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
 ntdll = ctypes.WinDLL("ntdll")
@@ -153,7 +150,7 @@ def check(ok, what):
 
 
 class Job:
-    """A job object holding one process (started suspended, so its children are in it from the start)."""
+    """装着一个进程的 job object（进程以挂起状态启动，它的子进程从一开始就在 job 里）。"""
 
     def __init__(self):
         self.handle = kernel32.CreateJobObjectW(None, None)
@@ -177,7 +174,7 @@ class Job:
                                                  ctypes.sizeof(ext), None), "QueryInformationJobObject")
         mem = ProcessMemoryCounters()
         mem.cb = ctypes.sizeof(mem)
-        # the process handle stays open after the exit, and with it these counters
+        # 进程退出后句柄仍然打开，这些计数也就还在
         check(kernel32.K32GetProcessMemoryInfo(int(proc._handle), ctypes.byref(mem), mem.cb), "GetProcessMemoryInfo")
         return {
             "user_ms": acc.Basic.TotalUserTime / 1e4,
@@ -198,7 +195,7 @@ class Job:
 
 
 class Sampler(threading.Thread):
-    """Working set and thread count of one process, every `interval` seconds, until it exits or `stop` is called."""
+    """每隔 `interval` 秒采样一个进程的工作集和线程数，直到进程退出或调用 `stop`。"""
 
     def __init__(self, pid, start, interval=SAMPLE_SECONDS):
         super().__init__(daemon=True)
@@ -220,7 +217,7 @@ class Sampler(threading.Thread):
         self.join()
 
 
-# ---- helpers ----
+# ---- 辅助函数 ----
 
 def dir_bytes(path):
     total = 0
@@ -239,7 +236,7 @@ def median(values):
 
 
 def fresh_home(template, home):
-    """A home holding the configuration of `template` only: no cache, no saved state."""
+    """只含 `template` 的配置的 home：没有缓存，也没有保存的状态。"""
     shutil.rmtree(home, ignore_errors=True)
     os.makedirs(home)
     shutil.copy2(os.path.join(template, "config.json"), home)
@@ -253,11 +250,11 @@ def environment(home):
     return dict(os.environ, WEFLOW_HOME=home, WEFLOW_LANG="en", NO_COLOR="1")
 
 
-# ---- the commands ----
+# ---- 命令 ----
 
 def commands(manifest, out, cursor):
-    """The heaviest commands of the CLI on the benchmark account, heaviest first, then the message reads of #489:
-    (name, argv, items, output). `cursor` is the `_cursor` of a message in the middle of the biggest group."""
+    """基准账号上 CLI 最重的几条命令，最重的在前，然后是 #489 的消息读取：`(名称, argv, 条数, 输出)`。
+    `cursor` 是最大的群中间一条消息的 `_cursor`。"""
     convs = manifest["conversations"]
     group = convs[0]
     private = max((c for c in convs if c["kind"] == "private"), key=lambda c: c["messages"])
@@ -284,7 +281,7 @@ def commands(manifest, out, cursor):
          o("m.html")),
         ("export messages txt", ["export", "messages", big, "--out", o("m.txt")], n, o("m.txt")),
         ("report annual", ["report", "annual", "generate"], manifest["messages"], None),
-        # every run starts without a cache folder (clear_caches), so a version that kept the aggregate counts too
+        # 每次运行都从没有缓存文件夹开始（clear_caches），会缓存汇总计数的版本也一样
         ("analytics overall", ["analytics", "overall"], None, None),
         ("group members", ["group", "members", big, "--counts"], n, None),
         ("group ranking", ["group", "ranking", big], n, None),
@@ -297,7 +294,7 @@ def commands(manifest, out, cursor):
 
 
 def middle_cursor(exe, home, manifest):
-    """The `_cursor` of the message in the middle of the biggest group, as `exe` gives it (None if it does not)."""
+    """`exe` 给出的最大的群中间那条消息的 `_cursor`；它不给时为 None。"""
     big = manifest["conversations"][0]
     proc = subprocess.run([exe, "chat", "messages", big["username"], "--limit", "1",
                            "--offset", str(big["messages"] // 2), "--json"],
@@ -309,8 +306,8 @@ def middle_cursor(exe, home, manifest):
 
 
 def count_allocations(exe, home, argv, out_dir, log):
-    """One more run of a command with a binary built with the `alloc-stats` feature (#513), untimed: what it
-    allocated, or None when it failed or wrote no counts."""
+    """用带 `alloc-stats` feature（#513）的二进制再运行一次命令，不计时：返回它分配了多少；
+    失败或没写出计数时为 None。"""
     clear_caches(home)
     shutil.rmtree(out_dir, ignore_errors=True)
     os.makedirs(out_dir)
@@ -333,7 +330,7 @@ def run_command(exe, home, args, out_dir, log):
     os.makedirs(out_dir)
     job = Job()
     begin = time.perf_counter()
-    # the options go after the command, the one place every release takes them (v4.0.0 refused them before it)
+    # 选项放在命令后面，这是每个版本都接受的位置（v4.0.0 不接受放在命令前面）
     proc = job.start([exe, *args, "--json", "--progress"], env=environment(home), stdin=subprocess.DEVNULL,
                      stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     sampler = Sampler(proc.pid, begin)
@@ -371,7 +368,7 @@ def run_command(exe, home, args, out_dir, log):
     said = (stdout.decode("utf-8", "replace") + "\n".join(err_lines)).lower()
     return {
         "exit_code": proc.returncode,
-        # the command line refused: a command, an option or a value this version does not have yet
+        # 命令行拒绝了：这个版本还没有的命令、选项或取值
         "unsupported": proc.returncode != 0 and any(s in said for s in UNSUPPORTED),
         "wall_ms": wall * 1000,
         "first_event_ms": first["event"] and first["event"] * 1000,
@@ -386,17 +383,17 @@ def run_command(exe, home, args, out_dir, log):
     }
 
 
-# the medians kept for each command
+# 每条命令保存的中位数
 METRICS = ("wall_ms", "first_batch_ms", "user_ms", "kernel_ms", "cpu_ms", "peak_working_set", "peak_job_commit",
            "peak_threads", "read_bytes", "write_bytes", "page_faults", "output_bytes", "cache_bytes")
-# at most this many points of a memory curve are kept
+# 内存曲线最多保留的点数
 CURVE_POINTS = 300
-# what weflow's command line (clap) says when it refuses what it does not know
+# weflow 的命令行（clap）拒绝不认识的内容时说的话
 UNSUPPORTED = ("unrecognized subcommand", "unexpected argument", "invalid value", "unrecognized option")
 
 
 def curve(samples):
-    """A memory curve as [[seconds, MiB]], thinned to CURVE_POINTS by keeping each stretch's peak."""
+    """内存曲线，写成 `[[秒, MiB]]`；每段只保留峰值，精简到 CURVE_POINTS 个点。"""
     if not samples:
         return []
     step = max(1, math.ceil(len(samples) / CURVE_POINTS))
@@ -409,9 +406,8 @@ def curve(samples):
 
 
 def summarize(runs, items):
-    """What a command's runs by one binary come to: the medians of the runs that succeeded, every run without its
-    samples, and the memory curve of the median run; `unsupported` when every run was refused by the command line
-    (the version does not have the command yet), which is no failure."""
+    """一个二进制运行一条命令的汇总：成功的几次运行的中位数、去掉采样的每次运行，以及耗时居中的那次运行的内存曲线；
+    每次运行都被命令行拒绝（这个版本还没有这条命令）时为 `unsupported`，不算失败。"""
     ok = sorted((r for r in runs if r["exit_code"] == 0), key=lambda r: r["wall_ms"])
     unsupported = bool(runs) and all(r.get("unsupported") for r in runs)
     med = {k: median([r[k] for r in ok]) for k in METRICS}
@@ -427,12 +423,12 @@ def summarize(runs, items):
 
 
 def bench_commands(args, exes, alloc_exes, homes, manifest, out):
-    """{role: {command: summary}} for the roles in `exes`, which take turns run by run."""
+    """`exes` 中各角色的 `{角色: {命令: 汇总}}`，各角色逐次交替运行。"""
     work = os.path.join(out, "work", "output")
     roles = [r for r in ROLES if r in exes]
     results = {r: {} for r in roles}
     cursor = middle_cursor(exes["target"], homes["target"], manifest)
-    # a version whose messages carry no `_cursor` has no paging by cursor yet: noted like a command it does not know
+    # 消息不带 `_cursor` 的版本还不支持按游标翻页：与它不认识的命令一样记为还没有
     if not cursor and (not args.only or "chat messages cursor" in args.only):
         results["target"]["chat messages cursor"] = {"argv": None, "items": 50, **summarize([], 50),
                                                      "unsupported": True}
@@ -442,7 +438,7 @@ def bench_commands(args, exes, alloc_exes, homes, manifest, out):
         print(f"== {name}", flush=True)
         runs = {r: [] for r in roles}
         slug = name.replace(" ", "-")
-        for r in roles:  # untimed: fills the system's file cache with the account
+        for r in roles:  # 不计时：把账号读进系统的文件缓存
             run_command(exes[r], homes[r], argv, work, os.path.join(out, "logs", f"{slug}-{r}-warmup.txt"))
         for i in range(args.runs):
             for r in (roles if i % 2 == 0 else roles[::-1]):
@@ -451,8 +447,7 @@ def bench_commands(args, exes, alloc_exes, homes, manifest, out):
                 print(f"   {r} run {i}: {run['wall_ms']:.0f} ms, exit {run['exit_code']}", flush=True)
         for r in roles:
             entry = {"argv": argv, "items": items, **summarize(runs[r], items)}
-            # the counting build runs apart from the timed ones, so its few atomic operations per call cost nothing
-            # to the timings
+            # 统计分配的构建与计时的运行分开运行，它每次调用多出的几个原子操作因此不影响计时
             if alloc_exes.get(r):
                 counts = count_allocations(alloc_exes[r], homes[r], argv, work,
                                            os.path.join(out, "logs", f"{slug}-{r}-alloc.txt"))
@@ -462,10 +457,10 @@ def bench_commands(args, exes, alloc_exes, homes, manifest, out):
     return results
 
 
-# ---- sustained load on `weflow serve` ----
+# ---- `weflow serve` 上的持续负载 ----
 
 def start_server(job, exe, home, log):
-    # a refused argument is answered on stdout: keep it for the error below
+    # 参数被拒绝时，回答写在标准输出上：保留下来，用于下面的报错
     stdout = open(log + ".stdout", "w+b")
     proc = job.start([exe, "serve", "--port", "0", "--api-token", TOKEN, "--api-only", "--json"],
                      env=environment(home), stdin=subprocess.DEVNULL, stdout=stdout, stderr=subprocess.PIPE)
@@ -574,8 +569,8 @@ def sustained_load(exe, template, manifest, seconds, workers, out, role):
     job.close()
 
     samples = sampler.samples
-    # the working set swings by tens of MiB from one request to the next (a search allocates, the allocator hands
-    # pages back), so the trend is read from the median of each quarter of the time: a leak raises every quarter
+    # 工作集在相邻的请求之间会波动几十 MiB（搜索要分配内存，分配器又把页还回去），因此按时间分成四段，
+    # 看各段的中位数来判断趋势：泄漏会让每一段都升高
     quarters = [median([s[1] for s in samples if q * seconds / 4 <= s[0] < (q + 1) * seconds / 4]) for q in range(4)]
     quarters = [q / MIB if q is not None else None for q in quarters]
     by_kind = {}
@@ -598,7 +593,7 @@ def sustained_load(exe, template, manifest, seconds, workers, out, role):
         "working_set_mib": {
             "quarter_medians": quarters,
             "peak": max(s[1] for s in samples) / MIB if samples else None,
-            # from the 2nd quarter (the caches are warm) to the last
+            # 从第 2 段（缓存已经预热）到最后一段
             "growth": quarters[3] - quarters[1] if None not in (quarters[1], quarters[3]) else None,
         },
         "peak_threads": max((s[2] for s in samples), default=None),
@@ -618,27 +613,27 @@ def run_serve_bench(tool, exe, home, runs, out, role):
     if os.path.exists(save):
         with open(save, encoding="utf-8") as f:
             doc = json.load(f)
-    # a failed check on its synthetic account (an older base may lack a route) still leaves the timings
+    # 在它自己的合成账号上检查失败（较旧的 base 可能缺少某个路由）时，计时数据仍然保留
     return {"exit_code": code, "results": doc}
 
 
-# ---- the machine while measuring ----
+# ---- 测量期间的机器 ----
 
 class OtherLoad(threading.Thread):
-    """The CPU the machine's other processes use, as a share of all its CPUs, every `interval` seconds: this script
-    and everything it starts are left out, so a high share means something else ran during the measurement."""
+    """每隔 `interval` 秒采样机器上其他进程占用的 CPU，按占全部 CPU 的比例计：不算这个脚本和它启动的所有进程，
+    比例高说明测量期间有别的东西在运行。"""
 
     def __init__(self, interval=2.0):
         super().__init__(daemon=True)
         self.interval, self.shares, self.done = interval, [], threading.Event()
-        self.seen = {}  # pid -> (create time, CPU seconds), so a pid taken again by a new process starts afresh
+        self.seen = {}  # `pid -> (创建时间, CPU 秒数)`；pid 被新进程重用时重新计算
 
     def _cpu(self):
         mine = {os.getpid()} | {c.pid for c in psutil.Process().children(recursive=True)}
         total, now = 0.0, {}
         for proc in psutil.process_iter(["pid", "create_time", "cpu_times"]):
             info = proc.info
-            # pid 0 is the System Idle Process, whose CPU time is the idle time
+            # pid 0 是 System Idle Process，它的 CPU 时间就是空闲时间
             if info["pid"] in mine or info["pid"] == 0 or not info["cpu_times"]:
                 continue
             spent = info["cpu_times"].user + info["cpu_times"].system
@@ -678,7 +673,7 @@ def cpu_name():
 
 
 def environment_of(account, load_seconds, load_workers):
-    """What two results must share to be compared, and the key that names it."""
+    """两份结果要能比较必须相同的东西，以及表示它的键。"""
     with open(os.path.join(account, "manifest.json"), "rb") as f:
         manifest_bytes = f.read()
     manifest = json.loads(manifest_bytes)
@@ -688,7 +683,7 @@ def environment_of(account, load_seconds, load_workers):
         "machine": {"cpu": cpu_name(), "cpus": os.cpu_count(),
                     "memory_gib": round(psutil.virtual_memory().total / 1024 ** 3)},
         "method": METHOD,
-        # what the account holds is known by its manifest, so only its hash, its size and its profile's name are kept
+        # 账号里有什么由 manifest 决定，因此只保存它的哈希、大小和 profile 的名称
         "account": {"manifest": hashlib.sha256(manifest_bytes).hexdigest()[:16], "layout": layout,
                     "seed": manifest["seed"], "messages": manifest["messages"],
                     "conversations": len(manifest["conversations"]), "profile": manifest.get("profile")},
@@ -710,7 +705,7 @@ def measure(args):
     template = os.path.join(args.account, "home")
     with open(os.path.join(args.account, "manifest.json"), encoding="utf-8") as f:
         manifest = json.load(f)
-    # the anchor is measured apart only when it is another commit
+    # 只有锚点是另一个提交时才单独测量它
     own_anchor = not args.anchor or args.anchor_commit == args.commit
     exes = {"target": os.path.abspath(args.exe)}
     alloc_exes = {"target": args.alloc}
@@ -731,7 +726,7 @@ def measure(args):
     if wanted("load") and args.load_seconds > 0:
         print("== sustained load", flush=True)
         for r in exes:
-            # a commit whose server does not start must not lose the numbers measured so far
+            # 服务起不来的提交不能丢掉此前已经测得的数字
             try:
                 parts[r]["load"] = sustained_load(exes[r], template, manifest, args.load_seconds, args.load_workers,
                                                   out, r)
@@ -765,7 +760,7 @@ def measure(args):
         info = binary_info(exes["anchor"])
         anchor = {"commit": args.anchor_commit, "version": info["version"], "binary_bytes": info["bytes"],
                   **parts["anchor"]}
-    # the drift is read from the medians and the wall times: the runs and the curves stay with the target
+    # 漂移从中位数和墙钟时间读出：各次运行和曲线只随目标保存
     for e in (anchor.get("commands") or {}).values():
         e["walls"] = [r["wall_ms"] for r in e["runs"] if r["exit_code"] == 0]
         for k in ("runs", "curve", "argv"):
@@ -780,6 +775,8 @@ def measure(args):
 
 
 def main():
+    # runner 的控制台可能是 cp1252
+    sys.stdout.reconfigure(encoding="utf-8")
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     modes = p.add_subparsers(dest="mode", required=True)
     m = modes.add_parser("measure", help="measure one commit")
@@ -801,8 +798,6 @@ def main():
         sub.add_argument("--load-seconds", type=int, default=90)
         sub.add_argument("--load-workers", type=int, default=4)
     args = p.parse_args()
-    # the runner's console may be cp1252
-    sys.stdout.reconfigure(encoding="utf-8")
     if args.mode == "env":
         print(json.dumps(environment_of(args.account, args.load_seconds, args.load_workers),
                          ensure_ascii=False))

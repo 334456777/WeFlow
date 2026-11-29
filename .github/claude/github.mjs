@@ -1,8 +1,6 @@
-// The GitHub side of the @claude answers: the request the triggering event carries, who may ask, the thread read
-// for the prompt, the 👀 reaction and the reply. Reads use the job's read-only GITHUB_TOKEN (GH_TOKEN), which Claude
-// Code's gh commands get as well; the reaction and the reply use a token of the weflow-bot GitHub App, so they come
-// from weflow-bot[bot]. With CLAUDE_DRY_RUN=1 the reaction and the reply are printed instead of posted, for trying
-// the script outside Actions.
+// 回答 @claude 时与 GitHub 打交道的部分：触发事件带来的请求、谁可以提问、为提示词读取的讨论串、👀 表情和回复。
+// 读取用作业的只读 GITHUB_TOKEN（GH_TOKEN），Claude Code 的 gh 命令也用它；表情和回复用 GitHub App weflow-bot
+// 的令牌，因此由 weflow-bot[bot] 发出。设 CLAUDE_DRY_RUN=1 时，表情和回复只打印、不发出，用于在 Actions 之外试运行。
 import { execFileSync } from 'node:child_process';
 import { createSign } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -10,13 +8,13 @@ import { readFileSync } from 'node:fs';
 const API = process.env.GITHUB_API_URL ?? 'https://api.github.com';
 const REPO = process.env.GITHUB_REPOSITORY;
 const DRY_RUN = process.env.CLAUDE_DRY_RUN === '1';
-// taken out of the environment at once: Claude Code inherits the environment
+// 立即从环境变量中取出并删掉：Claude Code 会继承环境变量
 const BOT_KEY = process.env.WEFLOW_BOT_PRIVATE_KEY;
 delete process.env.WEFLOW_BOT_PRIVATE_KEY;
-// the weflow-bot token, which only this module holds
+// weflow-bot 的令牌，只有这个模块持有
 let botToken;
 
-/** The run's page on GitHub, linked from every reply. */
+/** 这次运行在 GitHub 上的页面，每条回复都链接到它。 */
 export const runUrl = `${process.env.GITHUB_SERVER_URL ?? 'https://github.com'}/${REPO}/actions/runs/${process.env.GITHUB_RUN_ID}`;
 
 async function call(method, path, body, token = process.env.GH_TOKEN) {
@@ -49,16 +47,19 @@ async function getAll(path) {
 
 /**
  * @typedef {object} Ask
- * @property {number} number the issue or pull request asked in
- * @property {string} author login of who asked
- * @property {string | null} question the text that mentions @claude; null when it is the issue itself
- * @property {string | null} reactOn the reactions endpoint of what mentions @claude; reviews and manual runs have none
- * @property {number | null} reviewRoot the top-level review comment of the thread asked in, which the reply goes under
- * @property {number | null} reviewId the review whose body asked
- * @property {string | null} model the model alias a manual run picks (opus or sonnet)
+ * @property {number} number 提问所在的 issue 或 PR
+ * @property {string} author 提问者的登录名
+ * @property {string | null} question 提及 @claude 的文字；提问就是 issue 本身时为 null
+ * @property {string | null} reactOn 提及 @claude 的那条内容的 reactions 接口；评审和手动运行没有
+ * @property {number | null} reviewRoot 提问所在讨论串的顶层评审评论，回复发在它下面
+ * @property {number | null} reviewId 在正文里提问的那次评审
+ * @property {string | null} model 手动运行选的模型别名（opus 或 sonnet）
  */
 
-/** Reads the request out of the event that started the run. @returns {Ask} */
+/**
+ * 从启动这次运行的事件中读出请求。
+ * @returns {Ask}
+ */
 export function readAsk() {
   const event = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8'));
   const ask = { question: null, reactOn: null, reviewRoot: null, reviewId: null, model: null };
@@ -108,16 +109,15 @@ export function readAsk() {
   }
 }
 
-/** Whether `login` may push to the repository: only they are answered. */
+/** `login` 能否推送到仓库：只回答能推送的用户。 */
 export async function canWrite(login) {
   const { permission } = await get(`/repos/${REPO}/collaborators/${encodeURIComponent(login)}/permission`);
   return permission === 'admin' || permission === 'write';
 }
 
 /**
- * Signs in as the weflow-bot GitHub App, whose client ID is the WEFLOW_BOT_CLIENT_ID variable and private key the
- * WEFLOW_BOT_PRIVATE_KEY secret: a JWT signed with the key buys a token of the app's installation that can write
- * issues and pull requests of this repository only.
+ * 以 GitHub App weflow-bot 的身份登录，它的 Client ID 是变量 WEFLOW_BOT_CLIENT_ID，私钥是 secret
+ * WEFLOW_BOT_PRIVATE_KEY：用私钥签名的 JWT 换来应用安装的令牌，这个令牌只能写本仓库的 issue 和 PR。
  */
 export async function signIn() {
   if (DRY_RUN) return;
@@ -125,7 +125,7 @@ export async function signIn() {
   if (!id || !BOT_KEY) throw new Error('the WEFLOW_BOT_CLIENT_ID variable or the WEFLOW_BOT_PRIVATE_KEY secret is not set');
   const part = (value) => Buffer.from(JSON.stringify(value)).toString('base64url');
   const now = Math.floor(Date.now() / 1000);
-  // GitHub takes a JWT that lives 10 minutes at most; issuing it a minute early allows for clock drift
+  // GitHub 只接受有效期不超过 10 分钟的 JWT；签发时间提前一分钟，以容忍时钟偏差
   const unsigned = `${part({ alg: 'RS256', typ: 'JWT' })}.${part({ iat: now - 60, exp: now + 540, iss: id })}`;
   const jwt = `${unsigned}.${createSign('RSA-SHA256').update(unsigned).sign(BOT_KEY, 'base64url')}`;
   const { data: installation } = await call('GET', `/repos/${REPO}/installation`, undefined, jwt);
@@ -143,17 +143,14 @@ function post(path, body) {
   return call('POST', path, body, botToken);
 }
 
-/** Marks what asked with 👀, so the asker sees it was picked up. */
+/** 给提问的内容加上 👀，让提问者知道已经开始处理。 */
 export async function react(ask) {
   if (!ask.reactOn) return;
   if (DRY_RUN) return console.log(`[dry run] 👀 on ${ask.reactOn}`);
   await post(ask.reactOn, { content: 'eyes' });
 }
 
-/**
- * The issue or pull request, its comments in order and, when a review asked, the review thread or the review's
- * inline comments.
- */
+/** 读取 issue 或 PR、按顺序排列的评论，以及在评审中提问时的评审讨论串或这次评审的行内评论。 */
 export async function readThread(ask) {
   const issue = await get(`/repos/${REPO}/issues/${ask.number}`);
   const comments = await getAll(`/repos/${REPO}/issues/${ask.number}/comments`);
@@ -169,12 +166,12 @@ export async function readThread(ask) {
   return { issue, comments, pr, review };
 }
 
-/** The commit checked out in the working directory. */
+/** 工作目录里检出的提交。 */
 export const checkoutSha = () => execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
 
 /**
- * Fetches the head of the pull request into the local branch `pr`, as objects only: its files are never checked
- * out, so a CLAUDE.md, settings or skills it adds or changes don't reach Claude Code.
+ * 把 PR 的 head 取到本地分支 `pr`，只取对象、不检出它的文件，
+ * PR 新增或改动的 CLAUDE.md、设置和 skill 因此不会被 Claude Code 读到。
  */
 export function fetchPrHead(pr) {
   const depth = String(Math.min(Math.max(pr.commits, 1), 250));
@@ -183,7 +180,7 @@ export function fetchPrHead(pr) {
   });
 }
 
-/** Posts `body` where the question was asked: under the review thread, or as a comment on the issue or PR. */
+/** 把 `body` 发在提问的地方：评审讨论串下，或者作为 issue 或 PR 的评论。 */
 export async function reply(ask, body) {
   const [path, what] = ask.reviewRoot
     ? [`/repos/${REPO}/pulls/${ask.number}/comments/${ask.reviewRoot}/replies`, `review thread ${ask.reviewRoot}`]
