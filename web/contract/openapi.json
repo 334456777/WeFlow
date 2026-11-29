@@ -8202,7 +8202,7 @@
           {
             "type": "string",
             "const": "api",
-            "description": "`weflow serve` 和消息推送为客户端写的文件（`api-media`、`push-avatar-files` 和 `serve-files`），\n运行中的 `weflow serve` 正在用的文件夹除外。"
+            "description": "`weflow serve` 为客户端写的文件（`serve-files`），运行中的 `weflow serve` 正在用的文件夹除外；以及桌面版的\nHTTP API 和消息推送写的 `api-media`、`push-avatar-files`，`cache_path` 指向桌面版的缓存目录时会有。"
           },
           {
             "type": "string",
