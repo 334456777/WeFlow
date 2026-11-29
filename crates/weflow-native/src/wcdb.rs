@@ -703,7 +703,7 @@ mod tests {
         let table = crate::msg::table_name_for("wxid_bob");
         let not_connected = |w: &Wcdb| {
             [
-                w.group_member_count("room1@chatroom").err(),
+                w.group_member_counts(&["room1@chatroom"]).err(),
                 w.chat_room_ext_buffer("room1@chatroom").err(),
                 w.emoticon_cdn_url("aabbccddeeff00112233445566778899").err(),
                 w.message_table_time_range("message/message_0.db", &table)
@@ -716,13 +716,11 @@ mod tests {
         assert!(not_connected(&w));
         w.open(&f.account_dir, &f.key_hex(), None).unwrap();
 
+        // 用户名去掉首尾空白、重复的和空的只查一次；不认识的群为 0
         assert_eq!(
-            w.group_member_count("room1@chatroom").unwrap(),
-            json!({"count": 3})
-        );
-        assert_eq!(
-            w.group_member_count("nobody@chatroom").unwrap(),
-            json!({"count": 0})
+            w.group_member_counts(&["room1@chatroom", " nobody@chatroom ", "room1@chatroom", ""])
+                .unwrap(),
+            json!({"room1@chatroom": 3, "nobody@chatroom": 0})
         );
         // 群昵称以 protobuf 写在 `ext_buffer` 里，门面交出它的十六进制
         let ext = w.chat_room_ext_buffer("room1@chatroom").unwrap();
