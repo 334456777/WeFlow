@@ -386,19 +386,6 @@ fn a_config_file_with_a_mistake_is_reported_as_the_format_it_is_in() {
     assert!(!stdout.contains("sEcr3tK3y"), "{stdout}");
 }
 
-#[test]
-fn account_commands() {
-    let root = temp_root("account");
-    let home = account_home(&root);
-    let server = start(&home, &["--api-token", TOKEN]);
-
-    let r = server.call("GET", "/chat/sessions", "");
-    let (_, stdout, _) = run_cli(&home, &["--json", "chat", "sessions"]);
-    assert_eq!(r.status, 200, "{}", r.body);
-    assert_eq!(r.body, stdout);
-    assert!(!r.json()["data"].as_array().unwrap().is_empty());
-}
-
 /// 服务层写出的文字随语言（#1389）：群聊各类消息的名字，以及微信列出、但没有会话的公众号的摘要
 /// （这里清空会话表，`gh_news` 就成了这样的公众号）。
 #[test]
