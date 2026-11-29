@@ -415,11 +415,6 @@ impl Wcdb {
         self.account()?.contact_type_counts()
     }
 
-    /// 群的成员数（见 [`Account::group_member_count`]）。
-    pub fn group_member_count(&self, chatroom_id: &str) -> Result<Value> {
-        self.account()?.group_member_count(chatroom_id)
-    }
-
     /// 群成员，与桌面版列出的相同（见 [`Account::group_members`]）。
     pub fn group_members(&self, chatroom_id: &str) -> Result<Value> {
         self.account()?.group_members(chatroom_id)

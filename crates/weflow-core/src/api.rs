@@ -69,8 +69,6 @@ pub struct ApiExportedMedia {
     pub file_name: String,
     /// 文件的完整路径。
     pub full_path: String,
-    /// 相对导出文件夹的路径：`<conversation>/<kind>s/<name>`。
-    pub relative_path: String,
     /// 只用于图片：导出的文件是缩略图（原图不在磁盘上）。
     pub thumbnail: bool,
 }

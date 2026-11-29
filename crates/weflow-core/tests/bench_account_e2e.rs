@@ -407,7 +407,7 @@ fn the_pictures_decrypt_and_the_wxgf_ones_decode() {
         if plain.is_wxgf {
             let decoded = weflow_core::image::wxgf_hevc_candidates(&plain.data)
                 .iter()
-                .find_map(|(_, stream)| weflow_core::hevc::to_jpeg(stream));
+                .find_map(|(_, stream)| weflow_core::hevc::decode_to_jpeg(stream).ok());
             assert!(decoded.is_some(), "{} does not decode", path.display());
             largest_jpeg = largest_jpeg.max(decoded.map_or(0, |j| j.len()));
         }

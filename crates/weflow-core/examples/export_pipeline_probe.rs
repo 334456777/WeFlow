@@ -492,8 +492,6 @@ fn stages(root: &Path, wcdb: &Wcdb, args: &Args) -> anyhow::Result<()> {
                 session: SessionInfo {
                     id: ROOM.into(),
                     display_name: "Probe room".into(),
-                    nickname: String::new(),
-                    remark: String::new(),
                     is_group: true,
                 },
                 my_wxid: "wxid_me".into(),

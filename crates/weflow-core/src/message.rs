@@ -3,7 +3,6 @@
 //! 输入数据库的消息行（[`MsgRow`]），输出 [`ExportMsg`] 和给人读的文字。
 //! 文字与桌面版的导出相同，两边的导出可以逐条对照。`[图片]` 这类占位文字是数据，与桌面版一致，不随 CLI 的语言变化。
 
-use serde_json::Value;
 use weflow_native::msg_row::MsgRow;
 
 pub(crate) mod appmsg;
@@ -133,11 +132,6 @@ pub struct ExportMsg {
 const _: () = assert!(size_of::<ExportMsg>() == 536);
 
 impl ExportMsg {
-    /// 消息的 JSON 形式，即 [`crate::contract::MessageView`]。
-    pub fn to_json(&self, my_wxid: &str) -> Value {
-        serde_json::to_value(crate::contract::MessageView::of(self, my_wxid)).unwrap_or_default()
-    }
-
     /// 十进制、不带前导零的服务器 ID；没有时为 `None`。
     pub fn platform_message_id(&self) -> Option<String> {
         match &self.server_id_raw {

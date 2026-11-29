@@ -334,7 +334,8 @@ impl std::fmt::Debug for RecordStore {
     }
 }
 
-fn start_of_today_ms() -> i64 {
+/// 今天本地时间零点的 Unix 毫秒时间；这个时刻不存在时为 0。
+pub(crate) fn start_of_today_ms() -> i64 {
     let n = Local::now();
     Local
         .with_ymd_and_hms(n.year(), n.month(), n.day(), 0, 0, 0)

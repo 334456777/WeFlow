@@ -31,11 +31,8 @@ impl ServiceHub {
                 h.finalize().iter().map(|b| format!("{b:02x}")).collect()
             });
         let dir = self.emoji_cache_dir();
-        for ext in [".gif", ".png", ".webp", ".jpg", ".jpeg"] {
-            let p = dir.join(format!("{key}{ext}"));
-            if p.exists() {
-                return Ok(p);
-            }
+        if let Some(p) = Self::cached_emoji(&dir, &key) {
+            return Ok(p);
         }
         // 校验证书，只有证书上写着别的主机名的那几台表情主机除外（#814）
         let client = crate::http_client::builder()
@@ -79,7 +76,6 @@ impl ServiceHub {
         wcdb: &weflow_native::wcdb::Wcdb,
         msg: &ChatMessage,
         talker: &str,
-        safe_talker: &str,
         session_dir: &Path,
         opts: &ApiMediaOptions,
     ) -> Option<ApiExportedMedia> {
@@ -88,7 +84,6 @@ impl ServiceHub {
                 self.message_file(wcdb, msg.file_md5(), msg.file_name(), msg.create_time)?;
             let to = MediaTarget {
                 session_dir,
-                safe_talker,
                 written: None,
             };
             return put_media(
@@ -119,7 +114,6 @@ impl ServiceHub {
             );
             let to = MediaTarget {
                 session_dir,
-                safe_talker,
                 written: None,
             };
             return put_media(
@@ -130,7 +124,7 @@ impl ServiceHub {
                 false,
             );
         }
-        self.export_local_media(msg, talker, safe_talker, session_dir, opts, None)
+        self.export_local_media(msg, talker, session_dir, opts, None)
     }
 
     /// 把 `msgs` 的媒体复制到 `<out dir>/media/<out name>/{images,voices,videos,emojis,files}`，
@@ -177,17 +171,13 @@ impl ServiceHub {
             }),
             ..Default::default()
         };
-        let safe = api::sanitize_file_name(session_id, "session");
         let total = todo.len();
         let mut results: Vec<Option<ApiExportedMedia>> = (0..total).map(|_| None).collect();
         // 两轮共用一个计数器，进度不会倒退
         let finished = std::sync::atomic::AtomicUsize::new(0);
         {
             let local: Vec<usize> = (0..total).filter(|k| !in_order(&msgs[todo[*k]])).collect();
-            let workers = std::thread::available_parallelism()
-                .map_or(2, |n| n.get())
-                .clamp(1, 8)
-                .min(local.len().max(1));
+            let workers = media_workers(local.len());
             let next = std::sync::atomic::AtomicUsize::new(0);
             let found = std::sync::Mutex::new(Vec::<(usize, Option<ApiExportedMedia>)>::new());
             let run = ExportRun::new(self);
@@ -200,7 +190,6 @@ impl ServiceHub {
                         let r = self.export_local_media(
                             &chat_msg(&shared[todo[k]]),
                             session_id,
-                            &safe,
                             &session_dir,
                             opts,
                             Some(&run),
@@ -221,7 +210,6 @@ impl ServiceHub {
                     results[k] = self.export_local_media(
                         &chat_msg(&shared[todo[k]]),
                         session_id,
-                        &safe,
                         &session_dir,
                         opts,
                         Some(&run),
@@ -233,14 +221,7 @@ impl ServiceHub {
             let m = &msgs[todo[k]];
             if in_order(m) {
                 results[k] = self
-                    .export_media_for_message(
-                        wcdb,
-                        &chat_msg(m),
-                        session_id,
-                        &safe,
-                        &session_dir,
-                        opts,
-                    )
+                    .export_media_for_message(wcdb, &chat_msg(m), session_id, &session_dir, opts)
                     .await;
                 let done = finished.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
                 self.emit_progress("export", "copying media", done, total);
@@ -291,7 +272,7 @@ impl ServiceHub {
         prefix: &str,
         source: api::AvatarSource,
     ) -> HashMap<String, String> {
-        let me = self.wmy();
+        let me = self.my_wxid_cleaned();
         let is_group = session_id.ends_with("@chatroom");
         let mut users: Vec<String> = Vec::new();
         for m in msgs {
@@ -401,14 +382,12 @@ impl ServiceHub {
         &self,
         msg: &ChatMessage,
         talker: &str,
-        safe_talker: &str,
         session_dir: &Path,
         opts: &ApiMediaOptions,
         run: Option<&ExportRun>,
     ) -> Option<ApiExportedMedia> {
         let to = MediaTarget {
             session_dir,
-            safe_talker,
             written: run.map(|r| &r.files),
         };
         let put = |kind: &'static str,
@@ -670,7 +649,6 @@ impl ExportRun {
 /// 一个会话的媒体放到哪里。
 struct MediaTarget<'a> {
     session_dir: &'a Path,
-    safe_talker: &'a str,
     /// 它所属的这次导出写过的文件；一次导出多条消息时才有。
     written: Option<&'a ExportedFiles>,
 }
@@ -692,7 +670,7 @@ fn put_media(
     source: MediaSource<'_>,
     thumbnail: bool,
 ) -> Option<ApiExportedMedia> {
-    let (session_dir, safe_talker) = (to.session_dir, to.safe_talker);
+    let session_dir = to.session_dir;
     let full = file_name
         .split('/')
         .fold(session_dir.join(sub), |path, part| path.join(part));
@@ -770,11 +748,18 @@ fn put_media(
     }
     Some(ApiExportedMedia {
         kind,
-        file_name: file_name.clone(),
+        file_name,
         full_path: full.to_string_lossy().to_string(),
-        relative_path: format!("{safe_talker}/{sub}/{file_name}"),
         thumbnail: false,
     })
+}
+
+/// 在多个线程上复制 `jobs` 条消息的媒体时用几个线程：处理器的个数，最多 8 个，不超过 `jobs`（至少 1 个）。
+fn media_workers(jobs: usize) -> usize {
+    std::thread::available_parallelism()
+        .map_or(2, |n| n.get())
+        .clamp(1, 8)
+        .min(jobs.max(1))
 }
 
 /// 建好文件夹 `dir` 及其上级；返回 `dir` 是否是新建的（`false` 表示它本来就在）。
@@ -919,7 +904,7 @@ impl ServiceHub {
             (&[47], "emoji", opts.emojis),
             (&chat::FILE_APP_TYPES, "file", opts.files),
         ];
-        let my = self.wmy();
+        let my = self.my_wxid_cleaned();
 
         // 第一轮：先收集媒体消息，进度条才知道总数
         self.emit_progress("media", "scanning messages", 0, sessions.len());
@@ -962,10 +947,7 @@ impl ServiceHub {
             let local: Vec<usize> = (0..total)
                 .filter(|i| !copied_in_order(work[*i].2.local_type, work[*i].2.xml_type()))
                 .collect();
-            let workers = std::thread::available_parallelism()
-                .map_or(2, |n| n.get())
-                .clamp(1, 8)
-                .min(local.len().max(1));
+            let workers = media_workers(local.len());
             let next = std::sync::atomic::AtomicUsize::new(0);
             let finished = std::sync::atomic::AtomicUsize::new(0);
             let results = std::sync::Mutex::new(Vec::<(usize, Option<ApiExportedMedia>)>::new());
@@ -976,9 +958,8 @@ impl ServiceHub {
                         let k = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         let Some(&i) = local.get(k) else { break };
                         let (sid, _, msg) = &work[i];
-                        let safe = api::sanitize_file_name(sid, "session");
-                        let dir = out.join(&safe);
-                        let r = self.export_local_media(msg, sid, &safe, &dir, &opts, Some(&run));
+                        let dir = out.join(api::sanitize_file_name(sid, "session"));
+                        let r = self.export_local_media(msg, sid, &dir, &opts, Some(&run));
                         results.lock_or_panic().push((i, r));
                         let n = finished.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
                         self.emit_progress(
@@ -997,20 +978,17 @@ impl ServiceHub {
             for &i in &local {
                 if matches!(done[i], Some(None)) && work[i].2.local_type == 3 {
                     let (sid, _, msg) = &work[i];
-                    let safe = api::sanitize_file_name(sid, "session");
-                    let dir = out.join(&safe);
-                    done[i] =
-                        Some(self.export_local_media(msg, sid, &safe, &dir, &opts, Some(&run)));
+                    let dir = out.join(api::sanitize_file_name(sid, "session"));
+                    done[i] = Some(self.export_local_media(msg, sid, &dir, &opts, Some(&run)));
                 }
             }
         }
         for (n, (sid, kind, msg)) in work.iter().enumerate() {
-            let safe = api::sanitize_file_name(sid, "session");
-            let session_dir = out.join(&safe);
+            let session_dir = out.join(api::sanitize_file_name(sid, "session"));
             let (exported, in_parallel) = match done[n].take() {
                 Some(r) => (r, true),
                 None => (
-                    self.export_media_for_message(&wcdb, msg, sid, &safe, &session_dir, &opts)
+                    self.export_media_for_message(&wcdb, msg, sid, &session_dir, &opts)
                         .await,
                     false,
                 ),
@@ -1092,7 +1070,6 @@ mod tests {
             let written = ExportedFiles::default();
             let to = MediaTarget {
                 session_dir: &dir,
-                safe_talker: "s",
                 written: Some(&written),
             };
             for (bytes, thumbnail) in order {
@@ -1128,7 +1105,6 @@ mod tests {
             let written = ExportedFiles::default();
             let to = MediaTarget {
                 session_dir: &dir,
-                safe_talker: "s",
                 written: Some(&written),
             };
             std::thread::scope(|s| {
@@ -1173,7 +1149,6 @@ mod tests {
         let written = ExportedFiles::default();
         let to = MediaTarget {
             session_dir: &dir,
-            safe_talker: "s",
             written: Some(&written),
         };
         assert!(put(&to, b"cut short? no: whole", false).is_some());
@@ -1185,7 +1160,6 @@ mod tests {
         // 新的文件夹在导出写入期间同样有标记
         let other = MediaTarget {
             session_dir: &dir.join("other"),
-            safe_talker: "s",
             written: Some(&written),
         };
         assert!(put(&other, b"new", false).is_some());
@@ -1201,7 +1175,6 @@ mod tests {
         let written = ExportedFiles::default();
         let to = MediaTarget {
             session_dir: &dir,
-            safe_talker: "s",
             written: Some(&written),
         };
         assert!(put(&to, b"a later, larger image", false).is_some());
@@ -1228,7 +1201,6 @@ mod tests {
         let written = ExportedFiles::default();
         let to = MediaTarget {
             session_dir: &dir,
-            safe_talker: "s",
             written: Some(&written),
         };
         assert!(put(&to, b"a newer, larger image", false).is_some());

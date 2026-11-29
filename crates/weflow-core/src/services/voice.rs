@@ -59,21 +59,21 @@ fn voice_cache_key(session_id: &str, msg_id: &str, create_time: Option<i64>) -> 
     }
 }
 
+/// 读语音数据时依次试的用户名：发送者、会话和账号 `my`，去掉空的和重复的。
+fn voice_candidates(sender: &str, session_id: &str, my: &str) -> Vec<String> {
+    let mut c: Vec<String> = Vec::new();
+    for v in [sender, session_id, my] {
+        if !v.is_empty() && !c.iter().any(|x| x == v) {
+            c.push(v.to_string());
+        }
+    }
+    c
+}
+
 impl ServiceHub {
     /// 解码后的语音存放的目录：缓存目录下的 `Voices`。
     pub fn voice_cache_dir(&self) -> PathBuf {
         self.cache_base().join("Voices")
-    }
-
-    fn voice_candidates(&self, session_id: &str, sender: Option<&str>) -> Vec<String> {
-        let my = self.my_wxid_cleaned();
-        let mut c: Vec<String> = Vec::new();
-        for v in [sender.unwrap_or(""), session_id, my.as_str()] {
-            if !v.is_empty() && !c.iter().any(|x| x == v) {
-                c.push(v.to_string());
-            }
-        }
-        c
     }
 
     /// 媒体数据库中一条语音消息的 SILK 数据。
@@ -230,7 +230,11 @@ impl ServiceHub {
                 return Ok(bytes);
             }
         }
-        let candidates = self.voice_candidates(session_id, sender.as_deref());
+        let candidates = voice_candidates(
+            sender.as_deref().unwrap_or(""),
+            session_id,
+            &self.my_wxid_cleaned(),
+        );
         let silk = self
             .voice_silk_from_media_db(
                 wcdb,
@@ -342,12 +346,7 @@ impl ServiceHub {
                 .unwrap_or("")
                 .trim()
                 .to_string();
-            let mut candidates: Vec<String> = Vec::new();
-            for v in [sender.as_str(), session_id, my.as_str()] {
-                if !v.is_empty() && !candidates.iter().any(|c| c == v) {
-                    candidates.push(v.to_string());
-                }
-            }
+            let candidates = voice_candidates(&sender, session_id, &my);
             let svr = item
                 .get("serverId")
                 .cloned()

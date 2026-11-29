@@ -64,10 +64,6 @@ pub struct SessionInfo {
     pub id: String,
     /// 会话的名字：依次取备注、昵称、微信号、用户名中第一个不为空的。
     pub display_name: String,
-    /// 联系人的昵称；没有时为空。
-    pub nickname: String,
-    /// 账号所有者给联系人的备注；没有时为空。
-    pub remark: String,
     /// 是否为群聊。
     pub is_group: bool,
 }
@@ -174,7 +170,6 @@ impl Exporter<'_, '_> {
             wxid: resolved,
             nickname,
             remark,
-            alias,
             group_nickname,
             display_name,
         }
@@ -795,8 +790,6 @@ mod tests {
             session: SessionInfo {
                 id: "wxid_bob".into(),
                 display_name: "Bobby".into(),
-                nickname: "Bob".into(),
-                remark: "Bobby".into(),
                 is_group: group,
             },
             my_wxid: "wxid_me".into(),
@@ -845,8 +838,6 @@ mod tests {
             session: SessionInfo {
                 id: "room@chatroom".into(),
                 display_name: "Room".into(),
-                nickname: "Room".into(),
-                remark: String::new(),
                 is_group: true,
             },
             my_wxid: "wxid_me".into(),
@@ -905,8 +896,6 @@ mod tests {
             session: SessionInfo {
                 id: "wxid_bob".into(),
                 display_name: "Bob".into(),
-                nickname: "Bob".into(),
-                remark: String::new(),
                 is_group: false,
             },
             my_wxid: "wxid_me".into(),
@@ -996,8 +985,6 @@ mod tests {
             session: SessionInfo {
                 id: "room@chatroom".into(),
                 display_name: "Room".into(),
-                nickname: "Room".into(),
-                remark: String::new(),
                 is_group: true,
             },
             my_wxid: "wxid_me".into(),
@@ -1381,8 +1368,6 @@ mod tests {
             session: SessionInfo {
                 id: "wxid_bob".into(),
                 display_name: "Bobby".into(),
-                nickname: "Bob".into(),
-                remark: "Bobby".into(),
                 is_group: false,
             },
             my_wxid: "wxid_me".into(),

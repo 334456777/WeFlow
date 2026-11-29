@@ -211,9 +211,7 @@ impl ServiceHub {
         cleaned_wxid: &str,
         excluded: Option<&HashSet<String>>,
     ) -> AppResult<Vec<String>> {
-        let raw = wcdb
-            .sessions()
-            .map_err(|e| AppError::native(format!("{e:#}")))?;
+        let raw = wcdb.sessions().map_err(AppError::from_native)?;
         let rows = raw.as_array().cloned().unwrap_or_default();
         let own;
         let excluded = match excluded {
@@ -248,7 +246,7 @@ impl ServiceHub {
     ) -> AppResult<Value> {
         let (b, e) = normalize_range(begin, end);
         wcdb.aggregate_stats(session_ids, b, e)
-            .map_err(|err| AppError::native(format!("{err:#}")))
+            .map_err(AppError::from_native)
     }
 
     /// 数据库层的聚合结果为空时的后备：用 `open_message_cursor` 逐批读出消息再统计。
@@ -389,7 +387,7 @@ impl ServiceHub {
         let wcdb = self.open_wcdb()?;
         // 每项统计都先读会话列表，再读消息
         wcdb.prefetch(&[Databases::Sessions, Databases::Messages])
-            .map_err(|e| AppError::native(format!("{e:#}")))?;
+            .map_err(AppError::from_native)?;
         Ok((wcdb, clean_account_dir_name(&wxid)))
     }
 

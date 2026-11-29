@@ -230,8 +230,6 @@ pub struct Profile {
     pub nickname: String,
     /// 账号所有者给发送者的备注；没有时为空。
     pub remark: String,
-    /// 发送者的微信号；没有时为空。
-    pub alias: String,
     /// 发送者的群昵称；没有时或在私聊中为空。
     pub group_nickname: String,
     /// 按导出的 [`DisplayPref`] 显示的名字。

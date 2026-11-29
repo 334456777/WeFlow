@@ -28,10 +28,6 @@ use weflow_native::wcdb::Databases;
 /// 保存为 `(8 << 32) | 49` 的表情和 `(24 << 32) | 49` 的笔记不是文件。
 pub(super) const FILE_APP_TYPES: [i64; 2] = [49, (6 << 32) | 49];
 
-fn native(e: anyhow::Error) -> AppError {
-    AppError::from_native(e)
-}
-
 /// `local_id` 指的消息，没有时为 `None`。
 ///
 /// 本地 ID 只在一个消息库内唯一，所以多个消息库都有它时，先按 `create_time`（秒）、
@@ -46,7 +42,7 @@ pub(crate) fn message_by_local_id(
     let create_time = create_time.filter(|t| *t > 0);
     let mut rows = wcdb
         .messages_by_local_id(session_id, local_id, create_time)
-        .map_err(native)?;
+        .map_err(AppError::from_native)?;
     if rows.len() > 1 {
         if let Some(want) = local_type {
             let of_type = |r: &MsgRow| r.local_type & 0xFFFF_FFFF == want;
@@ -102,39 +98,6 @@ fn identity_keys(raw: &str) -> Vec<String> {
     } else {
         vec![lower]
     }
-}
-
-fn member_username(member: &Value) -> String {
-    if let Some(s) = member.as_str() {
-        return s.trim().to_string();
-    }
-    [
-        "username",
-        "userName",
-        "user_name",
-        "encryptUsername",
-        "encryptUserName",
-        "encrypt_username",
-        "originalName",
-    ]
-    .iter()
-    .find_map(|k| {
-        member
-            .get(*k)
-            .and_then(Value::as_str)
-            .filter(|s| !s.trim().is_empty())
-    })
-    .unwrap_or("")
-    .trim()
-    .to_string()
-}
-
-fn member_list(value: &Value) -> Vec<Value> {
-    value
-        .as_array()
-        .cloned()
-        .or_else(|| value.get("members").and_then(Value::as_array).cloned())
-        .unwrap_or_default()
 }
 
 fn num(v: &Value, key: &str) -> i64 {
@@ -221,7 +184,7 @@ impl ServiceHub {
         }
         self.open_wcdb()?
             .message_by_server_id(session_id, server_id)
-            .map_err(native)?
+            .map_err(AppError::from_native)?
             .ok_or_else(|| AppError::not_found("message not found"))
     }
 
@@ -264,7 +227,7 @@ impl ServiceHub {
         let wcdb = self.open_wcdb()?;
         let raw = wcdb
             .session_message_date_counts(session_id)
-            .map_err(native)?;
+            .map_err(AppError::from_native)?;
         let mut counts = BTreeMap::new();
         if let Some(obj) = raw.as_object() {
             for (date, value) in obj {
@@ -294,7 +257,9 @@ impl ServiceHub {
             return Ok(IndexMap::new());
         }
         let wcdb = self.open_wcdb()?;
-        let raw = wcdb.session_message_counts(&ids).map_err(native)?;
+        let raw = wcdb
+            .session_message_counts(&ids)
+            .map_err(AppError::from_native)?;
         Ok(ids
             .into_iter()
             .map(|id| {
@@ -315,7 +280,7 @@ impl ServiceHub {
             return Ok(IndexMap::new());
         }
         let wcdb = self.open_wcdb()?;
-        let raw = wcdb.contact_status(&ids).map_err(native)?;
+        let raw = wcdb.contact_status(&ids).map_err(AppError::from_native)?;
         Ok(ids
             .into_iter()
             .map(|id| {
@@ -547,7 +512,7 @@ impl ServiceHub {
             Databases::Sessions,
             Databases::Contacts,
         ])
-        .map_err(|e| AppError::native(format!("{e:#}")))?;
+        .map_err(AppError::from_native)?;
         let begin = crate::message::time::normalize_timestamp_seconds(crate::num::i64_f64(begin));
         let end = crate::message::time::normalize_timestamp_seconds(crate::num::i64_f64(end));
         let options = json!({
@@ -604,8 +569,8 @@ impl ServiceHub {
                     let members = wcdb.group_members(gid).unwrap_or(Value::Null);
                     let mut touched: HashSet<String> = HashSet::new();
                     let mut friend_members: HashSet<String> = HashSet::new();
-                    for m in member_list(&members) {
-                        let keys = identity_keys(&member_username(&m));
+                    for m in members.as_array().into_iter().flatten() {
+                        let keys = identity_keys(m["username"].as_str().unwrap_or(""));
                         let Some(canonical) = keys.first().cloned() else {
                             continue;
                         };
@@ -854,7 +819,7 @@ impl ServiceHub {
         if requested.is_empty() {
             for s in wcdb
                 .sessions()
-                .map_err(native)?
+                .map_err(AppError::from_native)?
                 .as_array()
                 .into_iter()
                 .flatten()
@@ -892,7 +857,9 @@ impl ServiceHub {
         let place = |p: &MsgPos| (p.sort_seq, p.create_time, p.local_id);
         // （位置，会话，消息，种类），按列出的顺序
         let mut items: Vec<(MsgPos, String, ExportMsg, ResourceKind)> = Vec::new();
-        let tables = wcdb.message_tables_by_name().map_err(native)?;
+        let tables = wcdb
+            .message_tables_by_name()
+            .map_err(AppError::from_native)?;
         for (sid, last) in &sessions {
             let floor = (items.len() >= want).then(|| items[want - 1].0.sort_seq);
             let newest = last.saturating_add(SLACK_SECS);
@@ -911,13 +878,6 @@ impl ServiceHub {
                 };
                 (*pos, ties)
             });
-            let opts = CollectOptions {
-                session_id: sid,
-                my_wxid: &my,
-                start: None,
-                end: None,
-                sender_filter: None,
-            };
             // 存在多个数据库中的消息（重新同步过的）只列一次
             let mut seen: HashSet<(i64, i64, i64)> = HashSet::new();
             let mut from = from;
@@ -933,16 +893,14 @@ impl ServiceHub {
                         floor.unwrap_or(0),
                         crate::num::count_i64(want),
                     )
-                    .map_err(native)?;
+                    .map_err(AppError::from_native)?;
                 let (count, end) = (rows.len(), rows.last().map(MsgRow::pos));
                 for row in rows {
                     let pos = row.pos();
                     if !seen.insert(place(&pos)) {
                         continue;
                     }
-                    let Some(m) = collect_rows(vec![row], &opts).pop() else {
-                        continue;
-                    };
+                    let m = export_msg_of(row, sid, &my);
                     let Some(kind) = Self::resource_type(&m) else {
                         continue;
                     };
@@ -1001,7 +959,7 @@ impl ServiceHub {
         let wcdb = self.open_wcdb()?;
         let rows = wcdb
             .messages_by_type(session_id, 3, Order::NewestFirst)
-            .map_err(native)?;
+            .map_err(AppError::from_native)?;
         let msgs = self.normalize_row(rows, session_id);
         let mut images: Vec<(i64, ImageRef)> = msgs
             .into_iter()
@@ -1044,7 +1002,7 @@ impl ServiceHub {
         let wcdb = self.open_wcdb()?;
         let rows = wcdb
             .messages_by_type(session_id, 34, Order::NewestFirst)
-            .map_err(native)?;
+            .map_err(AppError::from_native)?;
         let my = self.my_wxid_cleaned();
         let mut msgs = self.normalize_row(rows, session_id);
         msgs.sort_by_key(|a| std::cmp::Reverse(a.create_time));
@@ -1084,7 +1042,7 @@ impl ServiceHub {
         let wcdb = self.open_wcdb()?;
         let ids: Vec<String> = match session_id.map(str::trim).filter(|s| !s.is_empty()) {
             Some(s) => vec![s.to_string()],
-            None => extract_session_ids(&wcdb.sessions().map_err(native)?),
+            None => extract_session_ids(&wcdb.sessions().map_err(AppError::from_native)?),
         };
         let ids = uniq(&ids);
         let (rows, has_more) = wcdb
@@ -1096,25 +1054,13 @@ impl ServiceHub {
                 limit,
                 offset,
             )
-            .map_err(native)?;
+            .map_err(AppError::from_native)?;
         let my = self.my_wxid_cleaned();
         let names = self.contact_names(&wcdb, &ids);
         let mut items: Vec<MediaStreamItem> = Vec::new();
         for hit in rows {
             let sid = hit.session_id;
-            let msgs = collect_rows(
-                vec![hit.row],
-                &CollectOptions {
-                    session_id: &sid,
-                    my_wxid: &my,
-                    start: None,
-                    end: None,
-                    sender_filter: None,
-                },
-            );
-            let Some(m) = msgs.into_iter().next() else {
-                continue;
-            };
+            let m = export_msg_of(hit.row, &sid, &my);
             let kind = if m.local_type == 43 { "video" } else { "image" };
             items.push(MediaStreamItem {
                 message: MessageView::of(&m, &my),
@@ -1145,17 +1091,14 @@ impl ServiceHub {
         let wcdb = self.open_wcdb()?;
         let nicks = if chatroom_id.ends_with("@chatroom") {
             let v = wcdb.group_nicknames(chatroom_id).unwrap_or(Value::Null);
-            let obj = v
-                .get("nicknames")
-                .and_then(Value::as_object)
-                .or_else(|| v.as_object());
             build_trusted_group_nicknames(
-                obj.map(|o| {
-                    o.iter()
-                        .filter_map(|(k, n)| n.as_str().map(|s| (k.clone(), s.to_string())))
-                        .collect::<Vec<_>>()
-                })
-                .unwrap_or_default(),
+                v.as_object()
+                    .map(|o| {
+                        o.iter()
+                            .filter_map(|(k, n)| n.as_str().map(|s| (k.clone(), s.to_string())))
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default(),
             )
         } else {
             HashMap::new()
@@ -1202,8 +1145,7 @@ impl ServiceHub {
     /// 账号没有配置好时返回配置错误，读取数据库失败时返回数据库层的错误。
     pub fn sessions(&self) -> AppResult<Value> {
         let wcdb = self.open_wcdb()?;
-        wcdb.sessions()
-            .map_err(|err| AppError::native(format!("{err:#}")))
+        wcdb.sessions().map_err(AppError::from_native)
     }
 
     /// `export sessions` 写出的列表：[`Self::sessions`]，每个会话在 `username` 之后加上
@@ -1214,9 +1156,7 @@ impl ServiceHub {
     /// 账号没有配置好时返回配置错误，读取数据库失败时返回数据库层的错误。
     pub fn sessions_with_names(&self) -> AppResult<Value> {
         let wcdb = self.open_wcdb()?;
-        let sessions = wcdb
-            .sessions()
-            .map_err(|err| AppError::native(format!("{err:#}")))?;
+        let sessions = wcdb.sessions().map_err(AppError::from_native)?;
         let Value::Array(rows) = sessions else {
             return Ok(sessions);
         };
@@ -1259,7 +1199,7 @@ impl ServiceHub {
     pub fn messages(&self, session_id: &str, limit: i32, offset: i32) -> AppResult<Vec<MsgRow>> {
         let wcdb = self.open_wcdb()?;
         wcdb.messages(session_id, limit, offset)
-            .map_err(|err| AppError::native(format!("{err:#}")))
+            .map_err(AppError::from_native)
     }
 
     /// `chat messages` 的一页，从新到旧，返回类型化的行（#492）。
@@ -1297,7 +1237,7 @@ impl ServiceHub {
             Some(from) => wcdb.messages_from(session_id, limit, from),
             None => wcdb.messages(session_id, limit, offset),
         }
-        .map_err(|err| AppError::native(format!("{err:#}")))
+        .map_err(AppError::from_native)
     }
 
     /// `chat messages --since`：在 `seconds`（Unix 时间）或之后发送的最早的 `limit` 条消息，仍按从新到旧排列，
@@ -1315,7 +1255,7 @@ impl ServiceHub {
         use weflow_native::msg::{MsgPos, PageFrom};
         self.open_wcdb()?
             .messages_from(session_id, limit, PageFrom::After(MsgPos::at_time(seconds)))
-            .map_err(|err| AppError::native(format!("{err:#}")))
+            .map_err(AppError::from_native)
     }
 
     /// 把一个会话的类型化的行转成聊天窗口显示的样子，每条带自己的 `_cursor`（#492）。
@@ -1325,7 +1265,7 @@ impl ServiceHub {
         session_id: &str,
     ) -> Vec<crate::contract::ParsedMessage> {
         let cursors: Vec<String> = rows.iter().map(|r| r.pos().token()).collect();
-        chat_msg::map_msg_rows(rows, session_id, &self.wmy())
+        chat_msg::map_msg_rows(rows, session_id, &self.my_wxid_cleaned())
             .into_iter()
             .zip(cursors)
             .map(|(message, cursor)| crate::contract::ParsedMessage {
@@ -1362,13 +1302,13 @@ impl ServiceHub {
     ) -> AppResult<Vec<SessionRow>> {
         let wcdb = self.open_wcdb()?;
         wcdb.search(keyword, session_id, limit, offset, begin, end)
-            .map_err(|err| AppError::native(format!("{err:#}")))
+            .map_err(AppError::from_native)
     }
 
     /// `chat search --parsed`：每条搜到的消息按聊天窗口的样子给出，带上 `_cursor`（从这里翻它所在的会话）
     /// 和 `_session_id`。
     pub fn parsed_hits(&self, hits: Vec<SessionRow>) -> Vec<crate::contract::ParsedMessage> {
-        let my = self.wmy();
+        let my = self.my_wxid_cleaned();
         hits.into_iter()
             .map(|hit| {
                 let cursor = hit.row.pos().token();
@@ -1389,8 +1329,7 @@ impl ServiceHub {
     /// 账号没有配置好时返回配置错误，读取数据库失败时返回数据库层的错误。
     pub fn contacts(&self) -> AppResult<Value> {
         let wcdb = self.open_wcdb()?;
-        wcdb.contacts()
-            .map_err(|err| AppError::native(format!("{err:#}")))
+        wcdb.contacts().map_err(AppError::from_native)
     }
 
     /// 一个联系人的行，不认识时为 `{}`（`chat contact`）。
@@ -1400,8 +1339,7 @@ impl ServiceHub {
     /// 账号没有配置好时返回配置错误，读取数据库失败时返回数据库层的错误。
     pub fn contact(&self, username: &str) -> AppResult<Value> {
         let wcdb = self.open_wcdb()?;
-        wcdb.contact(username)
-            .map_err(|err| AppError::native(format!("{err:#}")))
+        wcdb.contact(username).map_err(AppError::from_native)
     }
 
     /// `{ "private", "group", "official", "former_friend" }`：每类联系人各有多少。
@@ -1411,28 +1349,7 @@ impl ServiceHub {
     /// 账号没有配置好时返回配置错误，读取数据库失败时返回数据库层的错误。
     pub fn contact_type_counts(&self) -> AppResult<Value> {
         let wcdb = self.open_wcdb()?;
-        wcdb.contact_type_counts()
-            .map_err(|err| AppError::native(format!("{err:#}")))
-    }
-
-    /// 群的成员、他们的群昵称和人数，合成一个 JSON 对象。
-    ///
-    /// # Errors
-    ///
-    /// 账号没有配置好时返回配置错误，读不出成员时返回数据库层的错误。
-    pub fn group_members(&self, chatroom_id: &str) -> AppResult<Value> {
-        let wcdb = self.open_wcdb()?;
-        let members = wcdb
-            .group_members(chatroom_id)
-            .map_err(|err| AppError::native(format!("{err:#}")))?;
-        let nicknames = wcdb.group_nicknames(chatroom_id).unwrap_or(Value::Null);
-        let count = wcdb.group_member_count(chatroom_id).unwrap_or(Value::Null);
-        Ok(json!({
-            "chatroomId": chatroom_id,
-            "members": members,
-            "nicknames": nicknames,
-            "count": count
-        }))
+        wcdb.contact_type_counts().map_err(AppError::from_native)
     }
 
     /// 从 `min_time` 起按时间升序读出的一批消息（游标的一次读取）。
@@ -1466,24 +1383,12 @@ impl ServiceHub {
                 0,
                 Columns::All,
             )
-            .map_err(|e| AppError::native(format!("{e:#}")))?;
+            .map_err(AppError::from_native)?;
         let fetched = wcdb.fetch_message_batch(cursor);
         let _ = wcdb.close_message_cursor(cursor);
-        let (rows, _) = fetched.map_err(|e| AppError::native(format!("{e:#}")))?;
-        let mut msgs = chat_msg::map_msg_rows(rows, session_id, &self.wmy());
-        // 两条都有排序序号时按它排，否则依次按时间、排序序号、本地 ID 和服务器 ID 排
-        msgs.sort_by(|a, b| {
-            let (asq, bsq) = (a.sort_seq.max(0), b.sort_seq.max(0));
-            if asq > 0 && bsq > 0 && asq != bsq {
-                return asq.cmp(&bsq);
-            }
-            a.create_time
-                .max(0)
-                .cmp(&b.create_time.max(0))
-                .then(asq.cmp(&bsq))
-                .then(a.local_id.max(0).cmp(&b.local_id.max(0)))
-                .then(a.server_id.max(0).cmp(&b.server_id.max(0)))
-        });
+        let (rows, _) = fetched.map_err(AppError::from_native)?;
+        let mut msgs = chat_msg::map_msg_rows(rows, session_id, &self.my_wxid_cleaned());
+        msgs.sort_by(oldest_first);
         Ok(msgs)
     }
 
@@ -1503,8 +1408,8 @@ impl ServiceHub {
         let page = limit.clamp(1, 500);
         let rows = wcdb
             .messages(session_id, crate::num::saturating_i32(page), 0)
-            .map_err(|e| AppError::native(format!("{e:#}")))?;
-        let mapped = chat_msg::map_msg_rows(rows, session_id, &self.wmy());
+            .map_err(AppError::from_native)?;
+        let mapped = chat_msg::map_msg_rows(rows, session_id, &self.my_wxid_cleaned());
         let is_group = session_id.contains("@chatroom");
         let visible: Vec<ChatMessage> = mapped
             .iter()
@@ -1522,20 +1427,23 @@ impl ServiceHub {
         } else {
             visible
         };
-        out.sort_by(|a, b| {
-            let (asq, bsq) = (a.sort_seq.max(0), b.sort_seq.max(0));
-            if asq > 0 && bsq > 0 && asq != bsq {
-                return asq.cmp(&bsq);
-            }
-            a.create_time
-                .max(0)
-                .cmp(&b.create_time.max(0))
-                .then(asq.cmp(&bsq))
-                .then(a.local_id.max(0).cmp(&b.local_id.max(0)))
-                .then(a.server_id.max(0).cmp(&b.server_id.max(0)))
-        });
+        out.sort_by(oldest_first);
         Ok(out)
     }
+}
+
+/// 消息从旧到新的顺序：两条都有排序序号时按它排，否则依次按时间、排序序号、本地 ID 和服务器 ID 排。
+fn oldest_first(a: &ChatMessage, b: &ChatMessage) -> std::cmp::Ordering {
+    let (asq, bsq) = (a.sort_seq.max(0), b.sort_seq.max(0));
+    if asq > 0 && bsq > 0 && asq != bsq {
+        return asq.cmp(&bsq);
+    }
+    a.create_time
+        .max(0)
+        .cmp(&b.create_time.max(0))
+        .then(asq.cmp(&bsq))
+        .then(a.local_id.max(0).cmp(&b.local_id.max(0)))
+        .then(a.server_id.max(0).cmp(&b.server_id.max(0)))
 }
 
 pub(crate) fn extract_session_ids(value: &Value) -> Vec<String> {

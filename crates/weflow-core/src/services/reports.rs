@@ -112,6 +112,46 @@ fn day_index(dt: chrono::DateTime<Local>) -> i64 {
     midnight.timestamp().div_euclid(86400)
 }
 
+/// 一个会话中最长的连续聊天天数：按发送时间从早到晚依次看每条消息（[`DayStreak::see`]）。
+#[derive(Default)]
+struct DayStreak {
+    /// 上一条消息所在的天（[`day_index`]）。
+    last_day: Option<i64>,
+    /// 到上一条消息为止连续的天数，以及其中第一天的本地午夜。
+    current: i64,
+    current_start: Option<chrono::DateTime<Local>>,
+    /// 最长的连续天数，以及其中第一天和最后一天的本地午夜。
+    longest: i64,
+    longest_start: Option<chrono::DateTime<Local>>,
+    longest_end: Option<chrono::DateTime<Local>>,
+}
+
+impl DayStreak {
+    /// 看一条在 `dt` 发送的消息。
+    fn see(&mut self, dt: chrono::DateTime<Local>) {
+        let idx = day_index(dt);
+        if self.last_day == Some(idx) {
+            return;
+        }
+        let day = Local
+            .from_local_datetime(&dt.date_naive().and_time(NaiveTime::MIN))
+            .earliest()
+            .unwrap_or(dt);
+        if self.last_day.is_some_and(|l| idx - l == 1) {
+            self.current += 1;
+        } else {
+            self.current = 1;
+            self.current_start = Some(day);
+        }
+        if self.current > self.longest {
+            self.longest = self.current;
+            self.longest_start = self.current_start;
+            self.longest_end = Some(day);
+        }
+        self.last_day = Some(idx);
+    }
+}
+
 fn round1(v: f64) -> f64 {
     (v * 10.0).round() / 10.0
 }
@@ -509,7 +549,7 @@ impl ServiceHub {
             Databases::Moments,
             Databases::Contacts,
         ])
-        .map_err(|e| AppError::native(format!("{e:#}")))?;
+        .map_err(AppError::from_native)?;
         let sessions = self.report_private_sessions(&wcdb, &cleaned);
         if sessions.is_empty() {
             return Err(AppError::runtime("no message sessions found"));
@@ -663,12 +703,7 @@ impl ServiceHub {
                 ) else {
                     continue;
                 };
-                let (mut last_day, mut cur_streak, mut max_streak) = (None::<i64>, 0i64, 0i64);
-                let (mut cur_start, mut max_start, mut max_end) = (
-                    None::<chrono::DateTime<Local>>,
-                    None::<chrono::DateTime<Local>>,
-                    None::<chrono::DateTime<Local>>,
-                );
+                let mut streak = DayStreak::default();
                 loop {
                     let Ok((rows, more)) = wcdb.fetch_message_batch(cursor) else {
                         break;
@@ -729,25 +764,7 @@ impl ServiceHub {
                         };
                         let wd = dt.weekday().num_days_from_monday() as usize;
                         heatmap[wd][dt.hour() as usize] += 1;
-                        let idx = day_index(dt);
-                        let day_date = Local
-                            .from_local_datetime(&dt.date_naive().and_time(NaiveTime::MIN))
-                            .earliest()
-                            .unwrap_or(dt);
-                        if last_day != Some(idx) {
-                            if last_day.is_some_and(|l| idx - l == 1) {
-                                cur_streak += 1;
-                            } else {
-                                cur_streak = 1;
-                                cur_start = Some(day_date);
-                            }
-                            if cur_streak > max_streak {
-                                max_streak = cur_streak;
-                                max_start = cur_start;
-                                max_end = Some(day_date);
-                            }
-                            last_day = Some(idx);
-                        }
+                        streak.see(dt);
                         if dt.hour() < 6 {
                             *midnight_stats.entry(sid.clone()).or_insert(0) += 1;
                         }
@@ -764,11 +781,11 @@ impl ServiceHub {
                     }
                 }
                 let _ = wcdb.close_message_cursor(cursor);
-                if max_streak > streak_days {
-                    streak_days = max_streak;
+                if streak.longest > streak_days {
+                    streak_days = streak.longest;
                     streak_sid = sid.clone();
-                    streak_start = max_start;
-                    streak_end = max_end;
+                    streak_start = streak.longest_start;
+                    streak_end = streak.longest_end;
                 }
                 self.emit_progress("annual-report", "analysing chats…", i + 1, sessions.len());
             }
@@ -787,12 +804,7 @@ impl ServiceHub {
                 ) else {
                     continue;
                 };
-                let (mut last_day, mut cur_streak, mut max_streak) = (None::<i64>, 0i64, 0i64);
-                let (mut cur_start, mut max_start, mut max_end) = (
-                    None::<chrono::DateTime<Local>>,
-                    None::<chrono::DateTime<Local>>,
-                    None::<chrono::DateTime<Local>>,
-                );
+                let mut streak = DayStreak::default();
                 loop {
                     let Ok((rows, more)) = wcdb.fetch_message_batch(cursor) else {
                         break;
@@ -802,40 +814,20 @@ impl ServiceHub {
                         if ct == 0 {
                             continue;
                         }
-                        let Some(dt) = Local.timestamp_opt(ct, 0).single() else {
-                            continue;
-                        };
-                        let idx = day_index(dt);
-                        if last_day == Some(idx) {
-                            continue;
+                        if let Some(dt) = Local.timestamp_opt(ct, 0).single() {
+                            streak.see(dt);
                         }
-                        let day_date = Local
-                            .from_local_datetime(&dt.date_naive().and_time(NaiveTime::MIN))
-                            .earliest()
-                            .unwrap_or(dt);
-                        if last_day.is_some_and(|l| idx - l == 1) {
-                            cur_streak += 1;
-                        } else {
-                            cur_streak = 1;
-                            cur_start = Some(day_date);
-                        }
-                        if cur_streak > max_streak {
-                            max_streak = cur_streak;
-                            max_start = cur_start;
-                            max_end = Some(day_date);
-                        }
-                        last_day = Some(idx);
                     }
                     if !more {
                         break;
                     }
                 }
                 let _ = wcdb.close_message_cursor(cursor);
-                if max_streak > streak_days {
-                    streak_days = max_streak;
+                if streak.longest > streak_days {
+                    streak_days = streak.longest;
                     streak_sid = sid.clone();
-                    streak_start = max_start;
-                    streak_end = max_end;
+                    streak_start = streak.longest_start;
+                    streak_end = streak.longest_end;
                 }
             }
         }
@@ -1332,7 +1324,7 @@ impl ServiceHub {
         let (wcdb, cleaned, raw_wxid) = self.report_connect()?;
         // 报告先读好友的联系人信息，再读消息
         wcdb.prefetch(&[Databases::Contacts, Databases::Messages])
-            .map_err(|e| AppError::native(format!("{e:#}")))?;
+            .map_err(AppError::from_native)?;
         let is_all = year == 0;
         let (start, end) = year_range(year);
 

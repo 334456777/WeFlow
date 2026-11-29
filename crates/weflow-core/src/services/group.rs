@@ -122,6 +122,53 @@ fn trusted_nicknames(
     )
 }
 
+/// 群 `chatroom_id` 的成员 `members`（用户名为 `usernames`）各自的联系人行，以及按成员和联系人的各种 ID
+/// 取出的可信的群昵称（[`trusted_nicknames`]）。
+fn member_contacts_and_nicknames(
+    wcdb: &weflow_native::wcdb::Wcdb,
+    chatroom_id: &str,
+    members: &[Value],
+    usernames: &[String],
+) -> (HashMap<String, MemberContact>, HashMap<String, String>) {
+    let mut contacts: HashMap<String, MemberContact> = HashMap::new();
+    for u in usernames {
+        let mc = match wcdb.contact(u).ok().filter(Value::is_object) {
+            Some(c) => MemberContact {
+                remark: pick_str(&c, &["remark"]),
+                nick_name: pick_str(&c, &["nickName", "nick_name"]),
+                alias: pick_str(&c, &["alias"]),
+                username: pick_str(&c, &["username"]),
+                user_name: pick_str(&c, &["userName", "user_name"]),
+                encrypt_username: pick_str(&c, &["encryptUsername", "encrypt_username"]),
+                encrypt_user_name: pick_str(&c, &["encryptUserName"]),
+                local_type: 0,
+            },
+            None => MemberContact::default(),
+        };
+        contacts.insert(u.clone(), mc);
+    }
+    let mut vals: Vec<String> = members
+        .iter()
+        .map(|m| pick_str(m, &["username"]))
+        .chain(members.iter().map(|m| pick_str(m, &["originalName"])))
+        .collect();
+    for c in contacts.values() {
+        vals.extend([
+            c.username.clone(),
+            c.user_name.clone(),
+            c.encrypt_username.clone(),
+            c.encrypt_user_name.clone(),
+            c.alias.clone(),
+        ]);
+    }
+    let refs: Vec<&str> = vals.iter().map(String::as_str).collect();
+    let nick_map = match wcdb.group_nicknames(chatroom_id) {
+        Ok(Value::Object(m)) => trusted_nicknames(&m, &build_id_candidates(&refs)),
+        _ => HashMap::new(),
+    };
+    (contacts, nick_map)
+}
+
 /// 身份 `candidates` 对应的群昵称（[`resolve_group_nickname`]）。
 fn resolve_nickname(map: &HashMap<String, String>, candidates: &[String]) -> String {
     let candidates: Vec<&str> = candidates.iter().map(String::as_str).collect();
@@ -282,22 +329,20 @@ fn worksheet_name(name: &str) -> String {
 }
 
 impl ServiceHub {
-    fn wrap_native<T>(&self, r: anyhow::Result<T>) -> AppResult<T> {
-        r.map_err(|e| AppError::native(format!("{e:#}")))
-    }
-
     fn members_of(
         &self,
         wcdb: &weflow_native::wcdb::Wcdb,
         chatroom_id: &str,
     ) -> AppResult<Vec<Value>> {
-        let raw = self.wrap_native(wcdb.group_members(chatroom_id))?;
-        // 接受数组本身，也接受 `{ "members": [...] }`
-        Ok(raw
-            .as_array()
-            .cloned()
-            .or_else(|| raw.get("members").and_then(Value::as_array).cloned())
-            .unwrap_or_default())
+        Ok(
+            match wcdb
+                .group_members(chatroom_id)
+                .map_err(AppError::from_native)?
+            {
+                Value::Array(members) => members,
+                _ => Vec::new(),
+            },
+        )
     }
 
     fn detect_group_owner(
@@ -491,7 +536,7 @@ impl ServiceHub {
             nick_candidates.extend(build_id_candidates(&vals));
         }
         let nick_map = match wcdb.group_nicknames(chatroom_id) {
-            Ok(Value::Object(m)) => trusted_nicknames(&m, &nick_candidates.clone()),
+            Ok(Value::Object(m)) => trusted_nicknames(&m, &nick_candidates),
             _ => HashMap::new(),
         };
         let my_wxid = self.my_wxid_cleaned();
@@ -601,8 +646,7 @@ impl ServiceHub {
         } else {
             &[Databases::Contacts]
         };
-        wcdb.prefetch(groups)
-            .map_err(|e| AppError::native(format!("{e:#}")))?;
+        wcdb.prefetch(groups).map_err(AppError::from_native)?;
         let data = self.panel_fresh(&wcdb, chatroom_id, include_counts)?;
         Ok((data, chrono::Utc::now().timestamp_millis()))
     }
@@ -614,7 +658,7 @@ impl ServiceHub {
     /// 账号没有配置好时返回配置错误，读不出会话列表时返回数据库层的错误。
     pub fn group_chats(&self) -> AppResult<Vec<GroupChat>> {
         let wcdb = self.open_wcdb()?;
-        let sessions = self.wrap_native(wcdb.sessions())?;
+        let sessions = wcdb.sessions().map_err(AppError::from_native)?;
         let ids: Vec<String> = sessions
             .as_array()
             .cloned()
@@ -671,44 +715,8 @@ impl ServiceHub {
             .filter(|u| !u.is_empty())
             .collect();
         let (names, _) = self.names_and_avatars(wcdb, &usernames);
-        let mut contacts: HashMap<String, MemberContact> = HashMap::new();
-        for u in &usernames {
-            let c = wcdb.contact(u).ok().filter(Value::is_object);
-            let mc = match c {
-                Some(c) => MemberContact {
-                    remark: pick_str(&c, &["remark"]),
-                    nick_name: pick_str(&c, &["nickName", "nick_name"]),
-                    alias: pick_str(&c, &["alias"]),
-                    username: pick_str(&c, &["username"]),
-                    user_name: pick_str(&c, &["userName", "user_name"]),
-                    encrypt_username: pick_str(&c, &["encryptUsername", "encrypt_username"]),
-                    encrypt_user_name: pick_str(&c, &["encryptUserName"]),
-                    local_type: 0,
-                },
-                None => MemberContact::default(),
-            };
-            contacts.insert(u.clone(), mc);
-        }
-        let mut vals: Vec<String> = members
-            .iter()
-            .map(|m| pick_str(m, &["username"]))
-            .chain(members.iter().map(|m| pick_str(m, &["originalName"])))
-            .collect();
-        for c in contacts.values() {
-            vals.extend([
-                c.username.clone(),
-                c.user_name.clone(),
-                c.encrypt_username.clone(),
-                c.encrypt_user_name.clone(),
-                c.alias.clone(),
-            ]);
-        }
-        let refs: Vec<&str> = vals.iter().map(String::as_str).collect();
-        let cands = build_id_candidates(&refs);
-        let nick_map = match wcdb.group_nicknames(chatroom_id) {
-            Ok(Value::Object(m)) => trusted_nicknames(&m, &cands),
-            _ => HashMap::new(),
-        };
+        let (contacts, nick_map) =
+            member_contacts_and_nicknames(wcdb, chatroom_id, &members, &usernames);
         let my_wxid = self.my_wxid_cleaned();
         let owner = self.detect_group_owner(wcdb, chatroom_id, &members);
         Ok(members
@@ -766,7 +774,9 @@ impl ServiceHub {
         end: i64,
     ) -> AppResult<Value> {
         let (b, e) = normalize_range(start, end);
-        let data = self.wrap_native(wcdb.group_stats(chatroom_id, b, e))?;
+        let data = wcdb
+            .group_stats(chatroom_id, b, e)
+            .map_err(AppError::from_native)?;
         if data.is_null() {
             return Err(AppError::native("group aggregation failed"));
         }
@@ -788,7 +798,7 @@ impl ServiceHub {
         let wcdb = self.open_wcdb()?;
         // 排行先数消息，再从联系人中取发送者的名字
         wcdb.prefetch(&[Databases::Messages, Databases::Contacts])
-            .map_err(|e| AppError::native(format!("{e:#}")))?;
+            .map_err(AppError::from_native)?;
         let d = self.group_stats_data(&wcdb, chatroom_id, start, end)?;
         let Some(senders) = d
             .pointer(&format!(
@@ -990,14 +1000,16 @@ impl ServiceHub {
             (&ok, mine),
         ) {
             Ok(c) if c != 0 => Ok(c),
-            _ => self.wrap_native(wcdb.open_message_cursor_for_senders(
-                chatroom_id,
-                batch,
-                order,
-                (b, e),
-                Columns::All,
-                (&ok, mine),
-            )),
+            _ => wcdb
+                .open_message_cursor_for_senders(
+                    chatroom_id,
+                    batch,
+                    order,
+                    (b, e),
+                    Columns::All,
+                    (&ok, mine),
+                )
+                .map_err(AppError::from_native),
         }
     }
 
@@ -1041,7 +1053,9 @@ impl ServiceHub {
 
         let result = (|| -> AppResult<()> {
             loop {
-                let (rows, has_more) = self.wrap_native(wcdb.fetch_message_batch(cursor))?;
+                let (rows, has_more) = wcdb
+                    .fetch_message_batch(cursor)
+                    .map_err(AppError::from_native)?;
                 if rows.is_empty() {
                     break;
                 }
@@ -1196,7 +1210,9 @@ impl ServiceHub {
         };
         let result = (|| -> AppResult<()> {
             loop {
-                let (rows, has_more) = self.wrap_native(wcdb.fetch_message_batch(cursor))?;
+                let (rows, has_more) = wcdb
+                    .fetch_message_batch(cursor)
+                    .map_err(AppError::from_native)?;
                 if rows.is_empty() {
                     break;
                 }
@@ -1269,7 +1285,9 @@ impl ServiceHub {
         let mut has_more = false;
         let result = (|| -> AppResult<()> {
             while matched.len() < limit {
-                let (rows, batch_more) = self.wrap_native(wcdb.fetch_message_batch(db_cursor))?;
+                let (rows, batch_more) = wcdb
+                    .fetch_message_batch(db_cursor)
+                    .map_err(AppError::from_native)?;
                 if rows.is_empty() {
                     has_more = false;
                     break;
@@ -1559,42 +1577,8 @@ impl ServiceHub {
             .filter(|u| !u.is_empty())
             .collect();
         let (display, _) = self.names_and_avatars(&wcdb, &usernames);
-        let mut contacts: HashMap<String, MemberContact> = HashMap::new();
-        for u in &usernames {
-            let mc = match wcdb.contact(u).ok().filter(Value::is_object) {
-                Some(c) => MemberContact {
-                    remark: pick_str(&c, &["remark"]),
-                    nick_name: pick_str(&c, &["nickName", "nick_name"]),
-                    alias: pick_str(&c, &["alias"]),
-                    username: pick_str(&c, &["username"]),
-                    user_name: pick_str(&c, &["userName", "user_name"]),
-                    encrypt_username: pick_str(&c, &["encryptUsername", "encrypt_username"]),
-                    encrypt_user_name: pick_str(&c, &["encryptUserName"]),
-                    local_type: 0,
-                },
-                None => MemberContact::default(),
-            };
-            contacts.insert(u.clone(), mc);
-        }
-        let mut vals: Vec<String> = members
-            .iter()
-            .map(|m| pick_str(m, &["username"]))
-            .chain(members.iter().map(|m| pick_str(m, &["originalName"])))
-            .collect();
-        for c in contacts.values() {
-            vals.extend([
-                c.username.clone(),
-                c.user_name.clone(),
-                c.encrypt_username.clone(),
-                c.encrypt_user_name.clone(),
-                c.alias.clone(),
-            ]);
-        }
-        let refs: Vec<&str> = vals.iter().map(String::as_str).collect();
-        let nick_map = match wcdb.group_nicknames(chatroom_id) {
-            Ok(Value::Object(m)) => trusted_nicknames(&m, &build_id_candidates(&refs)),
-            _ => HashMap::new(),
-        };
+        let (contacts, nick_map) =
+            member_contacts_and_nicknames(&wcdb, chatroom_id, &members, &usernames);
         let my_wxid = self.my_wxid_cleaned();
         let mut rows: Vec<[String; 5]> = Vec::new();
         for m in &members {

@@ -174,10 +174,6 @@ fn md5_hex(data: &[u8]) -> String {
     h.finalize().iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn err_native(e: anyhow::Error) -> AppError {
-    AppError::from_native(e)
-}
-
 fn truthy_key(key: Option<&str>) -> Option<&str> {
     key.map(str::trim).filter(|k| !k.is_empty())
 }
@@ -211,6 +207,14 @@ impl ServiceHub {
         let dir = self.cache_base().join("Emojis");
         let _ = std::fs::create_dir_all(&dir);
         dir
+    }
+
+    /// 表情缓存 `dir`（[`Self::emoji_cache_dir`]）中以 `key` 为名、已经存下的图片；没有时为 `None`。
+    pub(super) fn cached_emoji(dir: &Path, key: &str) -> Option<PathBuf> {
+        [".gif", ".png", ".webp", ".jpg", ".jpeg"]
+            .iter()
+            .map(|ext| dir.join(format!("{key}{ext}")))
+            .find(|p| p.exists())
     }
 
     fn sns_cache_file(&self, url: &str) -> PathBuf {
@@ -309,7 +313,7 @@ impl ServiceHub {
                 crate::num::saturating_i32(q.start),
                 crate::num::saturating_i32(q.end),
             )
-            .map_err(err_native)?;
+            .map_err(AppError::from_native)?;
         if posts.is_empty() {
             return Ok(Vec::new());
         }
@@ -339,7 +343,7 @@ impl ServiceHub {
     /// 账号没有配置好时返回配置错误，读取数据库失败时返回数据库层的错误。
     pub fn sns_usernames_list(&self) -> AppResult<Vec<String>> {
         let wcdb = self.open_wcdb()?;
-        let raw = wcdb.sns_usernames().map_err(err_native)?;
+        let raw = wcdb.sns_usernames().map_err(AppError::from_native)?;
         let direct: Vec<String> = raw
             .as_array()
             .map(|a| {
@@ -372,7 +376,7 @@ impl ServiceHub {
         for _ in 0..max_rounds {
             let rows = wcdb
                 .sns_timeline(page, offset, &[], None, 0, 0)
-                .map_err(err_native)?;
+                .map_err(AppError::from_native)?;
             if rows.is_empty() {
                 break;
             }
@@ -541,13 +545,16 @@ impl ServiceHub {
             }
         }
         let wcdb = self.open_wcdb()?;
-        let res = wcdb.sns_post_counts().map_err(err_native).map(|v| {
-            v.as_object()
-                .into_iter()
-                .flatten()
-                .map(|(u, n)| (u.clone(), n.as_i64().unwrap_or(0)))
-                .collect::<BTreeMap<String, i64>>()
-        });
+        let res = wcdb
+            .sns_post_counts()
+            .map_err(AppError::from_native)
+            .map(|v| {
+                v.as_object()
+                    .into_iter()
+                    .flatten()
+                    .map(|(u, n)| (u.clone(), n.as_i64().unwrap_or(0)))
+                    .collect::<BTreeMap<String, i64>>()
+            });
         match res {
             Ok(counts) => {
                 self.sns_state.lock_or_panic().user_counts = Some((counts.clone(), Instant::now()));
@@ -904,11 +911,8 @@ impl ServiceHub {
         };
         let cache_key = md5_hex(source.as_bytes());
         let dir = self.emoji_cache_dir();
-        for ext in [".gif", ".png", ".webp", ".jpg", ".jpeg"] {
-            let p = dir.join(format!("{cache_key}{ext}"));
-            if p.exists() {
-                return Ok(SnsEmojiSaved::at(p));
-            }
+        if let Some(p) = Self::cached_emoji(&dir, &cache_key) {
+            return Ok(SnsEmojiSaved::at(p));
         }
         let save_decrypted = |buf: &[u8]| -> Option<PathBuf> {
             let ext = if sns::is_valid_image_buffer(buf) {
@@ -994,7 +998,7 @@ impl ServiceHub {
         let wcdb = self.open_wcdb()?;
         // 导出先读动态，再从联系人中读作者的名字和头像
         wcdb.prefetch(&[Databases::Moments, Databases::Contacts])
-            .map_err(err_native)?;
+            .map_err(AppError::from_native)?;
         let mut posts: Vec<SnsPost> = Vec::new();
         let mut loaded = std::collections::HashSet::new();
         let page = 50;

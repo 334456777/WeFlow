@@ -68,13 +68,9 @@ fn session_local_type(row: &Value) -> Option<i64> {
     row_field(row, &["local_type", "localType", "WCDB_CT_local_type"]).and_then(|v| js_int(Some(v)))
 }
 
-fn message_label(local_type: i64) -> &'static str {
-    chat_msg::message_type_label(local_type)
-}
-
 /// 按最后一条消息生成的公众号会话摘要（[`chat_msg::summary_line`]）。
 fn summary_from_message(m: &ChatMessage) -> String {
-    chat_msg::summary_line(m).unwrap_or_else(|| message_label(m.local_type).into())
+    chat_msg::summary_line(m).unwrap_or_else(|| chat_msg::message_type_label(m.local_type).into())
 }
 
 fn truthy(v: &Value) -> bool {
@@ -141,7 +137,7 @@ impl ServiceHub {
             Databases::Contacts,
             Databases::Messages,
         ])
-        .map_err(|e| AppError::native(format!("{e:#}")))?;
+        .map_err(AppError::from_native)?;
         self.sessions_with(&wcdb)
     }
 
@@ -149,9 +145,7 @@ impl ServiceHub {
         &self,
         wcdb: &weflow_native::wcdb::Wcdb,
     ) -> AppResult<Vec<Session>> {
-        let raw = wcdb
-            .sessions()
-            .map_err(|e| AppError::native(format!("{e:#}")))?;
+        let raw = wcdb.sessions().map_err(AppError::from_native)?;
         let rows = raw.as_array().cloned().unwrap_or_default();
         if let Some(first) = rows.first() {
             if first.get("_error").is_some() || first.get("_info").is_some() {
@@ -191,7 +185,7 @@ impl ServiceHub {
                 }
             }
         }
-        let my = self.wmy();
+        let my = self.my_wxid_cleaned();
         let mut sessions: Vec<Session> = Vec::new();
         for row in &rows {
             let username = first_str(row, &username_keys);
@@ -267,7 +261,7 @@ impl ServiceHub {
                 )
                 .unwrap_or(0),
                 summary: if summary.is_empty() {
-                    message_label(last_msg_type).to_string()
+                    chat_msg::message_type_label(last_msg_type).to_string()
                 } else {
                     summary
                 },
@@ -283,8 +277,7 @@ impl ServiceHub {
         }
 
         // 补上会话表里没有的公众号等会话（桌面版的 `addMissingOfficialSessions`）
-        let existing: HashSet<String> = sessions.iter().map(|s| s.username.clone()).collect();
-        let mut existing = existing;
+        let mut existing: HashSet<String> = sessions.iter().map(|s| s.username.clone()).collect();
         // 只取可能属于这几类的联系人，而不是每个联系人一行
         if let Ok(Value::Array(contacts)) = wcdb.contacts_maybe_special() {
             for row in contacts {
@@ -504,9 +497,7 @@ impl ServiceHub {
     pub fn chat_contacts_parsed(&self) -> AppResult<Vec<Contact>> {
         let me = self.configured_wxid().unwrap_or_default();
         let wcdb = self.open_wcdb()?;
-        let raw = wcdb
-            .contacts()
-            .map_err(|e| AppError::native(format!("{e:#}")))?;
+        let raw = wcdb.contacts().map_err(AppError::from_native)?;
         let rows = raw.as_array().cloned().unwrap_or_default();
         let mut last_contact: HashMap<String, i64> = HashMap::new();
         if let Ok(Value::Array(sessions)) = wcdb.sessions() {

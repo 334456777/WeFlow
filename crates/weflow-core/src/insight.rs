@@ -11,7 +11,9 @@ use crate::message::xml::rx;
 
 mod records;
 
-pub(crate) use records::{records_file, set_aside_records_files, split_legacy_records};
+pub(crate) use records::{
+    records_file, set_aside_records_files, split_legacy_records, start_of_today_ms,
+};
 pub use records::{InsightRecord, InsightRecordLog, NewRecord, RecordFilters, RecordStore};
 
 /// 现在的 Unix 毫秒时间；早于 1970 年时为 0。
