@@ -1064,12 +1064,12 @@ fn a_weibo_read_that_fails_is_warned_of() {
     assert_eq!(
         warnings("en"),
         [
-            r#"insight: Reading the Weibo posts of "Bobby" failed, so the model is asked without them: please enter a valid Weibo UID: digits only"#
+            r#"insight: Reading the Weibo posts of "Bobby" failed, so the model is asked without them: not a Weibo UID; give at least 5 digits, or a link such as weibo.com/u/<uid>"#
         ]
     );
     assert_eq!(
         warnings("zh"),
-        ["见解：读取「Bobby」的微博失败，这次提问不带微博：请输入有效的微博 UID：只能是数字"]
+        ["见解：读取「Bobby」的微博失败，这次提问不带微博：不是有效的微博 UID；应为至少 5 位数字，或 weibo.com/u/<uid> 这样的链接"]
     );
     set(
         "ai_insight_weibo_bindings",

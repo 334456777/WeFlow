@@ -256,11 +256,11 @@ const CATALOG: &[(&str, &str)] = &[
     ("image cache", "图片缓存"),
     ("record id is empty", "记录 ID 为空"),
     ("Telegram push failed for chat {}: {}", "Telegram 推送到聊天 {0} 失败：{1}"),
-    ("Reading the Weibo posts of \"{}\" failed, so the model is asked without them: {}", "读取「{}」的微博失败，这次提问不带微博：{}"),
+    ("Reading the Weibo posts of \"{}\" failed, so the model is asked without them: {}", "读取「{0}」的微博失败，这次提问不带微博：{1}"),
     // 备份和微博
     ("refusing to restore through the link {}: it may point outside {}", "拒绝通过链接 {0} 恢复：它可能指向 {1} 以外的位置"),
     ("cannot read {} of the account's database files, so no backup was written: {}", "无法读取账号的 {0} 个数据库文件，没有写出备份：{1}"),
-    ("please enter a valid Weibo UID: digits only", "请输入有效的微博 UID：只能是数字"),
+    ("not a Weibo UID; give at least 5 digits, or a link such as weibo.com/u/<uid>", "不是有效的微博 UID；应为至少 5 位数字，或 weibo.com/u/<uid> 这样的链接"),
     ("no usable Weibo cookie entries found in the cookie JSON", "Cookie 的 JSON 中没有可用于微博的条目"),
     ("Weibo request timed out", "微博请求超时"),
     ("Weibo API returned an unexpected status {}", "微博接口返回了意外的状态码 {}"),

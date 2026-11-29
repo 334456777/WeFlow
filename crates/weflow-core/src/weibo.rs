@@ -100,7 +100,7 @@ fn normalize_uid(input: &str) -> Result<String, String> {
     if let Some(c) = re.captures(t) {
         return Ok(c[1].to_string());
     }
-    Err("please enter a valid Weibo UID: digits only".into())
+    Err("not a Weibo UID; give at least 5 digits, or a link such as weibo.com/u/<uid>".into())
 }
 
 /// 去掉微博文字中的零宽字符和 `t.cn` 短链接，把连续的空格合成一个、连续的多个空行合成一个，并去掉首尾空白。

@@ -70,7 +70,7 @@ pub async fn send_telegram(token: &str, chat_id: &str, text: &str) -> Result<(),
         fill(
             tr(
                 "Response parse failed: {response}",
-                "响应解析失败: {response}",
+                "响应解析失败：{response}",
             ),
             &[("response", data.chars().take(100).collect())],
         )
