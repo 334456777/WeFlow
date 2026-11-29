@@ -80,7 +80,8 @@ enum ExportSubcommand {
     },
     /// Export the footprint statistics
     Footprint {
-        /// Export format: json, or csv or excel for the timeline with a row for each private chat and each @ of you; default: json
+        /// Export format: json, or csv or excel for the timeline with a row for each private chat and each @ of you;
+        /// default: json
         #[arg(long)]
         format: Option<String>,
         /// Output file
@@ -121,7 +122,8 @@ enum ExportSubcommand {
         /// End date as YYYY-MM-DD, local time, inclusive
         #[arg(long)]
         end: Option<String>,
-        /// Output file; with several formats a folder, or with --zip the zip, and for a folder <conversation>.zip goes in it
+        /// Output file; with several formats a folder, or with --zip the zip,
+        /// and for a folder <conversation>.zip goes in it
         #[expect(
             rustdoc::invalid_html_tags,
             reason = "这段文档注释就是 --help 的文字，其中 <conversation> 表示会话的名字"
@@ -134,10 +136,12 @@ enum ExportSubcommand {
         /// Pack the export, every format and the media folder, into one zip
         #[arg(long)]
         zip: bool,
-        /// Only export messages sent by this person: their bare wxid, as `chat contacts` lists it, not an account folder name with a `_xxxx` suffix
+        /// Only export messages sent by this person: their bare wxid, as `chat contacts` lists it,
+        /// not an account folder name with a `_xxxx` suffix
         #[arg(long)]
         sender: Option<String>,
-        /// How senders are named: group-nickname, remark or nickname. Default: group-nickname, which takes the group nickname, then the remark, nickname and wxid
+        /// How senders are named: group-nickname, remark or nickname. Default: group-nickname, which takes the
+        /// group nickname, then the remark, nickname and wxid
         #[arg(long)]
         display_name: Option<String>,
         /// Excel: compact columns, namely time, sender, type and content

@@ -47,7 +47,9 @@ pub(crate) enum ConfigSubcommand {
     Clear,
     /// Remove a profile from the config file, with its account settings and keys; the cache is kept
     ///
-    /// `config profiles` lists the profiles. The current profile cannot be removed: switch to another with `config set current_profile` first. Only the config file's entry goes: the cache of the account stays, and `cache clear-account` removes the cache of the current account. Asks for y first.
+    /// `config profiles` lists the profiles. The current profile cannot be removed: switch to another with
+    /// `config set current_profile` first. Only the config file's entry goes: the cache of the account stays,
+    /// and `cache clear-account` removes the cache of the current account. Asks for y first.
     RemoveProfile {
         /// Name of the profile, as `config profiles` lists it
         name: String,

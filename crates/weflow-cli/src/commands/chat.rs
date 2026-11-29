@@ -54,7 +54,8 @@ pub(crate) enum ChatSubcommand {
     },
     /// List all contacts
     Contacts {
-        /// The contact list sorted and classified into friends, groups, official accounts and former friends, with names, labels, region, signature and avatar, instead of the database rows
+        /// The contact list sorted and classified into friends, groups, official accounts and former friends,
+        /// with names, labels, region, signature and avatar, instead of the database rows
         #[arg(long)]
         parsed: bool,
     },
@@ -73,7 +74,8 @@ pub(crate) enum ChatSubcommand {
         /// Server message id
         #[arg(long)]
         server_id: Option<String>,
-        /// Create time of the message in seconds, with --local-id: tells apart messages of different message databases that share the local id
+        /// Create time of the message in seconds, with --local-id: tells apart messages of different message
+        /// databases that share the local id
         #[arg(long, requires = "local_id")]
         create_time: Option<i64>,
         /// The message alone, parsed as `chat messages --parsed` gives it, with its `_cursor`
@@ -224,14 +226,17 @@ pub(crate) enum ChatSubcommand {
         /// Message create time in seconds: tells apart messages of different message databases that share the local id
         #[arg(long)]
         create_time: Option<i64>,
-        /// Which file of the image: best is the best on this computer; thumb is WeChat's own thumbnail of a few KB, or the image when there is none; normal is the image as opened; hd is the original WeChat downloads on View original, only once it has
+        /// Which file of the image: best is the best on this computer; thumb is WeChat's own thumbnail of a few KB,
+        /// or the image when there is none; normal is the image as opened; hd is the original WeChat downloads on
+        /// View original, only once it has
         #[arg(long, value_parser = ["best", "thumb", "normal", "hd"], default_value = "best")]
         variant: String,
         /// Output file
         #[arg(long)]
         out: PathBuf,
     },
-    /// Which files of a message's image are on this computer, among the thumbnail, the image and the HD original, and their sizes
+    /// Which files of a message's image are on this computer, among the thumbnail, the image and the HD original,
+    /// and their sizes
     ImageInfo {
         /// Conversation id: the other party's wxid, or xxx@chatroom for a group
         session_id: String,
@@ -294,13 +299,15 @@ pub(crate) struct PageArgs {
     /// Number of results to skip
     #[arg(long, default_value_t = 0, value_parser = non_negative_i32(), allow_negative_numbers = true)]
     pub(crate) offset: i32,
-    /// Only messages older than this one: the `_cursor` of the last message of the previous page, as fast however far back
+    /// Only messages older than this one: the `_cursor` of the last message of the previous page,
+    /// as fast however far back
     #[arg(long, conflicts_with_all = ["offset", "after"])]
     pub(crate) before: Option<String>,
     /// Only messages newer than this one, given by its `_cursor`: the closest ones, still newest first
     #[arg(long, conflicts_with = "offset")]
     pub(crate) after: Option<String>,
-    /// The messages from where this time, in Unix seconds, falls in the chat's order: the earliest ones, still newest first, as when a chat window jumps to a day
+    /// The messages from where this time, in Unix seconds, falls in the chat's order: the earliest ones,
+    /// still newest first, as when a chat window jumps to a day
     #[arg(long, conflicts_with_all = ["offset", "before", "after"], value_parser = non_negative_i64(), allow_negative_numbers = true)]
     pub(crate) since: Option<i64>,
     /// Each message parsed into type, text, quote, media, link, file and so on, instead of the database row

@@ -82,7 +82,8 @@ time, .num { font-variant-numeric: tabular-nums; }
 .scrollbar-thumb:hover, .scrollbar.dragging .scrollbar-thumb { right: 1px; width: 8px; }
 .scrollbar.dragging .scrollbar-thumb { box-shadow: var(--scrollbar-shadow-pressed); }
 
-/* 按钮。主要操作比其他按钮大，样子由皮肤的按钮角色给出（新拟态里与其他按钮画法相同，靠图标、文字和位置表明它是主要的）。 */
+/* 按钮。主要操作比其他按钮大，样子由皮肤的按钮角色给出（新拟态里与其他按钮画法相同，
+   靠图标、文字和位置表明它是主要的）。 */
 .primary-button {
   display: inline-flex; align-items: center; justify-content: center; gap: var(--space-2);
   height: var(--control-md); padding: 0 var(--space-4); border-radius: var(--radius-full);
@@ -492,8 +493,8 @@ time, .num { font-variant-numeric: tabular-nums; }
 .calendar-day.chosen { font-weight: var(--weight-semibold); }
 .calendar-day.quiet:not(.chosen, .between) { color: var(--fg-subtle); }
 .calendar-day[aria-disabled] { color: var(--fg-subtle); opacity: .45; cursor: default; }
-/* 今天的横线和有标记的日子的圆点，用日期数字的伪元素画在日子里：日子自己的 ::before 在有外形层的皮肤下
-   是它的外形层（styles/roles.css）。 */
+/* 今天的横线和有标记的日子的圆点，用日期数字的伪元素画在日子里：
+   日子自己的 ::before 在有外形层的皮肤下是它的外形层（styles/roles.css）。 */
 .calendar-day.today > span::before, .calendar-day.marked > span::after {
   content: ''; position: absolute; left: 50%; transform: translateX(-50%); background: currentColor; pointer-events: none;
 }

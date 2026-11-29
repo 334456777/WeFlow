@@ -1,6 +1,6 @@
 //! 假服务的 Anthropic 格式：`POST /v1/messages` 和 `GET /v1/models`，检查、回答和错误按 Anthropic 的 API 参考实现：
-//! 必须有 `anthropic-version`，密钥在 `x-api-key` 或 `Authorization: Bearer` 里，必须有 `max_tokens`，对话轮流
-//! 进行并以用户的一轮结束，2026-10-21 版不接受采样参数。
+//! 必须有 `anthropic-version`，密钥在 `x-api-key` 或 `Authorization: Bearer` 里，必须有 `max_tokens`，
+//! 对话轮流进行并以用户的一轮结束，2026-10-21 版不接受采样参数。
 use serde_json::{json, Value};
 
 use crate::http::{Request, Response};

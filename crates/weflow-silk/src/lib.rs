@@ -1,5 +1,5 @@
-//! SILK v3 解码器，与桌面版解码微信语音消息时用的 `silk-wasm` 解码循环一致：数据以 `#!SILK_V3` 开头，前面可能有腾讯
-//! 加的一个 `0x02` 字节，之后是以 `i16` 长度开头的数据包，以 `-1` 结束。
+//! SILK v3 解码器，与桌面版解码微信语音消息时用的 `silk-wasm` 解码循环一致：数据以 `#!SILK_V3` 开头，
+//! 前面可能有腾讯加的一个 `0x02` 字节，之后是以 `i16` 长度开头的数据包，以 `-1` 结束。
 use std::ffi::c_void;
 
 #[repr(C)]
@@ -11,8 +11,8 @@ struct DecControl {
     in_band_fec_offset: i32,
 }
 
-// SKP_SILK_SDK_DecControlStruct（vendor/interface/SKP_Silk_control.h）的内存布局：按这个顺序排列的五个 32 位
-// 整数（#505）
+// SKP_SILK_SDK_DecControlStruct（vendor/interface/SKP_Silk_control.h）的内存布局：
+// 按这个顺序排列的五个 32 位整数（#505）
 const _: () = {
     assert!(size_of::<DecControl>() == 20);
     assert!(std::mem::offset_of!(DecControl, api_sample_rate) == 0);
