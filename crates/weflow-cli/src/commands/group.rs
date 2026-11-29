@@ -4,10 +4,10 @@ use std::path::PathBuf;
 
 use clap::{Args, Subcommand};
 
-use super::analytics::day_span;
 use crate::numbers::{non_negative_usize, usize_in};
 use serde_json::{json, Value};
 use weflow_core::error::AppResult;
+use weflow_core::reads::day_span;
 use weflow_core::services::{ServiceHub, MEMBER_MESSAGES_LIMIT};
 
 #[derive(Args, Debug)]
@@ -137,7 +137,7 @@ pub(crate) fn handle_group(command: &GroupCommand, hub: &ServiceHub) -> AppResul
             start,
             end,
         } => {
-            let (b, e) = day_span(start, end)?;
+            let (b, e) = day_span(start.as_deref(), end.as_deref())?;
             Ok(json!(hub.group_export_member_messages(
                 chatroom_id,
                 username,

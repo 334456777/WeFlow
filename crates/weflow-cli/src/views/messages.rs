@@ -285,12 +285,6 @@ pub(super) fn page(
 
 /// `chat message`：一条消息的全文。
 pub(super) fn one(data: &Value, session_id: &str, names: &Names, style: &Style) -> Option<Shown> {
-    if data.is_null() {
-        return Some(Shown::of(
-            vec![style.tr("No such message", "没有这条消息").to_string()],
-            None,
-        ));
-    }
     data.as_object()?;
     let messages = std::slice::from_ref(data);
     let mut log = Log::new(messages, session_id, names, style, true);

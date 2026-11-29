@@ -9,12 +9,12 @@ use crate::files::{
     zip_target,
 };
 
-use super::analytics::day_span;
 use serde_json::{json, Value};
 use weflow_core::contract::{ExportWritten, MessagesBundle, MessagesFolder, MessagesZip};
 use weflow_core::dates::date_range_args;
 use weflow_core::error::{AppError, AppResult};
 use weflow_core::export_msg::{csv_cell, csv_text_cell, ListKind, ListPage};
+use weflow_core::reads::day_span;
 use weflow_core::services::ServiceHub;
 
 #[derive(Args, Debug)]
@@ -225,7 +225,7 @@ pub(crate) async fn handle_export(command: ExportCommand, hub: &ServiceHub) -> A
                     )))
                 }
             };
-            let (b, e) = day_span(&start, &end)?;
+            let (b, e) = day_span(start.as_deref(), end.as_deref())?;
             let data = hub.footprint(b, e)?;
             if extension == "json" {
                 let path = export_path(&out, "footprint.json");

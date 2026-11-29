@@ -56,8 +56,3 @@ pub(crate) fn handle_analytics(command: &AnalyticsCommand, hub: &ServiceHub) -> 
         _ => unreachable!("a read"),
     }
 }
-
-/// 命令的 `--start`、`--end` 对应的 Unix 秒，两端都包含；规则和错误见 `weflow_core::reads::day_span`。
-pub(super) fn day_span(start: &Option<String>, end: &Option<String>) -> AppResult<(i64, i64)> {
-    weflow_core::reads::day_span(start.as_deref(), end.as_deref())
-}
