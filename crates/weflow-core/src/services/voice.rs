@@ -354,12 +354,10 @@ impl ServiceHub {
             let Ok(rows) = wcdb.voice_data_batch(&payload) else {
                 continue;
             };
-            for row in rows.as_array().map(|a| a.as_slice()).unwrap_or(&[]) {
-                let idx = row.get("index").and_then(Value::as_i64).unwrap_or(-1);
+            // 读取层的回答与请求一一对应、顺序相同：第 i 行是 `chunk[i]` 的语音
+            let rows = rows.as_array().map(Vec::as_slice).unwrap_or(&[]);
+            for ((key, _), row) in chunk.iter().zip(rows) {
                 let hex = row.get("hex").and_then(Value::as_str).unwrap_or("").trim();
-                let Some(idx) = usize::try_from(idx).ok().filter(|&i| i < chunk.len()) else {
-                    continue;
-                };
                 if hex.is_empty() {
                     continue;
                 }
@@ -370,11 +368,8 @@ impl ServiceHub {
                     continue;
                 };
                 if std::fs::create_dir_all(&dir).is_ok()
-                    && crate::fs_atomic::write_atomically(
-                        &dir.join(format!("{}.wav", chunk[idx].0)),
-                        &wav,
-                    )
-                    .is_ok()
+                    && crate::fs_atomic::write_atomically(&dir.join(format!("{key}.wav")), &wav)
+                        .is_ok()
                 {
                     prepared += 1;
                 }

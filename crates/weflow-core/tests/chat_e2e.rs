@@ -562,6 +562,49 @@ fn preloading_counts_each_voice_already_in_the_cache_once() {
     );
 }
 
+/// 预先解码把媒体库中的语音解成 WAV 写进缓存，并计入 `prepared`（#1453）。
+/// 读取层的回答与请求一一对应：媒体库中没有的那条排在最前面，后面的语音仍写在各自的键下。
+#[test]
+fn preloading_decodes_voices_from_the_media_db_into_the_cache() {
+    let (first, second) = (1_700_000_500_i64, 1_700_000_600_i64);
+    let (_root, hub, _f) = common::custom_hub("voice-preload-decode", |f| {
+        f.session_db(&[session("wxid_bob")]);
+        f.message_shard(0, &[("wxid_bob", vec![])]);
+        let voice = |local_id, create_time, svr_id| VoiceSpec {
+            chat: "wxid_bob",
+            create_time,
+            local_id,
+            svr_id,
+            data: weflow_silk::testenc::encode_tone(24000),
+            index: "0",
+        };
+        f.media_db(0, &[voice(5, first, 501), voice(6, second, 601)]);
+    });
+    let messages = [
+        json!({ "localId": 9, "createTime": first - 100, "serverId": "999", "senderWxid": "wxid_bob" }),
+        json!({ "localId": 5, "createTime": first, "serverId": "501", "senderWxid": "wxid_bob" }),
+        json!({ "localId": "6", "createTime": second.to_string(), "serverId": 601 }),
+    ];
+    assert_eq!(
+        hub.voice_preload("wxid_bob", &messages).unwrap().prepared,
+        2
+    );
+    let dir = hub.voice_cache_dir();
+    for (id, at) in [(5, first), (6, second)] {
+        let wav = std::fs::read(dir.join(format!("wxid_bob_{at}_{id}.wav"))).unwrap();
+        assert_eq!(&wav[..4], b"RIFF", "{id}");
+        assert!(wav.len() > 44 + 24_000, "about a second of audio for {id}");
+    }
+    assert!(!dir.join(format!("wxid_bob_{}_9.wav", first - 100)).exists());
+    // 再次预先解码时都已在缓存中
+    assert_eq!(
+        hub.voice_preload("wxid_bob", &messages[1..])
+            .unwrap()
+            .prepared,
+        2
+    );
+}
+
 #[test]
 fn parsed_pages_keep_the_cursors_and_parse_each_kind() {
     let (_root, hub, _f) = common::custom_hub("parsed", |f| {
