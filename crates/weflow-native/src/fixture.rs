@@ -562,31 +562,23 @@ impl Fixture {
     pub fn media_db(&self, n: u32, voices: &[VoiceSpec<'_>]) {
         /// 各项依次是聊天在 `Name2Id` 中的行号、发送时间、本地 ID、服务器 ID、语音数据和片段的位置（`data_index`）。
         type VoiceRow<'a> = (i64, i64, i64, i64, Vec<u8>, &'a str);
-        let rows: Vec<VoiceRow<'_>> = {
-            let mut names: Vec<&str> = Vec::new();
-            voices
-                .iter()
-                .map(|v| {
-                    if !names.contains(&v.chat) {
-                        names.push(v.chat);
-                    }
-                    (
-                        names.iter().position(|c| *c == v.chat).unwrap() as i64 + 1,
-                        v.create_time,
-                        v.local_id,
-                        v.svr_id,
-                        v.data.clone(),
-                        v.index,
-                    )
-                })
-                .collect()
-        };
         let mut names: Vec<&str> = Vec::new();
-        for v in voices {
-            if !names.contains(&v.chat) {
-                names.push(v.chat);
-            }
-        }
+        let rows: Vec<VoiceRow<'_>> = voices
+            .iter()
+            .map(|v| {
+                if !names.contains(&v.chat) {
+                    names.push(v.chat);
+                }
+                (
+                    names.iter().position(|c| *c == v.chat).unwrap() as i64 + 1,
+                    v.create_time,
+                    v.local_id,
+                    v.svr_id,
+                    v.data.clone(),
+                    v.index,
+                )
+            })
+            .collect();
         self.write(
             &format!("message/media_{n}.db"),
             plain_db_with(move |c: &Connection| {

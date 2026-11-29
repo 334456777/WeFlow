@@ -5,7 +5,7 @@
 //! 日期和小时按本地时间。年度报告的扩展统计（`annual_report_extras`）与业务层的游标扫描定义相同，
 //! 所以两条路径得出的数字相同。
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -664,48 +664,22 @@ impl Account {
 
     /// 足迹的统计：`{ summary, private_sessions, private_segments, mentions, mention_groups, diagnostics }`。
     ///
-    /// `options` 中可以给出 `begin`、`end`（秒）、`mention_limit`、`private_limit`（0 表示不限）、
-    /// `private_session_ids` 和 `group_session_ids`，前四个也接受 `beginTimestamp` 这样的驼峰写法；
-    /// 两个会话列表都没给时，取会话列表中的全部群聊和私聊，私聊不含公众号（`gh_` 开头）
-    /// 和微信的系统会话（`NOT_PEOPLE`）。
+    /// `options` 中可以给出 `beginTimestamp`、`endTimestamp`（秒，0 表示不限）。统计会话列表中的全部群聊和私聊，
+    /// 私聊不含公众号（`gh_` 开头）和微信的系统会话（`NOT_PEOPLE`）。
     ///
     /// # Errors
     ///
     /// 读取会话列表或某个消息库失败（打开、解密或查询失败）。
     pub fn footprint_stats(&self, options: &Value) -> Result<Value> {
         let started = Instant::now();
-        let pick = |keys: &[&str]| keys.iter().find_map(|k| options.get(*k));
-        let num = |keys: &[&str]| pick(keys).and_then(Value::as_i64).unwrap_or(0).max(0);
-        let (begin, end) = (
-            num(&["begin", "beginTimestamp"]),
-            num(&["end", "endTimestamp"]),
-        );
-        let (mention_limit, private_limit) = (
-            usize::try_from(num(&["mention_limit", "mentionLimit"])).unwrap_or(usize::MAX),
-            usize::try_from(num(&["private_limit", "privateLimit"])).unwrap_or(usize::MAX),
-        );
-        let list = |key: &str| -> Vec<String> {
-            options
-                .get(key)
-                .and_then(Value::as_array)
-                .map(|a| {
-                    a.iter()
-                        .filter_map(|v| v.as_str())
-                        .map(|s| s.trim().to_string())
-                        .filter(|s| !s.is_empty())
-                        .collect()
-                })
-                .unwrap_or_default()
-        };
-        let (mut private_ids, mut group_ids) =
-            (list("private_session_ids"), list("group_session_ids"));
-        if private_ids.is_empty() && group_ids.is_empty() {
-            for u in crate::msg::session_usernames(self)? {
-                if u.ends_with("@chatroom") {
-                    group_ids.push(u);
-                } else if !u.starts_with("gh_") && !NOT_PEOPLE.contains(&u.as_str()) {
-                    private_ids.push(u);
-                }
+        let num = |key: &str| options.get(key).and_then(Value::as_i64).unwrap_or(0).max(0);
+        let (begin, end) = (num("beginTimestamp"), num("endTimestamp"));
+        let (mut private_ids, mut group_ids) = (Vec::new(), Vec::new());
+        for u in crate::msg::session_usernames(self)? {
+            if u.ends_with("@chatroom") {
+                group_ids.push(u);
+            } else if !u.starts_with("gh_") && !NOT_PEOPLE.contains(&u.as_str()) {
+                private_ids.push(u);
             }
         }
 
@@ -779,12 +753,6 @@ impl Account {
                 .then(text(a, "session_id").cmp(&text(b, "session_id")))
                 .then(int(a, "segment_index").cmp(&int(b, "segment_index")))
         });
-        let private_truncated = private_limit > 0 && sessions.len() > private_limit;
-        if private_truncated {
-            sessions.truncate(private_limit);
-            let keep: HashSet<String> = sessions.iter().map(|s| text(s, "session_id")).collect();
-            segments.retain(|s| keep.contains(&text(s, "session_id")));
-        }
 
         // 群里的 @
         let range = range_sql(begin, end);
@@ -816,10 +784,6 @@ impl Account {
                 .cmp(&int(a, "create_time"))
                 .then(int(b, "local_id").cmp(&int(a, "local_id")))
         });
-        let mention_truncated = mention_limit > 0 && mentions.len() > mention_limit;
-        if mention_truncated {
-            mentions.truncate(mention_limit);
-        }
         let mut groups: HashMap<String, (i64, i64)> = HashMap::new();
         for m in &mentions {
             let g = groups.entry(text(m, "session_id")).or_default();
@@ -854,7 +818,8 @@ impl Account {
             "private_sessions": sessions, "private_segments": segments, "mentions": mentions,
             "mention_groups": mention_groups.into_iter().map(|(s, c, l)| json!({ "session_id": s, "count": c, "latest_ts": l })).collect::<Vec<_>>(),
             "diagnostics": {
-                "truncated": private_truncated || mention_truncated, "private_truncated": private_truncated, "mention_truncated": mention_truncated,
+                // 契约的 `FootprintDiagnostics` 有这三项；足迹不设上限，所以都是 false
+                "truncated": false, "private_truncated": false, "mention_truncated": false,
                 "scanned_dbs": self.message_dbs().len(), "elapsed_ms": u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
                 "private_session_count": private_ids.len(), "group_session_count": group_ids.len()
             }
@@ -1117,10 +1082,7 @@ mod tests {
 
     #[test]
     fn footprint_private_sessions_summary_and_segments() {
-        let v = footprint()
-            .1
-            .footprint_stats(&json!({"myWxid": "wxid_me_ab12"}))
-            .unwrap();
+        let v = footprint().1.footprint_stats(&json!({})).unwrap();
         let ids: Vec<&str> = v["private_sessions"]
             .as_array()
             .unwrap()
@@ -1184,10 +1146,7 @@ mod tests {
 
     #[test]
     fn footprint_mentions_use_the_atuserlist_and_count_at_all() {
-        let v = footprint()
-            .1
-            .footprint_stats(&json!({"myWxid": "wxid_me_ab12"}))
-            .unwrap();
+        let v = footprint().1.footprint_stats(&json!({})).unwrap();
         let got: Vec<(String, i64)> = v["mentions"]
             .as_array()
             .unwrap()
@@ -1224,42 +1183,21 @@ mod tests {
     }
 
     #[test]
-    fn footprint_options_limit_scope_and_truncate() {
+    fn footprint_counts_only_the_range() {
         let (_dir, a) = footprint();
         let v = a
-            .footprint_stats(
-                &json!({"begin": T0 + 60, "end": T0 + 150, "mention_limit": 1, "private_limit": 1}),
-            )
+            .footprint_stats(&json!({"beginTimestamp": T0 + 60, "endTimestamp": T0 + 150}))
             .unwrap();
         // 在 [T0+60, T0+150] 之内只有 g1#3（T0+100 的 @all）是 @；g2#1（T0+50）在范围之前
         assert_eq!(v["mentions"].as_array().unwrap().len(), 1);
-        assert_eq!(
-            v["diagnostics"]["mention_truncated"], false,
-            "the limit was not exceeded"
-        );
-        // pal（我在 T0+60 的回复）和 quiet（T0+70）在范围内都有消息，所以上限为 1 时会截断
-        assert_eq!(v["private_sessions"].as_array().unwrap().len(), 1);
-        assert_eq!(v["diagnostics"]["private_truncated"], true);
-        assert_eq!(v["diagnostics"]["truncated"], true);
-        let scoped = a
-            .footprint_stats(
-                &json!({"private_session_ids": ["wxid_lone"], "group_session_ids": []}),
-            )
-            .unwrap();
-        assert_eq!(scoped["private_sessions"].as_array().unwrap().len(), 1);
-        assert_eq!(
-            scoped["mentions"],
-            json!([]),
-            "explicit scope: no groups were asked for"
-        );
-        let cut = a.footprint_stats(&json!({"private_limit": 1})).unwrap();
-        assert_eq!(cut["private_sessions"].as_array().unwrap().len(), 1);
-        assert_eq!(cut["diagnostics"]["private_truncated"], true);
-        assert!(cut["private_segments"]
+        // pal（我在 T0+60 的回复）和 quiet（T0+70）在范围内有消息，lone 的消息都在范围之前
+        let ids: Vec<&str> = v["private_sessions"]
             .as_array()
             .unwrap()
             .iter()
-            .all(|s| s["session_id"] == "wxid_pal"));
+            .map(|s| s["session_id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids, ["wxid_quiet", "wxid_pal"]);
     }
 
     #[test]

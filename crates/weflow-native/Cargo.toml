@@ -21,7 +21,6 @@ rusqlite = { version = "0.40", features = ["bundled", "serialize"] }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
-thiserror.workspace = true
 zstd.workspace = true
 # 生成基准账号的语音（`test-fixtures`）
 weflow-silk = { path = "../weflow-silk", features = ["test-encoder"], optional = true }
