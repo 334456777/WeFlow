@@ -132,6 +132,24 @@ describe('SetupWizard', () => {
     expect(screen.getByRole('button', { name: '获取数据库密钥' })).toBeTruthy();
   });
 
+  it('says how the database key is got, and what weflow serve needs, on the platform it runs on', async () => {
+    serve({});
+    const said = async (platform?: 'windows' | 'macos' | 'linux') => {
+      cleanup();
+      render(<Wizard profile={{ ...PROFILE, dbPath: 'D:/x', wxid: 'wxid_a' }} platform={platform} />);
+      await act(async () => {});
+      return document.querySelector('.setup-lead')?.textContent;
+    };
+    const restart = '获取时会请你退出并重新打开微信，再在登录窗口点击「进入微信」，最多等待 180 秒。';
+    expect(await said('windows')).toBe(restart + ' weflow serve 需要以管理员身份运行。');
+    expect(await said('linux')).toBe(restart + ' weflow serve 需要以 root 运行，或者系统允许 ptrace（/proc/sys/kernel/yama/ptrace_scope 为 0）。');
+    // macOS 不等微信重启，挂钩停在登录窗口的微信
+    expect(await said('macos')).toBe('先让微信停在登录窗口：获取时直接挂钩正在运行的微信，准备好之后会请你点击「进入微信」，最多等待 180 秒。'
+      + 'weflow serve 需要用 sudo 运行，Intel 芯片的 Mac 还要关闭系统完整性保护（SIP）。');
+    // 还不知道平台时只说共同的部分
+    expect(await said()).toBe(restart);
+  });
+
   it('takes a typed key only when it is 64 hexadecimal digits', async () => {
     const calls = serve({ 'PUT /config/set': () => ok({}) });
     render(<Wizard profile={{ ...PROFILE, dbPath: 'D:/x', wxid: 'wxid_a' }} />);

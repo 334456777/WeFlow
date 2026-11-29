@@ -144,11 +144,26 @@ function phaseText(phase: KeyPhase | null): string {
 }
 
 /**
+ * `key db` 在服务端的平台上怎样取得密钥、要什么权限（Wiki「密钥获取」）。微信只在打开数据库时（登录时）用到数据库密钥，
+ * 所以都要在登录窗口点「进入微信」：Windows 和 Linux 等用户退出并重新打开微信，macOS 直接挂钩停在登录窗口的微信。
+ * 还不知道平台时只说共同的部分。
+ */
+function keyLead(platform: Health['platform'] | undefined): string {
+  if (platform === 'macos') return t('先让微信停在登录窗口：获取时直接挂钩正在运行的微信，准备好之后会请你点击「进入微信」，最多等待 180 秒。weflow serve 需要用 sudo 运行，Intel 芯片的 Mac 还要关闭系统完整性保护（SIP）。');
+  const restart = t('获取时会请你退出并重新打开微信，再在登录窗口点击「进入微信」，最多等待 180 秒。');
+  if (platform === 'windows') return restart + ' ' + t('weflow serve 需要以管理员身份运行。');
+  if (platform === 'linux') return restart + ' ' + t('weflow serve 需要以 root 运行，或者系统允许 ptrace（/proc/sys/kernel/yama/ptrace_scope 为 0）。');
+  return restart;
+}
+
+/**
  * 第 2 步：作为作业运行 `key db --save`，或者手动填写密钥并用 `config set decrypt_key` 保存。
  * 作业从共用的作业列表里查找，因为它运行期间可能离开这一步、关掉配置向导（#1138）；
  * 作业保存了密钥后，由 `useProfiles` 重新读取档案。
  */
-function KeyStep({ profile, jobs, onSaved, onNext }: { profile: Profile | undefined; jobs: JobsState; onSaved(): void; onNext(): void }) {
+function KeyStep({ profile, platform, jobs, onSaved, onNext }: {
+  profile: Profile | undefined; platform: Health['platform'] | undefined; jobs: JobsState; onSaved(): void; onNext(): void;
+}) {
   const [typed, setTyped] = useState('');
   const [note, setNote] = useState<{ text: string; error?: boolean } | null>(null);
   const [starting, setStarting] = useState(false);
@@ -190,8 +205,7 @@ function KeyStep({ profile, jobs, onSaved, onNext }: { profile: Profile | undefi
   };
 
   return <>
-    {/* 微信只在打开数据库时（登录时）用到数据库密钥，`key db` 在那时从微信进程中取得它，所以要重新登录 */}
-    <p className="setup-lead">{t('获取时会请你退出并重新打开微信，再在登录窗口点击「进入微信」，最多等待 180 秒。在 Windows 上，weflow serve 需要以管理员身份运行。')}</p>
+    <p className="setup-lead">{keyLead(platform)}</p>
     <p className="setup-state"><span className={'status-dot' + (profile?.decryptKey ? ' done' : '')} />{profile?.decryptKey ? t('当前档案已有数据库密钥。') : t('当前档案还没有数据库密钥。')}</p>
     {running
       ? <div className="setup-running" aria-live="polite">
@@ -323,7 +337,7 @@ export function SetupWizard({ profile, jobs, platform, onChanged, onDone, onClos
     </ol>
     <div className="setup-body" key={step}>
       {step === 'dir' && <DirStep profile={profile} onSaved={() => { onChanged(); next(); }} />}
-      {step === 'key' && <KeyStep profile={profile} jobs={jobs} onSaved={onChanged} onNext={next} />}
+      {step === 'key' && <KeyStep profile={profile} platform={platform} jobs={jobs} onSaved={onChanged} onNext={next} />}
       {step === 'image' && <ImageStep profile={profile} platform={platform} onSaved={onChanged} onNext={next} />}
       {step === 'test' && <TestStep onDone={onDone} onBack={setStep} />}
     </div>
