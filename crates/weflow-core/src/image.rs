@@ -107,8 +107,8 @@ pub fn is_hd_path(path: &str) -> bool {
 
 /// `path` 是否为缩略图，按文件名中的子串判断。
 ///
-/// 判断方法与桌面版相同。只看文件名，不看文件夹：会话或文件夹的名字形如 `wxid_t…` 或 `my_temp` 时，
-/// 其中的图片不会因此都算缩略图。
+/// 文件名转成小写后含 `_thumb`、`_t` 或 `.t.` 时为缩略图，与桌面版的判断相同。只看文件名，不看文件夹：
+/// 会话或文件夹的名字形如 `wxid_t…` 或 `my_temp` 时，其中的图片不会因此都算缩略图。
 pub fn is_thumbnail_path(path: &str) -> bool {
     let l = file_name_lower(path);
     l.contains("_thumb") || l.contains("_t") || l.contains(".t.")

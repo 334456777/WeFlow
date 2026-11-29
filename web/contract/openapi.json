@@ -9101,7 +9101,7 @@
         "required": [
           "exists"
         ],
-        "description": "消息的视频及其封面所在的位置（`video info`）；与桌面版的 `VideoInfo` 一样，没有内容的字段省略。"
+        "description": "消息的视频及其封面所在的位置（`video info`），没有内容的字段省略。"
       },
       "VideoMd5": {
         "type": "object",

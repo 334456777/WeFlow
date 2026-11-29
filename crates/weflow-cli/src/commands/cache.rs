@@ -187,7 +187,7 @@ pub(crate) fn handle_cache(
                 return Ok(json!(Cancelled { cancelled: true }));
             }
             let result = hub.clear_current_account_data(exports_dir)?;
-            // 与桌面版一样，把账号移出这个档案
+            // 把账号移出这个档案
             ConfigStore::update(&ctx.config_path, |config| {
                 for key in ACCOUNT_KEYS {
                     config.unset_key(None, key)?;

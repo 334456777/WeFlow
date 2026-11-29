@@ -1,4 +1,4 @@
-//! 从桌面版移植的聊天消息导出：ChatLab（含 JSONL）、详细 JSON、Arkme JSON、Excel、TXT、WeClone CSV 和 HTML。
+//! 聊天消息的导出：ChatLab（含 JSONL）、详细 JSON、Arkme JSON、Excel、TXT、WeClone CSV 和 HTML。
 //!
 //! 这里只处理已经收集好的 [`ExportMsg`] 和联系人的名字簿，不需要微信数据库也能测试。数据的值（消息的文字、
 //! 类型名、JSON 的键）与桌面版一致；只有给人看的外围文字，如表格的表头和 HTML 页面，跟随命令行的语言。
@@ -434,8 +434,8 @@ impl Exporter<'_, '_> {
         text
     }
 
-    /// TXT 和 Excel 行的内容：有媒体文件（表情除外）时为文件的相对路径，否则为消息的文字，
-    /// 相当于桌面版的 `formatPlainExportContent` 加上转账、引用和链接的处理；第二项表示是否为文字引用消息。
+    /// TXT 和 Excel 行的内容：有媒体文件（表情除外）时为文件的相对路径，否则为 [`message_text`](Self::message_text)
+    /// 写出的消息文字（引用写出被引用者的名字，链接带上 URL，转账写明谁转给谁）；第二项表示是否为文字引用消息。
     fn plain_row_content(&mut self, msg: &ExportMsg, x: &MsgXml<'_>) -> (String, bool) {
         if let Some(m) = msg.media.as_ref().filter(|_| msg.local_type != 47) {
             return (m.relative_path.clone(), false);

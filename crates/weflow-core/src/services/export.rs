@@ -10,7 +10,7 @@ use crate::error::{AppError, AppResult};
 use weflow_native::wcdb::Databases;
 
 impl ServiceHub {
-    /// 按桌面版的一种格式（json、arkme-json、chatlab、chatlab-jsonl、excel、txt、weclone、html、sql）导出会话的消息。
+    /// 按一种格式（json、arkme-json、chatlab、chatlab-jsonl、excel、txt、weclone、html、sql）导出会话的消息。
     ///
     /// # Errors
     ///

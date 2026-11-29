@@ -1,5 +1,5 @@
 //! `GET /api/push/messages`（#140）：以服务器发送事件推送新消息和撤回的消息，网页不必轮询 `chat messages`。
-//! 移植自桌面版的推送引擎（`weflow_core::push`）在进程内路由的 `Hub` 上查找这些消息；引擎只在有人监听时运行，
+//! 推送引擎（`weflow_core::push`）在进程内路由的 `Hub` 上查找这些消息；引擎只在有人监听时运行，
 //! 每秒检查一次账号的会话库和消息库是否变化。
 
 use std::convert::Infallible;

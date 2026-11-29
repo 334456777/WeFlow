@@ -24,7 +24,7 @@ pub fn now_millis() -> i64 {
         .unwrap_or(0)
 }
 
-/// 把 `template` 中的 `{name}` 占位符换成 `vars` 中对应的值，占位符的写法与桌面版的 `mt()` 相同。
+/// 把 `template` 中的 `{name}` 占位符换成 `vars` 中对应的值。
 pub fn fill(template: &str, vars: &[(&str, String)]) -> String {
     let mut out = template.to_string();
     for (k, v) in vars {
