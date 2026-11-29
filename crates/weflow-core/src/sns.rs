@@ -1,8 +1,6 @@
 //! 朋友圈中网络和数据库以外的部分：补全时间线、解析 XML、生成 HTML 导出、判断媒体的类型和解密评论表情。
 //! 网络和数据库的访问在 `services/sns.rs`。
 
-use std::sync::atomic::{AtomicU64, Ordering};
-
 use aes::cipher::{block_padding::Pkcs7, BlockModeDecrypt, KeyInit, KeyIvInit};
 use aes_gcm::aead::{Aead, Payload};
 use aes_gcm::{Aes128Gcm, Aes256Gcm, Nonce};
@@ -60,9 +58,6 @@ fn decode_xml_text(text: &str) -> String {
 fn decode_trimmed(text: &str) -> String {
     decode_xml_text(text).trim().to_string()
 }
-
-/// 给没有 ID 的评论编号用的计数器。
-static CMT_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 // ───────────────────────── 地址和 MIME 类型 ─────────────────────────
 
@@ -262,13 +257,10 @@ pub fn parse_comments_from_xml(xml: &str) -> Vec<SnsComment> {
         if nickname.is_some() && (content.is_some() || !emojis.is_empty()) {
             let ref_id = ref_id.map(|r| r.trim().to_string()).unwrap_or_default();
             items.push(SnsComment {
-                id: id.map(|i| i.trim().to_string()).unwrap_or_else(|| {
-                    format!(
-                        "cmt_{}_{}",
-                        chrono::Utc::now().timestamp_millis(),
-                        CMT_COUNTER.fetch_add(1, Ordering::Relaxed)
-                    )
-                }),
+                // 没有 ID 的评论按它在这条动态里的序号得出 ID：同一段 XML 每次解析都相同（#1454）
+                id: id
+                    .map(|i| i.trim().to_string())
+                    .unwrap_or_else(|| format!("cmt_{}", items.len())),
                 nickname: nickname.map(|n| decode_trimmed(&n)).unwrap_or_default(),
                 username: username.map(|u| u.trim().to_string()),
                 content: content.map(|c| decode_trimmed(&c)).unwrap_or_default(),

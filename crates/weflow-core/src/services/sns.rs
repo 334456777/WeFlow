@@ -9,8 +9,7 @@ use serde_json::{json, Map, Value};
 
 use super::*;
 use crate::contract::{
-    SnsComment, SnsEmojiSaved, SnsExported, SnsPost, SnsResourceHeaders, SnsResourceProbe,
-    SnsStats, UserPosts,
+    SnsEmojiSaved, SnsExported, SnsPost, SnsResourceHeaders, SnsResourceProbe, SnsStats, UserPosts,
 };
 use crate::fs_atomic::{copy_atomically, write_atomically};
 use crate::isaac64;
@@ -1370,66 +1369,12 @@ impl ServiceHub {
             likes_detail.push(Value::Object(o));
         }
 
-        let xml_comments = sns::parse_comments_from_xml(raw_xml);
-        let post_comments = &post.comments;
-        let by_id: HashMap<&str, &SnsComment> = post_comments
-            .iter()
-            .filter(|c| !c.id.is_empty())
-            .map(|c| (c.id.as_str(), c))
-            .collect();
-
-        let mut base: Vec<SnsComment> = Vec::new();
-        if !xml_comments.is_empty() {
-            for c in &xml_comments {
-                let fb = by_id.get(c.id.as_str()).copied();
-                let pick = |own: &str, of: fn(&SnsComment) -> &str| -> String {
-                    if !own.is_empty() {
-                        own.to_string()
-                    } else {
-                        fb.map(|f| of(f).to_string()).unwrap_or_default()
-                    }
-                };
-                base.push(SnsComment {
-                    id: pick(&c.id, |f| &f.id),
-                    nickname: pick(&c.nickname, |f| &f.nickname),
-                    username: c.username.clone(),
-                    content: pick(&c.content, |f| &f.content),
-                    ref_comment_id: pick(&c.ref_comment_id, |f| &f.ref_comment_id),
-                    ref_username: c.ref_username.clone(),
-                    ref_nickname: c
-                        .ref_nickname
-                        .clone()
-                        .filter(|n| !n.is_empty())
-                        .or_else(|| fb.and_then(|f| f.ref_nickname.clone())),
-                    emojis: if c.emojis.is_empty() {
-                        fb.map(|f| f.emojis.clone()).unwrap_or_default()
-                    } else {
-                        c.emojis.clone()
-                    },
-                });
-            }
-            let mapped: std::collections::HashSet<String> = base
-                .iter()
-                .filter(|c| !c.id.is_empty())
-                .map(|c| c.id.clone())
-                .collect();
-            for c in post_comments {
-                if !c.id.is_empty() && mapped.contains(&c.id) {
-                    continue;
-                }
-                base.push(legacy_comment(c));
-            }
-        } else {
-            base.extend(post_comments.iter().map(legacy_comment));
-        }
-
-        let comment_source = if xml_comments.is_empty() {
-            "legacy"
-        } else {
-            "xml"
-        };
+        // 评论在补全动态时已由同一段 XML 解析好：不再解析第二次，否则没有 ID 的评论两次得到的 ID 对不上，
+        // 同一条评论会列两遍（#1454）
+        let base = &post.comments;
+        let comment_source = if base.is_empty() { "legacy" } else { "xml" };
         let mut comments_detail = Vec::new();
-        for c in &base {
+        for c in base {
             let username = c.username.clone().filter(|u| !u.is_empty());
             let ref_username = c.ref_username.clone().filter(|u| !u.is_empty());
             let actor = username
@@ -1587,15 +1532,6 @@ fn url_encode(s: &str) -> String {
         }
     }
     out
-}
-
-/// Arkme JSON 导出中列出的动态自带的一条评论：去掉用户名，因为它的 XML 里没有。
-fn legacy_comment(c: &SnsComment) -> SnsComment {
-    SnsComment {
-        username: None,
-        ref_username: None,
-        ..c.clone()
-    }
 }
 
 /// 写进 JSON 和 Arkme JSON 导出的一条动态，带上它的媒体保存下来的文件 `saved`。
