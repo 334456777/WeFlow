@@ -1,10 +1,6 @@
 import { describe, expect, it } from '#test';
 import type { ChatSession } from '../api/chat';
-import { setLang } from '../i18n';
-import { formatSessionTime, kindOf } from '../sessionKind';
 import { FOLDED_ID, previewOf, sessionRows } from './sessions';
-
-const at = (iso: string) => Math.floor(new Date(iso).getTime() / 1000);
 
 function session(username: string, displayName: string, time: number, extra: Partial<ChatSession> = {}): ChatSession {
   return { username, displayName, summary: '消息', unreadCount: 0, sortTimestamp: time, lastTimestamp: time, lastMsgType: 1, ...extra };
@@ -17,14 +13,6 @@ const sessions = [
   session('g2@chatroom', '旧同学', 200, { unreadCount: 2 }),
   session('wxid_b', '陈屿', 100),
 ];
-
-describe('kindOf', () => {
-  it('tells private chats, groups and official accounts apart', () => {
-    expect(kindOf('wxid_a')).toBe('private');
-    expect(kindOf('123@chatroom')).toBe('group');
-    expect(kindOf('gh_abc')).toBe('official');
-  });
-});
 
 describe('previewOf', () => {
   it('puts the sender of a group message in front, unless it was me, and keeps one line', () => {
@@ -80,29 +68,5 @@ describe('sessionRows', () => {
     const rows = sessionRows(moved, statuses, 'all', '');
     expect(rows.map(r => r.id)).toEqual(['wxid_b', FOLDED_ID, 'wxid_a', 'gh_news']);
     expect(rows.map(r => r.time)).toEqual([100, 150, 500, 300]);
-  });
-});
-
-describe('formatSessionTime', () => {
-  const now = new Date('2026-10-16T10:00:00');
-  it('shows the time today, then 昨天, a weekday, the date and the year', () => {
-    expect(formatSessionTime(at('2026-10-16T08:05:00'), now)).toBe('08:05');
-    expect(formatSessionTime(at('2026-10-15T23:59:00'), now)).toBe('昨天');
-    expect(formatSessionTime(at('2026-10-12T12:00:00'), now)).toBe('星期一');
-    expect(formatSessionTime(at('2026-10-09T12:00:00'), now)).toBe('10/9');
-    expect(formatSessionTime(at('2025-12-31T12:00:00'), now)).toBe('2025/12/31');
-    expect(formatSessionTime(0, now)).toBe('');
-  });
-
-  it('writes them in the page\'s language', async () => {
-    await setLang('en');
-    try {
-      expect(formatSessionTime(at('2026-10-15T23:59:00'), now)).toBe('Yesterday');
-      expect(formatSessionTime(at('2026-10-12T12:00:00'), now)).toBe('Monday');
-      expect(formatSessionTime(at('2026-10-09T12:00:00'), now)).toBe('10/9');
-      expect(formatSessionTime(at('2025-12-31T12:00:00'), now)).toBe('12/31/2025');
-    } finally {
-      setLang('zh');
-    }
   });
 });

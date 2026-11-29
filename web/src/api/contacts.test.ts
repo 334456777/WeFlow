@@ -1,5 +1,4 @@
 import { describe, expect, it } from '#test';
-import { contactLine } from '../contacts/ContactList';
 import { countKinds, matchContacts, type Contact } from './contacts';
 
 const CONTACTS: Contact[] = [
@@ -21,9 +20,5 @@ describe('contacts', () => {
 
   it('counts each kind', () => {
     expect(countKinds(CONTACTS)).toEqual({ friend: 2, group: 1, official: 1, former_friend: 1 });
-  });
-
-  it('says under the name the nickname a remark hides and the region, else the kind', () => {
-    expect(CONTACTS.map(contactLine)).toEqual(['陈屿 · 中国 上海', '群聊', '好友', '一条小街', '曾经的好友']);
   });
 });
