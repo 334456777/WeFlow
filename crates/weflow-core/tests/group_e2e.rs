@@ -96,6 +96,7 @@ fn the_owner_is_the_member_the_room_names() {
             last_timestamp: T0,
             unread: 0,
             last_msg_type: 1,
+            ..Default::default()
         };
         f.session_db(&[session("none@chatroom"), session("gone@chatroom")]);
     });
@@ -259,6 +260,7 @@ fn a_member_message_longer_than_a_cell_is_cut_in_the_workbook() {
             last_timestamp: T0,
             unread: 0,
             last_msg_type: 1,
+            ..Default::default()
         }]);
         f.message_shard(
             0,
@@ -318,6 +320,7 @@ fn a_replys_phrase_and_emojis_come_from_its_text_not_its_xml() {
             last_timestamp: T0 + 20,
             unread: 0,
             last_msg_type: 1,
+            ..Default::default()
         }]);
         f.message_shard(
             0,

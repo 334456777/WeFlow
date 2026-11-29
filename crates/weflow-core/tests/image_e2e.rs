@@ -269,6 +269,63 @@ fn falls_back_to_the_thumbnail_and_promotes_it_when_hd_appears() {
     );
 }
 
+/// 缓存的是缩略图、原图已由另一个进程（如同时运行的 `weflow serve`）解密进缓存时，取图换成那个原图，不再解密，
+/// 缩略图的缓存文件删掉。
+#[test]
+fn a_cached_thumbnail_gives_way_to_the_original_another_process_cached() {
+    let (root, hub, account, img_dir) = setup("img-promote-cached");
+    let key: [u8; 16] = KEY.as_bytes().try_into().unwrap();
+    let (thumb, hd) = (jpeg(1500, 7), jpeg(3000, 8));
+    std::fs::write(
+        img_dir.join(format!("{MD5}_t.dat")),
+        encrypt_v2(&thumb, &key, 0x5a),
+    )
+    .unwrap();
+    let p = ImagePayload {
+        session_id: Some("wxid_bob".into()),
+        image_md5: Some(MD5.into()),
+        create_time: Some(1_700_000_000),
+        prefer_file_path: true,
+        ..Default::default()
+    };
+    let cached_thumb = hub.image_decrypt(&p).local_path.unwrap();
+    assert!(
+        cached_thumb.ends_with(&format!("{MD5}_t.jpg")),
+        "{cached_thumb}"
+    );
+
+    let hd_dat = img_dir.join(format!("{MD5}_h.dat"));
+    std::fs::write(&hd_dat, encrypt_v2(&hd, &key, 0x5a)).unwrap();
+    let other = common::hub_for_account(
+        &root,
+        &account,
+        &weflow_native::fixture::Fixture::open(&root.join("data"), "wxid_me_ab12").key_hex(),
+        "wxid_me_ab12",
+        |p| {
+            p.image_xor_key = Some(0x5a);
+            p.image_aes_key = Some(KEY.into());
+        },
+    );
+    let decrypted = other.image_decrypt(&ImagePayload {
+        force: true,
+        ..p.clone()
+    });
+    let hd_path = decrypted.local_path.unwrap();
+    assert!(hd_path.ends_with(&format!("{MD5}_hd.jpg")), "{hd_path}");
+    // 原图的 `.dat` 再也解不开：取图只能用缓存里的那一份
+    std::fs::write(&hd_dat, b"not an image any more").unwrap();
+
+    let promoted = hub.image_resolve_cache(&p);
+    assert_eq!(
+        promoted.local_path.as_deref(),
+        Some(hd_path.as_str()),
+        "{:?}",
+        promoted.error
+    );
+    assert_eq!(std::fs::read(&hd_path).unwrap(), hd);
+    assert!(!std::path::Path::new(&cached_thumb).exists());
+}
+
 #[test]
 fn the_cache_sees_files_changed_by_another_process() {
     let (_root, hub, _account, img_dir) = setup("img-cache-names");
@@ -512,6 +569,7 @@ fn export_world_with_fixture(
                 last_timestamp: T0,
                 unread: 0,
                 last_msg_type: 3,
+                ..Default::default()
             }]);
             let image = |id: i64, at: i64, md5: &str| {
                 MsgSpec::text(
@@ -686,6 +744,7 @@ fn shared_image_world(
                 last_timestamp: T0,
                 unread: 0,
                 last_msg_type: 3,
+                ..Default::default()
             }]);
             let image = |id: i64, at: i64| {
                 MsgSpec::text(
@@ -1109,6 +1168,7 @@ fn embed_world(tag: &str) -> (TestDir, weflow_core::services::ServiceHub) {
                 last_timestamp: T0,
                 unread: 0,
                 last_msg_type: 3,
+                ..Default::default()
             }]);
             let image = |id: i64, at: i64, md5: &str| {
                 MsgSpec::text(
@@ -1439,6 +1499,7 @@ async fn voices_of_one_local_id_in_two_message_databases_get_their_own_files() {
             last_timestamp: T0 + 100,
             unread: 0,
             last_msg_type: 34,
+            ..Default::default()
         }]);
         f.message_shard(0, &[("wxid_bob", vec![voice(5000, T0)])]);
         f.message_shard(1, &[("wxid_bob", vec![voice(5001, T0 + 100)])]);
@@ -1521,6 +1582,7 @@ async fn a_redirected_sticker_takes_its_extension_from_the_final_address() {
             last_timestamp: T0,
             unread: 0,
             last_msg_type: 47,
+            ..Default::default()
         }]);
         f.message_shard(
             0,
@@ -1581,6 +1643,7 @@ async fn chat_emoji_counts_the_stickers_it_could_not_download() {
             last_timestamp: T0,
             unread: 0,
             last_msg_type: 47,
+            ..Default::default()
         }]);
         f.message_shard(
             0,
@@ -1780,6 +1843,21 @@ fn a_video_the_folders_miss_is_found_through_the_media_index() {
         .video_files_for_message("wxid_bob", "21", Some(at + 1))
         .unwrap();
     assert_eq!(std::fs::read(&kept.video).unwrap(), b"listed video");
+    // 以 md5 命名、放在月份文件夹里的视频直接找到，不必查媒体索引；哪里都没有的视频不在这台电脑上
+    let direct = hub
+        .video_info(&listed, false, weflow_core::video::PosterFormat::FileUrl)
+        .unwrap();
+    assert!(direct.exists);
+    assert!(direct.video_url.is_some_and(|u| u.contains(&listed)));
+    assert_eq!((direct.cover_url, direct.thumb_url), (None, None));
+    let missing = hub
+        .video_info(
+            &md5_hex("missing"),
+            true,
+            weflow_core::video::PosterFormat::DataUrl,
+        )
+        .unwrap();
+    assert!(!missing.exists);
 }
 
 /// 媒体导出既复制放在消息发送月份文件夹里的视频，也复制放在别的月份文件夹里的视频。
@@ -1863,6 +1941,7 @@ async fn file_messages_copy_their_files() {
                 last_timestamp: later,
                 unread: 0,
                 last_msg_type: 49,
+                ..Default::default()
             }]);
             f.message_shard(
                 0,
@@ -1985,6 +2064,7 @@ async fn html_pages_carry_the_avatars() {
                 last_timestamp: T0 + 2,
                 unread: 0,
                 last_msg_type: 1,
+                ..Default::default()
             }]);
             f.message_shard(
                 0,
@@ -2090,6 +2170,7 @@ async fn list_pages_name_the_sessions_and_carry_their_avatars() {
                 last_timestamp: at,
                 unread: 0,
                 last_msg_type: 1,
+                ..Default::default()
             };
             f.session_db(&[session("wxid_bob", T0 + 1), session("wxid_stranger", T0)]);
         },

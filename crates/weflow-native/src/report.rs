@@ -896,6 +896,7 @@ mod tests {
             last_timestamp: T0,
             unread: 0,
             last_msg_type: 1,
+            ..Default::default()
         }
     }
 

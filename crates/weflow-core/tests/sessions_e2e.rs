@@ -96,6 +96,7 @@ fn contacts_world(f: &Fixture) {
         last_timestamp,
         unread: 0,
         last_msg_type: 1,
+        ..Default::default()
     };
     f.session_db(&[
         session("corp@openim", T0 + 20),
@@ -157,6 +158,241 @@ fn contacts_are_classified_by_their_type() {
             ("weixinteam", "friend"),
         ]
     );
+}
+
+/// 会话的两个时间各取自己的列：列表按 `sort_timestamp` 排列（置顶、取消置顶时微信只改它），
+/// `sort_timestamp` 为 0 时按 `last_timestamp` 排；`lastTimestamp` 是最后一条消息的时间，这一列为空时取
+/// `sort_timestamp`。`type`、群里最后的发送者和他的名字也取自这一行；摘要为空时写最后一条消息的类型的标签。
+#[test]
+fn a_sessions_times_type_and_last_sender_come_from_their_own_columns() {
+    let (_root, hub, _f) = common::custom_hub("sessions-columns", |f| {
+        f.contact_db(
+            &[
+                ContactSpec::new("wxid_me", 1, "Me"),
+                ContactSpec::new("wxid_bob", 1, "Bob"),
+                ContactSpec::new("wxid_dan", 1, "Dan"),
+                ContactSpec::new("wxid_eve", 1, "Eve"),
+                ContactSpec::new("room@chatroom", 2, "Room"),
+            ],
+            &[],
+        );
+        f.session_db(&[
+            SessionSpec {
+                username: "wxid_dan",
+                summary: "早",
+                last_timestamp: T0 + 300,
+                sort_timestamp: Some(0),
+                last_msg_type: 1,
+                ..Default::default()
+            },
+            SessionSpec {
+                username: "room@chatroom",
+                last_timestamp: T0 + 500,
+                last_msg_type: 3,
+                kind: 1,
+                last_msg_sender: "wxid_carol",
+                last_sender_display_name: "Carol",
+                ..Default::default()
+            },
+            SessionSpec {
+                username: "wxid_bob",
+                summary: "在吗",
+                last_timestamp: T0 + 100,
+                sort_timestamp: Some(T0 + 900),
+                unread: 1,
+                last_msg_type: 1,
+                ..Default::default()
+            },
+            SessionSpec {
+                username: "wxid_eve",
+                summary: "好",
+                sort_timestamp: Some(T0 + 50),
+                last_msg_type: 1,
+                ..Default::default()
+            },
+        ]);
+    });
+    let sessions = hub.chat_sessions_list().unwrap();
+    let rows: Vec<(&str, i64, i64, i64, &str)> = sessions
+        .iter()
+        .map(|s| {
+            (
+                s.username.as_str(),
+                s.sort_timestamp,
+                s.last_timestamp,
+                s.kind,
+                s.summary.as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("wxid_bob", T0 + 900, T0 + 100, 0, "在吗"),
+            ("room@chatroom", T0 + 500, T0 + 500, 1, "[图片]"),
+            ("wxid_dan", 0, T0 + 300, 0, "早"),
+            ("wxid_eve", T0 + 50, T0 + 50, 0, "好"),
+        ]
+    );
+    let room = &sessions[1];
+    assert_eq!(
+        (
+            room.last_msg_sender.as_deref(),
+            room.last_sender_display_name.as_deref()
+        ),
+        (Some("wxid_carol"), Some("Carol"))
+    );
+    assert_eq!(
+        (
+            sessions[0].last_msg_sender.as_deref(),
+            sessions[0].unread_count
+        ),
+        (None, 1)
+    );
+    // 联系人的排序用会话表的 `sort_timestamp`：有会话时间的在前，按时间从新到旧
+    let contacts: Vec<String> = hub
+        .chat_contacts_parsed()
+        .unwrap()
+        .into_iter()
+        .map(|c| c.username)
+        .collect();
+    assert_eq!(contacts[..2], ["wxid_bob", "room@chatroom"]);
+}
+
+/// 公众号没有未读数的列：它最后一条消息在 10 分钟之内时，同一秒到的几条（一次推送的几篇文章）算作未读，
+/// 摘要换成其中最后一篇；最后一条消息更早的公众号没有未读，摘要仍是查看历史消息的提示。
+#[test]
+fn an_official_account_counts_its_latest_push_of_the_last_ten_minutes_as_unread() {
+    let now = chrono::Utc::now().timestamp();
+    let article = |id: i64, at: i64| {
+        MsgSpec::text(
+            id,
+            "gh_news",
+            at,
+            &format!("<msg><appmsg><title>文章 {id}</title><type>5</type><url>https://example.com/{id}</url></appmsg></msg>"),
+        )
+        .of_type(49)
+    };
+    let (_root, hub, _f) = common::custom_hub("sessions-official-unread", |f| {
+        f.contact_db(
+            &[
+                ContactSpec::new("wxid_me", 1, "Me"),
+                ContactSpec::new("gh_news", 1, "News"),
+                ContactSpec::new("gh_old", 1, "Old News"),
+            ],
+            &[],
+        );
+        f.session_db(&[]);
+        f.biz_message_db(
+            0,
+            &[
+                (
+                    "gh_news",
+                    vec![
+                        article(1, now - 3_600),
+                        article(2, now - 120),
+                        article(3, now - 120),
+                        article(4, now - 120),
+                    ],
+                ),
+                ("gh_old", vec![article(1, now - 7_200)]),
+            ],
+        );
+    });
+    let sessions = hub.chat_sessions_list().unwrap();
+    let find = |u: &str| sessions.iter().find(|s| s.username == u).unwrap();
+    let news = find("gh_news");
+    assert_eq!(
+        (
+            news.unread_count,
+            news.summary.as_str(),
+            news.last_timestamp,
+            news.message_count_hint
+        ),
+        (3, "文章 4", now - 120, Some(4))
+    );
+    assert_eq!(news.last_msg_type, 49);
+    let old = find("gh_old");
+    assert_eq!(
+        (old.unread_count, old.summary.as_str(), old.last_timestamp),
+        (0, "View the official account's past messages", now - 7_200)
+    );
+}
+
+/// 头像先取大头像，没有时取小头像；名字依次取备注、昵称、微信号，都没有时为用户名。
+/// 会话列表、联系人列表和单个联系人的名字与头像相同。
+#[test]
+fn a_contact_falls_back_to_its_small_avatar_and_its_wechat_id() {
+    let (_root, hub, _f) = common::custom_hub("sessions-contact-fallbacks", |f| {
+        f.contact_db(
+            &[
+                ContactSpec::new("wxid_me", 1, "Me"),
+                ContactSpec {
+                    avatar: "https://example.com/amy-big.png",
+                    small_head_url: "https://example.com/amy-small.png",
+                    ..ContactSpec::new("wxid_amy", 1, "Amy")
+                },
+                ContactSpec {
+                    small_head_url: "https://example.com/ben-small.png",
+                    ..ContactSpec::new("wxid_ben", 1, "Ben")
+                },
+                ContactSpec {
+                    alias: "cid_123",
+                    ..ContactSpec::new("wxid_cid", 1, "")
+                },
+            ],
+            &[],
+        );
+        let session = |username, at| SessionSpec {
+            username,
+            summary: "hi",
+            last_timestamp: at,
+            last_msg_type: 1,
+            ..Default::default()
+        };
+        f.session_db(&[
+            session("wxid_amy", T0 + 30),
+            session("wxid_ben", T0 + 20),
+            session("wxid_cid", T0 + 10),
+        ]);
+    });
+    let amy = Some("https://example.com/amy-big.png");
+    let ben = Some("https://example.com/ben-small.png");
+    let want = [
+        ("wxid_amy", "Amy", amy),
+        ("wxid_ben", "Ben", ben),
+        ("wxid_cid", "cid_123", None),
+    ];
+    let sessions = hub.chat_sessions_list().unwrap();
+    let listed: Vec<(&str, &str, Option<&str>)> = sessions
+        .iter()
+        .map(|s| {
+            (
+                s.username.as_str(),
+                s.display_name.as_str(),
+                s.avatar_url.as_deref(),
+            )
+        })
+        .collect();
+    assert_eq!(listed, want);
+    let contacts = hub.chat_contacts_parsed().unwrap();
+    let listed: Vec<(&str, &str, Option<&str>)> = contacts
+        .iter()
+        .map(|c| {
+            (
+                c.username.as_str(),
+                c.display_name.as_str(),
+                c.avatar_url.as_deref(),
+            )
+        })
+        .collect();
+    assert_eq!(listed, want);
+    for (username, name, avatar) in want {
+        assert_eq!(
+            hub.chat_contact_avatar(username),
+            Some((avatar.map(str::to_string), name.to_string()))
+        );
+    }
 }
 
 /// 联系人的名字依次取备注、昵称，不认识的用户名用它本身；头像取自联系人表。

@@ -1272,7 +1272,7 @@ impl PushBroker {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use weflow_native::fixture::{ContactSpec, Fixture, MsgSpec, SessionSpec, TestDir};
+    use weflow_native::fixture::{ContactSpec, Fixture, MsgSpec, RoomSpec, SessionSpec, TestDir};
     use weflow_native::msg_row::MsgRow;
 
     fn row(local_id: i64, create_time: i64, local_type: i64, content: &str) -> MsgRow {
@@ -1410,6 +1410,54 @@ mod tests {
         assert_eq!(after[0].0, 2);
     }
 
+    /// 重放缓冲区只保留最近的 1000 个事件；`from_now` 的 ID 从现在的 Unix 毫秒时间接着编，
+    /// 比重启之前的任何 ID 都大。
+    #[test]
+    fn the_replay_buffer_keeps_the_latest_thousand_events() {
+        let b = PushBroker::new();
+        for i in 0..=REPLAY_LIMIT {
+            b.broadcast(&json!({"event": "message.new", "content": i}));
+        }
+        let all = b.replay_since(0);
+        assert_eq!(all.len(), REPLAY_LIMIT);
+        assert_eq!((all[0].0, all[REPLAY_LIMIT - 1].0), (2, 1001));
+        let data = all[0].1.split_once("data: ").unwrap().1.trim_end();
+        assert_eq!(serde_json::from_str::<Value>(data).unwrap()["content"], 1);
+        let millis = || {
+            let since = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap();
+            u64::try_from(since.as_millis()).unwrap()
+        };
+        let before = millis();
+        let restarted = PushBroker::from_now();
+        restarted.broadcast(&json!({"event": "message.new"}));
+        let id = restarted.replay_since(0)[0].0;
+        assert!(id > before && id <= millis() + 1, "{before} {id}");
+        assert!(restarted.replay_since(id).is_empty());
+    }
+
+    /// 头像文件的扩展名按 `data:` 地址的类型取：PNG、GIF、WebP 各用自己的，其余为 `jpg`；解出来没有内容的地址不写文件。
+    #[test]
+    fn avatar_files_are_named_by_their_type() {
+        let root = TestDir::new("weflow-push-avatar-types");
+        for (mime, ext) in [
+            ("image/gif", ".gif"),
+            ("image/webp", ".webp"),
+            ("image/jpeg", ".jpg"),
+            ("IMAGE/PNG", ".png"),
+        ] {
+            let url =
+                avatar_file_url(root.path(), &format!("data:{mime};base64,R0lGODlh")).unwrap();
+            assert!(url.ends_with(ext), "{mime}: {url}");
+        }
+        assert_eq!(
+            avatar_file_url(root.path(), "data:image/png;base64,===="),
+            None
+        );
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 4);
+    }
+
     #[test]
     fn display_content_per_type() {
         let m = msg(vec![
@@ -1513,23 +1561,39 @@ mod tests {
         messages: Vec<MsgSpec>,
         unread: i64,
     ) -> PushEngine {
+        engine_on(
+            root,
+            |fixture| {
+                let last = messages.iter().map(|m| m.create_time).max().unwrap_or(0);
+                fixture.session_db(&[SessionSpec {
+                    username: PEER,
+                    summary,
+                    last_timestamp: last,
+                    unread,
+                    last_msg_type: messages.last().map_or(1, |m| m.local_type),
+                    ..Default::default()
+                }]);
+                fixture.contact_db(
+                    &[
+                        ContactSpec::new(ME, 1, "Me"),
+                        ContactSpec::new(PEER, 1, "Bob"),
+                    ],
+                    &[],
+                );
+                fixture.message_shard(0, &[(PEER, messages)]);
+            },
+            |_| {},
+        )
+    }
+
+    /// 合成账号上的引擎：账号由 `build` 写入，配置由 `tweak` 修改；基线已就绪，但还没有记下任何会话。
+    fn engine_on(
+        root: &TestDir,
+        build: impl FnOnce(&Fixture),
+        tweak: impl FnOnce(&mut crate::config::ConfigStore),
+    ) -> PushEngine {
         let fixture = Fixture::new(&root.path().join("data"), ME);
-        let last = messages.iter().map(|m| m.create_time).max().unwrap_or(0);
-        fixture.session_db(&[SessionSpec {
-            username: PEER,
-            summary,
-            last_timestamp: last,
-            unread,
-            last_msg_type: messages.last().map_or(1, |m| m.local_type),
-        }]);
-        fixture.contact_db(
-            &[
-                ContactSpec::new(ME, 1, "Me"),
-                ContactSpec::new(PEER, 1, "Bob"),
-            ],
-            &[],
-        );
-        fixture.message_shard(0, &[(PEER, messages)]);
+        build(&fixture);
         let ctx = crate::config::AppContext {
             home_dir: root.path().join("home"),
             config_path: root.path().join("home/config.json"),
@@ -1541,9 +1605,366 @@ mod tests {
         profile.db_path = Some(fixture.account_dir.to_string_lossy().to_string());
         profile.decrypt_key = Some(fixture.key_hex());
         profile.wxid = Some(ME.into());
+        tweak(&mut config);
         let mut engine = PushEngine::new(ServiceHub::new(ctx, config));
         engine.baseline_ready = true;
         engine
+    }
+
+    const ROOM: &str = "room1@chatroom";
+    const CAROL: &str = "wxid_carol";
+
+    /// 群 `ROOM`（「周末爬山」，有头像）：Bob 的群昵称是「Bob in room」；Carol 没有群昵称，备注是「Caz」；
+    /// 账号自己也在群里。会话中有 `messages`，显示 `unread` 条未读，会话表记下的最后发送者的名字是 `last_sender`。
+    fn group_world(f: &Fixture, messages: Vec<MsgSpec>, unread: i64, last_sender: &str) {
+        let last = messages
+            .last()
+            .map_or((0, 1), |m| (m.create_time, m.local_type));
+        f.session_db(&[SessionSpec {
+            username: ROOM,
+            summary: "最后一条",
+            last_timestamp: last.0,
+            unread,
+            last_msg_type: last.1,
+            last_sender_display_name: last_sender,
+            ..Default::default()
+        }]);
+        f.contact_db(
+            &[
+                ContactSpec::new(ME, 1, "Me"),
+                ContactSpec {
+                    remark: "Bobby",
+                    ..ContactSpec::new(PEER, 1, "Bob")
+                },
+                ContactSpec {
+                    remark: "Caz",
+                    ..ContactSpec::new(CAROL, 1, "Carol")
+                },
+                ContactSpec {
+                    avatar: "https://example.com/room.png",
+                    ..ContactSpec::new(ROOM, 2, "周末爬山")
+                },
+            ],
+            &[RoomSpec {
+                username: ROOM,
+                owner: PEER,
+                members: &[(ME, ""), (PEER, "Bob in room"), (CAROL, "")],
+            }],
+        );
+        f.message_shard(0, &[(ROOM, messages)]);
+    }
+
+    /// 撤回提示的 XML：`newmsgid` 是被撤回消息的服务器 ID，没有给出时提示里只有 `msgid`（`msgid` 给出时）。
+    fn revoke_xml(newmsgid: Option<i64>, msgid: Option<i64>, extra: &str) -> String {
+        let id = |tag: &str, v: Option<i64>| {
+            v.map(|v| format!("<{tag}>{v}</{tag}>")).unwrap_or_default()
+        };
+        format!(
+            "<sysmsg type=\"revokemsg\"><revokemsg>{extra}{}{}<replacemsg><![CDATA[\"Bob\" 撤回了一条消息]]>\
+             </replacemsg></revokemsg></sysmsg>",
+            id("msgid", msgid),
+            id("newmsgid", newmsgid)
+        )
+    }
+
+    /// 群里的新消息带群名和发送者：发送者先取群昵称，其次取联系人的备注或昵称，都没有时为 wxid；
+    /// 头像是群的头像。看不出发送者的消息取会话表记下的最后发送者的名字。
+    #[test]
+    fn a_group_message_names_the_group_and_its_sender() {
+        let root = TestDir::new("weflow-push-group");
+        let messages = vec![
+            MsgSpec::text(1, PEER, 100, "wxid_bob:\n上周的照片"),
+            MsgSpec::text(2, PEER, 101, "wxid_bob:\n周六几点集合？"),
+            MsgSpec::text(3, CAROL, 102, "wxid_carol:\n八点"),
+            MsgSpec::text(4, "wxid_ghost", 103, "wxid_ghost:\n我也去"),
+            MsgSpec::text(5, "", 104, "带上水"),
+        ];
+        let mut engine = engine_on(&root, |f| group_world(f, messages, 4, "Dave"), |_| {});
+        engine.baseline.insert(
+            ROOM.into(),
+            Baseline {
+                last_timestamp: 100,
+                unread_count: 0,
+            },
+        );
+        let pushed = engine.flush(false);
+        let named: Vec<(&str, &str)> = pushed
+            .iter()
+            .map(|p| {
+                (
+                    p["sourceName"].as_str().unwrap(),
+                    p["content"].as_str().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            named,
+            [
+                ("Bob in room", "周六几点集合？"),
+                ("Caz", "八点"),
+                ("wxid_ghost", "我也去"),
+                ("Dave", "带上水"),
+            ]
+        );
+        for p in &pushed {
+            assert_eq!(
+                (
+                    &p["event"],
+                    &p["sessionId"],
+                    &p["sessionType"],
+                    &p["groupName"],
+                    &p["avatarUrl"]
+                ),
+                (
+                    &json!("message.new"),
+                    &json!(ROOM),
+                    &json!("group"),
+                    &json!("周末爬山"),
+                    &json!("https://example.com/room.png")
+                ),
+                "{p}"
+            );
+        }
+        assert_eq!(
+            (&pushed[0]["rawid"], &pushed[0]["timestamp"]),
+            (&json!("1002"), &json!(101))
+        );
+        assert!(engine.flush(true).is_empty(), "pushed once");
+    }
+
+    /// 会话表没有记下最后发送者的名字时，看不出发送者的群消息的发送者为「未知发送者」。
+    #[test]
+    fn a_group_message_of_no_known_sender_is_from_someone_unknown() {
+        let root = TestDir::new("weflow-push-group-unknown");
+        let messages = vec![MsgSpec::text(1, "", 101, "带上水")];
+        let mut engine = engine_on(&root, |f| group_world(f, messages, 1, ""), |_| {});
+        engine.baseline.insert(
+            ROOM.into(),
+            Baseline {
+                last_timestamp: 100,
+                unread_count: 0,
+            },
+        );
+        let pushed = engine.flush(false);
+        assert_eq!(events(&pushed), [("message.new", "带上水")]);
+        assert_eq!(pushed[0]["sourceName"], "未知发送者");
+    }
+
+    /// 群里的撤回提示写明撤回的人（`<fromusername>`）时，推送的发送者是他在群里的名字；
+    /// 同一批里被撤回的那条消息不再推送，它的文字写在撤回的推送里。
+    #[test]
+    fn a_group_revoke_names_who_revoked_and_what() {
+        let root = TestDir::new("weflow-push-group-revoke");
+        let revoked = MsgSpec::text(2, PEER, 101, "wxid_bob:\n周六几点集合？");
+        let notice = MsgSpec::text(
+            3,
+            "",
+            102,
+            &revoke_xml(
+                Some(revoked.server_id),
+                None,
+                &format!("<fromusername>{PEER}</fromusername><session>{ROOM}</session>"),
+            ),
+        )
+        .of_type(10002);
+        let messages = vec![
+            MsgSpec::text(1, CAROL, 100, "wxid_carol:\n早"),
+            revoked,
+            notice,
+        ];
+        let mut engine = engine_on(&root, |f| group_world(f, messages, 2, ""), |_| {});
+        engine.baseline.insert(
+            ROOM.into(),
+            Baseline {
+                last_timestamp: 100,
+                unread_count: 0,
+            },
+        );
+        let pushed = engine.flush(false);
+        assert_eq!(
+            events(&pushed),
+            [(
+                "message.revoke",
+                "对方撤回了一条消息，rawid：1002，内容为“周六几点集合？”"
+            )]
+        );
+        assert_eq!(
+            (
+                &pushed[0]["sourceName"],
+                &pushed[0]["groupName"],
+                &pushed[0]["rawid"]
+            ),
+            (&json!("Bob in room"), &json!("周末爬山"), &json!("1002"))
+        );
+    }
+
+    /// 被撤回的消息早于这一轮读到的消息（推送开始之前收到、之后才撤回）时，按提示中的服务器 ID 在数据库中找到它。
+    #[test]
+    fn a_revoke_finds_an_older_message_by_its_server_id() {
+        let root = TestDir::new("weflow-push-revoke-older");
+        let revoked = MsgSpec::text(1, PEER, 40, "早上好");
+        let notice = MsgSpec::text(
+            3,
+            PEER,
+            150,
+            &revoke_xml(Some(revoked.server_id), Some(1), ""),
+        )
+        .of_type(10002);
+        let messages = vec![revoked, MsgSpec::text(2, PEER, 60, "在吗"), notice];
+        let mut engine = engine_after_100(&root, "\"Bob\" 撤回了一条消息", messages);
+        let pushed = engine.flush(false);
+        assert_eq!(
+            events(&pushed),
+            [(
+                "message.revoke",
+                "对方撤回了一条消息，rawid：1001，内容为“早上好”"
+            )]
+        );
+        assert_eq!(
+            (
+                &pushed[0]["rawid"],
+                &pushed[0]["sourceName"],
+                &pushed[0]["sessionType"]
+            ),
+            (&json!("1001"), &json!("Bob"), &json!("other"))
+        );
+        assert!(pushed[0].get("groupName").is_none(), "{}", pushed[0]);
+    }
+
+    /// 提示中的 ID 不是被撤回消息的服务器 ID（这里是它的本地 ID）时，按服务器 ID 查不到，
+    /// 改在提示之前 5 分钟内的消息中按消息的各个 ID 找。
+    #[test]
+    fn a_revoke_naming_another_id_is_matched_among_the_messages_just_before() {
+        let root = TestDir::new("weflow-push-revoke-context");
+        let notice = MsgSpec::text(3, PEER, 150, &revoke_xml(None, Some(1), "")).of_type(10002);
+        let messages = vec![
+            MsgSpec::text(1, PEER, 40, "早上好"),
+            MsgSpec::text(2, PEER, 60, "在吗"),
+            notice,
+        ];
+        let mut engine = engine_after_100(&root, "\"Bob\" 撤回了一条消息", messages);
+        let pushed = engine.flush(false);
+        assert_eq!(
+            events(&pushed),
+            [(
+                "message.revoke",
+                "对方撤回了一条消息，rawid：1001，内容为“早上好”"
+            )]
+        );
+    }
+
+    /// 撤回提示的时间早于基线时，读新消息读不到它：未读数减少、摘要显示撤回时，扫描最近的撤回提示，把它推送出去；
+    /// 找不到被撤回的消息时内容为「未知内容」。
+    #[test]
+    fn a_revoke_older_than_the_baseline_is_found_by_the_scan_when_unread_drops() {
+        let root = TestDir::new("weflow-push-revoke-scan");
+        let now = chrono::Utc::now().timestamp();
+        let notice =
+            MsgSpec::text(1, PEER, now - 100, &revoke_xml(Some(9_999), None, "")).of_type(10002);
+        let later = MsgSpec::text(2, PEER, now - 50, "还在吗");
+        let mut engine = engine_with(&root, "\"Bob\" 撤回了一条消息", vec![notice, later], 1);
+        engine.baseline.insert(
+            PEER.into(),
+            Baseline {
+                last_timestamp: now - 50,
+                unread_count: 2,
+            },
+        );
+        let pushed = engine.flush(false);
+        assert_eq!(
+            events(&pushed),
+            [(
+                "message.revoke",
+                "对方撤回了一条消息，rawid：9999，内容为“未知内容”"
+            )]
+        );
+        assert_eq!(engine.baseline[PEER].unread_count, 1);
+        assert!(engine.flush(false).is_empty(), "pushed once");
+    }
+
+    /// `message_push_filter_mode` 为 `whitelist` 时只推送名单中的会话，为 `blacklist` 时不推送名单中的会话，
+    /// 为其他值时推送全部。
+    #[test]
+    fn the_filter_list_decides_which_chats_are_pushed() {
+        for (mode, list, pushed) in [
+            ("whitelist", vec![PEER], true),
+            ("whitelist", vec![CAROL], false),
+            ("whitelist", vec![], false),
+            ("blacklist", vec![PEER], false),
+            ("blacklist", vec![CAROL], true),
+            ("all", vec![PEER], true),
+        ] {
+            let root = TestDir::new("weflow-push-filter");
+            let mut engine = engine_on(
+                &root,
+                |f| {
+                    f.session_db(&[SessionSpec {
+                        username: PEER,
+                        summary: "新消息",
+                        last_timestamp: 101,
+                        unread: 1,
+                        last_msg_type: 1,
+                        ..Default::default()
+                    }]);
+                    f.contact_db(&[ContactSpec::new(PEER, 1, "Bob")], &[]);
+                    f.message_shard(0, &[(PEER, vec![MsgSpec::text(1, PEER, 101, "新消息")])]);
+                },
+                |config| {
+                    config
+                        .set_key(None, "message_push_filter_mode", json!(mode))
+                        .unwrap();
+                    config
+                        .set_key(None, "message_push_filter_list", json!(list))
+                        .unwrap();
+                },
+            );
+            engine.baseline.insert(
+                PEER.into(),
+                Baseline {
+                    last_timestamp: 100,
+                    unread_count: 0,
+                },
+            );
+            assert_eq!(!engine.flush(false).is_empty(), pushed, "{mode} {list:?}");
+        }
+    }
+
+    /// 推送开始时的第一轮只记下每个会话的基线，不推送已有的消息；之后没有变化的会话也不推送。
+    /// 引擎的调试输出只有会话数和基线是否就绪，不含配置里的密钥。
+    #[test]
+    fn the_first_pass_only_takes_the_baseline() {
+        let root = TestDir::new("weflow-push-first-pass");
+        let messages = vec![
+            MsgSpec::text(1, PEER, 1_000, "旧消息"),
+            MsgSpec::text(2, PEER, 1_060, "未读的旧消息"),
+        ];
+        let mut engine = engine_with(&root, "未读的旧消息", messages, 1);
+        engine.baseline_ready = false;
+        assert!(engine.flush(false).is_empty());
+        assert!(engine.baseline_ready);
+        assert_eq!(engine.baseline[PEER].last_timestamp, 1_060);
+        assert!(engine.flush(true).is_empty());
+        let key = Fixture::open(&root.path().join("data"), ME).key_hex();
+        for shown in [format!("{engine:?}"), format!("{:?}", engine.hub)] {
+            assert!(!shown.contains(&key), "{shown}");
+        }
+        assert!(format!("{engine:?}").contains("sessions: 1"));
+    }
+
+    /// 账号还没有配置好时读不到会话列表：`bootstrap` 返回 `false`，每一轮什么也不推送，基线也不算就绪。
+    #[test]
+    fn without_an_account_nothing_is_pushed() {
+        let root = TestDir::new("weflow-push-no-account");
+        let ctx = crate::config::AppContext {
+            home_dir: root.path().join("home"),
+            config_path: root.path().join("home/config.json"),
+            version: "test".into(),
+        };
+        let mut engine =
+            PushEngine::new(ServiceHub::new(ctx, crate::config::ConfigStore::default()));
+        assert!(!engine.bootstrap());
+        assert!(engine.flush(true).is_empty());
+        assert!(!engine.baseline_ready);
     }
 
     /// 推送开始后才出现的会话，不论历史多长，只按顺序推送对方发的最新几条未读消息；下一轮不再重复推送（#1229）。

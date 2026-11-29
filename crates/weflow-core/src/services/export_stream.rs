@@ -723,6 +723,7 @@ mod tests {
             last_timestamp: T0 + 20_000,
             unread: 0,
             last_msg_type: 1,
+            ..Default::default()
         }]);
         fixture.contact_db(&[ContactSpec::new("wxid_bob", 1, "Bob")], &[]);
         // 十个游标页：够八个工作线程用，其中只有前两个在读取
@@ -803,6 +804,7 @@ mod tests {
             last_timestamp: T0 + 40_000,
             unread: 0,
             last_msg_type: 1,
+            ..Default::default()
         }]);
         fixture.contact_db(&[ContactSpec::new("wxid_bob", 1, "Bob")], &[]);
         // 二十个游标页，数据库远大于导出的页缓存

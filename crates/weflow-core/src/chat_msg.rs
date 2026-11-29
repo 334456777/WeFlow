@@ -1718,6 +1718,60 @@ mod tests {
         assert_eq!(summary_line(&voice).as_deref(), Some("[语音消息]"));
     }
 
+    /// 摘要的一行（公众号会话的最后一条消息、消息推送）：名片写名片上的昵称，没有昵称时写「[名片]」；
+    /// 视频和位置只写标签；通话、系统消息和不认识的消息写聊天窗口的那一行，开头的「[视频号]」不写；
+    /// 什么文字都没有的消息没有摘要。
+    #[test]
+    fn a_summary_line_names_each_kind_of_message() {
+        let line = |local_type: i64, content: &str| {
+            let row = MsgRow {
+                local_type,
+                content: content.into(),
+                sender: Some("wxid_bob".into()),
+                ..MsgRow::default()
+            };
+            summary_line(&map_msg_rows(vec![row], "room@chatroom", "wxid_me")[0])
+        };
+        let card = "<msg username=\"wxid_carol\" nickname=\"Carol &amp; Co\" bigheadimgurl=\"http://h/c\"/>";
+        let call =
+            "<voipmsg type=\"VoIPBubbleMsg\"><VoIPBubbleMsg><msg><![CDATA[通话时长 01:23]]></msg>\
+                    <room_type>1</room_type></VoIPBubbleMsg></voipmsg>";
+        for (local_type, content, summary) in [
+            (42, card, Some("Carol & Co")),
+            (
+                42,
+                "<msg username=\"wxid_carol\" nickname=\"\"/>",
+                Some("[名片]"),
+            ),
+            (
+                43,
+                "<msg><videomsg md5=\"aabbccddeeff00112233445566778899\"/></msg>",
+                Some("[视频]"),
+            ),
+            (
+                48,
+                "<msg><location x=\"31.2\" y=\"121.4\" label=\"外滩\"/></msg>",
+                Some("[位置]"),
+            ),
+            (50, call, Some("[语音通话] 01:23")),
+            (
+                10000,
+                "<sysmsg type=\"x\"><plain>Bob 加入了群聊</plain></sysmsg>",
+                Some("Bob 加入了群聊"),
+            ),
+            (1, "wxid_bob:\n[视频号] 一段视频", Some("一段视频")),
+            (1, "wxid_bob:\n[视频号]", Some("[视频号]")),
+            (1, "wxid_bob:\n", None),
+            (1, "\u{1}\u{7f}", None),
+        ] {
+            assert_eq!(
+                line(local_type, content).as_deref(),
+                summary,
+                "{local_type} {content:?}"
+            );
+        }
+    }
+
     /// 回复所引用的内容在聊天窗口和导出中相同（#1263）：被引用的 app 消息按它自己的 XML 写，
     /// 回复写它的文字，链接写标题，文件写文件名。
     #[test]

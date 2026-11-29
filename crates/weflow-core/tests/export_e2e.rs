@@ -26,6 +26,7 @@ fn session(username: &'static str) -> SessionSpec<'static> {
         last_timestamp: T0,
         unread: 0,
         last_msg_type: 1,
+        ..Default::default()
     }
 }
 
@@ -598,4 +599,462 @@ async fn an_export_whose_keys_break_the_sort_seq_rule_starts_over_in_the_right_o
         .await
         .unwrap();
     assert_eq!(texts(&out), ["first", "later", "last"]);
+}
+
+const ROOM: &str = "room1@chatroom";
+
+/// 群 `ROOM` 的联系人和成员：Bob 的群昵称是「Bob in room」，账号自己的是「Me in room」，Quiet 没有群昵称；
+/// Carol 不在群里。
+fn room_contacts(f: &weflow_native::fixture::Fixture) {
+    f.session_db(&[session(ROOM)]);
+    f.contact_db(
+        &[
+            ContactSpec::new("wxid_me", 1, "Me"),
+            ContactSpec {
+                remark: "Bobby",
+                ..ContactSpec::new("wxid_bob", 1, "Bob")
+            },
+            ContactSpec::new("wxid_quiet", 3, "Quiet"),
+            ContactSpec {
+                remark: "Caz",
+                ..ContactSpec::new("wxid_carol", 1, "Carol")
+            },
+            ContactSpec::new(ROOM, 2, "周末爬山"),
+        ],
+        &[RoomSpec {
+            username: ROOM,
+            owner: "wxid_bob",
+            members: &[
+                ("wxid_me", "Me in room"),
+                ("wxid_bob", "Bob in room"),
+                ("wxid_quiet", ""),
+            ],
+        }],
+    );
+}
+
+/// 群里的一条消息：第 `id` 分钟发出，类型为 `local_type`；不是自己发的消息以写着发送者的一行开头，与微信保存的一样。
+fn in_room(id: i64, sender: &'static str, local_type: i64, body: &str) -> MsgSpec {
+    let content = if sender.is_empty() || sender == "wxid_me" {
+        body.to_string()
+    } else {
+        format!("{sender}:\n{body}")
+    };
+    MsgSpec::text(id, sender, T0 + id * 60, &content).of_type(local_type)
+}
+
+/// 页面数据（`wf-data` 元素里的 JSON）；页面里没有这个元素或它不是 JSON 时为 `None`。
+fn page_data(html: &str) -> Option<Value> {
+    let open = "<script id=\"wf-data\" type=\"application/json\">";
+    let data = &html[html.find(open)? + open.len()..];
+    serde_json::from_str(&data[..data.find("</script>")?]).ok()
+}
+
+/// HTML 页面按每种消息的种类给出字段：系统消息和拍一拍不属于任何人，名片写昵称，位置写地点和坐标，
+/// 通话写是不是视频和时长或状态，聊天记录列出每一项，转账写金额、状态和留言（没有留言时写谁转给谁），
+/// 红包写祝福语，视频号写动态的文字和作者，群公告写正文，链接、小程序、文件和其他 app 消息各写自己的字段。
+#[test]
+fn the_html_page_gives_each_kind_of_message_its_fields() {
+    let record = "<msg><appmsg><title>群聊的聊天记录</title><des>Bob: 在吗</des><type>19</type><recorditem><![CDATA[\
+                  <recordinfo><title>群聊的聊天记录</title><datalist count=\"2\">\
+                  <dataitem datatype=\"1\" dataid=\"1\"><sourcename>Bob</sourcename><sourcetime>2023-11-14 22:20:00</sourcetime>\
+                  <datadesc>在吗</datadesc></dataitem><dataitem datatype=\"2\" dataid=\"2\"><sourcename>Quiet</sourcename>\
+                  <sourcetime>2023-11-14 22:21:00</sourcetime></dataitem></datalist></recordinfo>]]></recorditem></appmsg></msg>";
+    let transfer = |subtype: u8, memo: &str| {
+        format!(
+            "<msg><appmsg><title>微信转账</title><type>2000</type><wcpayinfo><paysubtype>{subtype}</paysubtype>\
+             <feedesc>￥12.34</feedesc>{memo}<payer_username>wxid_bob</payer_username>\
+             <receiver_username>wxid_me</receiver_username></wcpayinfo></appmsg></msg>"
+        )
+    };
+    let call = |room: u8, said: &str| {
+        format!(
+            "<voipmsg type=\"VoIPBubbleMsg\"><VoIPBubbleMsg><msg><![CDATA[{said}]]></msg><room_type>{room}</room_type>\
+             </VoIPBubbleMsg></voipmsg>"
+        )
+    };
+    let messages = vec![
+        in_room(1, "", 10000, "\"Bob\"邀请\"Quiet\"加入了群聊"),
+        in_room(2, "", 266_287_972_401, "<msg><appmsg><title>&quot;Bob&quot; 拍了拍 &quot;Quiet&quot;</title><type>62</type></appmsg></msg>"),
+        in_room(3, "wxid_bob", 42, "<msg username=\"wxid_carol\" nickname=\"Carol\" alias=\"carol_c\"/>"),
+        in_room(4, "wxid_bob", 48, "<msg><location x=\"31.2\" y=\"121.4\" scale=\"16\" label=\"上海市黄浦区中山东一路\" poiname=\"外滩\"/></msg>"),
+        in_room(5, "wxid_bob", 50, &call(0, "通话时长 01:23")),
+        in_room(6, "wxid_me", 50, &call(1, "对方无应答")),
+        in_room(7, "wxid_bob", 49, record),
+        in_room(8, "wxid_bob", 49, &transfer(1, "<pay_memo>饭钱</pay_memo>")),
+        in_room(9, "wxid_me", 49, &transfer(3, "")),
+        in_room(10, "wxid_bob", 49, "<msg><appmsg><title>微信红包</title><type>2001</type><wcpayinfo>\
+                 <receivertitle>恭喜发财，大吉大利</receivertitle></wcpayinfo></appmsg></msg>"),
+        in_room(11, "wxid_bob", 49, "<msg><appmsg><title>当前微信版本不支持展示该内容，请升级至最新版本。</title><type>51</type>\
+                 <finderFeed><objectId>1</objectId><nickname>山野</nickname><desc>日出</desc><mediaList><media>\
+                 <videoPlayDuration>30</videoPlayDuration></media></mediaList></finderFeed></appmsg></msg>"),
+        in_room(12, "wxid_bob", 49, "<msg><appmsg><title>群公告</title><type>87</type>\
+                 <textannouncement>周六早上八点集合</textannouncement></appmsg></msg>"),
+        in_room(13, "wxid_bob", 49, "<msg><appmsg><title>徒步路线</title><des>全程 12 公里</des><type>5</type>\
+                 <url>https://example.com/route</url><sourcedisplayname>户外公众号</sourcedisplayname></appmsg></msg>"),
+        in_room(14, "wxid_bob", 49, "<msg><appmsg><title>拼车出发</title><type>33</type>\
+                 <sourcedisplayname>拼车助手</sourcedisplayname><weappinfo><appid>wx123</appid></weappinfo></appmsg></msg>"),
+        in_room(15, "wxid_me", 49, "<msg><appmsg><title>路线.pdf</title><type>6</type><appattach><totallen>2048</totallen>\
+                 <fileext>pdf</fileext></appattach><md5>0123456789abcdef0123456789abcdef</md5></appmsg></msg>"),
+        in_room(16, "wxid_quiet", 49, "<msg><appmsg><title>打卡</title><des>今日步数 2 万</des><type>999</type>\
+                 <url>https://example.com/steps</url><appinfo><appname>运动</appname></appinfo></appmsg></msg>"),
+        in_room(17, "wxid_bob", 43, "<msg><videomsg md5=\"aabbccddeeff00112233445566778899\" playlength=\"12\"/></msg>"),
+        in_room(18, "wxid_bob", 34, "<msg><voicemsg voicelength=\"3200\" length=\"5120\"/></msg>"),
+    ];
+    let (root, hub, _f) = common::custom_hub("html-kinds", |f| {
+        room_contacts(f);
+        f.message_shard(0, &[(ROOM, messages)]);
+    });
+    let out = root.join("room.html");
+    let req = MessageExportRequest {
+        display_pref: DisplayPref::GroupNickname,
+        ..request(ROOM, "html")
+    };
+    hub.export_messages(&req, &out).unwrap();
+    let data = page_data(&std::fs::read_to_string(&out).unwrap()).expect("the page has its data");
+    assert_eq!(
+        (&data["kind"], &data["title"]),
+        (&serde_json::json!("group"), &serde_json::json!("周末爬山"))
+    );
+    let users: Vec<&str> = data["users"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|u| u[0].as_str().unwrap())
+        .collect();
+    assert_eq!(users, ["Bob in room", "Me in room", "Quiet"]);
+    assert_eq!(data["me"], 1);
+    let msgs = data["msgs"].as_array().unwrap();
+    // 每条消息去掉时间以外的字段，按页面的种类编号比较
+    let fields = |i: usize| {
+        let mut m = msgs[i].as_object().unwrap().clone();
+        let minute = i64::try_from(i).unwrap() + 1;
+        assert_eq!(m.remove("t"), Some(Value::from(T0 + minute * 60)), "{i}");
+        Value::Object(m)
+    };
+    let expected = serde_json::json!([
+        {"u": -1, "k": 0, "x": "\"Bob\"邀请\"Quiet\"加入了群聊"},
+        {"u": -1, "k": 0, "x": "\"Bob\" 拍了拍 \"Quiet\""},
+        {"u": 0, "k": 13, "n": "Carol"},
+        {"u": 0, "k": 12, "ti": "外滩", "x": "上海市黄浦区中山东一路", "la": 31.2, "lo": 121.4},
+        {"u": 0, "k": 14, "v": 1, "x": "Duration 01:23"},
+        {"u": 1, "k": 14, "v": 0, "x": "对方无应答"},
+        {"u": 0, "k": 9, "ti": "群聊的聊天记录", "it": [
+            ["Bob", "2023-11-14 22:20:00", "在吗"],
+            ["Quiet", "2023-11-14 22:21:00", "[图片]"],
+        ]},
+        {"u": 0, "k": 10, "a": "12.34", "st": 1, "x": "饭钱"},
+        {"u": 1, "k": 10, "a": "12.34", "st": 3, "x": "Bob in room 转账给 Me in room"},
+        {"u": 0, "k": 11, "ti": "恭喜发财，大吉大利"},
+        {"u": 0, "k": 17, "ti": "日出", "f": "山野"},
+        {"u": 0, "k": 18, "x": "周六早上八点集合"},
+        {"u": 0, "k": 7, "ti": "徒步路线", "x": "全程 12 公里", "l": "https://example.com/route", "f": "户外公众号"},
+        {"u": 0, "k": 16, "ti": "拼车出发", "f": "拼车助手"},
+        {"u": 1, "k": 6, "n": "路线.pdf", "z": 2048, "e": "pdf"},
+        {"u": 2, "k": 19, "ti": "打卡", "x": "今日步数 2 万", "l": "https://example.com/steps", "f": "运动"},
+        // 文件不在时没有 `s`；视频的时长取 `playlength`，语音的取 `voicelength`（毫秒换成秒）
+        {"u": 0, "k": 4, "d": 12},
+        {"u": 0, "k": 3, "d": 3},
+    ]);
+    let expected = expected.as_array().unwrap();
+    assert_eq!(msgs.len(), expected.len());
+    for (i, want) in expected.iter().enumerate() {
+        assert_eq!(&fields(i), want, "message {}", i + 1);
+    }
+}
+
+/// 公众号的会话导出成 HTML 时，页面的种类是 `official`；它的消息在 `biz_message_*.db` 里。
+#[test]
+fn an_official_accounts_page_is_of_its_own_kind() {
+    let (root, hub, _f) = common::custom_hub("html-official", |f| {
+        f.session_db(&[session("gh_news")]);
+        f.contact_db(&[ContactSpec::new("gh_news", 1, "News")], &[]);
+        let article = "<msg><appmsg><title>早报</title><type>5</type><url>https://example.com/a</url></appmsg></msg>";
+        f.biz_message_db(
+            0,
+            &[(
+                "gh_news",
+                vec![MsgSpec::text(1, "gh_news", T0, article).of_type(49)],
+            )],
+        );
+    });
+    let out = root.join("news.html");
+    hub.export_messages(&request("gh_news", "html"), &out)
+        .unwrap();
+    let data = page_data(&std::fs::read_to_string(&out).unwrap()).expect("the page has its data");
+    assert_eq!(
+        (&data["kind"], &data["title"], &data["users"]),
+        (
+            &serde_json::json!("official"),
+            &serde_json::json!("News"),
+            &serde_json::json!([["News", ""]])
+        )
+    );
+    assert_eq!(
+        (&data["msgs"][0]["k"], &data["msgs"][0]["ti"]),
+        (&serde_json::json!(7), &serde_json::json!("早报"))
+    );
+}
+
+/// 回复的 XML 里没有被引用者的名字（或者名字是 wxid）时，导出按被引用者的 wxid（`<chatusr>`，没有时 `<fromusr>`）
+/// 取他显示的名字，规则与发送者相同：群昵称、备注、昵称按导出的叫法选；被引用的是账号自己时用自己的名字。
+/// `<fromusr>` 是群本身时不知道被引用的是谁，只写被引用的文字。
+#[test]
+fn a_quote_names_the_quoted_person_by_their_wxid() {
+    let reply = |title: &str, who: &str| {
+        format!(
+            "<msg><appmsg><title>{title}</title><type>57</type><refermsg><type>1</type><svrid>1001</svrid>{who}\
+             <content>周六去哪</content></refermsg></appmsg></msg>"
+        )
+    };
+    let messages = vec![
+        in_room(1, "wxid_bob", 1, "周六去哪"),
+        in_room(
+            2,
+            "wxid_me",
+            49,
+            &reply(
+                "去爬山",
+                "<fromusr>room1@chatroom</fromusr><chatusr>wxid_bob</chatusr>",
+            ),
+        ),
+        in_room(
+            3,
+            "wxid_quiet",
+            49,
+            &reply(
+                "同意",
+                "<chatusr>wxid_me</chatusr><displayname>wxid_me</displayname>",
+            ),
+        ),
+        in_room(
+            4,
+            "wxid_bob",
+            49,
+            &reply("问问", "<fromusr>wxid_carol</fromusr>"),
+        ),
+        in_room(
+            5,
+            "wxid_bob",
+            49,
+            &reply("好", "<fromusr>room1@chatroom</fromusr>"),
+        ),
+    ];
+    let (root, hub, _f) = common::custom_hub("quote-names", |f| {
+        room_contacts(f);
+        f.message_shard(0, &[(ROOM, messages)]);
+    });
+    for (pref, bob, me) in [
+        (DisplayPref::GroupNickname, "Bob in room", "Me in room"),
+        (DisplayPref::Remark, "Bobby", "Me"),
+    ] {
+        let req = |format: &str| MessageExportRequest {
+            display_pref: pref,
+            ..request(ROOM, format)
+        };
+        let json_out = root.join(format!("{pref:?}.json"));
+        hub.export_messages(&req("json"), &json_out).unwrap();
+        let doc: Value = serde_json::from_slice(&std::fs::read(&json_out).unwrap()).unwrap();
+        let quoted: Vec<(Option<&str>, &str)> = doc["messages"].as_array().unwrap()[1..]
+            .iter()
+            .map(|m| (m["quotedSender"].as_str(), m["content"].as_str().unwrap()))
+            .collect();
+        assert_eq!(
+            quoted,
+            [
+                (Some(bob), format!("去爬山[引用 {bob}：周六去哪]").as_str()),
+                (Some(me), format!("同意[引用 {me}：周六去哪]").as_str()),
+                (Some("Caz"), "问问[引用 Caz：周六去哪]"),
+                (None, "好[引用 周六去哪]"),
+            ],
+            "{pref:?}"
+        );
+        let txt_out = root.join(format!("{pref:?}.txt"));
+        hub.export_messages(&req("txt"), &txt_out).unwrap();
+        let txt = std::fs::read_to_string(&txt_out).unwrap();
+        assert!(
+            txt.contains(&format!("去爬山[引用 {bob}：周六去哪]")),
+            "{txt}"
+        );
+    }
+}
+
+/// Excel 的精简模式（`excel_compact`）每条消息只有序号、时间、发送者、类型和内容五列；
+/// 群聊的完整模式另有发送者的昵称、wxid、备注和群昵称各一列。
+#[test]
+fn excel_columns_follow_the_compact_setting() {
+    let (root, hub, _f) = common::custom_hub("excel-columns", |f| {
+        room_contacts(f);
+        let messages = vec![
+            in_room(1, "wxid_bob", 1, "周六去哪"),
+            in_room(2, "wxid_me", 1, "爬山"),
+        ];
+        f.message_shard(0, &[(ROOM, messages)]);
+    });
+    // 各单元格的文字在共享字符串表里，每段文字一项
+    let cells = |compact: bool| -> Vec<String> {
+        let out = root.join(format!("room-{compact}.xlsx"));
+        let req = MessageExportRequest {
+            excel_compact: compact,
+            display_pref: DisplayPref::GroupNickname,
+            ..request(ROOM, "excel")
+        };
+        hub.export_messages(&req, &out).unwrap();
+        let mut book = zip::ZipArchive::new(std::fs::File::open(&out).unwrap()).unwrap();
+        let mut xml = String::new();
+        std::io::Read::read_to_string(&mut book.by_name("xl/sharedStrings.xml").unwrap(), &mut xml)
+            .unwrap();
+        xml.split("<t>")
+            .skip(1)
+            .filter_map(|t| t.split_once("</t>").map(|(text, _)| text.to_string()))
+            .collect()
+    };
+    let compact = cells(true);
+    for text in [
+        "No.",
+        "Time",
+        "Sender",
+        "Message type",
+        "Content",
+        "Bob in room",
+        "Me in room",
+        "周六去哪",
+    ] {
+        assert!(compact.iter().any(|c| c == text), "{text}: {compact:?}");
+    }
+    for text in [
+        "Sender nickname",
+        "Sender WeChat ID",
+        "Group nickname",
+        "wxid_bob",
+        "Bobby",
+    ] {
+        assert!(!compact.iter().any(|c| c == text), "{text}: {compact:?}");
+    }
+    let full = cells(false);
+    for text in [
+        "Sender nickname",
+        "Sender WeChat ID",
+        "Sender remark",
+        "Group nickname",
+        "Sender",
+        "Bob",
+        "wxid_bob",
+        "Bobby",
+        "Bob in room",
+        "Me in room",
+    ] {
+        assert!(full.iter().any(|c| c == text), "{text}: {full:?}");
+    }
+}
+
+/// WeClone 的 `src` 一列：文件写文件名（`<filename>`，没有时取标题），图片写 `.dat` 文件名，其他消息为空。
+#[test]
+fn weclone_names_the_file_of_each_file_message() {
+    let file = |title: &str, name: &str| {
+        format!(
+            "<msg><appmsg><title>{title}</title><type>6</type>{name}<appattach><totallen>2048</totallen>\
+             <fileext>pdf</fileext></appattach></appmsg></msg>"
+        )
+    };
+    let (root, hub, _f) = common::custom_hub("weclone-files", |f| {
+        room_contacts(f);
+        let messages = vec![
+            in_room(1, "wxid_bob", 49, &file("路线.pdf", "")),
+            in_room(
+                2,
+                "wxid_bob",
+                49,
+                &file("路线", "<filename>route-v2.pdf</filename>"),
+            ),
+            in_room(3, "wxid_quiet", 1, "收到"),
+        ];
+        f.message_shard(0, &[(ROOM, messages)]);
+    });
+    let out = root.join("room.csv");
+    let req = MessageExportRequest {
+        display_pref: DisplayPref::GroupNickname,
+        ..request(ROOM, "weclone")
+    };
+    hub.export_messages(&req, &out).unwrap();
+    let csv = std::fs::read_to_string(&out).unwrap();
+    let rows: Vec<Vec<&str>> = csv
+        .lines()
+        .skip(1)
+        .map(|l| l.split(',').collect())
+        .collect();
+    let picked: Vec<(&str, &str, &str)> = rows.iter().map(|r| (r[2], r[4], r[6])).collect();
+    assert_eq!(
+        picked,
+        [
+            ("file", "Bob in room", "路线.pdf"),
+            ("file", "Bob in room", "route-v2.pdf"),
+            ("text", "Quiet", ""),
+        ],
+        "{csv}"
+    );
+}
+
+/// ChatLab 中聊天记录的每一项带自己的时间：记录里写的本地时间读成 Unix 时间；读不出（不是这种格式，
+/// 或者日期不存在）时用这条消息自己的时间。
+#[test]
+fn chatlab_records_keep_the_time_each_item_was_sent() {
+    let record = |times: &[&str]| {
+        let items: String = times
+            .iter()
+            .zip(1..)
+            .map(|(t, i)| {
+                format!(
+                    "<dataitem datatype=\"1\" dataid=\"{i}\"><sourcename>Bob</sourcename><sourcetime>{t}</sourcetime>\
+                     <datadesc>第 {i} 条</datadesc></dataitem>"
+                )
+            })
+            .collect();
+        format!(
+            "<msg><appmsg><title>聊天记录</title><type>19</type><recorditem><![CDATA[<recordinfo><datalist>{items}\
+             </datalist></recordinfo>]]></recorditem></appmsg></msg>"
+        )
+    };
+    let times = [
+        "2023-11-14 22:20:00",
+        "2024-02-29 08:05:09",
+        "昨天 22:20",
+        "2023-02-30 10:00:00",
+    ];
+    let (root, hub, _f) = common::custom_hub("chatlab-records", |f| {
+        room_contacts(f);
+        f.message_shard(
+            0,
+            &[(ROOM, vec![in_room(7, "wxid_bob", 49, &record(&times))])],
+        );
+    });
+    let out = root.join("records.json");
+    hub.export_messages(&request(ROOM, "chatlab"), &out)
+        .unwrap();
+    let doc: Value = serde_json::from_slice(&std::fs::read(&out).unwrap()).unwrap();
+    let records = doc["messages"][0]["chatRecords"].as_array().unwrap();
+    let local = |ts: i64| {
+        use chrono::TimeZone;
+        chrono::Local
+            .timestamp_opt(ts, 0)
+            .single()
+            .unwrap()
+            .format("%Y-%m-%d %H:%M:%S")
+            .to_string()
+    };
+    let read: Vec<String> = records
+        .iter()
+        .map(|r| local(r["timestamp"].as_i64().unwrap()))
+        .collect();
+    let sent = local(T0 + 7 * 60);
+    assert_eq!(read, [times[0], times[1], sent.as_str(), sent.as_str()]);
+    assert_eq!(records[1]["content"], "第 2 条");
+    // 只出现在聊天记录里的人也是成员
+    let members: Vec<&str> = doc["members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["platformId"].as_str().unwrap())
+        .collect();
+    assert!(members.contains(&"Bob"), "{members:?}");
 }

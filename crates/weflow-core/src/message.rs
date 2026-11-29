@@ -695,6 +695,158 @@ mod tests {
         }
     }
 
+    /// 发送时间取 `create_time`（8、12、14 位的按本地时间的紧凑日期读）；`create_time` 早于 2000 年而 `sort_seq`
+    /// 晚于 2000 年时，或者 `create_time` 缺失、不是正数时，取 `sort_seq`，毫秒的 `sort_seq` 换算成秒。
+    #[test]
+    fn the_send_time_falls_back_to_the_sort_seq() {
+        let t = 1_700_000_000;
+        let at = |create_time: Option<i64>, sort_seq: Option<i64>| {
+            msg_row_timestamp(&MsgRow {
+                create_time,
+                sort_seq,
+                ..MsgRow::default()
+            })
+        };
+        // 微信通常的写法：`sort_seq` 是毫秒的发送时间再加一个计数；两者不一致时以 `create_time` 为准
+        assert_eq!(at(Some(t), Some(t * 1000 + 3)), t);
+        assert_eq!(at(Some(t), Some((t + 90) * 1000)), t);
+        assert_eq!(at(Some(t), None), t);
+        // `create_time` 早于 2000 年：`sort_seq` 晚于 2000 年时取它，也早于 2000 年时仍取 `create_time`
+        assert_eq!(at(Some(86_400), Some(t * 1000 + 3)), t);
+        assert_eq!(at(Some(86_400), Some(t)), t);
+        assert_eq!(at(Some(86_400), Some(3_600_000)), 86_400);
+        for missing in [None, Some(0), Some(-5)] {
+            assert_eq!(at(missing, Some(t * 1000 + 3)), t, "{missing:?}");
+            assert_eq!(at(missing, Some(t)), t, "{missing:?}");
+            assert_eq!(at(missing, Some(0)), 0, "{missing:?}");
+            assert_eq!(at(missing, None), 0, "{missing:?}");
+        }
+        let local = time::format_timestamp;
+        assert_eq!(
+            local(at(Some(20_231_114_221_320), None)),
+            "2023-11-14 22:13:20"
+        );
+        assert_eq!(local(at(Some(20_231_114), None)), "2023-11-14 00:00:00");
+    }
+
+    /// 性质测试用的一行消息：常见的几种消息（文字、群消息的发送者行、图片、视频、表情、位置、文件、聊天记录、
+    /// 撤回、拍一拍、回复、以附件发出的表情）或任意文字；时间和 `sort_seq` 可能缺失、为 0、为负、早于 2000 年，
+    /// 或者是毫秒。
+    fn any_row() -> impl proptest::strategy::Strategy<Value = MsgRow> {
+        use proptest::prelude::*;
+        const SAMPLES: &[(i64, &str)] = &[
+            (1, "hello"),
+            (1, "wxid_bob:\nhi all"),
+            (3, "<msg><img md5=\"aabbccddeeff00112233445566778899\" aeskey=\"k\"/></msg>"),
+            (43, "<msg><videomsg md5=\"AABBCCDDEEFF00112233445566778899\" playlength=\"3\"/></msg>"),
+            (47, "<msg><emoji md5=\"aabbccddeeff00112233445566778899\" cdnurl=\"http://e/1\"/></msg>"),
+            (48, "<msg><location x=\"31.2\" y=\"121.4\" label=\"外滩\" poiname=\"外滩\"/></msg>"),
+            (
+                49,
+                "<msg><appmsg><title>a.pdf</title><type>6</type><appattach><totallen>10</totallen>\
+                 <fileext>pdf</fileext></appattach><md5>abc</md5></appmsg></msg>",
+            ),
+            (
+                49,
+                "<msg><appmsg><title>聊天记录</title><type>19</type><recorditem><![CDATA[<recordinfo><datalist>\
+                 <dataitem datatype=\"1\"><sourcename>Bob</sourcename><datadesc>hi</datadesc></dataitem>\
+                 </datalist></recordinfo>]]></recorditem></appmsg></msg>",
+            ),
+            (
+                10000,
+                "<sysmsg type=\"revokemsg\"><revokemsg><session>wxid_bob</session>\
+                 <replacemsg><![CDATA[\"Bob\" 撤回了一条消息]]></replacemsg></revokemsg></sysmsg>",
+            ),
+            (10000, "你撤回了一条消息"),
+            (266_287_972_401, "<msg><appmsg><title>\"Bob\" 拍了拍我</title><type>62</type></appmsg></msg>"),
+            (
+                244_813_135_921,
+                "<msg><appmsg><title>好</title><type>57</type><refermsg><type>1</type><svrid>9</svrid>\
+                 <content>hi</content></refermsg></appmsg></msg>",
+            ),
+            (
+                34_359_738_417,
+                "<msg><appmsg><title /><type>8</type><appattach>\
+                 <emoticonmd5>aabbccddeeff00112233445566778899</emoticonmd5></appattach></appmsg></msg>",
+            ),
+        ];
+        let content = prop_oneof![
+            3 => prop::sample::select(SAMPLES).prop_map(|(t, c)| (t, c.to_string())),
+            1 => (prop::sample::select(vec![1i64, 3, 49, 10000]), any::<String>()),
+        ];
+        let time = || {
+            prop_oneof![
+                Just(None),
+                Just(Some(0)),
+                (-1_000i64..0).prop_map(Some),
+                (1i64..946_684_800).prop_map(Some),
+                (946_684_801i64..4_102_444_800).prop_map(Some),
+                (946_684_801_000i64..4_102_444_800_000).prop_map(Some),
+            ]
+        };
+        (
+            1i64..50,
+            prop::option::of(0i64..=i64::MAX),
+            content,
+            time(),
+            time(),
+            prop::sample::select(vec![None, Some("wxid_bob"), Some("wxid_me"), Some("")]),
+            any::<bool>(),
+            prop::option::of(prop::collection::vec(any::<u8>(), 0..48)),
+        )
+            .prop_map(
+                |(
+                    local_id,
+                    server_id,
+                    (local_type, content),
+                    create_time,
+                    sort_seq,
+                    sender,
+                    is_send,
+                    packed_info,
+                )| {
+                    MsgRow {
+                        local_id,
+                        server_id,
+                        local_type,
+                        content,
+                        create_time,
+                        sort_seq,
+                        sender: sender.map(str::to_string),
+                        is_send,
+                        packed_info,
+                        ..MsgRow::default()
+                    }
+                },
+            )
+    }
+
+    proptest::proptest! {
+        #![proptest_config(crate::property_cases(64))]
+
+        /// 不筛选时，`collect_rows` 给出的就是每一行的 `export_msg_of`，按时间排列，时间相同的按 `local_id`：
+        /// 资源列表、媒体流和按位置查消息逐行转换，导出成批转换，两边对同一行的结果相同。
+        #[test]
+        fn any_rows_collect_to_the_messages_each_row_converts_to(
+            rows in proptest::collection::vec(any_row(), 0..8),
+        ) {
+            let opts = CollectOptions {
+                session_id: "room@chatroom",
+                my_wxid: "wxid_me",
+                start: None,
+                end: None,
+                sender_filter: None,
+            };
+            let mut each: Vec<ExportMsg> = rows
+                .iter()
+                .map(|r| export_msg_of(r.clone(), opts.session_id, opts.my_wxid))
+                .collect();
+            each.sort_by_key(|m| (m.create_time, m.local_id));
+            let collected = collect_rows(rows, &opts);
+            proptest::prop_assert_eq!(format!("{collected:#?}"), format!("{each:#?}"));
+        }
+    }
+
     #[test]
     fn timestamps() {
         assert_eq!(

@@ -371,6 +371,38 @@ mod tests {
         );
     }
 
+    /// 被引用的内容为空或只剩分隔符时（被引用的消息已删除，或者被引用的就是一个「-」），预览按被引用消息的类型写：
+    /// 文字写它原来的文字，为空时写「[消息]」；app 消息写「[链接]」，不知道类型的写「[消息]」。
+    /// 被引用者照样写出，回复的文字也保留。
+    #[test]
+    fn a_quote_with_nothing_left_of_its_content_is_previewed_by_its_type() {
+        let reply = |refer: &str| {
+            let xml = format!(
+                "<msg><appmsg><title>收到</title><type>57</type><refermsg>{refer}<displayname>Bob</displayname>\
+                 <svrid>7</svrid></refermsg></appmsg></msg>"
+            );
+            let x = MsgXml::new(&xml);
+            let d = x.quoted_display().cloned().unwrap();
+            assert_eq!(x.reply_to_message_id().as_deref(), Some("7"), "{refer}");
+            (
+                build_quoted_reply_text(&d),
+                parse_message_content(&xml, 244_813_135_921, None, None, None).unwrap(),
+            )
+        };
+        for (refer, preview) in [
+            ("<type>1</type><content></content>", "[消息]"),
+            ("<type>1</type><content>  </content>", "[消息]"),
+            ("<type>1</type>", "[消息]"),
+            ("<type>1</type><content>-</content>", "-"),
+            ("<type>49</type><content>-</content>", "[链接]"),
+            ("<type>49</type><content> ：: </content>", "[链接]"),
+            ("<content>：</content>", "[消息]"),
+        ] {
+            let want = format!("收到[引用 Bob：{preview}]");
+            assert_eq!(reply(refer), (want.clone(), want), "{refer}");
+        }
+    }
+
     #[test]
     fn partial_quote_uses_indexes() {
         let xml = "<refermsg><type>1</type><content>abcdefg</content><startindex>1</startindex><endindex>3</endindex></refermsg>";

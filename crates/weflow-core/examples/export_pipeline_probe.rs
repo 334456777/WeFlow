@@ -207,6 +207,7 @@ fn build(root: &Path, args: &Args) -> Fixture {
         last_timestamp: T0 + args.messages * STEP,
         unread: 0,
         last_msg_type: 1,
+        ..Default::default()
     }]);
     f.contact_db(
         &contacts,

@@ -273,12 +273,67 @@ mod tests {
         assert_eq!(parse_voip_message(xml), "[视频通话] 对方无应答");
     }
 
+    /// 通话没接通时写状态（「其它设备」写成「其他设备」），接通了却读不出时长时写「已接听」，
+    /// 不认识的提示原样写出；`room_type` 不是 0、1 时只说是通话。
+    #[test]
+    fn a_call_that_was_not_answered_says_why() {
+        let call = |room: &str, msg: &str| {
+            parse_voip_message(&format!(
+                "<voipmsg type=\"VoIPBubbleMsg\"><VoIPBubbleMsg><msg><![CDATA[{msg}]]></msg>{room}\
+                 </VoIPBubbleMsg></voipmsg>"
+            ))
+        };
+        let voice = "<room_type>1</room_type>";
+        for (msg, said) in [
+            ("已取消", "[语音通话] 已取消"),
+            ("已在其它设备接听", "[语音通话] 已在其他设备接听"),
+            ("已在其他设备接听", "[语音通话] 已在其他设备接听"),
+            ("对方已拒绝", "[语音通话] 对方已拒绝"),
+            ("已拒绝", "[语音通话] 对方已拒绝"),
+            ("忙线未接听", "[语音通话] 忙线未接听"),
+            ("对方忙线", "[语音通话] 忙线未接听"),
+            ("未接听", "[语音通话] 未接听"),
+            ("通话时长", "[语音通话] 已接听"),
+            ("通话时长 1:02:03", "[语音通话] 1:02:03"),
+            ("通话中断", "[语音通话] 通话中断"),
+            ("", "[语音通话]"),
+        ] {
+            assert_eq!(call(voice, msg), said, "{msg:?}");
+        }
+        assert_eq!(call("<room_type>2</room_type>", "已取消"), "[通话] 已取消");
+        assert_eq!(call("", "通话时长 00:09"), "[通话] 00:09");
+        assert_eq!(parse_voip_message(""), "[通话]");
+    }
+
     /// 拍一拍的标题带转义的实体，解码一次后读出（#1196）。
     #[test]
     fn a_pat_is_its_title_decoded_once() {
         let xml = "<msg><appmsg><title>&quot;A&amp;B&quot; 拍了拍 &quot;C&quot;</title><type>62</type></appmsg></msg>";
         assert_eq!(pat_text(xml), "\"A&B\" 拍了拍 \"C\"");
         assert_eq!(pat_text(""), "拍一拍");
+    }
+
+    /// 没有标题的拍一拍取「拍了拍」那一句，到换行、`wxid_` 或微信附在后面的字符为止；
+    /// 没有这一句时去掉 wxid 和长数字，剩下的不到两个字或者是 XML 时为「拍一拍」。
+    #[test]
+    fn a_pat_without_a_title_is_its_sentence() {
+        let pat = |content: &str| {
+            crate::message::parse_message_content(content, 266_287_972_401, None, None, None)
+                .unwrap()
+        };
+        for (content, said) in [
+            ("\"Alice\" 拍了拍 \"Bob\"", "\"Alice\" 拍了拍 \"Bob\""),
+            (
+                "\"Alice\" 拍了拍 \"Bob\"\n的肩膀",
+                "\"Alice\" 拍了拍 \"Bob\"",
+            ),
+            ("我拍了拍 \"Bob\"wxid_a1b2c3", "我拍了拍 \"Bob\""),
+            ("我拍了拍 &quot;Bob&quot;ງ໐໓ຖ", "我拍了拍 \"Bob\""),
+            ("wxid_a1b2c3 1700000000", "拍一拍"),
+            ("<?xml version=\"1.0\"?><msg/>", "拍一拍"),
+        ] {
+            assert_eq!(pat(content), said, "{content:?}");
+        }
     }
 
     #[test]
@@ -320,5 +375,32 @@ mod tests {
         assert!(is_readable_system_message(10000, "x"));
         let rv = extract_revoker_info("你撤回了一条消息");
         assert!(rv.is_revoke && rv.is_self_revoke);
+    }
+
+    /// 模板中的 `${名字}` 换成提示里同名元素的 CDATA，没有这个元素时换成空；没有模板的提示取 `<title>`，
+    /// 标题为空时取去掉全部标签的文字，什么都不剩时为「[系统消息]」。
+    #[test]
+    fn a_notice_fills_its_variables_or_falls_back_to_its_title() {
+        let template = "<sysmsg type=\"sysmsgtemplate\"><sysmsgtemplate><content_template type=\"tmpl_type_profile\">\
+                        <template><![CDATA[\"${nickname}\"修改群名为“${roomname}”${missing}]]></template>\
+                        <nickname><![CDATA[Alice]]></nickname><roomname><![CDATA[周末<b>爬山</b>]]></roomname>\
+                        </content_template></sysmsgtemplate></sysmsg>";
+        assert_eq!(
+            clean_system_message(template),
+            "\"Alice\"修改群名为“周末爬山”"
+        );
+        let titled = "<sysmsg type=\"ClientCheckConsistency\"><title><![CDATA[ 群二维码已过期 ]]></title></sysmsg>";
+        assert_eq!(clean_system_message(titled), "群二维码已过期");
+        let untitled = "<sysmsg type=\"x\"><title></title><content>  你已添加了 <b>Bob</b>\n现在可以聊天了</content></sysmsg>";
+        assert_eq!(
+            clean_system_message(untitled),
+            "你已添加了 Bob 现在可以聊天了"
+        );
+        assert_eq!(
+            clean_system_message("<sysmsg><img src=\"a\"/></sysmsg>"),
+            "[系统消息]"
+        );
+        assert_eq!(clean_system_message(""), "[系统消息]");
+        assert_eq!(extract_readable_system_message_text(""), "");
     }
 }

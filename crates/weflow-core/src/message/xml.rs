@@ -1243,6 +1243,38 @@ mod tests {
         assert!(found.iter().all(|&n| n >= 100), "{found:?}");
     }
 
+    /// 被引用者的 wxid 取 `<chatusr>`（群里的发送者），没有时取 `<fromusr>`；`<fromusr>` 是群本身时不知道是谁。
+    /// 转义过的引用同样读得出，首尾的空白去掉。
+    #[test]
+    fn the_quoted_sender_is_the_chat_user_else_the_sender_unless_that_is_the_group() {
+        let sender = |refer: &str| {
+            let xml = format!(
+                "<msg><appmsg><title>好</title><type>57</type><refermsg><type>1</type>{refer}\
+                 <content>hi</content></refermsg></appmsg></msg>"
+            );
+            MsgXml::new(&xml).quoted_sender_username()
+        };
+        let both = "<fromusr>room@chatroom</fromusr><chatusr> wxid_bob </chatusr>";
+        assert_eq!(sender(both).as_deref(), Some("wxid_bob"));
+        assert_eq!(
+            sender("<fromusr>wxid_bob</fromusr><chatusr></chatusr>").as_deref(),
+            Some("wxid_bob")
+        );
+        assert_eq!(sender("<fromusr>room@chatroom</fromusr>"), None);
+        assert_eq!(sender("<fromusr> </fromusr>"), None);
+        assert_eq!(sender(""), None);
+        assert_eq!(
+            MsgXml::new("<msg><appmsg><title>好</title></appmsg></msg>").quoted_sender_username(),
+            None
+        );
+        let escaped = "&lt;msg&gt;&lt;appmsg&gt;&lt;type&gt;57&lt;/type&gt;&lt;refermsg&gt;\
+                       &lt;chatusr&gt;wxid_carol&lt;/chatusr&gt;&lt;/refermsg&gt;&lt;/appmsg&gt;&lt;/msg&gt;";
+        assert_eq!(
+            MsgXml::new(escaped).quoted_sender_username().as_deref(),
+            Some("wxid_carol")
+        );
+    }
+
     #[test]
     fn xml_scanners_keep_the_regex_quirks() {
         // 以 `md5` 结尾的最后一个属性胜出，因为 `[^>]*` 是贪婪的

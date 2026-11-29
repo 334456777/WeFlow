@@ -1130,53 +1130,74 @@ mod tests {
         }
     }
 
+    /// 流式写出的文件与把整个文档序列化的结果逐字节相同；消息不按时间排列时（导出按读到的顺序写），两者也相同。
     #[test]
     fn streamed_exports_are_byte_identical_to_serializing_the_whole_value() {
         let dir = TestDir::new("weflow-json-stream");
         let read = |f: &Path| fs::read_to_string(f).unwrap();
-        for group in [false, true] {
-            let file = dir.join(format!("g{group}.json"));
+        for (group, reversed) in [(false, false), (true, false), (false, true), (true, true)] {
+            let arrange = |msgs: &[ExportMsg]| {
+                let mut msgs = msgs.to_vec();
+                if reversed {
+                    msgs.reverse();
+                }
+                msgs
+            };
+            let file = dir.join(format!("g{group}-r{reversed}.json"));
             let (detailed, arkme) = (
                 file.with_extension("detailed"),
                 file.with_extension("arkme"),
             );
             let (lab, jsonl) = (file.with_extension("lab"), file.with_extension("jsonl"));
             with_exporter(group, |ex, msgs| {
-                ex.write_json(msgs, &detailed, false).unwrap();
-                ex.write_json(msgs, &arkme, true).unwrap();
-                ex.write_chatlab(msgs, &lab, false).unwrap();
-                ex.write_chatlab(msgs, &jsonl, true).unwrap();
+                let msgs = arrange(msgs);
+                ex.write_json(&msgs, &detailed, false).unwrap();
+                ex.write_json(&msgs, &arkme, true).unwrap();
+                ex.write_chatlab(&msgs, &lab, false).unwrap();
+                ex.write_chatlab(&msgs, &jsonl, true).unwrap();
             });
+            let case = format!("group={group}, reversed={reversed}");
             assert_eq!(
                 read(&detailed),
                 with_exporter(group, |ex, msgs| serde_json::to_string_pretty(
-                    &ex.build_json(msgs, false)
+                    &ex.build_json(&arrange(msgs), false)
                 )
                 .unwrap()),
-                "detailed, group={group}"
+                "detailed, {case}"
             );
             assert_eq!(
                 read(&arkme),
                 with_exporter(group, |ex, msgs| serde_json::to_string_pretty(
-                    &ex.build_json(msgs, true)
+                    &ex.build_json(&arrange(msgs), true)
                 )
                 .unwrap()),
-                "arkme, group={group}"
+                "arkme, {case}"
             );
             assert_eq!(
                 read(&lab),
                 with_exporter(group, |ex, msgs| serde_json::to_string_pretty(
-                    &ex.build_chatlab(msgs)
+                    &ex.build_chatlab(&arrange(msgs))
                 )
                 .unwrap()),
-                "chatlab, group={group}"
+                "chatlab, {case}"
             );
             assert_eq!(
                 read(&jsonl),
                 with_exporter(group, |ex, msgs| chatlab_jsonl_reference(
-                    &ex.build_chatlab(msgs)
+                    &ex.build_chatlab(&arrange(msgs))
                 )),
-                "chatlab-jsonl, group={group}"
+                "chatlab-jsonl, {case}"
+            );
+            let written: Value = serde_json::from_str(&read(&detailed)).unwrap();
+            let first = written["messages"][0]["createTime"].as_i64();
+            assert_eq!(
+                first,
+                Some(if reversed {
+                    1_700_000_240
+                } else {
+                    1_700_000_000
+                }),
+                "{case}"
             );
         }
         // 没有消息：空数组的写法与 serde_json 相同

@@ -248,6 +248,83 @@ mod tests {
         assert_eq!(DisplayPref::parse("nickname"), Some(DisplayPref::Nickname));
     }
 
+    /// 联系人表的一行按列名读出各个名字；行里没有用户名时用给出的用户名，没有的列为空，`local_type` 不是数字时为 0。
+    /// 显示名依次取备注、昵称、微信号，都没有时为用户名。
+    #[test]
+    fn a_contact_row_gives_its_names() {
+        let row = serde_json::json!({
+            "username": "wxid_bob",
+            "nick_name": "Bob",
+            "remark": "Bobby",
+            "alias": "bob_b",
+            "local_type": 1,
+            "big_head_url": "http://h/bob",
+        });
+        let bob = ContactInfo::from_value("ignored", &row);
+        assert_eq!(
+            (
+                bob.username.as_str(),
+                bob.nickname.as_str(),
+                bob.remark.as_str(),
+                bob.alias.as_str(),
+                bob.local_type
+            ),
+            ("wxid_bob", "Bob", "Bobby", "bob_b", 1)
+        );
+        assert_eq!(bob.display_name(), "Bobby");
+        let alias_only = ContactInfo::from_value(
+            "wxid_x",
+            &serde_json::json!({ "alias": "x_alias", "local_type": "1" }),
+        );
+        assert_eq!(
+            (alias_only.username.as_str(), alias_only.local_type),
+            ("wxid_x", 0)
+        );
+        assert_eq!(alias_only.display_name(), "x_alias");
+        let nick_only = ContactInfo::from_value(
+            "wxid_n",
+            &serde_json::json!({ "username": "", "nick_name": "N" }),
+        );
+        assert_eq!(
+            (
+                nick_only.username.as_str(),
+                nick_only.display_name().as_str()
+            ),
+            ("wxid_n", "N")
+        );
+        assert_eq!(
+            ContactInfo::from_value("wxid_e", &serde_json::json!({})).display_name(),
+            "wxid_e"
+        );
+    }
+
+    /// 名字簿对每个用户名只问一次加载函数，查不到的结果也记下；调试输出只有查过的联系人，没有加载函数。
+    #[test]
+    fn a_name_book_asks_once_for_each_username() {
+        let asked = std::cell::RefCell::new(Vec::new());
+        let mut book = NameBook::new(|u: &str| {
+            asked.borrow_mut().push(u.to_string());
+            (u == "wxid_bob").then(|| ContactInfo {
+                username: u.into(),
+                nickname: "Bob".into(),
+                ..Default::default()
+            })
+        });
+        assert_eq!(book.display_name("wxid_bob"), "Bob");
+        assert_eq!(book.display_name("wxid_bob"), "Bob");
+        assert_eq!(book.display_name("wxid_gone"), "wxid_gone");
+        assert!(book.get("wxid_gone").is_none());
+        assert_eq!(*asked.borrow(), ["wxid_bob", "wxid_gone"]);
+        let shown = format!("{book:?}");
+        assert!(
+            shown.starts_with("NameBook { cache: ") && shown.contains("wxid_gone"),
+            "{shown}"
+        );
+        assert_eq!(DisplayPref::parse(" remark "), Some(DisplayPref::Remark));
+        assert_eq!(DisplayPref::parse("alias"), None);
+        assert_eq!(DisplayPref::Nickname.pick("wxid_a", "", "R", "G"), "wxid_a");
+    }
+
     #[test]
     fn a_nickname_of_marks_only_is_none() {
         for none in ["", "  ", "@", "@@", "\"'", "“”", "，、", "\u{7}"] {

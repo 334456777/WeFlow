@@ -1106,6 +1106,7 @@ fn today_stats_reads_the_server_engine() {
         last_timestamp: later,
         unread: 1,
         last_msg_type: 1,
+        ..Default::default()
     }]);
     fixture.message_shard(
         0,

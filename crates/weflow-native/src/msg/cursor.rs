@@ -540,6 +540,7 @@ mod tests {
             last_timestamp: T0,
             unread: 0,
             last_msg_type: 1,
+            ..Default::default()
         }]);
         for (i, msgs) in shards.iter().enumerate() {
             f.message_shard(i as u32, &[("wxid_bob", msgs.clone())]);
@@ -837,6 +838,7 @@ mod tests {
             last_timestamp: T0,
             unread: 0,
             last_msg_type: 1,
+            ..Default::default()
         }]);
         // 消息 2 不符合规则（读第一页时重读这张表），但按索引排的顺序没有错
         let off = |extra: Vec<MsgSpec>| {

@@ -65,6 +65,7 @@ pub(crate) fn session_specs(args: &Args, pushed: Option<usize>) -> Vec<SessionSp
         last_timestamp: last,
         unread: 3,
         last_msg_type: 1,
+        ..Default::default()
     }];
     sessions.extend((0..args.sessions).map(|k| {
         let new = pushed == Some(k);
@@ -78,6 +79,7 @@ pub(crate) fn session_specs(args: &Args, pushed: Option<usize>) -> Vec<SessionSp
             },
             unread: i64::from(new),
             last_msg_type: 1,
+            ..Default::default()
         }
     }));
     sessions

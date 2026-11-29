@@ -61,6 +61,7 @@ fn a_limit_of_zero_ranks_every_chat() {
             last_timestamp: T0,
             unread: 0,
             last_msg_type: 1,
+            ..Default::default()
         };
         f.session_db(&[session("wxid_bob"), session("wxid_carol")]);
         f.message_shard(
@@ -86,6 +87,96 @@ fn a_limit_of_zero_ranks_every_chat() {
     let all = ranked(0);
     assert_eq!(all.len(), 2);
     assert_eq!(all[0].username, "wxid_bob", "the most messages first");
+}
+
+/// 消息的时间都晚于电脑现在的时间（电脑的时钟慢了）时，数据库层按「到现在为止」统计出 0 条，
+/// 统计改为逐批读出每条消息再数：总数、收发、类型、时间分布和排行都数到这些消息，星期日记作 7。
+#[test]
+fn messages_after_now_are_counted_one_by_one() {
+    use chrono::{Datelike, Local, TimeZone};
+    use weflow_native::fixture::{ContactSpec, MsgSpec, SessionSpec, DAY};
+    // 两天之后的第一个星期日的本地中午
+    let mut day = (Local::now() + chrono::Duration::days(2)).date_naive();
+    while day.weekday() != chrono::Weekday::Sun {
+        day = day.succ_opt().unwrap();
+    }
+    let noon = Local
+        .from_local_datetime(&day.and_hms_opt(12, 0, 0).unwrap())
+        .earliest()
+        .unwrap()
+        .timestamp();
+    let (_root, hub, _f) = common::custom_hub("an-after-now", |f| {
+        f.contact_db(
+            &[
+                ContactSpec::new("wxid_me", 1, "Me"),
+                ContactSpec::new("wxid_bob", 1, "Bob"),
+            ],
+            &[],
+        );
+        f.session_db(&[SessionSpec {
+            username: "wxid_bob",
+            last_timestamp: noon + 120,
+            last_msg_type: 3,
+            ..Default::default()
+        }]);
+        f.message_shard(
+            0,
+            &[(
+                "wxid_bob",
+                vec![
+                    MsgSpec::text(1, "wxid_bob", noon, "hello"),
+                    MsgSpec::text(2, "wxid_me", noon + 60, "hi"),
+                ],
+            )],
+        );
+        f.message_shard(
+            1,
+            &[(
+                "wxid_bob",
+                vec![MsgSpec::text(
+                    3,
+                    "wxid_bob",
+                    noon + 120,
+                    "<msg><img md5=\"aabbccddeeff00112233445566778899\"/></msg>",
+                )
+                .of_type(3)],
+            )],
+        );
+    });
+    let overall = hub.analytics_overall_statistics().unwrap();
+    assert_eq!(
+        (
+            overall.total_messages,
+            overall.sent_messages,
+            overall.received_messages,
+            overall.text_messages,
+            overall.image_messages,
+        ),
+        (3, 1, 2, 2, 1)
+    );
+    assert_eq!(overall.first_message_time, Some(noon));
+    assert_eq!(overall.last_message_time, Some(noon + 120));
+    let t = json!(hub.analytics_time_distribution().unwrap());
+    assert_eq!(t["weekdayDistribution"], json!({ "7": 3 }));
+    assert_eq!(t["hourlyDistribution"]["12"], 3);
+    assert_eq!(
+        t["monthlyDistribution"][format!("{}-{:02}", day.year(), day.month())],
+        3
+    );
+    let ranked = json!(hub.analytics_contact_rankings(10, 0, 0).unwrap());
+    assert_eq!(
+        (
+            &ranked[0]["username"],
+            &ranked[0]["messageCount"],
+            &ranked[0]["sentCount"]
+        ),
+        (&json!("wxid_bob"), &json!(3), &json!(1))
+    );
+    // 时间范围早于这些消息时一条也不数
+    let earlier = hub
+        .analytics_contact_rankings(10, noon - 2 * DAY, noon - DAY)
+        .unwrap();
+    assert!(earlier.is_empty(), "{earlier:?}");
 }
 
 #[test]

@@ -78,19 +78,28 @@ impl AsRef<Path> for TestDir {
     }
 }
 
-/// [`Fixture::session_db`] 用的 `SessionTable` 中的一行。
-#[derive(Debug)]
+/// [`Fixture::session_db`] 用的 `SessionTable` 中的一行；没有写的字段用 `..Default::default()` 补上，
+/// 写进表里是 0 或 `NULL`。
+#[derive(Debug, Default)]
 pub struct SessionSpec<'a> {
     /// 会话的用户名。
     pub username: &'a str,
     /// 会话列表上显示的最后一条消息。
     pub summary: &'a str,
-    /// 最后一条消息的时间，也是这一行的 `sort_timestamp`。
+    /// 最后一条消息的时间 `last_timestamp`；没有另给 [`sort_timestamp`](Self::sort_timestamp) 时也是排序的时间。
     pub last_timestamp: i64,
     /// 未读数 `unread_count`。
     pub unread: i64,
     /// 最后一条消息的类型。
     pub last_msg_type: i64,
+    /// 列表排序的时间 `sort_timestamp`：置顶和取消置顶时微信也改它；为 `None` 时与 `last_timestamp` 相同。
+    pub sort_timestamp: Option<i64>,
+    /// 这一行的 `type`。
+    pub kind: i64,
+    /// 群聊中最后一条消息的发送者 `last_msg_sender`；为空时写 `NULL`。
+    pub last_msg_sender: &'a str,
+    /// 群聊中最后一条消息的发送者的名字 `last_sender_display_name`；为空时写 `NULL`。
+    pub last_sender_display_name: &'a str,
 }
 
 /// [`Fixture::contact_db`] 用的 `contact` 中的一行；[`ContactSpec::new`] 把其余各列留空。
@@ -108,6 +117,10 @@ pub struct ContactSpec<'a> {
     pub alias: &'a str,
     /// 头像地址，写进 `big_head_url`。
     pub avatar: &'a str,
+    /// 小头像的地址 `small_head_url`；为空时写 `NULL`。
+    pub small_head_url: &'a str,
+    /// 加密的用户名 `encrypt_username`（如 `v3_…@stranger`）；为空时写 `NULL`。
+    pub encrypt_username: &'a str,
     /// `flag` 的各位（折叠、免打扰、置顶等）。
     pub flag: i64,
     /// `chat_room_notify`：群关闭了通知时为 1。
@@ -128,6 +141,8 @@ impl<'a> ContactSpec<'a> {
             remark: "",
             alias: "",
             avatar: "",
+            small_head_url: "",
+            encrypt_username: "",
             flag: 0,
             chat_room_notify: 0,
             description: "",
@@ -168,6 +183,8 @@ pub struct MsgSpec {
     pub source: String,
     /// 不是微信通常的 `create_time * 1000` 时的 `sort_seq`。
     pub sort_seq: Option<i64>,
+    /// 消息的 `packed_info_data` 列（protobuf），其中有媒体文件的名字；没有时写 `NULL`。
+    pub packed_info: Option<Vec<u8>>,
 }
 
 impl MsgSpec {
@@ -183,11 +200,17 @@ impl MsgSpec {
             compressed: false,
             source: String::new(),
             sort_seq: None,
+            packed_info: None,
         }
     }
     /// 改用这个 `sort_seq`。
     pub fn with_sort_seq(mut self, sort_seq: i64) -> Self {
         self.sort_seq = Some(sort_seq);
+        self
+    }
+    /// 改用这个 `packed_info_data`。
+    pub fn with_packed_info(mut self, packed_info: &[u8]) -> Self {
+        self.packed_info = Some(packed_info.to_vec());
         self
     }
     /// 改用这个 `source`。
@@ -405,6 +428,11 @@ fn contact_schema() -> String {
          create table chat_room(id integer primary key, username text, owner text, ext_buffer blob);
          create table chatroom_member(room_id integer, member_id integer, constraint room_member unique(room_id, member_id));"
     )
+}
+
+/// 空的文字写成 `NULL`：微信不给的列是 `NULL`，不是空字符串。
+fn null_if_empty(text: &str) -> Option<&str> {
+    Some(text).filter(|t| !t.is_empty())
 }
 
 /// `chat_room` 行的 `ext_buffer`：写入每个有群昵称的 `(member, nickname)`。
@@ -684,15 +712,31 @@ impl Fixture {
 
     /// 写入含这些会话的 `session/session.db`。
     pub fn session_db(&self, sessions: &[SessionSpec<'_>]) {
-        let rows: Vec<(String, String, i64, i64, i64)> = sessions
+        /// 各项依次是用户名、`type`、未读数、摘要、两个时间、最后一条消息的类型、发送者和发送者的名字。
+        type SessionRow = (
+            String,
+            i64,
+            i64,
+            String,
+            i64,
+            i64,
+            i64,
+            Option<String>,
+            Option<String>,
+        );
+        let rows: Vec<SessionRow> = sessions
             .iter()
             .map(|s| {
                 (
                     s.username.to_string(),
+                    s.kind,
+                    s.unread,
                     s.summary.to_string(),
                     s.last_timestamp,
-                    s.unread,
+                    s.sort_timestamp.unwrap_or(s.last_timestamp),
                     s.last_msg_type,
+                    null_if_empty(s.last_msg_sender).map(str::to_string),
+                    null_if_empty(s.last_sender_display_name).map(str::to_string),
                 )
             })
             .collect();
@@ -700,11 +744,11 @@ impl Fixture {
             "session/session.db",
             plain_db_with(move |c: &Connection| {
                 c.execute_batch(SESSION_SCHEMA).unwrap();
-                for (u, summary, ts, unread, t) in &rows {
+                for (u, kind, unread, summary, last, sort, t, sender, sender_name) in &rows {
                     c.execute(
-                        "insert into SessionTable(username, type, unread_count, is_hidden, summary, last_timestamp, sort_timestamp, last_msg_type) \
-                         values (?1, 0, ?2, 0, ?3, ?4, ?4, ?5)",
-                        params![u, unread, summary, ts, t],
+                        "insert into SessionTable(username, type, unread_count, is_hidden, summary, last_timestamp, sort_timestamp, \
+                         last_msg_type, last_msg_sender, last_sender_display_name) values (?1, ?2, ?3, 0, ?4, ?5, ?6, ?7, ?8, ?9)",
+                        params![u, kind, unread, summary, last, sort, t, sender, sender_name],
                     )
                     .unwrap();
                 }
@@ -762,9 +806,10 @@ impl Fixture {
                 for (id, ct) in &contacts {
                     let extra: Option<&[u8]> = Some(ct.extra).filter(|e| !e.is_empty());
                     c.execute(
-                        "insert into contact(id, username, local_type, alias, flag, remark, nick_name, quan_pin, big_head_url, chat_room_notify, description, extra_buffer) \
-                         values (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
-                        params![id, ct.username, ct.local_type, ct.alias, ct.flag, ct.remark, ct.nick_name, ct.nick_name.to_lowercase(), ct.avatar, ct.chat_room_notify, ct.description, extra],
+                        "insert into contact(id, username, local_type, alias, flag, remark, nick_name, quan_pin, big_head_url, chat_room_notify, \
+                         description, extra_buffer, small_head_url, encrypt_username) values (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)",
+                        params![id, ct.username, ct.local_type, ct.alias, ct.flag, ct.remark, ct.nick_name, ct.nick_name.to_lowercase(), ct.avatar,
+                                ct.chat_room_notify, ct.description, extra, null_if_empty(ct.small_head_url), null_if_empty(ct.encrypt_username)],
                     )
                     .unwrap();
                     c.execute("insert into name2id(rowid, username) values (?1, ?2)", params![id, ct.username]).unwrap();
@@ -860,10 +905,11 @@ impl Fixture {
                             if m.compressed { Box::new(zstd::encode_all(m.content.as_bytes(), 1).unwrap()) } else { Box::new(m.content.clone()) };
                         c.execute(
                             &format!(
-                                "insert into \"{table}\"(local_id, server_id, local_type, sort_seq, real_sender_id, create_time, status, message_content, source) \
-                                 values (?1,?2,?3,?4,?5,?6,2,?7,?8)"
+                                "insert into \"{table}\"(local_id, server_id, local_type, sort_seq, real_sender_id, create_time, status, message_content, source, \
+                                 packed_info_data) values (?1,?2,?3,?4,?5,?6,2,?7,?8,?9)"
                             ),
-                            params![m.local_id, m.server_id, m.local_type, m.sort_seq.unwrap_or(m.create_time * 1000), sender, m.create_time, content, m.source],
+                            params![m.local_id, m.server_id, m.local_type, m.sort_seq.unwrap_or(m.create_time * 1000), sender, m.create_time, content, m.source,
+                                    m.packed_info],
                         )
                         .unwrap();
                     }
@@ -923,6 +969,7 @@ impl Fixture {
                 last_timestamp: T0 + 4 * DAY,
                 unread: 2,
                 last_msg_type: 1,
+                ..Default::default()
             },
             SessionSpec {
                 username: "room1@chatroom",
@@ -930,6 +977,7 @@ impl Fixture {
                 last_timestamp: T0 + 2 * DAY,
                 unread: 0,
                 last_msg_type: 1,
+                ..Default::default()
             },
             SessionSpec {
                 username: "gh_news",
@@ -937,6 +985,7 @@ impl Fixture {
                 last_timestamp: T0,
                 unread: 0,
                 last_msg_type: 49,
+                ..Default::default()
             },
         ]);
         f.message_shard(

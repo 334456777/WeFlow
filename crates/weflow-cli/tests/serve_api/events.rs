@@ -361,6 +361,7 @@ fn write_push_account(fixture: &Fixture, probes: i64, news: bool) {
             last_timestamp: bob_last,
             unread: bob_unread,
             last_msg_type: 1,
+            ..Default::default()
         },
         SessionSpec {
             username: "room1@chatroom",
@@ -368,6 +369,7 @@ fn write_push_account(fixture: &Fixture, probes: i64, news: bool) {
             last_timestamp: T0 + 2 * DAY,
             unread: 0,
             last_msg_type: 1,
+            ..Default::default()
         },
         SessionSpec {
             username: "gh_news",
@@ -375,6 +377,7 @@ fn write_push_account(fixture: &Fixture, probes: i64, news: bool) {
             last_timestamp: T0,
             unread: 0,
             last_msg_type: 49,
+            ..Default::default()
         },
         SessionSpec {
             username: "wxid_carol",
@@ -382,6 +385,7 @@ fn write_push_account(fixture: &Fixture, probes: i64, news: bool) {
             last_timestamp: probe_time(probes),
             unread: probes,
             last_msg_type: 1,
+            ..Default::default()
         },
     ]);
 }
