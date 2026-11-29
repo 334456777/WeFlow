@@ -264,12 +264,12 @@ describe('App', () => {
     // 服务端恢复：所有内容重读，与任何恢复的服务端一样（scope.ts）
     const read = calls.filter(url => url.startsWith('/api/chat/sessions')).length;
     serving = HEALTH;
-    await settle(2500);
+    // 等第 2 次重连：断开后 2.4～3.6 秒（retryDelay），机器忙时还会晚一点，不按固定时长等（#1442）
+    await waitFor(() => expect(screen.getByRole('status').textContent).toBe('实时'), { timeout: 8000 });
     await act(async () => {});
-    expect(screen.getByRole('status').textContent).toBe('实时');
     expect(calls.filter(url => url.startsWith('/api/chat/sessions')).length).toBeGreaterThan(read);
     expect(shown().names).toEqual(['周舟']);
-  });
+  }, 15_000);
 
   it('says why the conversations could not be read and tries again', async () => {
     let fail = true;
