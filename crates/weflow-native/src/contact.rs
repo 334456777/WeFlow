@@ -357,7 +357,7 @@ impl Account {
         Ok(rows.into_iter().next())
     }
 
-    /// 群的成员，格式与桌面版相同：`[{ username, nickName, remark, alias, avatarUrl?, isOwner? }]`。
+    /// 群的成员：`[{ username, nickName, remark, alias, avatarUrl?, isOwner? }]`。
     ///
     /// # Errors
     ///

@@ -66,7 +66,7 @@ static CMT_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 // ───────────────────────── 地址和 MIME 类型 ─────────────────────────
 
-/// 按桌面版的方式修正媒体地址：`http://` 改为 `https://`；图片地址末尾的 `/150` 改为 `/0`，取得原图；
+/// 修正媒体地址：`http://` 改为 `https://`；图片地址末尾的 `/150` 改为 `/0`，取得原图；
 /// 有 token 且地址中还没有 `token=` 时加上 `token=<token>&idx=1`，视频的 token 放在其他查询参数之前。
 fn fix_sns_url(url: &str, token: Option<&str>, is_video: bool) -> String {
     if url.is_empty() {

@@ -4,7 +4,7 @@
 //! 挂钩失败的进程等一段时间再试，每失败一次等待时间加倍，最长 32 分钟，因为每次尝试都要读一遍整个 `Weixin.dll`；
 //! 新的进程立即尝试。其他平台上服务报告 `supported: false`。
 //!
-//! 这是桌面版 `img_helper.dll` 的 Rust 实现，编译进 `weflow.exe`，不需要 Visual C++ 运行库。
+//! 钩子编译进 `weflow.exe`，不需要 Visual C++ 运行库。
 mod hook;
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod shellcode;

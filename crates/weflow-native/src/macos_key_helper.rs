@@ -1,7 +1,7 @@
-//! 用 Rust 重写的 macOS `xkey_helper`。
+//! macOS 上从正在运行的微信取得数据库密钥和图片密钥。
 //!
-//! `xkey_helper`、`libwx_key.dylib` 和 `image_scan_helper` 来自 WeFlow 桌面版（`hicccc77/WeFlow`，
-//! CC BY-NC-SA 4.0，许可证见本目录中的 `LICENSE`）。
+//! 代码用 Rust 重写自 WeFlow 桌面版（`hicccc77/WeFlow`，CC BY-NC-SA 4.0，许可证见本目录中的 `LICENSE`）的
+//! `xkey_helper`、`libwx_key.dylib` 和 `image_scan_helper`。
 //!
 //! ARM64 上，`Hook` 扫描微信的代码找到接收数据库密钥的调用，用 `ptrace` 附加到微信并让它停在那里；
 //! x86_64 上用 DTrace 从微信对 CommonCrypto 的 `CCKeyDerivationPBKDF` 的调用中读出密钥，不让微信停下。

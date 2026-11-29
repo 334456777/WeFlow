@@ -366,8 +366,7 @@ impl PushEngine {
         prev.is_some() || s.last_timestamp > 0
     }
 
-    /// 一轮检查（对应桌面版的 `flushPendingChanges`），返回要广播的事件内容。`scan_message_backed` 时，
-    /// 摘要没变的会话也读最新消息。
+    /// 一轮检查，返回要广播的事件内容。`scan_message_backed` 时，摘要没变的会话也读最新消息。
     pub fn flush(&mut self, scan_message_backed: bool) -> Vec<Value> {
         let mut out = Vec::new();
         let Some(sessions) = self.sessions() else {
@@ -1161,7 +1160,7 @@ struct PushPayload<'a> {
     timestamp: i64,
 }
 
-/// 带重放缓冲的 SSE 广播（对应桌面版 HTTP 服务的 `broadcastMessagePush`）。
+/// 带重放缓冲的 SSE 广播。
 ///
 /// 每个事件分配一个递增的 ID，保留最近 10 分钟、最多 1000 个，可以重放给带 `Last-Event-ID` 重连的客户端。
 pub struct PushBroker {

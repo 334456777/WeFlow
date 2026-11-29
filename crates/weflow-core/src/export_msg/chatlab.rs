@@ -124,7 +124,7 @@ impl Exporter<'_, '_> {
         }
     }
 
-    /// 群聊时按桌面版的方式确定成员列表中的名字；私聊时原样返回。
+    /// 群聊时把成员的名字换成 [`resolve_profile`](Self::resolve_profile) 查到的显示名，并填上群昵称；私聊时原样返回。
     fn chatlab_finish_members(&mut self, mut members: Vec<ChatlabMember>) -> Vec<ChatlabMember> {
         if !self.session.is_group {
             return members;

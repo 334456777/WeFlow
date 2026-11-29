@@ -1,6 +1,7 @@
-//! `xkey_helper_linux` 的数据库密钥捕获，与桌面版只有一处不同：
+//! 接管微信的线程，在挂点设下硬件断点，读出数据库密钥。
+//!
 //! 用 `PTRACE_SEIZE` 和 `PTRACE_INTERRUPT` 接管并中断线程，而不是附加后发送 SIGSTOP，
-//! 所以清理时不会让微信整体进入组停止（group-stop）。
+//! 所以清理时不会让微信整体进入组停止（group-stop）；除此之外与 `xkey_helper_linux` 的捕获相同。
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;

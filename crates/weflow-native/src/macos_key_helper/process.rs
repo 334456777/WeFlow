@@ -1,5 +1,4 @@
-//! 正在运行的微信进程，查找方式与桌面版的 `ListWeChatProcesses`、`GetDbKey` 相同：主程序排在最前，
-//! 不含 AppEx、crashpad 和 helper 进程。
+//! 正在运行的微信进程：主程序排在最前，不含 AppEx、crashpad 和 helper 进程，与桌面版的辅助程序查找的相同。
 
 /// 一个正在运行的微信进程。
 #[derive(Clone, Debug, PartialEq, Eq)]

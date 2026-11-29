@@ -413,7 +413,7 @@ fn parse_js_float(s: &str) -> Option<f64> {
     crate::sns::parse_float(s)
 }
 
-/// 对应桌面版的 `parseType49Message`：从 app 消息的 XML 中读出 [`Type49Info`]。
+/// 从 app 消息的 XML 中读出 [`Type49Info`]。
 fn parse_type49_message(content: &str) -> Type49Info {
     let mut r = Type49Info::default();
     if content.is_empty() {

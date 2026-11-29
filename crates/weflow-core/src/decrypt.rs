@@ -79,7 +79,8 @@ pub fn detect_image_extension(data: &[u8]) -> &'static str {
 const V1_AES_KEY: [u8; 16] = *b"cfcd208495d565ef";
 
 /// 把配置的图片 AES 密钥换成 16 个字节的密钥：去掉首尾空白后开头是 32 位十六进制数字时按十六进制解析；
-/// 否则按桌面版保存的 ASCII 形式取前 16 个字节。不到 16 个字符或含非 ASCII 字符时为 `None`。
+/// 否则按 ASCII 取前 16 个字节，`key image` 得出的 16 个十六进制字符就是这种形式。不到 16 个字符或含非 ASCII
+/// 字符时为 `None`。
 pub fn parse_aes_key(text: &str) -> Option<[u8; 16]> {
     let t = text.trim();
     if t.len() >= 32 && t.is_ascii() && t[..32].bytes().all(|b| b.is_ascii_hexdigit()) {

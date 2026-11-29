@@ -1,7 +1,7 @@
 //! 原图自动下载的钩子在 Windows x64 上的实现：在微信进程中找到 `Weixin.dll` 和其中下载媒体的函数，
 //! 改写函数开头，让它先运行 `shellcode` 模块的代码。
 //!
-//! 这是桌面版 `img_helper.dll` 的 Rust 实现，只用系统的 DLL，所以不需要 Visual C++ 运行库。
+//! 钩子只调用系统的 DLL，所以不需要 Visual C++ 运行库。
 
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod imp {

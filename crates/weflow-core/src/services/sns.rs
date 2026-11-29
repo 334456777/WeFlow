@@ -279,7 +279,7 @@ impl ServiceHub {
 
     // ── 时间线 ──
 
-    /// 对应桌面版的 `snsService.getTimeline`：补全了修正后的地址、评论、位置和头像的动态。
+    /// 时间线上按 `q` 查到的动态，补全了修正后的地址、评论、位置和头像。
     ///
     /// # Errors
     ///
@@ -1492,7 +1492,7 @@ impl ServiceHub {
         (likes_detail, comments_detail)
     }
 
-    /// 取到媒体后的时间线（桌面版的 `enrichSnsTimelineMedia`，用于 `sns timeline --with-media`）。
+    /// 取到媒体后的时间线（用于 `sns timeline --with-media`）。
     ///
     /// `url` 和 `thumb` 变成 data URL 形式的文件，取不到时变成代理地址；服务器的地址移到 `rawUrl` 和 `rawThumb`。
     pub async fn sns_enrich_timeline_media(&self, mut posts: Vec<SnsPost>) -> Vec<SnsPost> {

@@ -841,7 +841,7 @@ fn copied_in_order(local_type: i64, xml_type: Option<&str>) -> bool {
     local_type == 47 || is_file_message(xml_type)
 }
 
-/// 对应桌面版 httpService 的 `detectImageExt`：图片的扩展名，位图为 `.bmp`，认不出的为 `.jpg`。
+/// 图片的扩展名，位图为 `.bmp`，认不出的为 `.jpg`。
 fn api_detect_image_ext(b: &[u8]) -> &'static str {
     match crate::image::ImageFormat::of(b) {
         Some(format) => format.extension(),

@@ -28,7 +28,7 @@ struct IndexEntry {
     thumb: Option<PathBuf>,
 }
 
-/// 消息的视频及其封面所在的位置（`video info`）；与桌面版的 `VideoInfo` 一样，没有内容的字段省略。
+/// 消息的视频及其封面所在的位置（`video info`），没有内容的字段省略。
 #[derive(Debug, Clone, Default, serde::Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct VideoInfo {
@@ -324,7 +324,7 @@ pub fn video_files(video_base_dir: &Path, md5: &str, month: &str) -> Option<Vide
     VideoFolder::new(video_base_dir.to_path_buf()).find(md5, month)
 }
 
-/// 从消息内容中取出视频的 md5，转成小写（桌面版的 `parseVideoMd5`）。按桌面版的顺序尝试五种写法：
+/// 从消息内容中取出视频的 md5，转成小写。按下面的顺序尝试五种写法，顺序与桌面版相同：
 /// `<videomsg>` 的 `md5`、`rawmd5` 属性，前面不是字母的任意 `md5` 属性，`<md5>` 元素，任意的 `rawmd5` 属性。
 pub fn parse_video_md5(content: &str) -> Option<String> {
     if content.is_empty() {

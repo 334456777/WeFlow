@@ -1837,7 +1837,7 @@ export interface AutoDownloadStatus {
   supported: boolean;
 }
 
-/** 消息的视频及其封面所在的位置（`video info`）；与桌面版的 `VideoInfo` 一样，没有内容的字段省略。 */
+/** 消息的视频及其封面所在的位置（`video info`），没有内容的字段省略。 */
 export interface VideoInfo {
   /** 视频文件的路径。 */
   videoUrl?: string;
