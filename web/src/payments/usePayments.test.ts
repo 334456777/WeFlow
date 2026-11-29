@@ -1,7 +1,7 @@
 import { act, cleanup, renderHook } from '@testing-library/react';
 import { strFromU8, unzipSync } from 'fflate';
 import { afterEach, describe, expect, it, vi } from '#test';
-import { emitLive, LIVE_COMMAND_MS } from '../api/live';
+import { emitLive, LIVE_READ_MS } from '../api/live';
 import type { Payment } from '../api/pay';
 import { exportPayments } from './payExport';
 import { merchantsOf, totalsOf, usePayments, withinDays } from './usePayments';
@@ -36,13 +36,13 @@ describe('payments', () => {
 
     // 其他会话的消息不会带来支付通知
     act(() => emitLive({ type: 'message.new', sessionId: 'wxid_a' }));
-    await act(async () => { await vi.advanceTimersByTimeAsync(LIVE_COMMAND_MS); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(LIVE_READ_MS); });
     expect(urls).toHaveLength(1);
 
     // 离开页面期间「微信支付」公众号来了消息：再打开页面时重读
     rerender({ enabled: false, scope: 1 });
     act(() => emitLive({ type: 'message.new', sessionId: 'gh_3dfda90e39d6' }));
-    await act(async () => { await vi.advanceTimersByTimeAsync(LIVE_COMMAND_MS); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(LIVE_READ_MS); });
     expect(urls).toHaveLength(1);
     rerender({ enabled: true, scope: 1 });
     await act(async () => {});
@@ -50,7 +50,7 @@ describe('payments', () => {
 
     // 页面打开时来了服务通知：立即重读，这期间显示之前读到的通知
     act(() => emitLive({ type: 'message.new', sessionId: 'notifymessage' }));
-    await act(async () => { await vi.advanceTimersByTimeAsync(LIVE_COMMAND_MS); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(LIVE_READ_MS); });
     expect(urls).toHaveLength(3);
     expect(result.current[0].status).toBe('ready');
 
