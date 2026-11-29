@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use rusqlite::types::ValueRef;
 use rusqlite::Row;
 
-use crate::msg::{shard_of, MsgPos, MsgTable};
+use crate::msg::{MsgPos, MsgTable};
 
 /// 查询读取消息行的哪些列；其余的列读出来为空。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -238,7 +238,7 @@ impl MsgRow {
             content,
             source: text_cell(row.get_ref(8)?),
             packed_info,
-            shard: shard_of(ctx.table).unwrap_or(0),
+            shard: ctx.table.shard,
         })
     }
 

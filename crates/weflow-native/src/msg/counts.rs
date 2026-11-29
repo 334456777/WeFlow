@@ -158,12 +158,12 @@ mod tests {
     use crate::db::hex;
     use crate::fixture::TestDir;
     use crate::msg::table_name_for;
-    use crate::msg::tests::{account, shard, T0};
+    use crate::msg::tests::{account, shard, CIPHER, T0};
     use crate::sqlcipher::testutil::{
         encrypt_db, encrypt_page, encrypted_wal_header, plain_connection, plain_db_with,
-        plain_image, push_wal_frame, KEY, SALT,
+        plain_image, push_wal_frame, KEY,
     };
-    use crate::sqlcipher::{PageCipher, PAGE_SIZE};
+    use crate::sqlcipher::PAGE_SIZE;
     use rusqlite::Connection;
 
     /// 消息表 `t`：微信的几列，`create_time` 没有类型。
@@ -187,7 +187,7 @@ mod tests {
             ))
             .unwrap();
         });
-        let mut file = encrypt_db(&plain, &PageCipher::derive(&KEY, &SALT));
+        let mut file = encrypt_db(&plain, &CIPHER);
         damage(&plain, &mut file);
         std::fs::write(dir.join("message/message_0.db"), file).unwrap();
         let acct = Account::new(dir.path(), &hex(&KEY)).unwrap();
@@ -234,8 +234,7 @@ mod tests {
         let old = plain_image(&conn);
         conn.execute_batch(&after.replace("\"t\"", &table)).unwrap();
         let new = plain_image(&conn);
-        let cipher = PageCipher::derive(&KEY, &SALT);
-        std::fs::write(dir.join("message/message_0.db"), encrypt_db(&old, &cipher)).unwrap();
+        std::fs::write(dir.join("message/message_0.db"), encrypt_db(&old, &CIPHER)).unwrap();
         let pages = u32::try_from(new.len() / PAGE_SIZE).unwrap();
         let page = |pgno: u32| (pgno as usize - 1) * PAGE_SIZE..pgno as usize * PAGE_SIZE;
         let changed: Vec<u32> = (1..=pages)
@@ -243,7 +242,7 @@ mod tests {
             .collect();
         let mut wal = encrypted_wal_header((7, 8));
         for (i, &pgno) in changed.iter().enumerate() {
-            let mut enc = encrypt_page(&cipher, pgno, &new[page(pgno)], [0x33; 16]);
+            let mut enc = encrypt_page(&CIPHER, pgno, &new[page(pgno)], [0x33; 16]);
             if damaged(&new, pgno) {
                 enc[1000] ^= 0x20;
             }
@@ -584,10 +583,9 @@ mod tests {
                 (k + 1, k * 373 - 7, 1, 1, t.as_str())
             })
             .collect();
-        let cipher = PageCipher::derive(&KEY, &SALT);
         std::fs::write(
             dir.join("message/message_0.db"),
-            encrypt_db(&shard(&msgs, None), &cipher),
+            encrypt_db(&shard(&msgs, None), &CIPHER),
         )
         .unwrap();
         let acct = Account::new(dir.path(), &hex(&KEY)).unwrap();

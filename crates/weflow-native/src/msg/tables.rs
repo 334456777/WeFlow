@@ -15,6 +15,12 @@ use crate::msg_row::{Columns, MsgRow, RowContext};
 impl Account {
     /// `message/` 下的消息库，按编号升序：先是 `message_<n>.db`，然后是 `biz_message_<n>.db`。
     pub fn message_dbs(&self) -> Vec<PathBuf> {
+        self.numbered_message_dbs().1
+    }
+
+    /// 消息库的分片号（见 [`shard_name`](super::shard_name)）和路径（[`message_dbs`](Self::message_dbs)），
+    /// 两者一一对应。
+    fn numbered_message_dbs(&self) -> (Vec<u32>, Vec<PathBuf>) {
         let dir = self.db_path("message");
         let mut found: Vec<(u32, PathBuf)> = std::fs::read_dir(&dir)
             .into_iter()
@@ -26,7 +32,7 @@ impl Account {
             })
             .collect();
         found.sort();
-        found.into_iter().map(|(_, p)| p).collect()
+        found.into_iter().unzip()
     }
 
     /// 含有 `session_id` 的表的全部分片，最早的分片在前。
@@ -38,9 +44,9 @@ impl Account {
     pub fn message_tables(&self, session_id: &str) -> Result<Vec<MsgTable>> {
         let table = table_name_for(session_id);
         let mut out = Vec::new();
-        let dbs = self.message_dbs();
+        let (shards, dbs) = self.numbered_message_dbs();
         self.prefetch(&dbs);
-        for db in dbs {
+        for (shard, db) in shards.into_iter().zip(dbs) {
             let hit = self.with_db(&db, |c| {
                 Ok(c.query_row(
                     "select 1 from sqlite_master where type='table' and name=?1",
@@ -54,6 +60,7 @@ impl Account {
                 out.push(MsgTable {
                     db,
                     table: table.clone(),
+                    shard,
                 });
             }
         }
@@ -218,10 +225,10 @@ impl Account {
     ///
     /// 某个分片的表结构读不出来。
     pub fn message_tables_by_name(&self) -> Result<HashMap<String, Vec<MsgTable>>> {
-        let dbs = self.message_dbs();
+        let (shards, dbs) = self.numbered_message_dbs();
         self.prefetch(&dbs);
         let mut out: HashMap<String, Vec<MsgTable>> = HashMap::new();
-        for db in dbs {
+        for (shard, db) in shards.into_iter().zip(dbs) {
             let names = self.with_db(&db, |c| {
                 let mut stmt = c.prepare(
                     "select name from sqlite_master where type = 'table' and name like 'Msg\\_%' escape '\\'",
@@ -235,6 +242,7 @@ impl Account {
                 out.entry(table.clone()).or_default().push(MsgTable {
                     db: db.clone(),
                     table,
+                    shard,
                 });
             }
         }
@@ -247,9 +255,8 @@ mod tests {
     use super::*;
     use crate::fixture::TestDir;
     use crate::msg::shard_name;
-    use crate::msg::tests::{account, texts};
-    use crate::sqlcipher::testutil::{encrypt_db, plain_db_with, KEY, SALT};
-    use crate::sqlcipher::PageCipher;
+    use crate::msg::tests::{account, texts, CIPHER};
+    use crate::sqlcipher::testutil::{encrypt_db, plain_db_with, KEY};
 
     #[test]
     fn biz_message_databases_are_read_with_numbers_of_their_own() {
@@ -305,7 +312,7 @@ mod tests {
                 .unwrap();
             }
         });
-        let mut enc = encrypt_db(&plain, &PageCipher::derive(&KEY, &SALT));
+        let mut enc = encrypt_db(&plain, &CIPHER);
         assert!(enc.len() > 2 * crate::sqlcipher::PAGE_SIZE);
         // 除第一页外每一页的 HMAC 都校验失败，如同写到一半的页
         for page in enc.chunks_mut(crate::sqlcipher::PAGE_SIZE).skip(1) {
@@ -361,10 +368,9 @@ mod tests {
             ))
             .unwrap();
         });
-        let cipher = PageCipher::derive(&KEY, &SALT);
         std::fs::write(
             fixture.db_storage().join("message/message_0.db"),
-            encrypt_db(&plain, &cipher),
+            encrypt_db(&plain, &CIPHER),
         )
         .unwrap();
         let acct = Account::new(fixture.db_storage(), &fixture.key_hex()).unwrap();
@@ -382,8 +388,10 @@ mod tests {
         let ids: Vec<String> = ["wxid_bob", "wxid_nobody", "wxid_bob"]
             .map(String::from)
             .to_vec();
-        let places = |ts: &[MsgTable]| -> Vec<(PathBuf, String)> {
-            ts.iter().map(|t| (t.db.clone(), t.table.clone())).collect()
+        let places = |ts: &[MsgTable]| -> Vec<(PathBuf, String, u32)> {
+            ts.iter()
+                .map(|t| (t.db.clone(), t.table.clone(), t.shard))
+                .collect()
         };
         let got = acct.message_tables_of(&ids).unwrap();
         assert_eq!(got.len(), ids.len());
@@ -394,7 +402,11 @@ mod tests {
                 "{sid}"
             );
         }
-        assert_eq!(got[0].len(), 2, "both shards, oldest first");
+        assert_eq!(
+            got[0].iter().map(|t| t.shard).collect::<Vec<_>>(),
+            [0, 1],
+            "both shards, oldest first"
+        );
         assert_eq!(
             places(&acct.message_tables_of(&ids[..1]).unwrap()[0]),
             places(&got[0])

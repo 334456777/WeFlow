@@ -1005,7 +1005,7 @@ mod tests {
     }
 
     #[test]
-    fn wal_with_bad_checksum_or_foreign_salt_is_ignored() {
+    fn frames_with_a_foreign_salt_are_ignored() {
         let cipher = PageCipher::derive(&KEY, &SALT);
         let plain = plain_db(&["kept"]);
         let enc = encrypt_db(&plain, &cipher);

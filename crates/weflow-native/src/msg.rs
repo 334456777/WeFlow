@@ -14,13 +14,15 @@ mod lookup;
 mod page;
 mod tables;
 
-/// 消息所在的一处位置：哪个分片的哪张表。
+/// 消息所在的一处位置：哪个分片的哪张表，由 [`Account::message_tables`] 和 [`Account::message_tables_by_name`] 列出。
 #[derive(Clone, Debug)]
 pub struct MsgTable {
     /// 所在的消息库，`message_<n>.db` 或 `biz_message_<n>.db`。
     pub db: PathBuf,
     /// 表名 `Msg_<md5>`，其中 `<md5>` 是用户名的 md5。
     pub table: String,
+    /// 所在消息库的分片号（见 [`shard_name`]），列出消息库时由 `db` 的文件名得出。
+    pub(crate) shard: u32,
 }
 
 /// 消息的排序键：`sort_seq`、`create_time`、`local_id` 和所在分片的序号。
@@ -198,13 +200,6 @@ pub fn shard_name(shard: u32) -> String {
     }
 }
 
-/// 表所在消息库的编号。
-pub(crate) fn shard_of(t: &MsgTable) -> Option<u32> {
-    t.db.file_name()
-        .and_then(|n| n.to_str())
-        .and_then(is_message_db)
-}
-
 fn is_message_db(name: &str) -> Option<u32> {
     let lower = name.to_ascii_lowercase();
     let numbered = |prefix: &str| -> Option<u32> {
@@ -228,9 +223,14 @@ mod tests {
     use crate::sqlcipher::testutil::{encrypt_db, plain_db_with, KEY, SALT};
     use crate::sqlcipher::PageCipher;
     use rusqlite::{params, Connection};
+    use std::sync::LazyLock;
 
     pub(super) const T0: i64 = 1_700_000_000;
     pub(super) const DAY: i64 = 2 * 86_400; // 相隔两天，按本地时间分到哪一天都不会合并
+
+    /// 加密测试数据库的密钥，只派生一次：派生（PBKDF2）是建测试账号时最慢的一步，而性质测试的每个用例都要建一个账号。
+    pub(super) static CIPHER: LazyLock<PageCipher> =
+        LazyLock::new(|| PageCipher::derive(&KEY, &SALT));
 
     /// `msgs` 的每一项是（`local_id`、`day_offset`、`local_type`、`real_sender_id`、文字）；
     /// `server_id` 等于 `create_time` 相对 `T0` 的偏移。`zstd_local_id` 那一行的内容用 zstd 压缩。
@@ -274,7 +274,6 @@ mod tests {
     pub(super) fn account(tag: &str) -> (TestDir, Account) {
         let dir = TestDir::new(&format!("weflow-msg-{tag}"));
         std::fs::create_dir_all(dir.join("message")).unwrap();
-        let cipher = PageCipher::derive(&KEY, &SALT);
         let s0 = shard(
             &[
                 (1, 0, 1, 2, "hello"),
@@ -287,8 +286,8 @@ mod tests {
             &[(1, DAY * 3, 1, 1, "fourth"), (2, DAY * 4, 34, 2, "voice")],
             None,
         );
-        std::fs::write(dir.join("message/message_0.db"), encrypt_db(&s0, &cipher)).unwrap();
-        std::fs::write(dir.join("message/message_1.db"), encrypt_db(&s1, &cipher)).unwrap();
+        std::fs::write(dir.join("message/message_0.db"), encrypt_db(&s0, &CIPHER)).unwrap();
+        std::fs::write(dir.join("message/message_1.db"), encrypt_db(&s1, &CIPHER)).unwrap();
         std::fs::write(dir.join("message/message_fts.db"), b"not a message shard").unwrap();
         let acct = Account::new(dir.path(), &hex(&KEY)).unwrap();
         (dir, acct)
@@ -324,7 +323,6 @@ mod tests {
         let dir = TestDir::new(&format!("weflow-msg-{tag}"));
         std::fs::create_dir_all(dir.join("message")).unwrap();
         let table = table_name_for("wxid_bob");
-        let cipher = PageCipher::derive(&KEY, &SALT);
         for (n, rows) in shards.iter().enumerate() {
             let values = rows
                 .iter()
@@ -354,7 +352,7 @@ mod tests {
             });
             std::fs::write(
                 dir.join(format!("message/message_{n}.db")),
-                encrypt_db(&plain, &cipher),
+                encrypt_db(&plain, &CIPHER),
             )
             .unwrap();
         }

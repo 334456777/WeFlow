@@ -2,8 +2,8 @@
 
 use anyhow::{Context, Result};
 
+use super::typed_row_key;
 use super::MsgPos;
-use super::{shard_of, typed_row_key};
 use super::{MsgTable, PageFrom, Ties};
 use crate::db::Account;
 use crate::msg_row::{Columns, MsgRow};
@@ -63,9 +63,6 @@ impl Account {
         };
         let mut firsts: Vec<i64> = Vec::new();
         for t in tables {
-            if shard_of(t).is_none() {
-                return Ok(OffsetPosition::Unusual);
-            }
             let Some(read) = self.first_keys(t, want)? else {
                 return Ok(OffsetPosition::Unusual);
             };
@@ -133,9 +130,6 @@ impl Account {
     fn tied_keys(&self, tables: &[MsgTable], first: i64) -> Result<Option<Vec<ShardKey>>> {
         let mut keys = Vec::new();
         for t in tables {
-            let Some(shard) = shard_of(t) else {
-                return Ok(None);
-            };
             let table = &t.table;
             let sql = format!(
                 "select sort_seq, create_time, local_id from \"{table}\" where sort_seq = ?1 and sort_seq <> 0 \
@@ -154,7 +148,7 @@ impl Account {
                     else {
                         return Ok(None);
                     };
-                    found.push((key, shard));
+                    found.push((key, t.shard));
                 }
                 Ok(Some(found))
             })?;
@@ -231,13 +225,10 @@ impl Account {
             PageFrom::After(p) => (p, false),
         };
         let dir = if older { "desc" } else { "asc" };
-        let mut rows: Vec<(MsgRow, u32)> = Vec::new();
+        let mut rows: Vec<MsgRow> = Vec::new();
         for t in tables {
-            let Some(shard) = shard_of(t) else {
-                continue;
-            };
             // 键与这个位置相同的行，只在读取方向上排在这个位置所在数据库之后的数据库里，才算越过了它
-            let cmp = match (older, shard > pos.shard, shard < pos.shard) {
+            let cmp = match (older, t.shard > pos.shard, t.shard < pos.shard) {
                 (true, true, _) => "<=",
                 (true, false, _) => "<",
                 (false, _, true) => ">=",
@@ -259,10 +250,10 @@ impl Account {
                 &Self::select_both_sql(t, &indexed, &unsequenced),
                 &[&pos.sort_seq, &pos.create_time, &pos.local_id, &want],
             )?;
-            rows.extend(page.into_iter().map(|r| (r, shard)));
+            rows.extend(page);
         }
         // 列表的顺序：最新的键在前，相同的键按分片号升序
-        rows.sort_by(|(a, sa), (b, sb)| b.key().cmp(&a.key()).then(sa.cmp(sb)));
+        rows.sort_by(|a, b| b.key().cmp(&a.key()).then(a.shard.cmp(&b.shard)));
         if !older {
             // 离这个位置最近的较新的行在末尾
             // `want` 为负数时保留全部的行
@@ -271,15 +262,15 @@ impl Account {
         } else if let Ok(want) = usize::try_from(want) {
             rows.truncate(want);
         }
-        debug_assert!(rows.iter().all(|(r, s)| {
+        debug_assert!(rows.iter().all(|r| {
             let k = r.key();
             if older {
-                k < pos.key() || (k == pos.key() && *s > pos.shard)
+                k < pos.key() || (k == pos.key() && r.shard > pos.shard)
             } else {
-                k > pos.key() || (k == pos.key() && *s < pos.shard)
+                k > pos.key() || (k == pos.key() && r.shard < pos.shard)
             }
         }));
-        Ok(rows.into_iter().map(|(r, _)| r).collect())
+        Ok(rows)
     }
 
     /// `tables`（一个会话的表，来自 [`message_tables_by_name`](Self::message_tables_by_name)）中类型为
@@ -323,11 +314,8 @@ impl Account {
             Ties::All => "<=",
             Ties::None => "<",
         };
-        let mut rows: Vec<(MsgRow, u32)> = Vec::new();
+        let mut rows: Vec<MsgRow> = Vec::new();
         for t in tables {
-            let Some(shard) = shard_of(t) else {
-                continue;
-            };
             if local_types.is_empty() {
                 continue;
             }
@@ -372,13 +360,13 @@ impl Account {
                     &floor,
                 ],
             )?;
-            rows.extend(page.into_iter().map(|r| (r, shard)));
+            rows.extend(page);
         }
-        rows.sort_by(|(a, sa), (b, sb)| b.key().cmp(&a.key()).then(sa.cmp(sb)));
+        rows.sort_by(|a, b| b.key().cmp(&a.key()).then(a.shard.cmp(&b.shard)));
         if let Ok(limit) = usize::try_from(limit) {
             rows.truncate(limit);
         }
-        Ok(rows.into_iter().map(|(r, _)| r).collect())
+        Ok(rows)
     }
 
     /// 表中第 `n` 大的 `sort_seq`：最新的 `n` 行的 `sort_seq` 都不小于它。表的行数不到 `n`，或者那一行没有
@@ -404,10 +392,9 @@ mod tests {
     use super::*;
     use crate::db::hex;
     use crate::fixture::TestDir;
-    use crate::msg::tests::{keyed_account, texts, T0};
+    use crate::msg::tests::{keyed_account, texts, CIPHER, T0};
     use crate::msg::{table_name_for, Order};
-    use crate::sqlcipher::testutil::{encrypt_db, plain_db_with, KEY, SALT};
-    use crate::sqlcipher::PageCipher;
+    use crate::sqlcipher::testutil::{encrypt_db, plain_db_with, KEY};
     use rusqlite::{params, Connection};
 
     #[test]
@@ -442,10 +429,9 @@ mod tests {
                 .unwrap();
             }
         });
-        let cipher = PageCipher::derive(&KEY, &SALT);
         std::fs::write(
             dir.join("message/message_0.db"),
-            encrypt_db(&plain, &cipher),
+            encrypt_db(&plain, &CIPHER),
         )
         .unwrap();
         let acct = Account::new(dir.path(), &hex(&KEY)).unwrap();
