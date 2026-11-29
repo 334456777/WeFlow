@@ -1092,18 +1092,22 @@ impl PushEngine {
                 .or_else(|| info.as_ref().map(|i| i.1.clone()))
                 .filter(|n| !n.is_empty())
                 .unwrap_or_else(|| session_id.clone());
+            // 撤回的人先取提示 XML 写明的 `<fromusername>`（与导出的撤回者相同），其次是提示这条消息的发送者，
+            // 再次是被撤回的那条消息的发送者；群本身不算，群里标准的撤回提示的 `<session>` 就是群（#1434）。
+            // 都没有时 `resolve_group_source_name` 取会话摘要中最后发送者的名称
             let revoker = [
                 push_xml_value(&m.raw_content, "fromusername"),
-                push_xml_value(&m.raw_content, "session"),
                 m.sender_username.clone().unwrap_or_default(),
+                original
+                    .as_ref()
+                    .and_then(|o| o.sender_username.clone())
+                    .unwrap_or_default(),
             ]
             .into_iter()
             .map(|s| s.trim().to_string())
-            .find(|s| !s.is_empty());
+            .find(|s| !s.is_empty() && *s != session_id);
             let mut source_msg = m.clone();
-            if let Some(r) = revoker {
-                source_msg.sender_username = Some(r);
-            }
+            source_msg.sender_username = revoker;
             let source = self.resolve_group_source_name(&session_id, &source_msg, session);
             let avatar = self.normalize_avatar(
                 session
@@ -1796,6 +1800,67 @@ mod tests {
             ),
             (&json!("Bob in room"), &json!("周末爬山"), &json!("1002"))
         );
+    }
+
+    /// 群里标准的撤回提示没有 `<fromusername>`，`<session>` 是群本身：推送的发送者按其他群消息的规则取，
+    /// 先取提示这条消息的发送者（不是群本身时），其次取被撤回的那条消息的发送者，
+    /// 都没有时取会话表记下的最后发送者的名字，不取群名（#1434）。
+    #[test]
+    fn a_group_revoke_without_fromusername_names_a_member_not_the_group() {
+        // 各项依次是提示的发送者、被撤回的消息是否在会话中、推送的发送者
+        for (i, (notice_sender, with_original, source)) in [
+            (CAROL, true, "Caz"),
+            ("", true, "Bob in room"),
+            (ROOM, true, "Bob in room"),
+            ("", false, "Dave"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let root = TestDir::new(&format!("weflow-push-group-revoke-session-{i}"));
+            let revoked = MsgSpec::text(2, PEER, 101, "wxid_bob:\n周六几点集合？");
+            let revoked_id = if with_original {
+                revoked.server_id
+            } else {
+                9_999
+            };
+            let notice = MsgSpec::text(
+                3,
+                notice_sender,
+                102,
+                &revoke_xml(
+                    Some(revoked_id),
+                    None,
+                    &format!("<session>{ROOM}</session>"),
+                ),
+            )
+            .of_type(10002);
+            let mut messages = vec![MsgSpec::text(1, CAROL, 100, "wxid_carol:\n早")];
+            if with_original {
+                messages.push(revoked);
+            }
+            messages.push(notice);
+            let mut engine = engine_on(&root, |f| group_world(f, messages, 2, "Dave"), |_| {});
+            engine.baseline.insert(
+                ROOM.into(),
+                Baseline {
+                    last_timestamp: 100,
+                    unread_count: 0,
+                },
+            );
+            let pushed = engine.flush(false);
+            let pushed: Vec<_> = pushed
+                .iter()
+                .filter(|p| p["event"] == "message.revoke")
+                .collect();
+            assert_eq!(pushed.len(), 1, "case {i}: {pushed:?}");
+            assert_eq!(
+                (&pushed[0]["sourceName"], &pushed[0]["groupName"]),
+                (&json!(source), &json!("周末爬山")),
+                "case {i}: {}",
+                pushed[0]
+            );
+        }
     }
 
     /// 被撤回的消息早于这一轮读到的消息（推送开始之前收到、之后才撤回）时，按提示中的服务器 ID 在数据库中找到它。
