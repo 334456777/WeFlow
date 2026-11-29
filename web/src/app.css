@@ -292,10 +292,6 @@ time, .num { font-variant-numeric: tabular-nums; }
 /* 消息放在面板里的凹陷区域中。 */
 .message-pane { min-width: 0; margin: var(--space-2); padding: var(--space-3) var(--space-5) var(--space-4); border-radius: var(--radius-lg); box-shadow: var(--well-shadow); scroll-behavior: smooth; }
 .date-separator { width: fit-content; margin: var(--space-3) auto var(--space-2); color: var(--fg-subtle); font-size: var(--text-2xs); line-height: var(--leading-2xs); }
-/*
- * 公众号的推送（#203）：一列卡片，每张是一次推送：头条文章（宽的封面、标题、摘要），以及推送里的其他文章，
- * 后者是带小封面的行；有链接的文章是 `as-row` 的行，悬停时显示行的悬停样子。这些规则在 chat/chat.css。
- */
 
 /* 聊天分析（#207）：页面上一块一块往下排；柱子和进度条一样用 `--fg-muted`，不用彩色。 */
 .analytics-page { display: flex; flex-direction: column; gap: var(--space-8); max-width: 880px; margin-top: var(--space-4); }
@@ -332,8 +328,6 @@ time, .num { font-variant-numeric: tabular-nums; }
 .word-chips { display: flex; flex-wrap: wrap; gap: var(--space-2); margin: 0; padding: 0; list-style: none; }
 .word-chips li { display: inline-flex; align-items: center; gap: var(--space-1); max-width: 100%; padding: var(--space-1) var(--space-3); border-radius: var(--radius-full); box-shadow: var(--card-shadow); font-size: var(--text-sm); }
 .word-chips small { color: var(--fg-subtle); font-size: var(--text-2xs); }
-.member-messages { display: flex; flex-direction: column; gap: var(--space-2); margin: 0; padding: 0; list-style: none; }
-.member-messages li { display: flex; flex-direction: column; gap: 2px; padding: var(--space-2) var(--space-3); border-radius: var(--radius-md); box-shadow: var(--well-shadow); font-size: var(--text-sm); overflow-wrap: anywhere; }
 @media (max-width: 640px) {
   .rank-row:has(.rank-wide) { flex-wrap: wrap; }
   .rank-row .rank-wide { margin-left: calc(1.5em + 40px + 2 * var(--space-3)); }
@@ -341,25 +335,18 @@ time, .num { font-variant-numeric: tabular-nums; }
   .settings-heading .settings-tabs { width: 128px; }
 }
 
+/*
+ * 报告与上面的年份隔开（只有 reports/ 用）。双人报告在好友选择器下面，
+ * 由 `.group-analytics .analytics-page` 去掉上边距：这条规则放进页面的层（reports/reports.css）后会盖过那一条，
+ * 双人报告上方就多出空白。
+ */
 .report { margin-top: var(--space-6); }
 .report-label { color: var(--fg-subtle); font-size: var(--text-xs); line-height: var(--leading-xs); }
-
-/* 资源浏览（#206）；筛选和资源格子的样式在 resources/resources.css。 */
-.resources { margin-top: var(--space-4); }
-
-.footprint { margin-top: var(--space-6); }
-
-/* 灵感信箱（#210）：一列见解卡片；卡片的样式在 insights/insights.css。 */
-.insights { display: flex; flex-direction: column; gap: var(--space-3); max-width: 560px; margin: 0 auto; }
 
 /* 朋友圈（#202）：一列动态，每条一张卡片；动态里的图片（最多九张的宫格）等在 moments/moments.css。 */
 .moments { display: flex; flex-direction: column; gap: var(--space-4); max-width: 560px; margin: 0 auto; }
 .moment { display: flex; gap: var(--space-3); padding: var(--space-3); border-radius: var(--radius-lg); background: var(--card-bg); box-shadow: var(--card-shadow); }
 .moments-end { display: flex; justify-content: center; padding: var(--space-2) 0 var(--space-4); color: var(--fg-subtle); font-size: var(--text-xs); }
-.picked { max-width: 560px; margin: 0 auto; }
-.picked h2 { margin: var(--space-2) 0 var(--space-3); font-size: var(--text-sm); font-weight: var(--weight-semibold); }
-.picked ul { display: flex; flex-direction: column; gap: var(--space-2); margin: 0; padding: 0; list-style: none; }
-.picked li { display: flex; align-items: center; gap: var(--space-3); padding: var(--space-2) var(--space-3); border-radius: var(--radius-md); background: var(--card-bg); box-shadow: var(--card-shadow); }
 .choice-chips { display: flex; flex-wrap: wrap; gap: var(--space-2); min-width: 0; }
 .chip {
   height: var(--control-sm); padding: 0 var(--space-3); border-radius: var(--radius-full);
@@ -377,18 +364,12 @@ time, .num { font-variant-numeric: tabular-nums; }
 .pay-card { display: flex; gap: var(--space-3); padding: var(--space-3); border-radius: var(--radius-lg); background: var(--card-bg); box-shadow: var(--card-shadow); }
 .moments-filter { display: flex; flex-direction: column; gap: var(--space-1); }
 .moments-clear { align-self: flex-start; display: inline-flex; align-items: center; gap: 4px; margin-top: var(--space-1); }
-.message-row { display: flex; align-items: flex-end; gap: var(--space-2); min-width: 0; margin-bottom: var(--space-3); }
-.message-row.outgoing { flex-direction: row-reverse; }
 .mobile-bar { display: none; }
 
-/*
- * 真实的消息（#198）。历史的边缘不论是否正在加载都保持同一高度，消息上方的东西就不会跳动；群聊里，
- * 发送者的头像和名字放在他连续几条消息的第一条前面。这两条的规则在 chat/chat.css，这里是几个页面共用的消息行规则。
- */
-/* 历史的边缘和日期标题都不作为滚动锚点：更早的消息会加载到它们和其余消息之间。 */
-.history-edge, .messages.live .date-separator { overflow-anchor: none; }
+/* 消息的一行（#198）：聊天窗口和它的加载占位（Skeleton.tsx）共用；其余的规则在 chat/chat.css。 */
+.message-row { display: flex; align-items: flex-end; gap: var(--space-2); min-width: 0; margin-bottom: var(--space-3); }
+.message-row.outgoing { flex-direction: row-reverse; }
 .message-row .avatar { width: 32px; height: 32px; font-size: var(--text-sm); }
-.message-row.system { justify-content: center; }
 
 .play-badge {
   position: absolute; top: 50%; left: 50%; display: inline-flex; align-items: center; justify-content: center;
@@ -444,8 +425,6 @@ time, .num { font-variant-numeric: tabular-nums; }
 .format-row > .choice-chips { flex: 1 1 0; }
 /* 芯片从标签下面一行开始排的一行，不论卡片多宽 */
 .chips-below > .field-label { flex-basis: 100%; }
-/* 一行选项下面的说明，与选项对齐 */
-.field-note { flex-basis: 100%; padding-left: calc(56px + var(--space-3)); color: var(--fg-subtle); font-size: var(--text-xs); }
 .field-label { flex-shrink: 0; min-width: 56px; color: var(--fg-muted); font-size: var(--text-xs); }
 .date-range { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
 .date-field {
@@ -532,7 +511,6 @@ time, .num { font-variant-numeric: tabular-nums; }
   .search-button-label { display: none; }
   .form-row { flex-wrap: wrap; gap: var(--space-2); }
   .field-label { min-width: 100%; }
-  .field-note { padding-left: 0; }
   .date-range { width: 100%; }
   .date-field { flex: 1; }
   .format-group { flex: 1 1 100%; width: auto; }
@@ -601,7 +579,6 @@ time, .num { font-variant-numeric: tabular-nums; }
 .info-grid dt { color: var(--fg-subtle); font-size: var(--text-2xs); line-height: var(--leading-2xs); }
 .info-grid dd { margin: 0; font-size: var(--text-sm); }
 .info-id { font-family: var(--font-mono); font-size: var(--text-xs); }
-.members { position: relative; margin-top: var(--space-4); }
 .media-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: var(--space-2); }
 
 /* 设置。 */
@@ -610,10 +587,7 @@ time, .num { font-variant-numeric: tabular-nums; }
 .settings-heading h1 { font-size: var(--text-xl); line-height: var(--leading-xl); font-weight: var(--weight-semibold); }
 .muted { color: var(--fg-muted); font-size: var(--text-sm); }
 .card-note.setting-warning { color: var(--state-danger); }
-/* 账号（#215）：每个档案一张卡片，当前的档案加上标记；清除会删掉哪些东西，在确认之前列出来。 */
-.accounts { display: flex; flex-direction: column; gap: var(--space-3); margin-top: var(--space-3); }
-.account { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); padding: var(--space-2) var(--space-3); border-radius: var(--radius-md); box-shadow: var(--card-shadow); }
-.account.current { background: var(--card-bg-marked); box-shadow: var(--card-shadow-marked); }
+/* 一项的文字，名称在上、细节在下：设置里的档案、缓存的部分和网页版本，以及备份页的备份。 */
 .account-copy { display: flex; flex: 1 1 200px; flex-direction: column; gap: 2px; min-width: 0; }
 .account-copy strong { display: flex; align-items: center; gap: var(--space-2); font-size: var(--text-sm); font-weight: var(--weight-semibold); }
 /* 在缓存某一部分的行里（settings.css）独占一行，不比这一行宽：路径在行的边缘截断（#1072） */
@@ -624,9 +598,6 @@ time, .num { font-variant-numeric: tabular-nums; }
 .clear-plan-actions { display: flex; justify-content: flex-end; gap: var(--space-2); }
 .primary-button.danger { color: var(--state-danger); }
 .cache-text { color: var(--fg-muted); font-size: var(--text-xs); line-height: var(--leading-xs); }
-.account .skeleton.line { height: 10px; }
-/* 与账号的一行一样高：名称、wxid 和文件夹 */
-.accounts[aria-busy] .account-copy { gap: 9px; padding: 4px 0; }
 .token-form { display: flex; align-items: center; gap: var(--space-2); max-width: 420px; margin-top: var(--space-2); }
 .token-input {
   display: flex; flex: 1; align-items: center; gap: var(--space-2); min-width: 0; height: var(--control-md);
@@ -639,20 +610,6 @@ time, .num { font-variant-numeric: tabular-nums; }
 .token-prompt p { color: var(--fg-muted); font-size: var(--text-sm); line-height: var(--leading-sm); }
 .token-prompt p.muted { font-size: var(--text-xs); }
 .token-prompt code { font-family: var(--font-mono); font-size: .92em; }
-.toggle { position: relative; display: inline-flex; flex-shrink: 0; cursor: pointer; }
-.toggle input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
-/* 开关：轨道和旋钮；打开时旋钮滑到右边，中间亮起一个圆点。 */
-.toggle span { display: block; width: 40px; height: 22px; padding: 3px; border-radius: var(--radius-full); box-shadow: var(--track-shadow); pointer-events: none; }
-.toggle span::after {
-  content: ''; display: block; width: 16px; height: 16px; border-radius: 50%;
-  background: radial-gradient(circle, var(--thumb-fg) 0 2.5px, transparent 3px) center / 0 0 no-repeat, var(--thumb-bg);
-  box-shadow: var(--thumb-shadow); transition: transform var(--duration-snap) var(--ease-snap), background-size var(--duration-snap) var(--ease-snap), box-shadow var(--duration-micro) var(--ease-out);
-}
-.toggle input:checked + span::after { transform: translateX(18px); background-size: 100% 100%, auto; }
-/* 按住时旋钮显示按下的样子，在原处稍微缩小。 */
-.toggle:active span::after { box-shadow: var(--thumb-shadow-pressed); transform: scale(var(--press-scale-sm)); }
-.toggle:active input:checked + span::after { transform: translateX(18px) scale(var(--press-scale-sm)); }
-.toggle input:focus-visible + span { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 .settings-footnote { display: block; margin-top: var(--space-4); color: var(--fg-subtle); font-size: var(--text-2xs); }
 .settings-tabs { width: 160px; margin-left: auto; }
 

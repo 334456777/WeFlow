@@ -1,5 +1,6 @@
 /* 资源浏览（#206）：筛选，以及按月份分组的资源格子。 */
 @layer pages {
+.resources { margin-top: var(--space-4); }
 .resource-types { width: min(420px, 100%); margin-bottom: var(--space-5); }
 .resource-filter { display: flex; flex-direction: column; gap: var(--space-3); }
 .resource-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(148px, 1fr)); gap: var(--space-4) var(--space-3); }

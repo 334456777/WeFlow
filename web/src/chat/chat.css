@@ -14,6 +14,10 @@
 .unread-dot { width: 8px; height: 8px; flex-shrink: 0; margin: 0 5px; border-radius: 50%; background: var(--fg-subtle); }
 .folded-head { display: flex; align-items: center; gap: var(--space-2); height: var(--control-sm); font-size: var(--text-sm); }
 .folded-head .num { color: var(--fg-subtle); font-size: var(--text-xs); }
+/*
+ * 公众号的推送（#203）：一列卡片，每张是一次推送：头条文章（宽的封面、标题、摘要），
+ * 以及推送里的其他文章，后者是带小封面的行。
+ */
 .biz-feed { display: flex; flex-direction: column; gap: var(--space-4); max-width: 520px; margin: 0 auto; }
 .biz-head { display: flex; align-items: center; gap: var(--space-3); }
 .biz-head h2 { font-size: var(--text-md); font-weight: var(--weight-semibold); }
@@ -50,18 +54,23 @@
 .file-bubble { display: flex; align-items: center; gap: var(--space-3); text-align: left; }
 .file-bubble small { display: block; color: var(--fg-muted); font-size: var(--text-2xs); line-height: var(--leading-2xs); }
 
+/* 真实的消息（#198）。历史的边缘不论是否正在加载都保持同一高度，消息上方的东西就不会跳动。 */
 .history-edge {
   display: flex; align-items: center; justify-content: center; gap: var(--space-2); height: var(--control-md);
   color: var(--fg-subtle); font-size: var(--text-2xs);
 }
+/* 历史的边缘和日期标题都不作为滚动锚点：更早的消息会加载到它们和其余消息之间。 */
+.history-edge, .messages.live .date-separator { overflow-anchor: none; }
 /*
  * 跳转到过去的位置后（#199）：下方加载更新的消息，底部浮着回到最新消息的按钮，用 `as-button` 画成按钮的角色
  * （与主要按钮相同的底色和阴影）。
  */
 .latest-bar { position: sticky; bottom: var(--space-3); z-index: 2; display: flex; justify-content: center; margin-top: var(--space-2); pointer-events: none; }
 .latest-bar .secondary-button { pointer-events: auto; }
+/* 群聊里，发送者的头像和名字放在他连续几条消息的第一条前面 */
 .message-row.with-avatar { align-items: flex-start; }
 .message-row .message-time { align-self: flex-end; }
+.message-row.system { justify-content: center; }
 
 .avatar-gap { width: 32px; flex-shrink: 0; }
 .message-body { display: flex; flex-direction: column; align-items: flex-start; min-width: 0; max-width: min(560px, calc(100% - 88px)); }
@@ -156,6 +165,7 @@ a.card-bubble:hover .card-bubble-title { text-decoration: underline; text-underl
 .info-content p { color: var(--fg-muted); font-size: var(--text-xs); line-height: var(--leading-xs); }
 .info-content > div, .member-copy { min-width: 0; }
 
+.members { position: relative; margin-top: var(--space-4); }
 .members-head { display: flex; align-items: center; gap: var(--space-2); margin-bottom: var(--space-2); }
 .members-head h5, .member-phrases h6 { font-size: var(--text-sm); font-weight: var(--weight-medium); }
 .members-head h5 .num { margin-left: var(--space-1); color: var(--fg-subtle); font-size: var(--text-xs); }
