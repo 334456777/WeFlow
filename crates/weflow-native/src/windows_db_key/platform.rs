@@ -997,7 +997,7 @@ mod tests {
 
     // 真实、独立的 x64 目标进程，只使用生成的密钥。由下面的测试通过 Rust 的测试框架启动，平常运行测试时不会执行它。
     #[test]
-    #[ignore = "synthetic debugger target, launched by capture tests"]
+    #[ignore = "代替微信的调试目标进程，由捕获密钥的测试启动"]
     fn target_process() {
         // SAFETY: 没有参数。
         println!("TARGET {} {}", key_target as *const () as usize, unsafe {

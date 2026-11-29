@@ -1,7 +1,6 @@
-# Synthetic HEVC streams
+# 合成的 HEVC 码流
 
-Test input for `src/hevc.rs` and `tests/image_e2e.rs`: the first frame of ffmpeg's `testsrc2` pattern (70x46, a size that
-needs a conformance window), encoded with libx265, and ffmpeg's decode of it. No real WeChat data.
+`src/hevc.rs` 和 `tests/image_e2e.rs` 的测试输入：ffmpeg 的 `testsrc2` 图案的第一帧，用 libx265 编码，以及 ffmpeg 解码它得到的结果。图像大小为 70x46，这个尺寸要用到一致性窗口（conformance window）。不含真实的微信数据。
 
 ```sh
 ffmpeg -f lavfi -i testsrc2=size=70x46:rate=1 -frames:v 1 -pix_fmt yuvj420p -color_range pc \
@@ -12,7 +11,7 @@ ffmpeg -f hevc -i full_range.hevc -frames:v 1 -f rawvideo -pix_fmt yuvj420p full
 ffmpeg -f hevc -i limited_range.hevc -frames:v 1 -f rawvideo -pix_fmt yuv420p limited_range.yuv
 ```
 
-The other layouts and bit depths (Main 10 and range extensions), each named `<pix_fmt>_<full|limited>`:
+其他排列和位深的码流，属于 Main 10 和范围扩展（range extensions）档次。文件名是 `<像素格式>_<full|limited>`，像素格式不带末尾的 `le`：
 
 ```sh
 for spec in "yuv420p10le pc yuv420p10_full" "yuv420p10le tv yuv420p10_limited" "yuv422p pc yuv422p_full" \
@@ -24,4 +23,4 @@ for spec in "yuv420p10le pc yuv420p10_full" "yuv420p10le tv yuv420p10_limited" "
 done
 ```
 
-The `.yuv` files are planar; 10-bit samples take two bytes, little-endian.
+`.yuv` 文件按平面排列；10 位的样本各占两个字节，小端序。
