@@ -54,7 +54,7 @@ fn json_failure(prefix: &str, reason: &str) -> String {
     )
 }
 
-/// 转义桌面版辅助程序在 JSON 字符串中转义的那些字符。
+/// 转义 JSON 字符串中的反斜杠、双引号、换行、回车和制表符，与桌面版的辅助程序转义的字符相同。
 fn json_escape(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     for c in value.chars() {

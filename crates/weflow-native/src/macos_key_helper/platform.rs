@@ -1035,7 +1035,7 @@ fn module_size(task: task_t, base: u64) -> Option<u64> {
     (highest > lowest).then_some(highest - lowest)
 }
 
-/// 与桌面版 `GetDbKey` 返回的相同的地址：sink 的地址，写成 16 位小写十六进制。
+/// 微信进程 `pid` 中数据库密钥 sink 的地址，写成 16 位小写十六进制，与桌面版的辅助程序给出的地址相同。
 ///
 /// # Errors
 ///

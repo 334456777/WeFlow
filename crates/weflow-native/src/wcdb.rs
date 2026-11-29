@@ -1,7 +1,7 @@
 //! 服务层使用的数据库门面。
 //!
 //! 每个调用都转给纯 Rust 实现的 [`Account`]（[`crate::db`]，各领域的查询在 [`crate::msg`]、[`crate::contact`]
-//! 等模块中），不依赖闭源的 `wcdb_api` 库。
+//! 等模块中）。
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -415,7 +415,7 @@ impl Wcdb {
         self.account()?.contact_type_counts()
     }
 
-    /// 群成员，与桌面版列出的相同（见 [`Account::group_members`]）。
+    /// 群成员的用户名、昵称、备注、微信号、头像和是否为群主（见 [`Account::group_members`]）。
     pub fn group_members(&self, chatroom_id: &str) -> Result<Value> {
         self.account()?.group_members(chatroom_id)
     }

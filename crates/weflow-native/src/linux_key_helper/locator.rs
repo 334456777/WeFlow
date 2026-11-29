@@ -1,4 +1,4 @@
-//! `xkey_helper_linux` 的 ELF 扫描器，按桌面版的实现逐步移植。
+//! 在微信的 ELF 映像中找到取数据库密钥的挂点，每一步与 `xkey_helper_linux` 的扫描相同。
 //!
 //! 读取整个目标文件，借助 64 字节的节头和节名表，在 `.rodata` 中找到 `com.Tencent.WCDB.Config.Cipher`，跟随两处
 //! `lea rsi` 引用和它们之间的 `lea rdi`，再向前搜索函数序言 `55 41 57`。每一类都取第一个匹配，与桌面版相同。

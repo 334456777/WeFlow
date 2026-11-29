@@ -1,7 +1,7 @@
-//! 用 Rust 重写的桌面版 Linux 取钥辅助程序（#796）。
+//! Linux x64 上从正在运行的微信取得数据库密钥和图片密钥（#796）。
 //!
-//! 辅助程序 `xkey_helper_linux` 来自 WeFlow 桌面版（`hicccc77/WeFlow`，CC BY-NC-SA 4.0，许可证见本目录中的
-//! `LICENSE`）。
+//! 代码用 Rust 重写自 WeFlow 桌面版（`hicccc77/WeFlow`，CC BY-NC-SA 4.0，许可证见本目录中的 `LICENSE`）的辅助程序
+//! `xkey_helper_linux`。
 //!
 //! `db_scan` 和 `db_hook` 为 `key db` 定位并捕获数据库密钥；`image_mem` 用于 `key image-mem`。
 //! 与桌面版辅助程序兼容的命令行在 `cli` 中。
