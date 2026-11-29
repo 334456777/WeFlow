@@ -898,6 +898,8 @@ impl Account {
 
     /// `[{ "hex": ... }]`：每个请求一项（没有找到语音时为 `{}`）。
     ///
+    /// 回答与 `requests` 一一对应、顺序相同，行里不写请求的序号。
+    ///
     /// # Errors
     ///
     /// 同 [`voice_data`](Self::voice_data)。
