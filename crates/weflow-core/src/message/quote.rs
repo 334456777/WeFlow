@@ -174,17 +174,26 @@ pub(super) fn quote_info_of(refer: impl AsRef<str>) -> QuoteInfo {
     let refer_content = extract_xml_value(refer, "content");
     let refer_type = extract_xml_value(refer, "type");
     let svrid = extract_xml_value(refer, "svrid");
-    let display = match refer_type.as_str() {
-        "1" => extract_preferred_quoted_text(refer),
-        "3" => "[图片]".into(),
-        "34" => "[语音消息]".into(),
-        "43" => "[视频]".into(),
-        "47" => "[表情]".into(),
-        // app 消息按它自己的 XML 写：回复写它的文字，链接写标题，文件写文件名（#1263）
-        "49" => quoted_other_preview(&refer_content),
-        "42" => "[名片]".into(),
-        "48" => "[位置]".into(),
-        _ => quoted_other_preview(&refer_content),
+    let decoded = decode_html_entities(&refer_content);
+    let quoted_body = strip_sender_prefix(&decoded);
+    let quotes_system = refer_type.parse().is_ok_and(super::kind::is_system_type)
+        || quoted_body.trim_start().starts_with("<sysmsg");
+    let display = if quotes_system {
+        // 被引用的是系统消息（撤回提示等）：写提示的文字，不写它的 XML（#1432）
+        system_quote_text(&quoted_body)
+    } else {
+        match refer_type.as_str() {
+            "1" => extract_preferred_quoted_text(refer),
+            "3" => "[图片]".into(),
+            "34" => "[语音消息]".into(),
+            "43" => "[视频]".into(),
+            "47" => "[表情]".into(),
+            // app 消息按它自己的 XML 写：回复写它的文字，链接写标题，文件写文件名（#1263）
+            "49" => quoted_other_preview(&refer_content),
+            "42" => "[名片]".into(),
+            "48" => "[位置]".into(),
+            _ => quoted_other_preview(&refer_content),
+        }
     };
     // 本身是 XML 的被引用文字（如引用了一条带图片的消息）换成可读的预览
     let display = if looks_like_xml_payload(&display) {
@@ -198,6 +207,18 @@ pub(super) fn quote_info_of(refer: impl AsRef<str>) -> QuoteInfo {
         sender: opt(sender),
         quote_type: opt(refer_type),
         svrid: opt(svrid),
+    }
+}
+
+/// 被引用的系统消息 `content` 的文字：撤回提示的 `replacemsg` 写着发生了什么，其他按 [`clean_system_message`]。
+///
+/// [`clean_system_message`]: super::system::clean_system_message
+fn system_quote_text(content: &str) -> String {
+    let line = extract_xml_value(content, "replacemsg");
+    if line.is_empty() {
+        super::system::clean_system_message(content)
+    } else {
+        line
     }
 }
 
