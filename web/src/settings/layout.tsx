@@ -25,7 +25,10 @@ export type Note = { text: string; error?: boolean } | null;
 /** 显示结果的一行字；没有结果时不显示。 */
 export const NoteLine = ({ note }: { note: Note }) => note && <p className={'account-note' + (note.error ? ' setting-warning' : '')} role={note.error ? 'alert' : undefined} aria-live="polite">{note.text}</p>;
 
-/** 设置的一个分区：标题、说明它包含什么以及保存在哪里的一行字，然后是各组设置。 */
+/**
+ * 设置的一个分区：标题，然后是各组设置。`lead` 是标题下的一行字，只说明设置保存在哪里、何时生效
+ * （缓存说明清理不动微信自己的文件），没有要说明的分区不写。
+ */
 export function SettingsSection({ title, lead, children }: { title: string; lead?: ReactNode; children: ReactNode }) {
   return <section className="settings-section" aria-label={title}>
     <header className="settings-section-head"><h2>{title}</h2>{lead && <p>{lead}</p>}</header>

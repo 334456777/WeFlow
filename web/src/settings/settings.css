@@ -85,10 +85,11 @@
 }
 .settings-save-note { flex: 1 1 200px; min-width: 0; color: var(--fg-muted); }
 .settings-save-actions { display: flex; gap: var(--space-2); margin-left: auto; }
-/* 手机上面板下方的内边距较小（app.css），上方的栏已经写着分区名 */
+/* 手机上面板下方的内边距较小（app.css）；上方的栏已经写着分区名，所以不显示标题，没有说明的分区不显示标题区 */
 @media (max-width: 640px) {
   .settings-save { bottom: 0; }
   .settings-section-head h2 { display: none; }
+  .settings-section-head:not(:has(> p)) { display: none; }
 }
 
 /* token（#214）和账号（#215）。 */

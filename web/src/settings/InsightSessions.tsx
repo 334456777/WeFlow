@@ -1,5 +1,6 @@
-// 为哪些会话写 AI 见解（#1078）：`ai_insight_filter_mode` 和 `ai_insight_filter_list`，从私聊中选择。
-// 见解引擎和见解页的「生成见解」只为它们允许的会话写见解；只处理名单里的会话而名单为空时，一个也不写。
+// 为哪些会话写 AI 见解（#1078）：`ai_insight_filter_mode` 和 `ai_insight_filter_list`，从私聊中选择，群聊不写。
+// 见解引擎只为它们允许的会话写见解，见解页没有选会话时「生成见解」也从中选（`insight trigger`）；
+// 只处理名单里的会话而名单为空时，一个也不写。见解页选了会话时，`insight trigger <session>` 不看名单。
 import { useEffect, useMemo, useState } from 'react';
 import { Check, MagnifyingGlass, WarningCircle } from '@phosphor-icons/react';
 import { getExcludeCandidates, type Candidate } from '../api/analytics';
@@ -59,7 +60,7 @@ export function InsightSessions({ value, saved, onChange }: { value: Sessions; s
     onChange({ ...value, list: on ? [...value.list, username] : value.list.filter(id => id !== username) });
   const said = summary(value);
 
-  return <SettingsGroup title={t('会话名单')} note={t('灵感引擎和「生成见解」只为名单允许的私聊写见解，群聊不写。')}>
+  return <SettingsGroup title={t('会话名单')}>
     <SettingRow name={t('名单的用法')} text={said.none
       ? <span className="setting-warning"><WarningCircle size={14} weight="fill" aria-hidden="true" /> {said.text}</span>
       : said.text} wide>

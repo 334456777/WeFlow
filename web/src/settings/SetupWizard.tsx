@@ -190,7 +190,8 @@ function KeyStep({ profile, jobs, onSaved, onNext }: { profile: Profile | undefi
   };
 
   return <>
-    <p className="setup-lead">{t('数据库密钥在微信打开数据库时产生。获取时会请你退出并重新打开微信，再在登录窗口点击「进入微信」，最多等待 180 秒。在 Windows 上，weflow serve 需要以管理员身份运行。')}</p>
+    {/* 微信只在打开数据库时（登录时）用到数据库密钥，`key db` 在那时从微信进程中取得它，所以要重新登录 */}
+    <p className="setup-lead">{t('获取时会请你退出并重新打开微信，再在登录窗口点击「进入微信」，最多等待 180 秒。在 Windows 上，weflow serve 需要以管理员身份运行。')}</p>
     <p className="setup-state"><span className={'status-dot' + (profile?.decryptKey ? ' done' : '')} />{profile?.decryptKey ? t('当前档案已有数据库密钥。') : t('当前档案还没有数据库密钥。')}</p>
     {running
       ? <div className="setup-running" aria-live="polite">
@@ -246,7 +247,7 @@ function ImageStep({ profile, platform, onSaved, onNext }: {
       ? <p className="setup-note" aria-busy="true"><CircleNotch size={14} className="spin" /> {t('正在检查…')}</p>
       : supported
         ? <div className="setup-actions start"><button type="button" className="primary-button" disabled={busy} onClick={fetchKeys}><Key size={16} />{busy ? t('正在获取…') : profile?.imageKeys ? t('重新获取') : t('获取图片密钥')}</button></div>
-        : <p className="setup-note">{t('这个平台还不能获取图片密钥，可以先跳过。')}</p>}
+        : <p className="setup-note">{t('这个平台不能获取图片密钥，可以跳过这一步。')}</p>}
     {note && <Note error={note.error}>{note.text}</Note>}
     <div className="setup-actions">
       <button type="button" className={profile?.imageKeys ? 'primary-button' : 'secondary-button'} disabled={busy} onClick={onNext}>{profile?.imageKeys ? t('下一步') : t('跳过')}</button>

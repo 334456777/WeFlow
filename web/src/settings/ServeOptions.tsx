@@ -39,7 +39,10 @@ type Form = Record<string, string>;
 /** 是否只有本机能访问的监听地址；为空时服务端监听默认的 127.0.0.1，也算。 */
 const loopback = (host: string) => !host || host === 'localhost' || host.startsWith('127.') || host === '::1' || host === '[::1]';
 
-/** 启动选项的表单。`onAi` 打开 AI 见解的设置：自动生成见解还要在那里开启。 */
+/**
+ * 启动选项的表单。`onAi` 打开 AI 见解的设置：自动生成见解还要在那里打开「开启 AI 见解」并设置模型接口，
+ * 「运行灵感引擎」的开关旁有前往那里的按钮。
+ */
 export function ServeOptions({ onAi }: { onAi(): void }) {
   const [saved, setSaved] = useState<Form | null>(null);
   const [form, setForm] = useState<Form | null>(null);
@@ -115,7 +118,7 @@ export function ServeOptions({ onAi }: { onAi(): void }) {
     </SettingsGroup>
     <SettingsGroup title={t('启动与日志')}>{switchRow(openBrowser)}{switchRow(logRequests)}</SettingsGroup>
     <SettingsGroup title={t('功能')}>
-      {switchRow(insight, t('在后台自动生成见解；还要在「AI 见解」里开启并设置模型接口。'),
+      {switchRow(insight, t('在后台自动生成见解。'),
         <button type="button" className="secondary-button" onClick={onAi}>{t('前往 AI 见解')}<ArrowRight size={12} /></button>)}
       {switchRow(imageDownload)}
       <label className="console-field"><span className="console-field-name">{t('自动下载原图的会话')}</span>
