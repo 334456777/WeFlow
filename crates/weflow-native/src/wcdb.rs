@@ -697,6 +697,86 @@ mod tests {
     use super::*;
     use crate::fixture::TestDir;
 
+    /// 服务层经门面读到的群成员数、群的 `ext_buffer`、表情的地址和消息表的时间范围，与合成账号中写入的相同；
+    /// 句柄打开之前和关闭之后，这些调用都报告没有连接。
+    #[test]
+    fn the_facade_reads_rooms_emoticons_and_table_ranges_of_the_account() {
+        use crate::fixture::{Fixture, DAY, T0};
+        use serde_json::json;
+        let root = TestDir::new("weflow-wcdb-facade");
+        let f = Fixture::standard(&root);
+        let table = crate::msg::table_name_for("wxid_bob");
+        let not_connected = |w: &Wcdb| {
+            [
+                w.group_member_count("room1@chatroom").err(),
+                w.chat_room_ext_buffer("room1@chatroom").err(),
+                w.emoticon_cdn_url("aabbccddeeff00112233445566778899").err(),
+                w.message_table_time_range("message/message_0.db", &table)
+                    .err(),
+            ]
+            .into_iter()
+            .all(|e| e.is_some_and(|e| e.to_string() == "WCDB is not connected"))
+        };
+        let mut w = Wcdb::new();
+        assert!(not_connected(&w));
+        w.open(&f.account_dir, &f.key_hex(), None).unwrap();
+
+        assert_eq!(
+            w.group_member_count("room1@chatroom").unwrap(),
+            json!({"count": 3})
+        );
+        assert_eq!(
+            w.group_member_count("nobody@chatroom").unwrap(),
+            json!({"count": 0})
+        );
+        // 群昵称以 protobuf 写在 `ext_buffer` 里，门面交出它的十六进制
+        let ext = w.chat_room_ext_buffer("room1@chatroom").unwrap();
+        let ext = ext["ext_buffer"].as_str().unwrap();
+        assert!(ext.contains(&crate::db::hex(b"Bob in room")), "{ext}");
+        assert_eq!(
+            w.chat_room_ext_buffer("nobody@chatroom").unwrap(),
+            json!({})
+        );
+        // md5 不区分大小写、两边的空白不算；没有 `cdn_url` 时用 `extern_url`；不认识的表情为空
+        assert_eq!(
+            w.emoticon_cdn_url("aabbccddeeff00112233445566778899")
+                .unwrap(),
+            "http://cdn/e1"
+        );
+        assert_eq!(
+            w.emoticon_cdn_url(" 11223344556677889900AABBCCDDEEFF ")
+                .unwrap(),
+            "http://ext/e2"
+        );
+        assert_eq!(
+            w.emoticon_cdn_url("ffffffffffffffffffffffffffffffff")
+                .unwrap(),
+            ""
+        );
+        // 消息表的时间范围：报告用 `message_table_stats` 列出的数据库和表名来查，相对 `db_storage` 的路径也可以
+        let stats = w.message_table_stats("wxid_bob").unwrap();
+        let first = &stats[0];
+        assert_eq!(
+            w.message_table_time_range(
+                first["db_path"].as_str().unwrap(),
+                first["table_name"].as_str().unwrap()
+            )
+            .unwrap(),
+            json!({"first_ts": T0, "last_ts": T0 + DAY})
+        );
+        assert_eq!(
+            w.message_table_time_range("message/message_1.db", &table)
+                .unwrap(),
+            json!({"first_ts": T0 + 3 * DAY, "last_ts": T0 + 4 * DAY})
+        );
+        assert!(w
+            .message_table_time_range("../message_1.db", &table)
+            .is_err());
+
+        w.close();
+        assert!(not_connected(&w));
+    }
+
     #[test]
     fn session_db_is_found_below_the_root() {
         let root = TestDir::new("weflow-find-session");
