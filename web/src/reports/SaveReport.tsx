@@ -1,6 +1,7 @@
 // 报告页的操作控制台卡片（#208）：把正在显示的报告保存成图片或者单独的网页。
 import { useEffect, useState } from 'react';
 import { CircleNotch, FileHtml, Image as ImageIcon } from '@phosphor-icons/react';
+import { errorReason } from '../api/client';
 import { safeName, saveFile } from '../files';
 import { reportHtml, reportPng } from './reportFiles';
 import { t } from '../i18n';
@@ -30,7 +31,7 @@ export function SaveReport({ report, find }: { report: string | null; find(): HT
       setTimeout(() => URL.revokeObjectURL(url), 60_000);
       setNote({ of: report, text: t('已交给浏览器下载。头像换成了名字的第一个字。') });
     } catch (problem) {
-      setNote({ of: report, text: (problem instanceof Error && problem.message) || t('没有保存，请重试。'), error: true });
+      setNote({ of: report, text: errorReason(problem, t('没有保存，请重试。')), error: true });
     } finally {
       setBusy(null);
     }

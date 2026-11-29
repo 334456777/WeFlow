@@ -3,7 +3,7 @@
 import { useContext, useState } from 'react';
 import type { FormEvent } from 'react';
 import { Archive, ArrowCounterClockwise, Check, CircleNotch, DownloadSimple, FolderOpen, MagnifyingGlass } from '@phosphor-icons/react';
-import { ApiError } from '../api/client';
+import { errorReason } from '../api/client';
 import { backupGaps, backupParams, backupParts, inspectBackup, type BackupChoice, type BackupGaps, type BackupManifest } from '../api/backup';
 import { jobFileUrl, jobLine, type Job } from '../api/jobs';
 import { formatSize } from '../format';
@@ -14,7 +14,6 @@ import { SampleContext } from '../shell/sample';
 import { locale, t } from '../i18n';
 import './BackupPage.css';
 
-const reason = (problem: unknown, fallback: string) => (problem instanceof ApiError && problem.message) || (problem instanceof Error && problem.message) || fallback;
 type Note = { text: string; error?: boolean } | null;
 const NoteLine = ({ note }: { note: Note }) => note && <p className={'card-note' + (note.error ? ' setting-warning' : '')} role={note.error ? 'alert' : undefined} aria-live="polite">{note.text}</p>;
 
@@ -51,7 +50,7 @@ export function BackupPage({ jobs }: { jobs: JobsState }) {
       await runJob(t('备份数据库'), 'POST', 'backup/create', backupParams(parts), true);
       setNote({ text: t('已开始备份，进度在任务中心和下面的列表里。') });
     } catch (problem) {
-      setNote({ text: reason(problem, t('没有开始，请重试。')), error: true });
+      setNote({ text: errorReason(problem, t('没有开始，请重试。')), error: true });
     } finally {
       setBusy(null);
     }
@@ -61,7 +60,7 @@ export function BackupPage({ jobs }: { jobs: JobsState }) {
     if (!at) return;
     setPath(at); setBusy('inspect'); setLookNote(null); setManifest(null);
     try { setManifest({ path: at, value: await inspectBackup(at) }); }
-    catch (problem) { setLookNote({ text: reason(problem, t('读不了这个备份。')), error: true }); }
+    catch (problem) { setLookNote({ text: errorReason(problem, t('读不了这个备份。')), error: true }); }
     finally { setBusy(null); }
   };
   const restore = async (event: FormEvent) => {
@@ -73,7 +72,7 @@ export function BackupPage({ jobs }: { jobs: JobsState }) {
       await runJob(t('恢复备份'), 'POST', 'backup/restore', { path: manifest.path, out: target.trim() }, false);
       setLookNote({ text: t('已开始恢复，进度在任务中心。') });
     } catch (problem) {
-      setLookNote({ text: reason(problem, t('没有开始，请重试。')), error: true });
+      setLookNote({ text: errorReason(problem, t('没有开始，请重试。')), error: true });
     } finally {
       setBusy(null);
     }

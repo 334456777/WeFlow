@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { ArrowClockwise, Check, CircleNotch, MagnifyingGlass, Play, Terminal } from '@phosphor-icons/react';
+import { errorReason } from '../api/client';
 import {
   commandLine, formProblems, getOpenApi, paramsOf, runRaw, shellLine, type ConsoleCommand, type Field, type RunAnswer,
 } from '../api/console';
@@ -93,7 +94,7 @@ function CommandForm({ cmd }: { cmd: ConsoleCommand }) {
         await runJob(t('命令 · {command}', { command: cmd.command }), 'POST', cmd.path.slice(1), params, cmd.file);
         setNote({ text: cmd.file ? t('已加入任务中心，完成后在那里下载写出的文件。') : t('已加入任务中心。') });
       } catch (problem) {
-        setNote({ text: (problem instanceof Error && problem.message) || t('没有开始，请重试。'), error: true });
+        setNote({ text: errorReason(problem, t('没有开始，请重试。')), error: true });
       }
       return;
     }
@@ -104,7 +105,7 @@ function CommandForm({ cmd }: { cmd: ConsoleCommand }) {
     try {
       setAnswer(await runRaw(cmd, params, output === 'out' ? 'out' : undefined, controller.signal));
     } catch (problem) {
-      if (!controller.signal.aborted) setNote({ text: t('没有收到回复：{why}', { why: (problem instanceof Error && problem.message) || t('连接中断') }), error: true });
+      if (!controller.signal.aborted) setNote({ text: t('没有收到回复：{why}', { why: errorReason(problem, t('连接中断')) }), error: true });
     } finally {
       if (run.current === controller) { setRunning(false); run.current = null; }
     }
@@ -150,7 +151,7 @@ export function CommandConsole({ pick, onPicked }: {
     const controller = new AbortController();
     setState({ status: 'loading' });
     getOpenApi(controller.signal).then(commands => setState({ status: 'ready', commands }), problem => {
-      if (!controller.signal.aborted) setState({ status: 'error', message: (problem instanceof Error && problem.message) || t('读不到命令列表。') });
+      if (!controller.signal.aborted) setState({ status: 'error', message: errorReason(problem, t('读不到命令列表。')) });
     });
     return () => controller.abort();
   }, [round]);

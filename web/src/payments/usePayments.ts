@@ -1,7 +1,7 @@
 // 全部微信支付通知（#204）：每个服务端或账号（scope.ts）一页接一页地读一遍，实时消息（#201）可能带来新通知时再读一遍。
 // `biz pay-records` 没有筛选参数，所以按日期和收款方筛选由页面自己做。
 import { useEffect, useRef, useState } from 'react';
-import { ApiError } from '../api/client';
+import { apiReason } from '../api/client';
 import { LIVE_READ_MS, useGathered, useLive } from '../api/live';
 import { t } from '../i18n';
 import { getPayRecords, paymentOf, PAY_PAGE, PAY_SESSIONS, type Payment } from '../api/pay';
@@ -56,7 +56,7 @@ export function usePayments(enabled: boolean, scope: number): [PaymentsState, ()
         if (signal.aborted) return;
         done = true;
         read.current = null;
-        setState({ scope, value: { status: 'error', message: (problem instanceof ApiError && problem.message) || t('读取支付记录失败') } });
+        setState({ scope, value: { status: 'error', message: apiReason(problem, t('读取支付记录失败')) } });
       },
     );
     // 还没读完就离开了页面：下次打开时重新读取

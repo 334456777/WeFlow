@@ -3,6 +3,7 @@
 import { useState } from 'react';
 import { Check, DownloadSimple } from '@phosphor-icons/react';
 import type { ChatSession } from '../api/chat';
+import { errorReason } from '../api/client';
 import { DateRange } from '../calendar/DateRange';
 import { FormatChips, formatsLabel, MediaChips, mediaLabel, packed, type MediaKind, type MessageFormat } from '../exportOptions';
 import { runJob } from '../jobs/useJobs';
@@ -62,7 +63,7 @@ export function BatchExport({ picked, options, onChange }: {
       }
       setNote({ text: t('已加入 {n} 个导出任务，在任务中心查看进度和下载文件。', { n: queued }) });
     } catch (problem) {
-      const why = problem instanceof Error && problem.message ? problem.message : t('请重试');
+      const why = errorReason(problem, t('请重试'));
       setNote({ text: queued ? t('已加入 {n} 个，其余没有开始：{why}', { n: queued, why }) : t('导出没有开始：{why}', { why }), error: true });
     } finally {
       setBusy(false);
@@ -93,7 +94,7 @@ export function SessionsExport({ picked }: { picked: ChatSession[] }) {
   const start = () => {
     setNote(null);
     runJob(picked.length ? t('导出会话列表 · {n} 个', { n: picked.length }) : t('导出会话列表 · 全部'), 'POST', 'export/sessions', { session: picked.length ? picked.map(s => s.username) : undefined })
-      .then(() => setNote({ text: t('已加入任务中心。') }), problem => setNote({ text: problem instanceof Error && problem.message ? problem.message : t('导出没有开始，请重试。'), error: true }));
+      .then(() => setNote({ text: t('已加入任务中心。') }), problem => setNote({ text: errorReason(problem, t('导出没有开始，请重试。')), error: true }));
   };
   return <>
     {/* 列表的每一项是会话表的一行，加上会话的显示名（服务端的 `sessions_with_names`） */}

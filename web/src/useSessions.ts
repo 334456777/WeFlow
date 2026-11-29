@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { getSessions, getStatuses, type ChatSession, type SessionStatus } from './api/chat';
-import { ApiError } from './api/client';
+import { ApiError, apiReason } from './api/client';
 import { LIVE_READ_MS, useGathered, useLive } from './api/live';
 import { t } from './i18n';
 
@@ -12,11 +12,8 @@ export type SessionsState =
   | { status: 'error'; message: string };
 
 function messageOf(problem: unknown): string {
-  if (problem instanceof ApiError) {
-    if (problem.code === 'config_error') return t('weflow 还没有配置账号：{message}', { message: problem.message });
-    return problem.message || t('读取会话失败');
-  }
-  return t('读取会话失败');
+  if (problem instanceof ApiError && problem.code === 'config_error') return t('weflow 还没有配置账号：{message}', { message: problem.message });
+  return apiReason(problem, t('读取会话失败'));
 }
 
 /**

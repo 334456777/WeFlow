@@ -1,7 +1,7 @@
 // `weflow serve` 的见解（#210），打开页面时读取：一次读一页，可以只看一个会话或按关键词筛选；
 // 换了服务端或账号、或者见解有了变化时重读。
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ApiError } from '../api/client';
+import { apiReason } from '../api/client';
 import { t } from '../i18n';
 import { getInsights, PAGE, type InsightPage } from '../api/insights';
 
@@ -13,8 +13,6 @@ export type InsightsState =
   | { status: 'idle' | 'loading' }
   | { status: 'ready'; page: InsightPage; more: boolean; loadingMore: boolean; error?: string }
   | { status: 'error'; message: string };
-
-const messageOf = (problem: unknown, fallback: string) => (problem instanceof ApiError && problem.message) || fallback;
 
 /** `enabled` 之后按 `filter` 筛选的见解；`scope` 或筛选条件变化时重读。 */
 export function useInsights(enabled: boolean, scope: number, filter: InsightFilter) {
@@ -38,7 +36,7 @@ export function useInsights(enabled: boolean, scope: number, filter: InsightFilt
       stopMore();
       shown.current = filter;
       setState({ status: 'ready', page, more: page.records.length < page.total, loadingMore: false });
-    }, problem => { if (!controller.signal.aborted) setState({ status: 'error', message: messageOf(problem, t('读取见解失败')) }); });
+    }, problem => { if (!controller.signal.aborted) setState({ status: 'error', message: apiReason(problem, t('读取见解失败')) }); });
     return () => { controller.abort(); stopMore(); };
   }, [enabled, scope, filter, round]);
 
@@ -57,7 +55,7 @@ export function useInsights(enabled: boolean, scope: number, filter: InsightFilt
       setState({ ...cur, page: { ...next, records }, more: next.records.length === PAGE && records.length < next.total, loadingMore: false });
     }, problem => {
       const cur = latest.current;
-      if (!signal.aborted && cur.status === 'ready') setState({ ...cur, loadingMore: false, error: messageOf(problem, t('读取更早的见解失败')) });
+      if (!signal.aborted && cur.status === 'ready') setState({ ...cur, loadingMore: false, error: apiReason(problem, t('读取更早的见解失败')) });
     });
   }, []);
 

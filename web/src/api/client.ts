@@ -15,6 +15,18 @@ export class ApiError extends Error {
   }
 }
 
+/**
+ * 调用失败时给人看的原因：`ApiError` 的说明（服务端给的，或 `call` 自己写的，如连不上）；
+ * 不是 `ApiError` 或没有说明时为 `fallback`。
+ */
+export const apiReason = (problem: unknown, fallback: string) => (problem instanceof ApiError && problem.message) || fallback;
+
+/**
+ * 出错时给人看的原因：`Error` 的说明，包括 `ApiError` 和页面、api 代码自己抛出的错误（如 `new Error(t('…'))`）；
+ * 不是 `Error` 或没有说明时为 `fallback`。与 `apiReason` 不同，程序本身出错（如 `TypeError`）时显示的也是它的说明。
+ */
+export const errorReason = (problem: unknown, fallback: string) => (problem instanceof Error && problem.message) || fallback;
+
 /** 调用的参数：GET 和 DELETE 放在查询参数里，其他方法放在 JSON 请求体里。 */
 export type Params = Record<string, string | number | boolean | null | undefined | ReadonlyArray<string | number>>;
 

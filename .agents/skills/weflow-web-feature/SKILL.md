@@ -11,6 +11,7 @@ description: 给 WebUI（web/）加页面、读取或改界面时的步骤和容
 
 - 要读的数据没有路由时，先在服务端加：[weflow-cli-command](../weflow-cli-command/SKILL.md) 加命令，[weflow-contract](../weflow-contract/SKILL.md) 重新生成契约，再 `bun run contract` 生成 `src/api/contract.gen.ts`。
 - 调用都经过 `src/api/client.ts` 的 `call`。有 `/api/` 进程内路由的读取走 `/api/`，见 Wiki [WebUI 实现#请求与状态](https://github.com/334456777/WeFlow/wiki/WebUI-实现#请求与状态)。
+- 失败时给人看的原因用 `api/client.ts` 的 `apiReason`（只用命令 API 调用的说明，其他错误显示页面自己的文字）或 `errorReason`（页面和 api 代码自己抛出的 `Error` 的说明也用），不在页面里另写一份 `instanceof` 的取法。
 - 回复的类型从 `contract.gen.ts` 取。用 `fields` 只取部分键时，键的列表写成 `as const satisfies readonly (keyof Contract.Xxx)[]`，契约改了键名时类型检查会报出（例子见 `src/api/chat.ts`）。
 - 选读取的方式：
   - 只给一个视图用：`useRead`，键变化时取消上一次请求。

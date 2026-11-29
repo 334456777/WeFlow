@@ -2,7 +2,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { ArrowClockwise, ChatCircleDots, Check, CircleNotch, MagnifyingGlass } from '@phosphor-icons/react';
 import { Avatar } from '../Avatar';
-import { ApiError } from '../api/client';
+import { apiReason, errorReason } from '../api/client';
 import { getExcludeCandidates, getExcluded, hourBars, monthBars, setExcluded, typeBars, weekdayBars, type Bar, type Candidate, type Ranked } from '../api/analytics';
 import { Columns, yearStarts } from '../charts';
 import { GridSkeleton, ListSkeleton } from '../Skeleton';
@@ -109,7 +109,7 @@ export function ExcludedPeople({ onSaved }: { onSaved(): void }) {
     Promise.all([getExcluded(controller.signal), getExcludeCandidates(controller.signal)]).then(([saved, people]) => {
       setData({ saved, people });
       setPicked(new Set(saved));
-    }, problem => { if (!controller.signal.aborted) setData({ error: (problem instanceof ApiError && problem.message) || t('读取失败') }); });
+    }, problem => { if (!controller.signal.aborted) setData({ error: apiReason(problem, t('读取失败')) }); });
     return () => controller.abort();
   }, [round]);
   const shown = useMemo(() => {
@@ -136,7 +136,7 @@ export function ExcludedPeople({ onSaved }: { onSaved(): void }) {
       setNote({ text: t('已保存，正在按新的名单重新统计。') });
       onSaved();
     } catch (problem) {
-      setNote({ text: (problem instanceof Error && problem.message) || t('没有保存，请重试。'), error: true });
+      setNote({ text: errorReason(problem, t('没有保存，请重试。')), error: true });
     } finally {
       setBusy(false);
     }

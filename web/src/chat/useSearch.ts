@@ -1,6 +1,6 @@
 // 通过 `weflow serve` 搜索消息（#199）：先读一页结果，需要时再读更多；新的搜索取消旧的。
 import { useCallback, useRef, useState } from 'react';
-import { ApiError } from '../api/client';
+import { apiReason } from '../api/client';
 import { SEARCH_PAGE, searchMessages, type SearchHit, type SearchQuery } from '../api/messages';
 import { t } from '../i18n';
 
@@ -16,7 +16,7 @@ export interface SearchState {
 
 const IDLE: SearchState = { status: 'idle', query: null, hits: [], hasMore: false, loadingMore: false };
 
-const messageOf = (problem: unknown) => (problem instanceof ApiError && problem.message) || t('搜索失败，请重试。');
+const messageOf = (problem: unknown) => apiReason(problem, t('搜索失败，请重试。'));
 
 /** 搜索的状态，以及操作它的函数：开始新的查询、读下一页结果、清空。 */
 export function useSearch(): { state: SearchState; search(query: SearchQuery): void; more(): void; clear(): void } {

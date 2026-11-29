@@ -1,6 +1,6 @@
 // 页面打开后才读取、离开再回来时保留的一次读取：聊天分析的私聊统计和群聊列表、通讯录的联系人列表。
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ApiError } from './api/client';
+import { apiReason } from './api/client';
 
 /** 读取的状态：还没读、正在读、已读到（读到的各项与 `status` 并列），或者失败的原因。 */
 export type PageRead<T extends object> =
@@ -42,7 +42,7 @@ export function usePageRead<T extends object>(enabled: boolean, scope: number, r
       if (signal.aborted) return;
       done = true;
       started.current = null;
-      setState({ status: 'error', message: problem instanceof ApiError && problem.message ? problem.message : latest.current.failed });
+      setState({ status: 'error', message: apiReason(problem, latest.current.failed) });
     });
     return () => {
       if (done) return;

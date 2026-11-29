@@ -3,9 +3,10 @@
 import { useState } from 'react';
 import type { FormEvent } from 'react';
 import { CheckCircle, CircleNotch, Plus, Trash, Warning } from '@phosphor-icons/react';
+import { apiReason } from '../api/client';
 import { clearAccount, planClearAccount, profileNameProblem, switchProfile, type ClearPlan, type Profile } from '../api/setup';
 import { formatSize } from '../format';
-import { NoteLine, reason, SettingRow, SettingsGroup } from './layout';
+import { NoteLine, SettingRow, SettingsGroup } from './layout';
 import { t } from '../i18n';
 
 /** 用几个字说明档案配置到了哪一步。 */
@@ -39,7 +40,7 @@ export function Accounts({ profiles, onChanged, onSetup }: {
       onChanged();
       return true;
     } catch (problem) {
-      setNote({ text: reason(problem, t('没有完成，请重试。')), error: true, clearing });
+      setNote({ text: apiReason(problem, t('没有完成，请重试。')), error: true, clearing });
       return false;
     } finally {
       setBusy(null);
@@ -59,7 +60,7 @@ export function Accounts({ profiles, onChanged, onSetup }: {
   const lookAtClearing = async () => {
     setBusy('plan'); setNote(null);
     try { setPlan(await planClearAccount()); }
-    catch (problem) { setNote({ text: reason(problem, t('读不到将要清除的内容。')), error: true, clearing: true }); }
+    catch (problem) { setNote({ text: apiReason(problem, t('读不到将要清除的内容。')), error: true, clearing: true }); }
     finally { setBusy(null); }
   };
   const clear = () => { void run('clear', clearAccount, t('已清除这个账号的数据，档案里的账号和密钥也已移除。')).then(ok => { if (ok) setPlan(null); }); };

@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { ArrowLeft, ArrowClockwise, Crown, MagnifyingGlass, UserCheck } from '@phosphor-icons/react';
 import type { ChatSession } from '../api/chat';
-import { ApiError } from '../api/client';
+import { apiReason } from '../api/client';
 import { getDetail, getDetailExtra, getMemberStats, type MemberStats, type SessionDetail, type SessionDetailExtra } from '../api/details';
 import { getMembers, type GroupMember } from '../api/messages';
 import { useGathered, useLive } from '../api/live';
@@ -14,8 +14,6 @@ import { GridSkeleton, ListSkeleton } from '../Skeleton';
 import { locale, t } from '../i18n';
 
 type Loaded<T> = { status: 'loading' } | { status: 'ready'; value: T } | { status: 'error'; message: string };
-
-const errorOf = (problem: unknown, fallback: string) => (problem instanceof ApiError && problem.message) || fallback;
 
 const when = (seconds: number | null | undefined) =>
   seconds ? new Date(seconds * 1000).toLocaleString(locale(), { dateStyle: 'medium', timeStyle: 'short' }) : '—';
@@ -30,7 +28,7 @@ function useLoaded<T>(key: string | null, load: (signal: AbortSignal) => Promise
     setState(old => (old.key === key && old.loaded.status === 'ready' ? old : { key, loaded: { status: 'loading' } }));
     load(controller.signal).then(
       value => { if (!controller.signal.aborted) setState({ key, loaded: { status: 'ready', value } }); },
-      problem => { if (!controller.signal.aborted) setState(old => (old.key === key && old.loaded.status === 'ready' ? old : { key, loaded: { status: 'error', message: errorOf(problem, fallback) } })); },
+      problem => { if (!controller.signal.aborted) setState(old => (old.key === key && old.loaded.status === 'ready' ? old : { key, loaded: { status: 'error', message: apiReason(problem, fallback) } })); },
     );
     return () => controller.abort();
     // `load` 每次渲染都是新的函数，何时读取由 `key` 和 `round` 决定

@@ -1,6 +1,7 @@
 // 微信支付页的操作控制台卡片（#204）：要看的日期范围、选中的记录的合计，以及导出。收款方在列表里选。
 import { useEffect, useState } from 'react';
 import { CheckCircle, DownloadSimple, X } from '@phosphor-icons/react';
+import { errorReason } from '../api/client';
 import { formatMoney, type Payment } from '../api/pay';
 import { DateRange } from '../calendar/DateRange';
 import { Segmented } from '../Segmented';
@@ -53,7 +54,7 @@ export function PaymentsExport({ payments, filter }: { payments: Payment[] | nul
   const start = async () => {
     if (!payments) return;
     setError('');
-    try { setResult(await exportPayments(payments, filter, format)); } catch (problem) { setResult(null); setError(problem instanceof Error ? problem.message : t('导出失败，请重试。')); }
+    try { setResult(await exportPayments(payments, filter, format)); } catch (problem) { setResult(null); setError(errorReason(problem, t('导出失败，请重试。'))); }
   };
   return <>
     <p className="card-lead"><span className="clamp-1">{payments ? t('{n} 笔支付记录', { n: payments.length.toLocaleString(locale()) }) : t('支付记录')}</span></p>

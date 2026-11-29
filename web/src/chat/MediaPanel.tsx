@@ -2,7 +2,7 @@
 // 点一项就打开会话并定位到那条消息（与搜索结果一样）。
 import { useEffect, useRef, useState } from 'react';
 import { ArrowSquareOut, CircleNotch, FileText, VideoCamera } from '@phosphor-icons/react';
-import { ApiError } from '../api/client';
+import { apiReason } from '../api/client';
 import { getResources, RESOURCE_PAGE, type Resource, type ResourcePage, type ResourceType } from '../api/details';
 import { LIVE_READ_MS, useGathered, useLive } from '../api/live';
 import { mediaUrl, type ParsedMessage } from '../api/messages';
@@ -21,7 +21,7 @@ const FILTERS: { label: string; types: ResourceType[] }[] = [
 
 type State = { status: 'loading' } | { status: 'ready'; filter: number; items: Resource[]; next: string | null; more: boolean; error?: string } | { status: 'error'; message: string };
 
-const errorOf = (problem: unknown) => (problem instanceof ApiError && problem.message) || t('读取媒体文件失败');
+const errorOf = (problem: unknown) => apiReason(problem, t('读取媒体文件失败'));
 
 function size(bytes?: number): string {
   if (!bytes) return '';

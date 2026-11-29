@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, CaretDown, CircleNotch, DownloadSimple, MagnifyingGlass, UsersThree } from '@phosphor-icons/react';
 import { Avatar } from '../Avatar';
-import { ApiError } from '../api/client';
+import { apiReason, errorReason } from '../api/client';
 import { hourBars, typeBars } from '../api/analytics';
 import {
   getGroupHours, getGroupMedia, getGroupRanking, getMember, getMemberMessages, memberMessagesExport, membersExport,
@@ -115,7 +115,7 @@ export function MemberView({ group, member, range, onBack }: { group: Group; mem
     setPage(p => ({ ...p, loading: true, error: undefined }));
     getMemberMessages(group.username, member.username, range, cursor, signal).then(next => {
       if (!signal.aborted) setPage(p => ({ messages: cursor ? [...p.messages, ...next.messages] : next.messages, more: next.hasMore, cursor: next.nextCursor, loading: false }));
-    }, problem => { if (!signal.aborted) setPage(p => ({ ...p, loading: false, error: (problem instanceof ApiError && problem.message) || t('读取消息失败') })); });
+    }, problem => { if (!signal.aborted) setPage(p => ({ ...p, loading: false, error: apiReason(problem, t('读取消息失败')) })); });
   };
   useEffect(() => {
     const controller = new AbortController();
@@ -180,7 +180,7 @@ export function GroupExport({ group, member, range }: { group: Group | null; mem
       else if (member) await runJob(t('导出{member}的群消息 · {group}', { member: member.displayName, group: group.displayName }), 'POST', 'group/export-member-messages', memberMessagesExport(group.username, member.username, range));
       setNote({ text: t('已加入任务中心，完成后在那里下载 Excel 文件。') });
     } catch (problem) {
-      setNote({ text: (problem instanceof Error && problem.message) || t('导出没有开始，请重试。'), error: true });
+      setNote({ text: errorReason(problem, t('导出没有开始，请重试。')), error: true });
     } finally {
       setBusy(null);
     }

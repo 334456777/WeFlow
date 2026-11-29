@@ -5,6 +5,7 @@ import { ArrowSquareOut, At, CircleNotch, DownloadSimple, MagnifyingGlass, Spark
 import { Avatar } from '../Avatar';
 import { DateRange } from '../calendar/DateRange';
 import { Chip } from '../Chip';
+import { errorReason } from '../api/client';
 import { contactList, type Contact } from '../api/contacts';
 import { currentScope } from '../api/scope';
 import {
@@ -148,7 +149,7 @@ export function FootprintAi({ range, data, aiReady }: { range: FootprintRange; d
     try {
       setText({ range: range.label, text: await summarizeFootprint(range, data, s => names(s)?.displayName ?? s) });
     } catch (problem) {
-      const message = (problem instanceof Error && problem.message) || t('没有生成，请重试。');
+      const message = errorReason(problem, t('没有生成，请重试。'));
       // 没有开启足迹总结时服务端的报错，用的是服务端的语言，中英文都要认出
       setNote({ text: message, error: true, enable: /AI 足迹总结|AI Footprint summary/i.test(message) });
     } finally {
@@ -156,7 +157,7 @@ export function FootprintAi({ range, data, aiReady }: { range: FootprintRange; d
     }
   };
   const enable = async () => {
-    try { await setSetting('ai_footprint_enabled', 'true'); setNote({ text: t('已开启，可以生成了。') }); } catch (problem) { setNote({ text: (problem instanceof Error && problem.message) || t('没有开启，请重试。'), error: true }); }
+    try { await setSetting('ai_footprint_enabled', 'true'); setNote({ text: t('已开启，可以生成了。') }); } catch (problem) { setNote({ text: errorReason(problem, t('没有开启，请重试。')), error: true }); }
   };
   return <div className="excluded-people">
     {aiReady === false && <p className="card-note">{t('还没有填写 AI 的 API Key，先到「设置 → AI 见解」里填写。')}</p>}
@@ -179,7 +180,7 @@ export function FootprintExport({ range }: { range: FootprintRange }) {
       await runJob(t('导出足迹 · {range}', { range: range.label }), 'POST', 'export/footprint', footprintExport(range, format));
       setNote({ text: t('已加入任务中心，完成后在那里下载。') });
     } catch (problem) {
-      setNote({ text: (problem instanceof Error && problem.message) || t('导出没有开始，请重试。'), error: true });
+      setNote({ text: errorReason(problem, t('导出没有开始，请重试。')), error: true });
     } finally {
       setBusy(false);
     }

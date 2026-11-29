@@ -1,6 +1,7 @@
 // 通讯录页的操作控制台卡片（#205）：各类联系人的个数，以及作为服务端的作业导出通讯录。
 import { useState } from 'react';
 import { DownloadSimple } from '@phosphor-icons/react';
+import { errorReason } from '../api/client';
 import { CONTACT_FORMATS, CONTACT_KINDS, contactKindLabels, countKinds, type Contact, type ContactFormat, type ContactKind } from '../api/contacts';
 import { Chip } from '../Chip';
 import { runJob } from '../jobs/useJobs';
@@ -67,7 +68,7 @@ export function ContactsExport({ options, onChange, ready }: { options: Contacts
       await runJob(t('导出通讯录 · {summary}', { summary: contactsExportSummary(options) }), 'POST', 'export/contacts', contactsExportParams(options));
       setNote({ text: t('已加入任务中心。') });
     } catch (problem) {
-      setNote({ text: (problem instanceof Error && problem.message) || t('导出没有开始，请重试。'), error: true });
+      setNote({ text: errorReason(problem, t('导出没有开始，请重试。')), error: true });
     } finally {
       setBusy(false);
     }

@@ -1,10 +1,11 @@
 // 设置页的缓存（#213）：列出每部分的大小，清理前先列出要删除的文件。
 import { useEffect, useState } from 'react';
 import { CircleNotch, Trash } from '@phosphor-icons/react';
+import { apiReason } from '../api/client';
 import { CACHE_LABELS, clearCache, listCache, planClearCache, type CachePart, type CachePartName } from '../api/settings';
 import { formatSize } from '../format';
 import { GridSkeleton } from '../Skeleton';
-import { NoteLine, reason, SettingsGroup, type Note } from './layout';
+import { NoteLine, SettingsGroup, type Note } from './layout';
 import { locale, t } from '../i18n';
 
 /** `cache list`，以及先用 `--dry-run` 列出要删除的文件、确认后再执行的 `cache clear --<part>`。 */
@@ -20,14 +21,14 @@ export function CacheSetting() {
   useEffect(() => {
     const controller = new AbortController();
     listCache(controller.signal).then(list => setParts(Array.isArray(list) ? list : []), problem => {
-      if (!controller.signal.aborted) { setParts([]); tell({ text: reason(problem, t('读不到缓存。')), error: true }, null); }
+      if (!controller.signal.aborted) { setParts([]); tell({ text: apiReason(problem, t('读不到缓存。')), error: true }, null); }
     });
     return () => controller.abort();
   }, [round]);
   const look = async (part: CachePartName) => {
     setBusy('plan:' + part); tell(null, null);
     try { setPlan({ part, ...(await planClearCache(part)) }); }
-    catch (problem) { tell({ text: reason(problem, t('读不到将要清理的内容。')), error: true }, part); }
+    catch (problem) { tell({ text: apiReason(problem, t('读不到将要清理的内容。')), error: true }, part); }
     finally { setBusy(null); }
   };
   const clear = async () => {
@@ -38,7 +39,7 @@ export function CacheSetting() {
       tell({ text: t('已清理{title}，释放 {size}。', { title: t(CACHE_LABELS[plan.part].title), size: formatSize(plan.bytes) }) }, plan.part);
       setPlan(null); setRound(n => n + 1);
     } catch (problem) {
-      tell({ text: reason(problem, t('清理失败，请重试。')), error: true }, plan.part);
+      tell({ text: apiReason(problem, t('清理失败，请重试。')), error: true }, plan.part);
     } finally {
       setBusy(null);
     }
