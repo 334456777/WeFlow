@@ -606,6 +606,7 @@ mod tests {
             last_timestamp: T0,
             unread: 0,
             last_msg_type: 1,
+            ..Default::default()
         };
         f.session_db(&[session("wxid_bob")]);
         let acct = super::Account::new(f.db_storage(), &f.key_hex()).unwrap();
@@ -642,6 +643,7 @@ mod tests {
             last_timestamp: T0,
             unread: 0,
             last_msg_type: 1,
+            ..Default::default()
         }]);
         for shard in 0..2 {
             f.message_shard(shard, &[]);

@@ -120,6 +120,7 @@ fn a_local_id_shared_by_two_message_databases_is_told_apart() {
             last_timestamp: T0 + DAY,
             unread: 0,
             last_msg_type: 1,
+            ..Default::default()
         }]);
         f.message_shard(
             0,
@@ -684,6 +685,7 @@ fn each_sides_top_sticker_is_counted_from_the_messages() {
             last_timestamp: T0 + 30,
             unread: 0,
             last_msg_type: 47,
+            ..Default::default()
         }]);
         f.message_shard(
             0,
@@ -810,6 +812,7 @@ fn annual_report_breaks_ties_the_same_way_every_time() {
             last_timestamp: night,
             unread: 0,
             last_msg_type: 1,
+            ..Default::default()
         };
         f.session_db(&[session("wxid_ann"), session("wxid_cat")]);
         // 与两人的消息一样多，又在同一个夜里：`peakDay` 和 `midnightKing` 选的好友都打成平手
@@ -865,6 +868,7 @@ fn reports_count_what_quotes_say_as_phrases() {
             last_timestamp: noon,
             unread: 0,
             last_msg_type: 1,
+            ..Default::default()
         }]);
         f.message_shard(
             0,
@@ -973,6 +977,7 @@ fn contacts_carry_labels_signature_and_region_and_sort_by_pinyin() {
             last_timestamp: T0,
             unread: 0,
             last_msg_type: 1,
+            ..Default::default()
         }]);
         f.contact_db_with_labels(
             &[

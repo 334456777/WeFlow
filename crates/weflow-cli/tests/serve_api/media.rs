@@ -399,6 +399,12 @@ fn videos_are_sent_in_the_parts_asked_for() {
     assert_eq!(r.bytes, thumb);
     std::fs::remove_file(folder.join(format!("{md5}_thumb.jpg"))).unwrap();
     assert_eq!(get(&[], &format!("{query}&thumb=true")).bytes, cover);
+    // 缩略图和封面都不在本机：404，视频本身照样能取
+    std::fs::remove_file(folder.join(format!("{md5}.jpg"))).unwrap();
+    let r = get(&[], &format!("{query}&thumb=true"));
+    assert_eq!(r.status, 404, "{}", r.body);
+    assert_eq!(r.json()["error"]["details"]["failureKind"], "not_found");
+    assert_eq!(get(&[], &query).bytes, video);
 
     // 经子进程：视频写进文件
     let child = server.call(

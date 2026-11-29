@@ -257,6 +257,7 @@ fn exports_json_html_and_arkmejson() {
             last_timestamp: T0,
             unread: 0,
             last_msg_type: 1,
+            ..Default::default()
         }]);
         f.contact_db(
             &[
@@ -385,6 +386,7 @@ fn comments_and_likes_show_decoded_entities_in_the_timeline_and_every_export() {
             last_timestamp: T0,
             unread: 0,
             last_msg_type: 1,
+            ..Default::default()
         }]);
         f.contact_db(&[ContactSpec::new("wxid_bob", 1, "Bob")], &[]);
         f.sns_db(&[SnsPostSpec {

@@ -1180,6 +1180,7 @@ mod tests {
             last_timestamp: T0,
             unread: 0,
             last_msg_type: 1,
+            ..Default::default()
         }]);
         let app = |id, ty: i64| {
             let xml = format!("<msg><appmsg><title>t</title><type>{ty}</type></appmsg></msg>");

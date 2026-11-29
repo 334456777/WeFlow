@@ -391,6 +391,7 @@ pub fn build(root: &Path, spec: &BenchSpec) -> Result<Value> {
                 0
             },
             last_msg_type: ty & 0xFFFF_FFFF,
+            ..Default::default()
         })
         .collect();
     f.session_db(&session_specs);

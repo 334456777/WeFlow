@@ -15,6 +15,7 @@ fn session(username: &'static str) -> SessionSpec<'static> {
         last_timestamp: T0,
         unread: 0,
         last_msg_type: 3,
+        ..Default::default()
     }
 }
 
@@ -532,6 +533,137 @@ fn parsed_pages_keep_the_cursors_and_parse_each_kind() {
     assert_eq!(older.as_array().unwrap().len(), 1);
 }
 
+/// 视频文件以行的 `packed_info_data` 中写的名字命名：取其中长 32 的一段十六进制（写成小写），没有时取长 16～64 的一段；
+/// `packed_info_data` 里没有这样的名字，或者行里没有这一列时，用 XML 中的 MD5。
+#[test]
+fn a_video_is_named_by_the_token_in_its_packed_info() {
+    let token = "0123456789ABCDEF0123456789abcdef";
+    // 与微信写的一样是 protobuf：外层一个字段，里面是文件名
+    let packed = |name: &[u8]| {
+        let mut b = vec![0x0a, u8::try_from(name.len() + 2).unwrap(), 0x0a];
+        b.push(u8::try_from(name.len()).unwrap());
+        b.extend_from_slice(name);
+        b.extend_from_slice(&[0x10, 0x01]);
+        b
+    };
+    let video = |local_id: i64, packed_info: Option<Vec<u8>>| {
+        let m = MsgSpec::text(
+            local_id,
+            "wxid_bob",
+            T0 + local_id,
+            "<msg><videomsg md5=\"AABBCCDDEEFF00112233445566778899\" playlength=\"3\"/></msg>",
+        )
+        .of_type(43);
+        match packed_info {
+            Some(p) => m.with_packed_info(&p),
+            None => m,
+        }
+    };
+    let longer = packed(b"fedcba9876543210fedcba9876543210fedcba98");
+    let (_root, hub, _f) = common::custom_hub("video-packed", |f| {
+        f.session_db(&[session("wxid_bob")]);
+        f.message_shard(
+            0,
+            &[(
+                "wxid_bob",
+                vec![
+                    video(1, Some(packed(token.as_bytes()))),
+                    video(2, Some([longer.clone(), packed(token.as_bytes())].concat())),
+                    video(3, Some(packed(b"00112233445566778899"))),
+                    video(4, Some(packed(b"thumb.jpg"))),
+                    video(5, None),
+                ],
+            )],
+        );
+    });
+    let page = parsed_page(&hub, "wxid_bob", 10);
+    let named: Vec<(i64, &str)> = page
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| {
+            (
+                m["localId"].as_i64().unwrap(),
+                m["videoMd5"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    let from_xml = "aabbccddeeff00112233445566778899";
+    assert_eq!(
+        named,
+        [
+            (5, from_xml),
+            (4, from_xml),
+            (3, "00112233445566778899"),
+            (2, "0123456789abcdef0123456789abcdef"),
+            (1, "0123456789abcdef0123456789abcdef"),
+        ]
+    );
+}
+
+/// 行的 `create_time` 为 0 时（微信有时不填），发送时间取 `sort_seq`：聊天窗口和导出给出同一个时间，
+/// 消息也按它排在会话中。
+#[test]
+fn a_message_without_a_send_time_takes_it_from_its_sort_seq() {
+    let (root, hub, _f) = common::custom_hub("no-create-time", |f| {
+        f.session_db(&[session("wxid_bob")]);
+        f.message_shard(
+            0,
+            &[(
+                "wxid_bob",
+                vec![
+                    MsgSpec::text(1, "wxid_bob", T0 + 10, "first"),
+                    MsgSpec::text(2, "wxid_bob", 0, "untimed").with_sort_seq((T0 + 20) * 1000 + 1),
+                    MsgSpec::text(3, "wxid_bob", T0 + 30, "last"),
+                ],
+            )],
+        );
+    });
+    let page = parsed_page(&hub, "wxid_bob", 10);
+    let shown: Vec<(&str, i64)> = page
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| {
+            (
+                m["parsedContent"].as_str().unwrap(),
+                m["createTime"].as_i64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        shown,
+        [("last", T0 + 30), ("untimed", T0 + 20), ("first", T0 + 10)]
+    );
+    let out = root.join("bob.json");
+    let request = weflow_core::services::MessageExportRequest {
+        session_id: "wxid_bob".into(),
+        format: "chatlab".into(),
+        start: None,
+        end: None,
+        sender: None,
+        display_pref: weflow_core::export_msg::names::DisplayPref::Remark,
+        excel_compact: false,
+    };
+    hub.export_messages(&request, &out).unwrap();
+    let doc: serde_json::Value = serde_json::from_slice(&std::fs::read(&out).unwrap()).unwrap();
+    let exported: Vec<(&str, i64)> = doc["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| {
+            (
+                m["content"].as_str().unwrap(),
+                m["timestamp"].as_i64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        exported,
+        [("first", T0 + 10), ("untimed", T0 + 20), ("last", T0 + 30)]
+    );
+}
+
 /// 不带 `parsed` 时读取回答的类型化的行（#492）。
 fn rows_json(rows: Vec<weflow_native::msg_row::MsgRow>) -> serde_json::Value {
     serde_json::json!(rows
@@ -761,6 +893,109 @@ fn a_page_since_a_time_follows_the_chat_order_where_it_is_off_the_send_time() {
         )),
         vec![4]
     );
+    // CLI 和命令 API 共用的读取给出同一页，带 `parsed` 时是聊天窗口的样子
+    let read = |parsed: bool| {
+        weflow_core::reads::Read::ChatMessages(weflow_core::reads::MessagePage {
+            session_id: "wxid_bob".into(),
+            limit: 10,
+            offset: 0,
+            before: None,
+            after: None,
+            since: Some(t),
+            parsed,
+        })
+        .run(&hub)
+        .unwrap()
+    };
+    assert_eq!(ids(&read(false)), vec![5, 4, 2]);
+    let parsed = read(true);
+    assert_eq!(ids(&parsed), vec![5, 4, 2]);
+    assert_eq!(parsed[2]["parsedContent"], "m2");
+}
+
+/// 聊天窗口对人的称呼：在群里先用群昵称，没有群昵称时与在私聊中一样依次用备注、昵称、微信号；
+/// 会话自己的用户名指会话本身。没有别的名字的用户名不列出，账号没有配置好时什么也不列出。
+#[test]
+fn names_in_a_chat_prefer_the_group_nickname() {
+    let (_root, hub) = common::mock_hub("names-in-chat");
+    let wanted: Vec<String> = ["wxid_bob", "wxid_quiet", "room1@chatroom", "wxid_nobody"]
+        .map(String::from)
+        .into();
+    let named = |session: Option<&str>| {
+        let mut names: Vec<(String, String)> =
+            hub.names_in_chat(session, &wanted).into_iter().collect();
+        names.sort();
+        names
+    };
+    let pairs = |list: &[(&str, &str)]| -> Vec<(String, String)> {
+        list.iter()
+            .map(|(u, n)| (u.to_string(), n.to_string()))
+            .collect()
+    };
+    assert_eq!(
+        named(Some("room1@chatroom")),
+        pairs(&[
+            ("room1@chatroom", "Project Room"),
+            ("wxid_bob", "Bob in room"),
+            ("wxid_quiet", "Quiet"),
+        ])
+    );
+    let elsewhere = pairs(&[
+        ("room1@chatroom", "Project Room"),
+        ("wxid_bob", "Bobby"),
+        ("wxid_quiet", "Quiet"),
+    ]);
+    assert_eq!(named(None), elsewhere);
+    assert_eq!(named(Some("wxid_bob")), elsewhere);
+    let root = common::temp_dir("names-unconfigured");
+    let unconfigured = weflow_core::services::ServiceHub::new(
+        weflow_core::config::AppContext {
+            home_dir: root.join("home"),
+            config_path: root.join("home/config.json"),
+            version: "test".into(),
+        },
+        weflow_core::config::ConfigStore::default(),
+    );
+    assert!(unconfigured.names_in_chat(None, &wanted).is_empty());
+}
+
+/// 最新的几条消息从旧到新排列。私聊里只留对方和自己发的消息，发送者是第三个人的（如别人在私聊里拍了拍）不留；
+/// 全是这种消息时都留下。`sort_seq` 相同的消息按发送时间排。
+#[test]
+fn the_latest_messages_are_the_two_sides_of_a_private_chat_oldest_first() {
+    let seq = (T0 + 100) * 1000;
+    let (_root, hub, _f) = common::custom_hub("latest-messages", |f| {
+        f.session_db(&[session("wxid_bob"), session("wxid_ann")]);
+        f.message_shard(
+            0,
+            &[
+                (
+                    "wxid_bob",
+                    vec![
+                        MsgSpec::text(1, "wxid_bob", T0 + 10, "早"),
+                        MsgSpec::text(2, "wxid_me", T0 + 20, "早上好"),
+                        MsgSpec::text(3, "wxid_carol", T0 + 30, "Carol 的消息"),
+                        MsgSpec::text(5, "wxid_bob", T0 + 101, "后到").with_sort_seq(seq),
+                        MsgSpec::text(4, "wxid_bob", T0 + 100, "先到").with_sort_seq(seq),
+                    ],
+                ),
+                (
+                    "wxid_ann",
+                    vec![MsgSpec::text(1, "wxid_carol", T0, "只有别人的消息")],
+                ),
+            ],
+        );
+    });
+    let texts = |session: &str, limit: usize| -> Vec<String> {
+        hub.chat_latest_messages(session, limit)
+            .unwrap()
+            .into_iter()
+            .map(|m| m.parsed_content)
+            .collect()
+    };
+    assert_eq!(texts("wxid_bob", 10), ["早", "早上好", "先到", "后到"]);
+    assert_eq!(texts("wxid_bob", 2), ["先到", "后到"]);
+    assert_eq!(texts("wxid_ann", 10), ["只有别人的消息"]);
 }
 
 #[test]

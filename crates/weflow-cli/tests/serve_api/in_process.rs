@@ -608,6 +608,7 @@ fn reads_follow_the_profile_right_after_it_changes() {
         last_timestamp: T0,
         unread: 0,
         last_msg_type: 1,
+        ..Default::default()
     }]);
     other.message_shard(
         0,

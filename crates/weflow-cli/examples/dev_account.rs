@@ -513,6 +513,7 @@ fn build(data: &Path, now: i64) -> Result<Fixture> {
         last_timestamp: last,
         unread: 1,
         last_msg_type: 3,
+        ..Default::default()
     });
     chats.push((PICTURES, msgs));
 
@@ -563,6 +564,7 @@ fn build(data: &Path, now: i64) -> Result<Fixture> {
         last_timestamp: last,
         unread: 4,
         last_msg_type: 1,
+        ..Default::default()
     });
     chats.push((ROOM, msgs));
 
@@ -602,6 +604,7 @@ fn build(data: &Path, now: i64) -> Result<Fixture> {
             last_timestamp: last.0,
             unread: 0,
             last_msg_type: last.1,
+            ..Default::default()
         });
         chats.push((user, msgs));
     }
@@ -625,6 +628,7 @@ fn build(data: &Path, now: i64) -> Result<Fixture> {
         last_timestamp: notices.last().map_or(now, |m| m.create_time),
         unread: 0,
         last_msg_type: 49,
+        ..Default::default()
     });
 
     f.session_db(&sessions);

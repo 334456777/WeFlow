@@ -77,6 +77,7 @@ async fn multi_page_exports_keep_every_message_in_reader_order() {
             last_timestamp: T0 + 3000,
             unread: 0,
             last_msg_type: 1,
+            ..Default::default()
         }]);
         f.contact_db(
             &[

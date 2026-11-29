@@ -126,6 +126,7 @@ async fn a_new_message_is_activity_once_across_restarts() {
         last_timestamp: later,
         unread: 1,
         last_msg_type: 1,
+        ..Default::default()
     }]);
     fixture.message_shard(
         0,
@@ -191,6 +192,7 @@ async fn a_message_during_the_cooldown_is_activity_when_it_ends() {
                 last_timestamp: last,
                 unread: 1,
                 last_msg_type: 1,
+                ..Default::default()
             }]);
             fixture.message_shard(0, &[("wxid_bob", messages)]);
         };
@@ -286,6 +288,7 @@ async fn the_engine_picks_people_itself_not_the_file_helper_or_official_accounts
                 last_timestamp: base + newer,
                 unread: 1,
                 last_msg_type: 1,
+                ..Default::default()
             })
             .collect();
         fixture.session_db(&sessions);

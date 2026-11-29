@@ -1229,6 +1229,7 @@ mod tests {
             last_timestamp: T0,
             unread: 0,
             last_msg_type: 1,
+            ..Default::default()
         }]);
         // 两个数据库；库内和库间都有相同的 sort_seq，还有没有 sort_seq 的行、压缩的文字、app 消息（只按标题匹配），
         // 以及从不参与搜索的类型
@@ -1357,6 +1358,7 @@ mod tests {
             last_timestamp: T0,
             unread: 0,
             last_msg_type: 1,
+            ..Default::default()
         }));
         // 索引收录了群里 sort_seq 不超过这个值的消息，没有更新的，也没有 bob 的
         const INDEXED_UP_TO: i64 = 40_000;

@@ -18,6 +18,7 @@ async fn sender_prefilter_preserves_revoker_identity_across_shards_and_paths() {
             last_timestamp: T0 + 60,
             unread: 0,
             last_msg_type: 1,
+            ..Default::default()
         }]);
         f.contact_db(
             &[

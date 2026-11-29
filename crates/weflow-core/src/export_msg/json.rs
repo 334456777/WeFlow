@@ -220,7 +220,7 @@ impl Exporter<'_, '_> {
         }
     }
 
-    /// 整个详细 JSON（或 arkme-json）文档，消息按时间排序。
+    /// 整个详细 JSON（或 arkme-json）文档，消息按给出的顺序排列，与 [`write_json`](Self::write_json) 和流式导出相同。
     #[cfg(test)]
     fn json_document<'m>(&mut self, msgs: &'m [ExportMsg], arkme: bool) -> JsonDocument<'m> {
         let mut profiles: HashMap<String, Profile> = HashMap::new();
@@ -228,7 +228,6 @@ impl Exporter<'_, '_> {
         for (count, msg) in msgs.iter().enumerate() {
             messages.push(self.json_message(msg, arkme, count, &mut profiles));
         }
-        messages.sort_by_key(|m| m.create_time);
         let last_ts = messages.iter().map(|m| m.create_time).max();
         let session = self.json_session(messages.len(), last_ts);
         if !arkme {
