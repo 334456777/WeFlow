@@ -1,58 +1,58 @@
-# Logs
+# 日志
 logs
 *.log
 claude-conversation-log/
 
-# Dependencies
+# 依赖、网页的构建产物和本机的配置
 node_modules
 dist
 *.local
 
-# Editor directories and files
+# 编辑器和 macOS 生成的文件
 .vscode/
 .idea
 .DS_Store
 *.sw?
 
-# Build output
+# cargo 的编译目录
 target
 
-# Database
+# 数据库
 *.db
 *.db-shm
 *.db-wal
 
-# Environment
+# 环境变量文件
 .env
 .env.local
 .env.production
 
-# OS
+# Windows 生成的文件
 Thumbs.db
 desktop.ini
 
 .cache/
 
-# cli: a copy of the binary at the root, and what `make cross-*` writes there
+# CLI：复制到根目录的二进制，以及 `make cross-*` 写到根目录的文件
 weflow.exe
 /weflow-macos-arm64
 /weflow-linux-x64
 /weflow-windows-x64.exe
 
-# tsc's incremental build state (web/)
+# tsc 的增量构建状态（`web/`）
 *.tsbuildinfo
 *.bak
 .claude/*
-# loop.md for Bug fix Claude
+# `loop.md`：写给修 bug 的智能体的说明
 !.claude/loop.md
-# the skills (Agent Skills): .agents/skills for most agents, .claude/skills a symlink to it for Claude Code
+# skill（Agent Skills）：大多数智能体读 `.agents/skills`，Claude Code 读指向它的符号链接 `.claude/skills`
 !.claude/skills
 .agents/*
 !.agents/skills/
 .codex
 /temp/*
 
-# docs: the other folders are third-party/reference material
+# `docs/` 下 `images/` 以外的文件夹是第三方的参考资料
 /docs/sarv.blog/
 /docs/sjzar/
 /docs/weflow-tech-docs/
@@ -61,5 +61,5 @@ weflow.exe
 /docs/ycccccccy/
 __pycache__/
 
-# docs: wiki
+# 文档：Wiki 的 clone（独立的 git 仓库）
 /wiki/

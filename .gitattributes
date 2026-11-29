@@ -1,5 +1,6 @@
-# shell scripts keep LF wherever they are checked out (a Windows runner with core.autocrlf would hand bash CRLF)
+# shell 脚本在任何地方检出都保持 LF，否则开着 `core.autocrlf` 的 Windows runner 会把 CRLF 交给 bash
 *.sh text eol=lf
-# the HTML export's templates made small by build.mjs beside them (CI rebuilds and commits them, html-template.yml)
+# HTML 导出的模板由旁边的 `build.mjs` 压缩成的副本，CI 重新生成并提交（`html-template.yml`）。
+# 检出时也保持 `build.mjs` 写出的 LF，各平台的程序嵌入的副本才相同。
 crates/weflow-core/src/export_msg/*.zh.html linguist-generated=true eol=lf
 crates/weflow-core/src/export_msg/*.en.html linguist-generated=true eol=lf
