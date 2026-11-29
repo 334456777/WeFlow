@@ -200,14 +200,15 @@ pub fn shard_name(shard: u32) -> String {
     }
 }
 
+/// 文件名 `name` 是消息库时返回它的编号（[`shard_name`] 的反函数）。只认微信写出的写法：小写，编号是不带符号、
+/// 没有前导 0 的十进制数，否则 `message_01.db`、`Message_1.db` 会与 `message_1.db` 得到同一个编号，
+/// 跨库相同的键就区分不开。
 fn is_message_db(name: &str) -> Option<u32> {
-    let lower = name.to_ascii_lowercase();
     let numbered = |prefix: &str| -> Option<u32> {
-        lower
-            .strip_prefix(prefix)?
-            .strip_suffix(".db")?
-            .parse()
-            .ok()
+        let digits = name.strip_prefix(prefix)?.strip_suffix(".db")?;
+        let canonical = digits.bytes().all(|b| b.is_ascii_digit())
+            && (digits == "0" || !digits.starts_with('0'));
+        canonical.then(|| digits.parse().ok()).flatten()
     };
     numbered("message_")
         .filter(|n| *n < BIZ_SHARD_BASE)
@@ -309,7 +310,22 @@ mod tests {
     fn only_message_databases_have_a_shard_number() {
         assert_eq!(is_message_db("message_3.db"), Some(3));
         assert_eq!(is_message_db("biz_message_0.db"), Some(BIZ_SHARD_BASE));
-        for name in ["biz_message_0.kvdb", "message_fts.db", "biz_message.db"] {
+        assert_eq!(is_message_db("message_0.db"), Some(0));
+        assert_eq!(is_message_db("message_10.db"), Some(10));
+        // 与 `message_1.db` 写法不同而数值相同的名字不是消息库，免得两个库得到同一个编号（#1414）
+        for name in [
+            "biz_message_0.kvdb",
+            "message_fts.db",
+            "biz_message.db",
+            "message_01.db",
+            "message_+1.db",
+            "message_-1.db",
+            "message_.db",
+            "Message_1.db",
+            "MESSAGE_1.DB",
+            "biz_message_01.db",
+            "Biz_Message_1.db",
+        ] {
             assert_eq!(is_message_db(name), None, "{name}");
         }
     }
