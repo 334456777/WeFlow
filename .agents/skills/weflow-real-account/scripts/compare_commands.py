@@ -13,7 +13,7 @@ import subprocess
 import sys
 import time
 
-VOLATILE = {"updatedAt", "createdAt", "generatedAt", "elapsed_ms", "elapsedMs", "diagnostics"}
+VOLATILE = {"updatedAt", "createdAt", "elapsed_ms", "diagnostics"}
 
 
 def strip(value):

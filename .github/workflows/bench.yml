@@ -123,7 +123,6 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  TARGET: x86_64-pc-windows-msvc
 
 jobs:
   # 把请求排进队列，关掉 `night` 时直接交给 measure 作业；决定现在是否测量、测量什么。

@@ -51,5 +51,5 @@ jobs:
           fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git commit -m "chore(export): build the HTML templates"
+          git commit -m "chore(export): 生成 HTML 模板的副本"
           git push origin "HEAD:refs/heads/${GITHUB_REF_NAME}"

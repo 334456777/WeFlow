@@ -5,7 +5,7 @@
 #   web-release-check.sh version <要发布的版本，为空时取 tag 里的版本>
 #     在仓库根目录运行
 #   web-release-check.sh unpublished <镜像>:<版本>
-#     最多试 3 次，每次间隔 WEB_RELEASE_RETRY_DELAY 秒（默认 5）
+#     最多试 3 次，每次间隔 5 秒
 #   web-release-check.sh anonymous <镜像>:<版本> <推送的 zip>
 set -euo pipefail
 
@@ -33,7 +33,6 @@ case "${1:-}" in
       echo "::error::oras is not installed, so it cannot be told whether $ref is published"
       exit 1
     fi
-    delay="${WEB_RELEASE_RETRY_DELAY:-5}"
     for attempt in 1 2 3; do
       if out=$(oras manifest fetch --descriptor "$ref" 2>&1); then
         echo "::error::$ref is published already; raise the version in web/package.json"
@@ -48,7 +47,7 @@ case "${1:-}" in
       fi
       printf '%s\n' "attempt $attempt of 3 gave no answer about $ref:" "$out"
       if [ "$attempt" -lt 3 ]; then
-        sleep "$delay"
+        sleep 5
       fi
     done
     echo "::error::cannot tell whether $ref is published, so nothing is pushed: ${out%%$'\n'*}"
