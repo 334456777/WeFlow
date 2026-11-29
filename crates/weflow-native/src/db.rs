@@ -661,4 +661,37 @@ mod tests {
         let missing = acct.db_path("message/message_9.db");
         assert_eq!(acct.warm(&[missing]), 0);
     }
+
+    /// 查询进行到一半时数据库被截短（删除大量消息后 checkpoint 让它变小）：从截掉的部分读取失败，
+    /// 查询在新的快照上重新执行一次，读到的是变小之后的内容。
+    #[test]
+    fn a_database_cut_short_during_a_query_is_read_again_from_a_new_snapshot() {
+        use crate::fixture::TestDir;
+        use crate::sqlcipher::testutil::{encrypt_db, plain_db, KEY, SALT};
+        use crate::sqlcipher::PageCipher;
+        let dir = TestDir::new("weflow-snapshot-shrunk");
+        let path = dir.join("a.db");
+        let cipher = PageCipher::derive(&KEY, &SALT);
+        let many: Vec<String> = (0..2000)
+            .map(|i| format!("{i:05}{}", "z".repeat(300)))
+            .collect();
+        let refs: Vec<&str> = many.iter().map(String::as_str).collect();
+        std::fs::write(&path, encrypt_db(&plain_db(&refs), &cipher)).unwrap();
+        let acct = super::Account::new(dir.path(), &super::hex(&KEY)).unwrap();
+        let mut first = true;
+        let read = acct
+            .with_db(&path, |conn| {
+                if std::mem::take(&mut first) {
+                    std::fs::write(&path, encrypt_db(&plain_db(&["kept"]), &cipher)).unwrap();
+                }
+                let mut stmt = conn.prepare("select v from t order by id")?;
+                let rows = stmt
+                    .query_map([], |r| r.get::<_, String>(0))?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                Ok(rows)
+            })
+            .unwrap();
+        assert_eq!(read, ["kept"]);
+        assert_eq!(acct.stale_reruns(), 1);
+    }
 }

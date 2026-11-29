@@ -916,6 +916,12 @@ mod tests {
         })
     }
 
+    /// 页号：第 1 页的结构与其他页不同（开头是盐），在均匀的页号里几乎抽不到，所以单独占四分之一。
+    fn page_number() -> impl proptest::strategy::Strategy<Value = u32> {
+        use proptest::prelude::*;
+        prop_oneof![1 => Just(1u32), 3 => 2u32..=1_000_000]
+    }
+
     proptest::proptest! {
         #![proptest_config(crate::property_cases(256))]
 
@@ -923,7 +929,7 @@ mod tests {
         #[test]
         fn any_page_decrypts_to_its_plain_bytes(
             plain in plain_page(),
-            pgno in 1u32..=1_000_000,
+            pgno in page_number(),
             iv in proptest::prelude::any::<[u8; IV_LEN]>(),
         ) {
             let page = encrypt_page(&PROPERTY_CIPHER, pgno, &plain, iv);
@@ -943,11 +949,11 @@ mod tests {
         #[test]
         fn any_changed_or_moved_page_fails_its_check(
             plain in plain_page(),
-            pgno in 1u32..=1_000_000,
+            pgno in page_number(),
             iv in proptest::prelude::any::<[u8; IV_LEN]>(),
             at in 0..PAGE_SIZE,
             flip in 1u8..=255,
-            other in 1u32..=1_000_000,
+            other in page_number(),
         ) {
             let page = encrypt_page(&PROPERTY_CIPHER, pgno, &plain, iv);
             let mut out = vec![0; PAGE_SIZE];
@@ -1018,6 +1024,38 @@ mod tests {
         assert_eq!(
             rows_of(decrypt_database(&enc, Some(&wal), &derived).unwrap()),
             ["kept"]
+        );
+    }
+
+    /// 校验和对不上的帧（还没写完，或者在磁盘上损坏了）结束 WAL：这一帧和它之后的帧都不采用，
+    /// 即使之后的帧本身完整；在它之前提交的事务照常采用。
+    #[test]
+    fn frames_from_one_whose_checksum_fails_are_ignored() {
+        let cipher = PageCipher::derive(&KEY, &SALT);
+        let base = plain_db(&["one"]);
+        let enc = encrypt_db(&base, &cipher);
+        let derived = verify_key(&enc, &KEY).unwrap();
+        let salt = (5, 6);
+        let mut wal = encrypt_wal(&cipher, &base, &plain_db(&["two"]), salt);
+        let pages = (base.len() / PAGE_SIZE) as u32;
+        // 再提交两个事务，各改写表的叶子页（第 2 页）一次
+        let mut torn_at = 0;
+        for (text, iv) in [("three", 8), ("four", 9)] {
+            let newer = plain_db(&[text]);
+            let page = encrypt_page(&cipher, 2, &newer[PAGE_SIZE..2 * PAGE_SIZE], [iv; 16]);
+            push_wal_frame(&mut wal, 2, pages, salt, &page);
+            if text == "three" {
+                torn_at = wal.len() - 1000;
+            }
+        }
+        assert_eq!(
+            rows_of(decrypt_database(&enc, Some(&wal), &derived).unwrap()),
+            ["four"]
+        );
+        wal[torn_at] ^= 0x01;
+        assert_eq!(
+            rows_of(decrypt_database(&enc, Some(&wal), &derived).unwrap()),
+            ["two"]
         );
     }
 }
