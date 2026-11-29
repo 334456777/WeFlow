@@ -765,52 +765,6 @@ mod tests {
         }
     }
 
-    /// 测量把请求参数读成 `Read` 的两种方式的耗时（#403）：从参数写出命令行、克隆命令树再用 clap 解析，
-    /// 以及 `/api/` 的类型化读取（#397）；克隆命令树的耗时也单独列出。每轮在 stderr 输出各项的平均耗时。
-    /// 这是测量而不是检查，用 release 构建运行：
-    /// `cargo test --release -p weflow-cli --bin weflow clap_round_trip -- --ignored --nocapture`。
-    #[test]
-    #[ignore]
-    fn clap_round_trip() {
-        const RUNS: u32 = 2000;
-        let endpoints = super::super::Endpoints::new();
-        let ep = endpoints.0.get("chat messages").unwrap();
-        let mut params = Params::new();
-        for (k, v) in [
-            ("session-id", "wxid_bob"),
-            ("limit", "50"),
-            ("before", "1:2:3"),
-            ("parsed", "true"),
-        ] {
-            params.insert(k.into(), vec![Value::String(v.into())]);
-        }
-        assert!(parse(&ep.argv(&params).unwrap()).is_some());
-        for round in 1..=3 {
-            let begin = std::time::Instant::now();
-            for _ in 0..RUNS {
-                std::hint::black_box(command_tree());
-            }
-            let clone = begin.elapsed() / RUNS;
-            let begin = std::time::Instant::now();
-            for _ in 0..RUNS {
-                let cli = parse(&ep.argv(std::hint::black_box(&params)).unwrap()).unwrap();
-                let _ = std::hint::black_box(crate::reads::read_of(cli.command));
-            }
-            let all = begin.elapsed() / RUNS;
-            // `/api/` 的做法（#397）
-            let begin = std::time::Instant::now();
-            for _ in 0..RUNS {
-                let given = Given::new(ep, std::hint::black_box(&params));
-                std::hint::black_box(given.read("chat messages").unwrap());
-            }
-            let typed = begin.elapsed() / RUNS;
-            eprintln!(
-                "round {round}: clone of the command tree {clone:?}, command line + clone + parse {all:?}, \
-                 typed read {typed:?} (mean of {RUNS})"
-            );
-        }
-    }
-
     /// 请求要的读取，由 clap（子进程的读法）或类型化读取读出。
     #[derive(Debug, PartialEq)]
     enum Asked {

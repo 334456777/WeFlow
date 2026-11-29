@@ -4,7 +4,7 @@
 //! 用法：`dev_account <work dir> --weflow <weflow binary>`
 //!
 //! `<work dir>/data` 放账号，`<work dir>/home` 是指向它的 WeFlow home；
-//! 只在 [`VERSION`] 变了或者它们不在时才重新生成。标准输出打印 home 的路径。
+//! 只在 `VERSION` 变了或者它们不在时才重新生成。标准输出打印 home 的路径。
 //!
 //! 账号里有：
 //! - 与几位好友的私聊，每位 50 到 100 条消息，周舟的最后是两张链接卡片；

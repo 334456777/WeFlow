@@ -18,13 +18,14 @@ mod reads;
 mod serve_api;
 mod served;
 mod stop;
+mod summary;
 mod term;
 mod views;
 
 use cli::{Cli, Commands, LangArg};
 use commands::analytics::handle_analytics;
 use commands::backup::handle_backup;
-use commands::cache::{handle_cache, CacheCommand, CacheSubcommand};
+use commands::cache::handle_cache;
 use commands::chat::handle_chat;
 use commands::config::{
     apply_progress_settings, handle_config, warn_if_open_to_others, ConfigCommand, ConfigSubcommand,
@@ -34,13 +35,14 @@ use commands::export::handle_export;
 use commands::group::handle_group;
 use commands::image::{AutoDownloadSubcommand, ImageCommand, ImageSubcommand};
 use commands::insight::handle_insight;
-use commands::key::{handle_key, key_summary, KeyCommand, KeySubcommand};
+use commands::key::handle_key;
 use commands::report::handle_report;
 use commands::serve::{config_whitelist, handle_serve};
 use commands::sns::handle_sns;
 use commands::video::VideoSubcommand;
 use commands::web::handle_web;
 use reads::{json_document, read_of};
+use summary::Summary;
 
 use serde_json::{json, Value};
 use tracing_subscriber::EnvFilter;
@@ -362,7 +364,7 @@ fn print_response(
     weflow_core::locale::localize_json(&mut value);
     let data = value.get("data").cloned().unwrap_or(Value::Null);
     let paint = Paint::of(Stream::Stdout);
-    if let Some(text) = summary.and_then(|summary| key_summary(summary, &data, paint)) {
+    if let Some(text) = summary.and_then(|summary| summary.render(&data, paint)) {
         return weflow_core::output::print(&text);
     }
     let shown = view.and_then(|view| view.render(&data, names, &views::Style::of_run(glyphs)));
@@ -375,80 +377,6 @@ fn print_response(
         let _ = weflow_core::output::eprint(&note);
     }
     Ok(())
-}
-
-/// 终端用自己的措辞显示回答的命令，以及用哪种措辞：在命令运行之前选定，因为运行会取走命令。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Summary {
-    /// 在显示「正在运行」的那一行上写出结果后结束的命令（`image auto-download start`）。
-    AlreadySaid,
-    /// `cache list`、`cache clear` 和 `cache clear-account`。
-    Cache(CacheShown),
-    /// `config set`、`unset`、`clear` 和 `remove-profile`，成功时不输出：配置文件的路径不是新信息。
-    /// 键的拼写与 WeFlow 读取的某个键相近时指出那个键，`remove-profile` 没有确认时说明已取消。
-    ConfigSaved,
-    /// `db detect`：只列出存在的数据目录。
-    DbDetect,
-    /// `db wxid`：找到的账号的 wxid。
-    DbWxid,
-    /// `key` 的子命令。
-    Key(KeyShown),
-}
-
-/// `cache` 的哪一种回答：缓存的列表，或者清理的结果。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum CacheShown {
-    List,
-    Cleared,
-    /// `cache clear-account`：清理之后还把账号移出了档案。
-    AccountCleared,
-}
-
-/// `key` 的哪一个子命令。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum KeyShown {
-    Db,
-    Image,
-    ImageMem,
-    Processes,
-}
-
-impl Summary {
-    /// `command` 的回答用哪种措辞显示；照原样显示时为 `None`。
-    fn of(command: &Commands) -> Option<Self> {
-        Some(match command {
-            Commands::Cache(CacheCommand { command }) => Self::Cache(match command {
-                CacheSubcommand::List => CacheShown::List,
-                CacheSubcommand::Clear(_) => CacheShown::Cleared,
-                CacheSubcommand::ClearAccount { .. } => CacheShown::AccountCleared,
-            }),
-            Commands::Config(ConfigCommand {
-                command:
-                    ConfigSubcommand::Set { .. }
-                    | ConfigSubcommand::Unset { .. }
-                    | ConfigSubcommand::Clear
-                    | ConfigSubcommand::RemoveProfile { .. },
-            }) => Self::ConfigSaved,
-            Commands::Db(DbCommand { command }) => match command {
-                DbSubcommand::Detect => Self::DbDetect,
-                DbSubcommand::Wxid { .. } => Self::DbWxid,
-                _ => return None,
-            },
-            Commands::Image(ImageCommand {
-                command:
-                    ImageSubcommand::AutoDownload {
-                        command: AutoDownloadSubcommand::Start { .. },
-                    },
-            }) => Self::AlreadySaid,
-            Commands::Key(KeyCommand { command }) => Self::Key(match command {
-                KeySubcommand::Db { .. } => KeyShown::Db,
-                KeySubcommand::Image { .. } => KeyShown::Image,
-                KeySubcommand::ImageMem { .. } => KeyShown::ImageMem,
-                KeySubcommand::Processes => KeyShown::Processes,
-            }),
-            _ => return None,
-        })
-    }
 }
 
 /// 错误的退出码对应的进程退出状态；0 到 255 以外的退出码记为 1，而不是截断回绕（256 会被当成成功）。

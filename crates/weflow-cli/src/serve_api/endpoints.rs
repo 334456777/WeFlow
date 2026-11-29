@@ -311,7 +311,7 @@ mod tests {
     const RESERVED_PARAMS: &[&str] = &["std", "return", "access_token", "fields"];
 
     /// 不是命令的路径第一段：WebUI 和服务自己的路由。
-    const RESERVED_PATHS: &[&str] = &["api", "assets", "health", "jobs", "openapi.json", "ui"];
+    const RESERVED_PATHS: &[&str] = &["api", "health", "jobs", "openapi.json", "ui"];
 
     #[test]
     fn file_commands_write_to_out() {

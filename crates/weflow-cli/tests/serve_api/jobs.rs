@@ -471,10 +471,18 @@ fn servers_on_one_home_keep_each_others_files() {
     drop(second);
 }
 
-/// 接受连接却从不回答的 AI 接口；每个连接打开和关闭时都报告。
-fn silent_ai_server() -> (String, std::sync::mpsc::Receiver<&'static str>) {
+/// 在 `home` 的配置里设上一个接受连接却从不回答的 AI 接口；接口的每个连接打开和关闭时都报告。
+fn silent_ai(home: &std::path::Path) -> std::sync::mpsc::Receiver<&'static str> {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
+    for (key, value) in [
+        ("ai_model_api_base_url", url.as_str()),
+        ("ai_model_api_key", "k"),
+        ("ai_model_api_model", "m"),
+    ] {
+        let (exit, _, stderr) = run_cli(home, &["config", "set", key, value]);
+        assert_eq!(exit, 0, "{stderr}");
+    }
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         for stream in listener.incoming() {
@@ -488,22 +496,14 @@ fn silent_ai_server() -> (String, std::sync::mpsc::Receiver<&'static str>) {
             });
         }
     });
-    (url, rx)
+    rx
 }
 
 #[test]
 fn jobs_are_cancelled_and_limited() {
     use std::time::Duration;
     let root = temp_root("cancel");
-    let (url, ai) = silent_ai_server();
-    for (key, value) in [
-        ("ai_model_api_base_url", url.as_str()),
-        ("ai_model_api_key", "k"),
-        ("ai_model_api_model", "m"),
-    ] {
-        let (exit, _, stderr) = run_cli(&root, &["config", "set", key, value]);
-        assert_eq!(exit, 0, "{stderr}");
-    }
+    let ai = silent_ai(&root);
     let server = start(&root, &["--api-token", TOKEN]);
     let auth = format!("Bearer {TOKEN}");
     let queue = |target: &str| {
@@ -563,15 +563,7 @@ fn jobs_are_cancelled_and_limited() {
 fn a_job_is_cancelled_once_and_then_forgotten() {
     use std::time::Duration;
     let root = temp_root("cancel-twice");
-    let (url, ai) = silent_ai_server();
-    for (key, value) in [
-        ("ai_model_api_base_url", url.as_str()),
-        ("ai_model_api_key", "k"),
-        ("ai_model_api_model", "m"),
-    ] {
-        let (exit, _, stderr) = run_cli(&root, &["config", "set", key, value]);
-        assert_eq!(exit, 0, "{stderr}");
-    }
+    let ai = silent_ai(&root);
     let server = start(&root, &["--api-token", TOKEN]);
     let auth = format!("Bearer {TOKEN}");
     let r = server.request(

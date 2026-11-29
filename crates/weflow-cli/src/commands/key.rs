@@ -1,17 +1,16 @@
-//! `weflow key`：数据库密钥和图片密钥，带 `--save` 时保存到档案；
-//! 以及终端用自己的措辞显示回答的几个命令（`key_summary`，除了 `key` 还有 `cache`、`config`、`db`）。
+//! `weflow key`：数据库密钥和图片密钥，带 `--save` 时保存到档案。
 
 use std::path::{Path, PathBuf};
 
 use clap::{Args, Subcommand};
 
-use super::cache::cache_summary;
-use crate::{served, KeyShown, Summary};
+use crate::served;
+use crate::summary::KeyShown;
 use serde_json::{json, Value};
 use weflow_core::colour::{Paint, Role};
 use weflow_core::config::ConfigStore;
 use weflow_core::error::{AppError, AppResult};
-use weflow_core::render::{field, labelled};
+use weflow_core::render::field;
 use weflow_core::services::ServiceHub;
 
 #[derive(Args, Debug)]
@@ -179,77 +178,9 @@ pub(crate) fn handle_key(
     }
 }
 
-/// 用文字写出 `summary` 对应的命令的回答；照原样显示时为 `None`。
-pub(crate) fn key_summary(summary: Summary, data: &Value, paint: Paint) -> Option<String> {
-    use weflow_core::locale::tr;
-    let field = |name: &str, value: &str| field(name, value, paint);
-    match summary {
-        Summary::AlreadySaid => Some(String::new()),
-        Summary::Cache(shown) => cache_summary(shown, data, paint),
-        // 不输出，除非键的拼写与 WeFlow 读取的某个键相近（#813），或者 `remove-profile` 没有确认
-        Summary::ConfigSaved if data["cancelled"] == true => Some(format!(
-            "{}\n",
-            tr(
-                "Cancelled; the profile was not removed.",
-                "已取消，没有删除档案。"
-            )
-        )),
-        Summary::ConfigSaved => Some(match data["didYouMean"].as_str() {
-            Some(known) => labelled(
-                tr("warning:", "警告："),
-                Role::Warning,
-                &tr(
-                    "saved, but WeFlow does not read this key\nDid you mean {known}?",
-                    "已保存，但 WeFlow 不读取这个键\n是否想写 {known}？",
-                )
-                .replace("{known}", known),
-                paint,
-            ),
-            None => String::new(),
-        }),
-        Summary::DbDetect => {
-            // 只列出存在的目录，标签写成保存它的设置的名字（`db_path:`）
-            let found: Vec<&str> = data["candidates"]
-                .as_array()?
-                .iter()
-                .filter(|c| c["exists"] == true)
-                .filter_map(|c| c["path"].as_str())
-                .collect();
-            Some(if found.is_empty() {
-                format!(
-                    "{}\n",
-                    tr("No WeChat data directory found", "未找到微信数据目录")
-                )
-            } else {
-                found.iter().map(|p| field("db_path:", p)).collect()
-            })
-        }
-        Summary::DbWxid => {
-            let accounts = data["accounts"].as_array()?;
-            Some(match accounts.as_slice() {
-                [one] => field("wxid:", one["wxid"].as_str()?),
-                many => many
-                    .iter()
-                    .map(|a| {
-                        field(
-                            "wxid:",
-                            &format!(
-                                "{}  {}",
-                                a["wxid"].as_str().unwrap_or(""),
-                                paint.paint(Role::Muted, a["path"].as_str().unwrap_or(""))
-                            ),
-                        )
-                    })
-                    .collect(),
-            })
-        }
-        Summary::Key(shown) => keys_summary(shown, data, paint),
-    }
-}
-
 /// `key db`、`image` 和 `image-mem`：用 `config set` 要的键名写出密钥，可以直接复制过去，或者说明已经保存；
 /// 取得的内容为绿色，没有验证的部分单独占一行，为黄色。`key processes`：每个微信进程一行。
-fn keys_summary(shown: KeyShown, data: &Value, paint: Paint) -> Option<String> {
+pub(crate) fn keys_summary(shown: KeyShown, data: &Value, paint: Paint) -> Option<String> {
     use weflow_core::locale::tr;
     let field = |name: &str, value: &str| field(name, value, paint);
     let success = |text: &str| format!("{}\n", paint.paint(Role::Success, text));
@@ -365,6 +296,7 @@ fn keys_summary(shown: KeyShown, data: &Value, paint: Paint) -> Option<String> {
 mod tests {
     use super::*;
     use crate::cli::{Cli, Commands};
+    use crate::summary::Summary;
     use clap::Parser;
 
     /// 不带颜色的 [`super::keys_summary`]。
@@ -372,9 +304,9 @@ mod tests {
         super::keys_summary(shown, data, Paint::plain())
     }
 
-    /// 不带颜色的 [`super::key_summary`]。
-    fn key_summary(summary: Summary, data: &Value) -> Option<String> {
-        super::key_summary(summary, data, Paint::plain())
+    /// 不带颜色的 [`Summary::render`]。
+    fn render(summary: Summary, data: &Value) -> Option<String> {
+        summary.render(data, Paint::plain())
     }
 
     #[test]
@@ -549,7 +481,7 @@ mod tests {
         let command = Cli::try_parse_from(["weflow", "key", "image"])
             .unwrap()
             .command;
-        let summary = key_summary(
+        let summary = render(
             Summary::of(&command).unwrap(),
             &json!({
                 "image_xor_key": 123, "image_aes_key": "0123456789abcdef",

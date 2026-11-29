@@ -4,8 +4,8 @@ use std::path::PathBuf;
 
 use clap::{Args, Subcommand};
 
+use crate::summary::CacheShown;
 use crate::term::{align_columns, ask_yes, can_ask, format_bytes};
-use crate::CacheShown;
 use serde_json::{json, Value};
 use weflow_core::colour::{Paint, Role, Stream};
 use weflow_core::config::{AppContext, ConfigStore};
@@ -289,7 +289,7 @@ fn confirm_removal(heading: &str, targets: &[RemovalTarget], yes: bool) -> AppRe
 }
 
 /// `cache list` 显示为加粗表头下的表格；`cache clear` / `clear-account` 用绿色写出清理的结果，路径为灰色。
-pub(super) fn cache_summary(shown: CacheShown, data: &Value, paint: Paint) -> Option<String> {
+pub(crate) fn cache_summary(shown: CacheShown, data: &Value, paint: Paint) -> Option<String> {
     use weflow_core::locale::tr;
     let success = |text: &str| paint.paint(Role::Success, text);
     match shown {

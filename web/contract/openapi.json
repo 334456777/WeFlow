@@ -69,7 +69,7 @@
                       "const": true
                     },
                     "data": {
-                      "description": "The usernames left out of the analytics, as saved",
+                      "description": "统计时排除的用户名，即保存的排除列表",
                       "type": "array",
                       "items": {
                         "type": "string"
@@ -357,7 +357,7 @@
                     },
                     "data": {
                       "type": "object",
-                      "description": "The official accounts followed: the rows of WeChat's contact table, each with `lastTime`, the time of its conversation's last message (null without one)",
+                      "description": "关注的公众号：微信的联系人表中的行，每行带 `lastTime`，即它的会话中最后一条消息的时间（没有消息时为 null）",
                       "required": [
                         "accounts"
                       ],
@@ -488,7 +488,7 @@
                       "const": true
                     },
                     "data": {
-                      "description": "What was removed; with `dry-run`, what would be",
+                      "description": "删除了什么；带 `dry-run` 时为将要删除什么",
                       "anyOf": [
                         {
                           "$ref": "#/components/schemas/CacheCleared"
@@ -539,7 +539,7 @@
                       "const": true
                     },
                     "data": {
-                      "description": "What was removed; with `dry-run`, what would be",
+                      "description": "删除了什么；带 `dry-run` 时为将要删除什么",
                       "anyOf": [
                         {
                           "$ref": "#/components/schemas/AccountCleared"
@@ -633,7 +633,7 @@
                       "const": true
                     },
                     "data": {
-                      "description": "With `parsed=true`, the contacts sorted and classified; else the rows of WeChat's table",
+                      "description": "带 `parsed=true` 时为排好序、分好类的联系人；否则为微信的联系人表中的行",
                       "anyOf": [
                         {
                           "type": "array",
@@ -688,7 +688,7 @@
                     },
                     "data": {
                       "type": "object",
-                      "description": "Each conversation asked for, with how many messages it has",
+                      "description": "请求的每个会话，以及它有多少条消息",
                       "additionalProperties": {
                         "type": "integer"
                       }
@@ -811,7 +811,7 @@
                       "const": true
                     },
                     "data": {
-                      "description": "The conversation's details; with `fast`, only its facts; with `extra`, only where its messages are kept",
+                      "description": "会话的详情；带 `fast` 时只有对方是谁、有多少条消息；带 `extra` 时只有消息存放在哪里",
                       "anyOf": [
                         {
                           "$ref": "#/components/schemas/SessionDetail"
@@ -1142,7 +1142,7 @@
                       "const": true
                     },
                     "data": {
-                      "description": "With `parsed=true`, the message as the chat window shows it; else its row and the message as the query commands list it",
+                      "description": "带 `parsed=true` 时为聊天窗口显示的这条消息；否则为微信保存的这条消息，以及查询命令列出它时的样子",
                       "anyOf": [
                         {
                           "$ref": "#/components/schemas/ParsedMessage"
@@ -1190,7 +1190,7 @@
                       "const": true
                     },
                     "data": {
-                      "description": "With `parsed=true`, the messages as the chat window shows them; else as WeChat keeps them, each with its `_cursor`",
+                      "description": "带 `parsed=true` 时为聊天窗口显示的消息；否则为微信保存的原样，每条带 `_cursor`",
                       "anyOf": [
                         {
                           "type": "array",
@@ -1284,7 +1284,7 @@
                       "const": true
                     },
                     "data": {
-                      "description": "With `parsed=true`, the hits, each with its `_session_id`, as the chat window shows them; else as WeChat keeps them, each with its `_cursor`",
+                      "description": "搜到的消息，每条带 `_session_id`：带 `parsed=true` 时为聊天窗口显示的样子；否则为微信保存的原样，每条带 `_cursor`",
                       "anyOf": [
                         {
                           "type": "array",
@@ -1382,7 +1382,7 @@
                     },
                     "data": {
                       "type": "object",
-                      "description": "Each conversation asked for, with whether it is folded, muted and pinned",
+                      "description": "请求的每个会话，以及它是否折叠、免打扰和置顶",
                       "additionalProperties": {
                         "$ref": "#/components/schemas/ChatStatus"
                       }
@@ -1585,7 +1585,7 @@
                       "const": true
                     },
                     "data": {
-                      "description": "The WAV written to `out`; without it, the WAV in base64",
+                      "description": "写到 `out` 的 WAV；没有 `out` 时为 base64 编码的 WAV",
                       "anyOf": [
                         {
                           "$ref": "#/components/schemas/MediaWritten"
@@ -1793,7 +1793,7 @@
                       "const": true
                     },
                     "data": {
-                      "description": "Where the config file is",
+                      "description": "配置文件的路径",
                       "type": "string"
                     }
                   }
@@ -1877,7 +1877,7 @@
                       "const": true
                     },
                     "data": {
-                      "description": "The config file the profile was removed from; `cancelled` when it was not confirmed",
+                      "description": "删除了档案的配置文件；没有确认时为 `cancelled`",
                       "anyOf": [
                         {
                           "$ref": "#/components/schemas/ConfigWritten"
@@ -2285,7 +2285,7 @@
                       "const": true
                     },
                     "data": {
-                      "description": "The file written; with several formats or `zip`, the folder or zip and each format's file",
+                      "description": "写出的文件；给了几种格式或 `zip` 时，为文件夹或 zip，以及每种格式的文件",
                       "anyOf": [
                         {
                           "$ref": "#/components/schemas/MessagesExported"
@@ -2939,7 +2939,7 @@
                       "const": true
                     },
                     "data": {
-                      "description": "What was removed; with `dry-run`, what would be",
+                      "description": "删除了什么；带 `dry-run` 时为将要删除什么",
                       "anyOf": [
                         {
                           "$ref": "#/components/schemas/InsightCleared"
@@ -3913,11 +3913,11 @@
                       "const": true
                     },
                     "data": {
-                      "description": "How many posts each poster has, by username; with `user`, that one's",
+                      "description": "每个发过朋友圈的人有多少条动态，以用户名为键；带 `user` 时为这一个人的",
                       "anyOf": [
                         {
                           "type": "object",
-                          "description": "Each poster, with how many posts they have",
+                          "description": "每个发过朋友圈的人，以及发过多少条动态",
                           "additionalProperties": {
                             "type": "integer"
                           }
@@ -4245,7 +4245,7 @@
                       "const": true
                     },
                     "data": {
-                      "description": "The versions downloaded; with `remote`, the ones published",
+                      "description": "已下载的版本；带 `remote` 时为已发布的版本",
                       "anyOf": [
                         {
                           "type": "array",
@@ -11483,7 +11483,7 @@
       },
       "Row": {
         "type": "object",
-        "description": "A row of one of WeChat's tables, with its columns; not described further, as WeChat decides them"
+        "description": "微信的某张表中的一行，带它的各列；列由微信决定，这里不再细述"
       },
       "Failure": {
         "type": "object",
