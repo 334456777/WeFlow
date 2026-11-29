@@ -94,6 +94,9 @@ target:
 .section .note.GNU-stack,"",@progbits
 "#;
 
+/// 合成的调试目标：源码写在用完即删的 `TestDir` 里，二进制编译到测试程序所在的目录（Cargo 的 target 目录下），
+/// 测试进程运行期间一直在，也不在系统临时目录里留下东西（#1387）。每次运行都重新编译，
+/// 先写到带进程号的名字再改名，同时运行的另一个测试进程仍在执行旧文件也不受影响。
 fn target_binary() -> &'static Path {
     static BINARY: OnceLock<PathBuf> = OnceLock::new();
     BINARY.get_or_init(|| {
@@ -102,10 +105,13 @@ fn target_binary() -> &'static Path {
         let assembly = directory.join("target.S");
         std::fs::write(&source, SOURCE).unwrap();
         std::fs::write(&assembly, ASSEMBLY).unwrap();
-        let binary = directory.join("target");
+        let test_exe = std::env::current_exe().unwrap();
+        let built = test_exe.parent().unwrap();
+        let binary = built.join("weflow-key-target");
+        let fresh = built.join(format!("weflow-key-target.{}", std::process::id()));
         let output = Command::new("cc")
             .args(["-O0", "-fPIE", "-pie", "-pthread", "-o"])
-            .arg(&binary)
+            .arg(&fresh)
             .arg(&source)
             .arg(&assembly)
             .output()
@@ -115,8 +121,7 @@ fn target_binary() -> &'static Path {
             "cc failed: {}",
             String::from_utf8_lossy(&output.stderr)
         );
-        // 测试进程运行期间保留这个目录和其中的二进制文件。
-        std::mem::forget(directory);
+        std::fs::rename(&fresh, &binary).unwrap();
         binary
     })
 }
