@@ -1,4 +1,4 @@
-// 会话的消息、成员和媒体（见 Wiki 的「命令 API」页）。消息由服务端按桌面版的方式解析好（`chat messages --parsed`），
+// 会话的消息、成员和媒体（见 Wiki 的「命令 API」页）。消息由服务端解析好（`chat messages --parsed`），
 // 网页不读微信的 XML。
 import { get, mediaAddress, token, type Params } from './client';
 import type * as Contract from './contract.gen';

@@ -1,4 +1,4 @@
-// 通讯录（#205）：`chat contacts --parsed`，与桌面版显示的联系人列表一致，在服务进程内读取（`/api/`）。
+// 通讯录（#205）：`chat contacts --parsed` 给出的好友、群聊、公众号和曾经的好友，在服务进程内读取（`/api/`）。
 import { get } from './client';
 import { msg } from '../i18n';
 import { keptRead } from './kept';

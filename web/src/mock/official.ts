@@ -28,7 +28,7 @@ export const pushes = new Map<string, BizMessage[]>([
   [WEFLOW_NEWS, [
     push(31, ago(1, 2, 0), article('WeFlow 6.0 发布：网页界面全面改版', '新拟态皮肤、深色模式、断开连接后保留已读到的记录', REPO + '/releases', pictureUrl('release')), [
       article('WebUI 的皮肤是怎么做的', '层叠层、角色令牌和可裁剪的外形层', REPO + '/wiki', pictureUrl('skin-sketch')),
-      article('从 SQLCipher 到纯 Rust 的只读数据库层', '按页解密，不再依赖闭源的 wcdb_api', REPO + '/wiki', pictureUrl('bench-chart')),
+      article('从 SQLCipher 到纯 Rust 的只读数据库层', '按页解密，用内置的 SQLite 查询', REPO + '/wiki', pictureUrl('bench-chart')),
     ]),
     push(30, ago(8, 3, 0), article('导出格式一览：HTML、Excel、ChatLab、WeClone', '每种格式适合做什么，附带的媒体放在哪里', REPO + '/wiki', pictureUrl('export-html'))),
     push(29, ago(15, 3, 0), article('在 macOS 上获取密钥', '数据库密钥和图片密钥的前提、步骤和常见问题', REPO + '/wiki')),
