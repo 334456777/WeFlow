@@ -29,7 +29,7 @@ description: WeFlow 一次改动从开分支到合并、清理的步骤：建 wo
 - 平台相关的代码或测试，或改了公开函数的签名：见 [weflow-cross-platform](../weflow-cross-platform/SKILL.md)。
 - 改了契约类型、它们的文档注释或路由：见 [weflow-contract](../weflow-contract/SKILL.md)。改了 HTML 导出模板：见 [weflow-html-template](../weflow-html-template/SKILL.md)。
 - 改了 `web/`：在 `web/` 下运行 `bun run check`。
-- 改了 README、CLAUDE.md 或 skill：`make docs-check`。
+- 改了注释（任何语言的源文件）、README、CLAUDE.md 或 skill：`make docs-check`。
 - 碰后端的功能：合并前在真实账号上验证一次，见 [weflow-real-account](../weflow-real-account/SKILL.md)。
 - 注释和文档只写现状，写完用 [weflow-wiki](../weflow-wiki/SKILL.md#写法) 里的扫描命令检查新增的文字。
 

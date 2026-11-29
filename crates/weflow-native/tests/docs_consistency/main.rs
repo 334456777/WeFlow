@@ -1,7 +1,9 @@
 //! 让仓库里的 Markdown 保持自洽：README、CLAUDE.md 和 skill 中的相对链接和锚点（`#…`）都能找到，
 //! 汉字旁的逗号是全角的（`，`），每个 skill 都有 Agent Skills 格式的 front matter，
-//! 智能体读取的符号链接检出为链接。逗号只报告，不自动改写。
+//! 智能体读取的符号链接检出为链接。逗号只报告，不自动改写。代码注释的写法在 `comments` 模块里检查。
 #![expect(clippy::unwrap_used, reason = "测试辅助函数用 panic 让测试失败")]
+
+mod comments;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};

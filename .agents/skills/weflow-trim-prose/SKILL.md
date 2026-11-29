@@ -114,7 +114,7 @@ description: 找出并删掉 WeFlow 的代码注释、Wiki、README、CLAUDE.md 
 
 ## 检查和提交
 
-- 改了 Rust 的注释：`cargo fmt --all -- --check`、`make rustdoc`；改了 `web/`：`bun run check`；改了 README、CLAUDE.md 或 skill：`make docs-check`。
+- 改了注释、README、CLAUDE.md 或 skill：`make docs-check`，它也检查注释里汉字旁的标点、在两个汉字之间的断行和超过 120 列的行；改了 Rust 的注释再运行 `cargo fmt --all -- --check`、`make rustdoc`；改了 `web/`：`bun run check`。
 - 主仓库的改动按 [weflow-pr](../weflow-pr/SKILL.md) 开 PR，标题用 `docs(<scope>):`，加「文档」标签（见 [weflow-issues](../weflow-issues/SKILL.md)）；Wiki 按 [weflow-wiki](../weflow-wiki/SKILL.md#提交和推送) 提交和推送。
 - PR 正文按类列出删了什么、留了什么和留下的理由，方便维护者逐条核对。
 
