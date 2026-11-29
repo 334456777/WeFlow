@@ -87,4 +87,22 @@ describe('waitFor (#361)', () => {
     await vi.waitFor(() => { if (!done) throw new Error('定时器还没到'); }, { interval: 5 });
     expect(done).toBe(true);
   });
+
+  it('moves the fake clock on while every timer is fake, and gives up after the time allowed on it (#1436)', async () => {
+    vi.useFakeTimers();
+    try {
+      let done = false;
+      setTimeout(() => { done = true; }, 1000);
+      let tries = 0;
+      await vi.waitFor(() => { tries += 1; if (!done) throw new Error('定时器还没到'); }, { interval: 500, timeout: 5000 });
+      expect([done, tries]).toEqual([true, 3]);
+      // 超时按推进的假时间算：30 毫秒，每次 5 毫秒，共试 7 次
+      tries = 0;
+      await expect(vi.waitFor(() => { tries += 1; throw new Error('一直不成立'); }, { timeout: 30, interval: 5 }))
+        .rejects.toThrow('一直不成立');
+      expect(tries).toBe(7);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
