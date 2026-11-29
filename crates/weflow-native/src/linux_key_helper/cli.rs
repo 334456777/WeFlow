@@ -83,3 +83,94 @@ pub fn run_helper(args: &[String]) -> (String, i32) {
         _ => (UNKNOWN_MODE.to_string(), 1),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::{Child, Command, Stdio};
+
+    /// 一个正在运行、不是微信的进程（`sleep`），由本进程启动；丢弃时结束它。
+    struct Sleeper(Child);
+
+    impl Sleeper {
+        fn spawn() -> Self {
+            let child = Command::new("sleep")
+                .arg("60")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .spawn()
+                .expect("start sleep");
+            Self(child)
+        }
+
+        fn pid(&self) -> String {
+            self.0.id().to_string()
+        }
+    }
+
+    impl Drop for Sleeper {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    /// 辅助程序的各种失败输出与桌面版的相同：缺少参数时退出码为 1；进程不存在、扫描不到挂点、挂不上钩、
+    /// 等不到密钥、找不到图片密钥时退出码为 0，`result` 写明原因（#796）。
+    #[test]
+    fn failures_print_the_desktop_helpers_json() {
+        let run =
+            |args: &[&str]| run_helper(&args.iter().map(|a| a.to_string()).collect::<Vec<_>>());
+        let failed = |result: &str| (failure(result), 0);
+        assert_eq!(run(&["helper", "db_scan"]), (MISSING_PID.to_string(), 1));
+        assert_eq!(
+            run(&["helper", "db_hook", "1"]),
+            (MISSING_ARGS.to_string(), 1)
+        );
+        assert_eq!(
+            run(&["helper", "image_mem", "1"]),
+            (IMAGE_MEM_USAGE.to_string(), 1)
+        );
+        // 没有这个进程（不是数字的 PID 按 0 处理）
+        for pid in ["0", "not-a-pid"] {
+            assert_eq!(
+                run(&["helper", "db_scan", pid]),
+                failed("ERROR:CANNOT_GET_EXEC_PATH"),
+                "{pid}"
+            );
+        }
+        assert_eq!(
+            run(&["helper", "db_hook", "0", "4096"]),
+            failed("ERROR:HOOK_FAILED:Failed to open task directory.")
+        );
+        // 不是微信的进程：可执行文件里没有 WCDB 的字符串；在任意的地址上挂钩，等到超时也没有密钥
+        let mut sleeper = Sleeper::spawn();
+        let pid = sleeper.pid();
+        assert_eq!(
+            run(&["helper", "db_scan", &pid]),
+            failed("ERROR:SCAN_FAILED:String not found in .rodata.")
+        );
+        assert_eq!(
+            run(&["helper", "db_hook", &pid, "4096", "300"]),
+            failed("ERROR:HOOK_FAILED:Timeout waiting for 32-byte key")
+        );
+        assert!(
+            matches!(sleeper.0.try_wait(), Ok(None)),
+            "the process keeps running after the hook is removed"
+        );
+        // 图片密钥：密文不是 32 个十六进制字符、进程不存在、内存里没有能解开密文的密钥，都报告找不到
+        let ciphertext = "00112233445566778899aabbccddeeff";
+        assert_eq!(
+            run(&["helper", "image_mem", &pid, "xyz"]),
+            failed("ERROR:NOT_FOUND")
+        );
+        assert_eq!(
+            run(&["helper", "image_mem", "0", ciphertext]),
+            failed("ERROR:NOT_FOUND")
+        );
+        assert_eq!(
+            run(&["helper", "image_mem", &pid, ciphertext]),
+            failed("ERROR:NOT_FOUND")
+        );
+    }
+}
