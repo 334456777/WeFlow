@@ -208,7 +208,6 @@ pub struct PushEngine {
     recently_revoked: HashMap<String, Instant>,
     seen_primed: HashSet<String>,
     group_nicknames: HashMap<String, (HashMap<String, String>, Instant)>,
-    avatar_data_cache: HashMap<String, String>,
     baseline_ready: bool,
 }
 
@@ -222,32 +221,11 @@ impl std::fmt::Debug for PushEngine {
     }
 }
 
-/// 把 base64 的 `data:image/…` 头像写到 `dir` 下以其哈希命名的文件（已有时不重写），返回这个文件的 `file:` 地址；
-/// 不是这种地址或写不了时为 `None`。
-fn avatar_file_url(dir: &std::path::Path, data_url: &str) -> Option<String> {
-    use sha1::{Digest, Sha1};
-    let caps = rx(r"(?i)^data:(image/[a-zA-Z0-9.+-]+);base64,(.+)$").captures(data_url)?;
-    let mime = caps[1].to_lowercase();
-    let bytes = crate::sns::lenient_base64(&caps[2]);
-    if bytes.is_empty() {
-        return None;
-    }
-    let ext = match mime.as_str() {
-        "image/png" => "png",
-        "image/gif" => "gif",
-        "image/webp" => "webp",
-        _ => "jpg",
-    };
-    let hash: String = Sha1::digest(data_url.as_bytes())
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
-    std::fs::create_dir_all(dir).ok()?;
-    let path = dir.join(format!("avatar_{hash}.{ext}"));
-    if !path.exists() {
-        crate::fs_atomic::write_atomically(&path, &bytes).ok()?;
-    }
-    Some(crate::video::path_to_file_url(&path))
+/// 推送中的头像地址：去掉首尾空白，为空时为 `None`。
+fn normalize_avatar(avatar: Option<String>) -> Option<String> {
+    avatar
+        .map(|a| a.trim().to_string())
+        .filter(|a| !a.is_empty())
 }
 
 /// 删掉早于 [`RECENT_TTL`] 的条目；每轮做一次，[`PushEngine::is_fresh`] 本来就不看它们。
@@ -267,7 +245,6 @@ impl PushEngine {
             recently_revoked: HashMap::new(),
             seen_primed: HashSet::new(),
             group_nicknames: HashMap::new(),
-            avatar_data_cache: HashMap::new(),
             baseline_ready: false,
         }
     }
@@ -932,23 +909,6 @@ impl PushEngine {
             .unwrap_or(sender)
     }
 
-    /// 推送中的头像地址：`data:image/…` 写成文件后换成 `file:` 地址（按内容缓存），其他地址原样。
-    fn normalize_avatar(&mut self, avatar: Option<String>) -> Option<String> {
-        let normalized = avatar.unwrap_or_default().trim().to_string();
-        if normalized.is_empty() {
-            return None;
-        }
-        if !normalized.starts_with("data:image/") {
-            return Some(normalized);
-        }
-        if let Some(c) = self.avatar_data_cache.get(&normalized) {
-            return Some(c.clone());
-        }
-        let url = avatar_file_url(&self.hub.push_avatar_dir(), &normalized)?;
-        self.avatar_data_cache.insert(normalized, url.clone());
-        Some(url)
-    }
-
     /// 把 `p` 写成推送事件的 JSON。
     fn payload(&self, p: PushPayload<'_>) -> Value {
         let PushPayload {
@@ -999,7 +959,7 @@ impl PushEngine {
                 .filter(|n| !n.is_empty())
                 .unwrap_or_else(|| session_id.clone());
             let source = self.resolve_group_source_name(&session_id, m, session);
-            let avatar = self.normalize_avatar(
+            let avatar = normalize_avatar(
                 session
                     .avatar_url
                     .clone()
@@ -1017,7 +977,7 @@ impl PushEngine {
             }));
         }
         let info = self.hub.chat_contact_avatar(&session_id);
-        let avatar = self.normalize_avatar(
+        let avatar = normalize_avatar(
             session
                 .avatar_url
                 .clone()
@@ -1109,7 +1069,7 @@ impl PushEngine {
             let mut source_msg = m.clone();
             source_msg.sender_username = revoker;
             let source = self.resolve_group_source_name(&session_id, &source_msg, session);
-            let avatar = self.normalize_avatar(
+            let avatar = normalize_avatar(
                 session
                     .avatar_url
                     .clone()
@@ -1127,7 +1087,7 @@ impl PushEngine {
             }));
         }
         let info = self.hub.chat_contact_avatar(&session_id);
-        let avatar = self.normalize_avatar(
+        let avatar = normalize_avatar(
             session
                 .avatar_url
                 .clone()
@@ -1441,27 +1401,6 @@ mod tests {
         assert!(restarted.replay_since(id).is_empty());
     }
 
-    /// 头像文件的扩展名按 `data:` 地址的类型取：PNG、GIF、WebP 各用自己的，其余为 `jpg`；解出来没有内容的地址不写文件。
-    #[test]
-    fn avatar_files_are_named_by_their_type() {
-        let root = TestDir::new("weflow-push-avatar-types");
-        for (mime, ext) in [
-            ("image/gif", ".gif"),
-            ("image/webp", ".webp"),
-            ("image/jpeg", ".jpg"),
-            ("IMAGE/PNG", ".png"),
-        ] {
-            let url =
-                avatar_file_url(root.path(), &format!("data:{mime};base64,R0lGODlh")).unwrap();
-            assert!(url.ends_with(ext), "{mime}: {url}");
-        }
-        assert_eq!(
-            avatar_file_url(root.path(), "data:image/png;base64,===="),
-            None
-        );
-        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 4);
-    }
-
     #[test]
     fn display_content_per_type() {
         let m = msg(vec![
@@ -1477,21 +1416,6 @@ mod tests {
         assert_eq!(message_display_content(&m[0]).as_deref(), Some("[图片]"));
         assert_eq!(message_display_content(&m[1]).as_deref(), Some("T"));
         assert_eq!(message_display_content(&m[2]).as_deref(), Some("hi"));
-    }
-
-    #[test]
-    fn avatar_files_get_a_well_formed_file_url() {
-        let root = TestDir::new("weflow-push-avatar");
-        // `#` 和 `%` 在各平台都能用在文件夹名中，`?` 在 Windows 上不行
-        let dir = root.path().join("a #b%c");
-        let png = "data:image/png;base64,iVBORw0KGgo=";
-        let url = avatar_file_url(&dir, png).unwrap();
-        assert!(url.starts_with("file:///"), "{url}");
-        assert!(!url.contains('\\'), "{url}");
-        assert!(url.contains("/a%20%23b%25c/avatar_"), "{url}");
-        assert!(url.ends_with(".png"), "{url}");
-        assert_eq!(avatar_file_url(&dir, png), Some(url), "the same file again");
-        assert_eq!(avatar_file_url(&dir, "http://example.com/a.png"), None);
     }
 
     #[test]

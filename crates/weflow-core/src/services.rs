@@ -1,6 +1,6 @@
 //! CLI 和命令 API 调用的服务：每个领域一个模块，各是 [`ServiceHub`] 的一个 `impl` 块。
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use serde_json::Value;
 use weflow_native::msg_row::MsgRow;
@@ -167,10 +167,5 @@ impl ServiceHub {
     /// 账号的裸 wxid（去掉账号目录名的后缀）；没有设置时为空。
     pub fn my_wxid_pub(&self) -> String {
         self.my_wxid_cleaned()
-    }
-
-    /// 消息推送提供的头像存放的目录：缓存目录下的 `push-avatar-files`。
-    pub fn push_avatar_dir(&self) -> PathBuf {
-        self.cache_base().join("push-avatar-files")
     }
 }

@@ -530,19 +530,12 @@ fn file_to_data_url(path: &str) -> Option<String> {
     ))
 }
 
-fn resolve_emit_path(path: &str, prefer_file: bool) -> String {
-    if prefer_file {
-        file_path_to_url(path)
-    } else {
-        file_to_data_url(path).unwrap_or_else(|| file_path_to_url(path))
-    }
-}
-
+/// 回答中图片的位置：`prefer_file` 时为文件路径，否则为 `data:` 地址；读不出文件时为 [`file_path_to_url`] 的地址。
 fn local_path_for_payload(path: &str, prefer_file: bool) -> String {
     if prefer_file {
         path.to_string()
     } else {
-        resolve_emit_path(path, false)
+        file_to_data_url(path).unwrap_or_else(|| file_path_to_url(path))
     }
 }
 
@@ -1775,17 +1768,13 @@ impl ServiceHub {
             p.image_dat_name.as_deref(),
             &out,
         );
-        let local = if p.prefer_file_path {
-            out
-        } else {
-            img::mime_from_extension(ext)
-                .map(|m| {
-                    format!(
-                        "data:{m};base64,{}",
-                        base64::engine::general_purpose::STANDARD.encode(&data)
-                    )
-                })
-                .unwrap_or_else(|| file_path_to_url(&out))
+        // 不要文件路径时给出 `data:` 地址：解密出的四种格式都有 MIME 类型
+        let local = match img::mime_from_extension(ext) {
+            Some(mime) if !p.prefer_file_path => format!(
+                "data:{mime};base64,{}",
+                base64::engine::general_purpose::STANDARD.encode(&data)
+            ),
+            _ => out,
         };
         Attempt::Done(DecryptedImage {
             result: ImageResult::ok(local, Some(img::is_thumbnail_path(dat))),
@@ -2312,5 +2301,28 @@ mod tests {
             ("nope", Some(json!({ "failureKind": "not_found" })))
         );
         assert_eq!(ok.clone().into_answer().unwrap().local_path, ok.local_path);
+    }
+
+    /// 缓存的图片在不要文件路径时写成 `data:` 地址；读不出文件时（如检查之后文件被删掉）写成它的 `file:` 地址：
+    /// 路径中的空格、`#` 和 `%` 按百分号编码，Windows 的反斜杠写成 `/`，文件还在时加上修改时间 `?v=`。
+    #[test]
+    fn a_cached_image_that_cannot_be_read_is_given_by_its_file_url() {
+        let root = weflow_native::fixture::TestDir::new("weflow-image-file-url");
+        let dir = root.join("a #b%c");
+        std::fs::create_dir_all(&dir).unwrap();
+        let kept = dir.join("kept.png");
+        std::fs::write(&kept, b"\x89PNG\r\n\x1a\n").unwrap();
+        let kept = kept.to_string_lossy();
+        assert_eq!(local_path_for_payload(&kept, true), kept);
+        assert!(local_path_for_payload(&kept, false).starts_with("data:image/png;base64,"));
+        let gone = dir.join("gone.png").to_string_lossy().into_owned();
+        let url = local_path_for_payload(&gone, false);
+        assert!(url.starts_with("file:///"), "{url}");
+        assert!(!url.contains('\\'), "{url}");
+        assert!(url.ends_with("/a%20%23b%25c/gone.png"), "{url}");
+        let url = file_path_to_url(&kept);
+        let (at, modified) = url.split_once("?v=").unwrap();
+        assert!(at.ends_with("/a%20%23b%25c/kept.png"), "{url}");
+        assert!(modified.parse::<u128>().unwrap() > 0, "{url}");
     }
 }
