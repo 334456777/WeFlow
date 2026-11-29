@@ -244,13 +244,10 @@ impl ServiceHub {
             return hit.clone();
         }
         let contact = wcdb.contact(username).ok().filter(Value::is_object);
-        let pick = |keys: &[&str]| -> Option<String> {
-            let c = contact.as_ref()?;
-            keys.iter().find_map(|k| sns::to_optional_string(c.get(*k)))
-        };
-        let alias = pick(&["alias", "Alias"]);
-        let remark = pick(&["remark", "Remark"]);
-        let nick = pick(&["nickName", "nick_name", "nickname", "NickName"]);
+        let pick = |key: &str| sns::to_optional_string(contact.as_ref()?.get(key));
+        let alias = pick("alias");
+        let remark = pick("remark");
+        let nick = pick("nick_name");
         let display = remark
             .clone()
             .or_else(|| nick.clone())

@@ -395,10 +395,8 @@ impl ServiceHub {
             .unwrap_or_default();
         rows.iter()
             .map(|r| {
-                ["username", "user_name", "userName"]
-                    .iter()
-                    .filter_map(|k| r.get(*k).and_then(Value::as_str))
-                    .find(|s| !s.is_empty())
+                r.get("username")
+                    .and_then(Value::as_str)
                     .unwrap_or("")
                     .to_string()
             })
@@ -464,31 +462,22 @@ impl ServiceHub {
                 continue;
             };
             for t in tables {
-                let name = ["table_name", "name"]
-                    .iter()
-                    .find_map(|k| t.get(*k).and_then(Value::as_str))
-                    .unwrap_or("")
-                    .trim()
-                    .to_string();
-                let db = ["db_path", "dbPath"]
-                    .iter()
-                    .find_map(|k| t.get(*k).and_then(Value::as_str))
-                    .unwrap_or("")
-                    .trim()
-                    .to_string();
+                let text = |key: &str| {
+                    t.get(key)
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim()
+                        .to_string()
+                };
+                let (name, db) = (text("table_name"), text("db_path"));
                 if name.is_empty() || db.is_empty() {
                     continue;
                 }
                 let Ok(range) = wcdb.message_table_time_range(&db, &name) else {
                     continue;
                 };
-                let ts = |keys: &[&str]| {
-                    let n = keys
-                        .iter()
-                        .filter_map(|k| range.get(*k))
-                        .map(fnum)
-                        .find(|n| *n != 0.0)
-                        .unwrap_or(0.0);
+                let ts = |key: &str| {
+                    let n = range.get(key).map_or(0.0, fnum);
                     if n <= 0.0 || !n.is_finite() {
                         0
                     } else if n > 1e12 {
@@ -497,11 +486,7 @@ impl ServiceHub {
                         crate::num::saturating_i64(n.floor())
                     }
                 };
-                Self::add_years_from_range(
-                    &mut years,
-                    ts(&["first_ts", "firstTs", "min_ts", "minTs"]),
-                    ts(&["last_ts", "lastTs", "max_ts", "maxTs"]),
-                );
+                Self::add_years_from_range(&mut years, ts("first_ts"), ts("last_ts"));
             }
         }
         let mut strategy = "table-scan";

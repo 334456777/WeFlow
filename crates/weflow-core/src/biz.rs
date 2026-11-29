@@ -100,8 +100,8 @@ fn parse_pay_xml(xml_str: &str, local_id: i64, create_time: Option<i64>) -> Opti
     })
 }
 
-/// 联系人的行 `contacts` 中的公众号（类型为 3 或 99，或用户名以 `gh_` 开头），
-/// 每个加上它在 `sessions` 中的会话的 `lastTime`，没有会话时为 `null`。
+/// 联系人表的行 `contacts` 中用户名以 `gh_` 开头的公众号，每个加上会话表的行 `sessions` 中它那一行的
+/// `last_timestamp`（作为 `lastTime`），没有会话时为 `null`。
 pub fn filter_official_contacts(contacts: &Value, sessions: &Value) -> Vec<Value> {
     let session_map = build_session_map(sessions);
     let Some(items) = contacts.as_array() else {
@@ -109,31 +109,11 @@ pub fn filter_official_contacts(contacts: &Value, sessions: &Value) -> Vec<Value
     };
     items
         .iter()
-        .filter(|c| {
-            let contact_type = c
-                .get("type")
-                .or_else(|| c.get("contactType"))
-                .and_then(Value::as_i64)
-                .unwrap_or(0);
-            // 只读数据库层的联系人行没有 `type`；与桌面版一样，按用户名以 `gh_` 开头识别公众号。
-            contact_type == 3 || contact_type == 99 || contact_username(c).starts_with("gh_")
-        })
+        .filter(|c| username_of(c).starts_with("gh_"))
         .map(|c| {
-            let username = contact_username(c);
             let last_time = session_map
-                .get(username)
-                .and_then(|s| {
-                    [
-                        "last_timestamp",
-                        "sort_timestamp",
-                        "lastTimestamp",
-                        "sortTimestamp",
-                        "lastTime",
-                        "createTime",
-                    ]
-                    .iter()
-                    .find_map(|key| s.get(*key))
-                })
+                .get(username_of(c))
+                .and_then(|s| s.get("last_timestamp"))
                 .cloned()
                 .unwrap_or(Value::Null);
             let mut contact = c.clone();
@@ -145,31 +125,21 @@ pub fn filter_official_contacts(contacts: &Value, sessions: &Value) -> Vec<Value
         .collect()
 }
 
-fn contact_username(contact: &Value) -> &str {
-    contact
-        .get("username")
-        .or_else(|| contact.get("userName"))
-        .and_then(Value::as_str)
-        .unwrap_or("")
+/// 联系人表或会话表的一行的 `username`；不是文字时为空。
+fn username_of(row: &Value) -> &str {
+    row.get("username").and_then(Value::as_str).unwrap_or("")
 }
 
-/// 以用户名（或会话 ID）为键的会话。
+/// 以用户名为键的会话表的行。
 fn build_session_map(sessions: &Value) -> std::collections::HashMap<String, Value> {
     let mut map = std::collections::HashMap::new();
     let Some(items) = sessions.as_array() else {
         return map;
     };
     for item in items {
-        let key = item
-            .get("username")
-            .or_else(|| item.get("userName"))
-            .or_else(|| item.get("session_id"))
-            .or_else(|| item.get("sessionId"))
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string();
+        let key = username_of(item);
         if !key.is_empty() {
-            map.insert(key, item.clone());
+            map.insert(key.to_string(), item.clone());
         }
     }
     map
@@ -306,21 +276,6 @@ mod tests {
         assert!(parse_pay_xml("<xml><a>1</a></xml>", 0, None).is_none());
     }
 
-    #[test]
-    fn filters_official_contacts() {
-        let contacts = json!([
-            {"username": "gh_abc", "type": 3, "nickname": "Official"},
-            {"username": "friend_1", "type": 1, "nickname": "Friend"}
-        ]);
-        let sessions = json!([
-            {"username": "gh_abc", "lastTime": 1700000000}
-        ]);
-        let result = filter_official_contacts(&contacts, &sessions);
-        assert_eq!(result.len(), 1);
-        assert_eq!(result[0]["username"], "gh_abc");
-        assert_eq!(result[0]["lastTime"], 1700000000);
-    }
-
     fn row(local_id: i64, create_time: i64, local_type: i64, content: &str) -> MsgRow {
         MsgRow {
             local_id,
@@ -410,7 +365,7 @@ mod tests {
 
     #[test]
     fn recognises_official_accounts_in_native_contact_rows() {
-        // 只读数据库层的行没有 `type`；会话的行带 `last_timestamp`
+        // 联系人表的行没有类型，公众号按用户名识别；`lastTime` 取会话表的行的 `last_timestamp`
         let contacts = json!([
             {"username": "gh_abc", "local_type": 1, "nick_name": "Official"},
             {"username": "gh_def", "local_type": 1, "nick_name": "Other"},
@@ -418,13 +373,14 @@ mod tests {
         ]);
         let sessions = json!([
             {"username": "gh_abc", "last_timestamp": 1700000000, "sort_timestamp": 1},
-            {"username": "gh_def", "lastTimestamp": 1700000001}
+            {"username": "wxid_friend", "last_timestamp": 1700000002, "sort_timestamp": 1700000002}
         ]);
         let result = filter_official_contacts(&contacts, &sessions);
         assert_eq!(result.len(), 2);
         assert_eq!(result[0]["username"], "gh_abc");
         assert_eq!(result[0]["lastTime"], 1700000000);
-        assert_eq!(result[1]["lastTime"], 1700000001);
+        assert_eq!(result[1]["username"], "gh_def");
+        assert_eq!(result[1]["lastTime"], Value::Null, "no session");
     }
 
     #[test]

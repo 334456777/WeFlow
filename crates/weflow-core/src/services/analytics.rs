@@ -224,10 +224,8 @@ impl ServiceHub {
         Ok(rows
             .iter()
             .map(|r| {
-                ["username", "user_name", "userName"]
-                    .iter()
-                    .filter_map(|k| r.get(*k).and_then(Value::as_str))
-                    .find(|s| !s.is_empty())
+                r.get("username")
+                    .and_then(Value::as_str)
                     .unwrap_or("")
                     .to_string()
             })
