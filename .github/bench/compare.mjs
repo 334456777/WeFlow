@@ -6,8 +6,8 @@
 // 报告先拼成若干块：`{h: 级别, text}`、`{p: 文字}`、`{ul: [各项]}`、`{table: [表头], rows}`，再写成 HTML。
 // 文字里可以有 `code` 和 **粗体**。
 
-export const MIB = 1024 * 1024;
-export const SIDES = ['base', 'head'];
+const MIB = 1024 * 1024;
+const SIDES = ['base', 'head'];
 
 const CPU_NOTE = '进程及其子进程的合计（Job Object）。Windows 的 CPU 时间精度为 15.6 ms，对耗时约 1 秒的命令而言，数十毫秒的差异属于噪声。';
 const IO_NOTE = '逻辑 I/O，含命中系统文件缓存的部分；Windows 不按进程统计实际磁盘 I/O。';
@@ -36,7 +36,7 @@ const NOISE = {
 };
 const NOISE_MS = 5;
 // 两次测量之间锚点的变化超过这个比例时，两者的比较不可靠
-export const DRIFT_LIMIT = 0.05;
+const DRIFT_LIMIT = 0.05;
 const RATIO = 'head / base';
 const LOAD_ROUTES = {
   'messages-any-page': '`/api/chat/messages`，大群任意一页',
@@ -48,7 +48,7 @@ const LOAD_ROUTES = {
 };
 
 const isNum = v => typeof v === 'number' && Number.isFinite(v);
-export const ratio = (h, b) => (isNum(h) && isNum(b) && b ? h / b : null);
+const ratio = (h, b) => (isNum(h) && isNum(b) && b ? h / b : null);
 const diff = (h, b) => (isNum(h) && isNum(b) ? h - b : null);
 const median = xs => {
   const s = xs.filter(isNum).sort((a, b) => a - b);
@@ -61,7 +61,7 @@ const median = xs => {
  * 按 `scale` 换算后带上单位写出：不换算的整数原样写出（带千分位）；
  * 其余的值换算后绝对值小于 10，或者经过换算且小于 100 时保留一位小数，否则取整；不是数时为 `-`。
  */
-export function fmt(v, scale = 1, unit = '') {
+function fmt(v, scale = 1, unit = '') {
   if (!isNum(v)) return '-';
   if (Number.isInteger(v) && scale === 1) return `${v.toLocaleString('en-US')} ${unit}`.trim();
   const x = v / scale;
@@ -71,7 +71,7 @@ export function fmt(v, scale = 1, unit = '') {
 }
 
 /** 比值 `r` 偏离超过 10% 时为 ▲ 或 ▼；差值 `d` 在 `noise` 以内时不标。 */
-export function mark(r, d = null, noise = 0) {
+function mark(r, d = null, noise = 0) {
   if (r === null || (d !== null && Math.abs(d) <= noise)) return '';
   return r > 1.1 ? '▲' : r < 0.9 ? '▼' : '';
 }
@@ -95,7 +95,7 @@ export function incomparable(base, head) {
 const anchorCommand = (r, name) => r.anchor?.commands?.[name] ?? null;
 
 /** 一条命令的锚点耗时中位数从 base 测量时到 head 测量时变化的比例；不知道时为 null。 */
-export function commandDrift(base, head, name) {
+function commandDrift(base, head, name) {
   const a = anchorCommand(base, name), b = anchorCommand(head, name);
   if (!a || !b || a.failed_runs || b.failed_runs) return null;
   return ratio(b.median?.wall_ms, a.median?.wall_ms);
@@ -122,7 +122,7 @@ function driftRows(base, head) {
 }
 
 /** 各命令耗时漂移的中位数，作为对两次测量的总体判断。 */
-export function overallDrift(base, head) {
+function overallDrift(base, head) {
   return median(Object.keys(base.commands ?? {}).map(n => commandDrift(base, head, n)));
 }
 
