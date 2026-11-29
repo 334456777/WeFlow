@@ -3,8 +3,8 @@
 use super::appmsg::{app_message_kind_in, app_type, row_kept_in, row_of_kind, AppType};
 use super::xml::{extract_app_message_type, normalize_app_message_content, MsgXml};
 
-/// `local_type` 是否为微信的系统消息：类型的低 32 位为 10000 或 10002（撤回提示等）。聊天窗口、摘要、导出和推送
-/// 都按它判断，不另写一份（#1430）。
+/// `local_type` 是否为微信的系统消息：类型的低 32 位为 10000 或 10002（撤回提示等）。
+/// 聊天窗口、摘要、导出和推送都按它判断，不另写一份（#1430）。
 pub(crate) fn is_system_type(local_type: i64) -> bool {
     matches!(local_type & 0xFFFF_FFFF, 10000 | 10002)
 }
