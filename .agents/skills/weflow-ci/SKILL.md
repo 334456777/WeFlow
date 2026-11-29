@@ -7,7 +7,8 @@ description: 修改 WeFlow 的 GitHub Actions 工作流（.github/workflows/ 和
 
 各个工作流的作用和合并的条件见 Wiki [发布与 CI](https://github.com/334456777/WeFlow/wiki/发布与-CI)。
 
-- 新增在 PR 上运行的工作流时，同样加上 `changes` 和汇总任务，并把汇总任务加进 `main` 的 ruleset（维护者），见 [发布与 CI#合并的条件](https://github.com/334456777/WeFlow/wiki/发布与-CI#合并的条件)。新增要检查的文件时，同步修改相关工作流的 `on.push.paths` 和 `changes` 任务里的 `case`。
+- 新增在 PR 上运行的工作流时，同样加上 `changes` 和汇总任务，并把汇总任务加进 `main` 的 ruleset（维护者），见 [发布与 CI#合并的条件](https://github.com/334456777/WeFlow/wiki/发布与-CI#合并的条件)。新增要检查的文件时，同步修改相关工作流的 `on.push.paths` 和 `changes` 任务里的 `case`；docs-check.yml 的两处由 `.github/scripts/tests/test_comment_types.py` 核对。
+- 改了 `.github/scripts`、`.github/bench` 或 skill 里的脚本后运行它们的测试（PR 上由 docs-check.yml 的 `script tests` 作业运行）：`python -m unittest discover -s .github/scripts/tests`，以及在 `.github/bench` 里 `bun test`（bun 按路径找测试时跳过 `.` 开头的目录）。发版脚本的测试用 bash 和带 `#!` 的假命令，只在 Linux、macOS 上运行，Windows 上在 WSL 里运行。测试不联网：`gh`、`oras` 和 GitHub 的 API 换成 `.github/scripts/tests` 里的替身。
 - 改了 `release.yml`、`pgo-build.sh`、`release-check.sh` 等发版流程：先试跑 `gh workflow run release.yml --ref <分支> -f tag=test.<名称>`，见 [发布与 CI#试跑](https://github.com/334456777/WeFlow/wiki/发布与-CI#试跑)。
 - GitHub 表达式里 `null == false` 为真：推送 tag 触发时 `inputs.x` 是 `null`，判断手动输入要加上 `github.event_name == 'workflow_dispatch'`。
 - `GITHUB_TOKEN` 在旧提交上创建 release 会得到 403，见 [发布与 CI#补发旧版本](https://github.com/334456777/WeFlow/wiki/发布与-CI#补发旧版本)。
