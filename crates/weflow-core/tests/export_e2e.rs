@@ -144,6 +144,12 @@ fn group_export_uses_group_nicknames_members_and_system_messages() {
         .iter()
         .any(|m| m["wxid"] == "wxid_bob" && m["groupNickname"] == "Bob in room"));
     assert!(members.iter().any(|m| m["wxid"] == "wxid_quiet"));
+    // 昵称和备注取自联系人表中成员的那一行
+    let bob = members.iter().find(|m| m["wxid"] == "wxid_bob").unwrap();
+    assert_eq!(
+        (bob["nickname"].as_str(), bob["remark"].as_str()),
+        (Some("Bob"), Some("Bobby"))
+    );
     // 与群成员面板相同：Bob 是好友；Quiet 不是（`local_type` 为 3），账号自己也不是（#1343）
     let is_friend = |wxid: &str| {
         members

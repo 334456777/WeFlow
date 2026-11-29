@@ -316,18 +316,17 @@ impl ServiceHub {
             .contact(id)
             .ok()
             .filter(|v| v.as_object().is_some_and(|o| !o.is_empty()));
-        let field = |keys: &[&str]| {
+        let field = |key: &str| {
             contact
                 .as_ref()
-                .and_then(|c| {
-                    keys.iter()
-                        .find_map(|k| c.get(*k).and_then(Value::as_str).filter(|s| !s.is_empty()))
-                })
+                .and_then(|c| c.get(key))
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
                 .map(str::to_string)
         };
-        let remark = field(&["remark"]);
-        let nick = field(&["nickName", "nick_name", "nickname"]);
-        let alias = field(&["alias"]);
+        let remark = field("remark");
+        let nick = field("nick_name");
+        let alias = field("alias");
         let display = remark
             .clone()
             .or(nick.clone())
@@ -375,31 +374,11 @@ impl ServiceHub {
                     .to_string(),
                 count: num(row, "count"),
             });
-            let pick = |keys: &[&str]| {
-                keys.iter()
-                    .map(|k| num(row, k))
-                    .find(|v| *v > 0)
-                    .unwrap_or(0)
-            };
-            let f = pick(&[
-                "first_timestamp",
-                "firstTimestamp",
-                "first_time",
-                "firstTime",
-                "min_create_time",
-                "minCreateTime",
-            ]);
+            let f = num(row, "first_timestamp");
             if f > 0 && first.is_none_or(|x| f < x) {
                 first = Some(f);
             }
-            let l = pick(&[
-                "last_timestamp",
-                "lastTimestamp",
-                "last_time",
-                "lastTime",
-                "max_create_time",
-                "maxCreateTime",
-            ]);
+            let l = num(row, "last_timestamp");
             if l > 0 && last.is_none_or(|x| l > x) {
                 last = Some(l);
             }
@@ -447,15 +426,11 @@ impl ServiceHub {
             if !may_be_friend(username) {
                 continue;
             }
-            // 取这一行有的列中的第一个
-            let local_type = ["local_type", "localType", "WCDB_CT_local_type"]
-                .iter()
-                .find_map(|k| {
-                    row.get(*k).map(|v| {
-                        v.as_i64()
-                            .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
-                            .unwrap_or(0)
-                    })
+            let local_type = row
+                .get("local_type")
+                .and_then(|v| {
+                    v.as_i64()
+                        .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
                 })
                 .unwrap_or(0);
             if local_type != 1 {
@@ -472,9 +447,9 @@ impl ServiceHub {
         let sessions = wcdb.sessions().unwrap_or(Value::Null);
         let mut out: Vec<String> = Vec::new();
         for row in sessions.as_array().into_iter().flatten() {
-            let name = ["username", "userName", "talker", "sessionId"]
-                .iter()
-                .find_map(|k| row.get(*k).and_then(Value::as_str))
+            let name = row
+                .get("username")
+                .and_then(Value::as_str)
                 .unwrap_or("")
                 .trim();
             if name.ends_with("@chatroom") && !out.iter().any(|o| o == name) {
@@ -824,13 +799,9 @@ impl ServiceHub {
                 .into_iter()
                 .flatten()
             {
-                let name = ["username", "userName", "talker", "sessionId"]
-                    .iter()
-                    .find_map(|k| s.get(*k).and_then(Value::as_str))
-                    .unwrap_or("");
+                let name = s.get("username").and_then(Value::as_str).unwrap_or("");
                 if !name.is_empty() {
-                    let last = num(s, "sort_timestamp").max(num(s, "sortTimestamp"));
-                    sessions.push((name.to_string(), last));
+                    sessions.push((name.to_string(), num(s, "sort_timestamp")));
                 }
             }
             sessions.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
@@ -1122,7 +1093,7 @@ impl ServiceHub {
                 .ok()
                 .filter(|v| v.as_object().is_some_and(|o| !o.is_empty()))
             {
-                Some(c) => ["remark", "nickName", "nick_name", "alias"]
+                Some(c) => ["remark", "nick_name", "alias"]
                     .iter()
                     .find_map(|k| c.get(*k).and_then(Value::as_str).filter(|s| !s.is_empty()))
                     .unwrap_or(username)
@@ -1278,12 +1249,17 @@ impl ServiceHub {
 
     /// `chat message --parsed`：查到的消息，按一页消息的方式解析并带上 `_cursor`，
     /// 聊天窗口可以在那里打开它的会话（#200）。
-    pub fn parsed_lookup(
-        &self,
-        row: MsgRow,
-        session_id: &str,
-    ) -> Option<crate::contract::ParsedMessage> {
-        self.parsed_rows(vec![row], session_id).pop()
+    pub fn parsed_lookup(&self, row: MsgRow, session_id: &str) -> crate::contract::ParsedMessage {
+        let cursor = row.pos().token();
+        crate::contract::ParsedMessage {
+            message: chat_msg::map_msg_row(
+                row,
+                &table_name_for(session_id),
+                &self.my_wxid_cleaned(),
+            ),
+            cursor,
+            session_id: None,
+        }
     }
 
     /// `chat search`：搜到的消息，从新到旧。
@@ -1446,39 +1422,16 @@ fn oldest_first(a: &ChatMessage, b: &ChatMessage) -> std::cmp::Ordering {
         .then(a.server_id.max(0).cmp(&b.server_id.max(0)))
 }
 
-pub(crate) fn extract_session_ids(value: &Value) -> Vec<String> {
-    value
+/// 会话表（`Wcdb::sessions`）各行中不是空白的用户名。
+fn extract_session_ids(sessions: &Value) -> Vec<String> {
+    sessions
         .as_array()
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(session_id_from_value)
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default()
-}
-
-fn session_id_from_value(value: &Value) -> Option<String> {
-    if let Some(text) = value.as_str() {
-        return Some(text.to_string());
-    }
-    let object = value.as_object()?;
-    for key in [
-        "session_id",
-        "sessionId",
-        "id",
-        "username",
-        "userName",
-        "talker",
-        "strUsrName",
-    ] {
-        if let Some(text) = object.get(key).and_then(Value::as_str) {
-            if !text.trim().is_empty() {
-                return Some(text.to_string());
-            }
-        }
-    }
-    None
+        .into_iter()
+        .flatten()
+        .filter_map(|row| row.get("username").and_then(Value::as_str))
+        .filter(|name| !name.trim().is_empty())
+        .map(str::to_string)
+        .collect()
 }
 
 #[cfg(test)]

@@ -43,7 +43,7 @@ pub struct Session {
     pub last_timestamp: i64,
     /// 最后一条消息的类型，与消息的 `localType` 相同。
     pub last_msg_type: i64,
-    /// 会话大约有多少条消息，会话表的行或消息表给出时才有。
+    /// 公众号的会话大约有多少条消息，按它的消息表中的条数算出；会话表不给出消息数，其他会话和没有消息的公众号省略。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message_count_hint: Option<i64>,
     /// 备注，没有时依次用昵称、微信号和用户名本身。

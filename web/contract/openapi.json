@@ -4480,7 +4480,7 @@
           "messageCountHint": {
             "type": "integer",
             "format": "int64",
-            "description": "会话大约有多少条消息，会话表的行或消息表给出时才有。"
+            "description": "公众号的会话大约有多少条消息，按它的消息表中的条数算出；会话表不给出消息数，其他会话和没有消息的公众号省略。"
           },
           "displayName": {
             "type": "string",

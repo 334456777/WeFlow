@@ -2,20 +2,6 @@
 
 use serde_json::Value;
 
-/// `row` 中 `keys` 里第一个有值的字段。
-pub fn row_field<'a>(row: &'a Value, keys: &[&str]) -> Option<&'a Value> {
-    let obj = row.as_object()?;
-    for key in keys {
-        // 值为 null 或空字符串时看下一个键
-        match obj.get(*key) {
-            None | Some(Value::Null) => {}
-            Some(Value::String(s)) if s.is_empty() => {}
-            Some(v) => return Some(v),
-        }
-    }
-    None
-}
-
 fn value_to_string(v: &Value) -> String {
     match v {
         Value::String(s) => s.clone(),
@@ -24,35 +10,28 @@ fn value_to_string(v: &Value) -> String {
     }
 }
 
-/// `row` 中 `keys` 里第一个能读成整数的字段：整数直接取，其他值取文字开头的数字（可带正负号）；都读不出时为
+/// `row` 中字段 `key` 读成的整数：整数直接取，其他值取文字开头的数字（可带正负号）；没有这个字段或读不出时为
 /// `fallback`。
-pub fn row_int(row: &Value, keys: &[&str], fallback: i64) -> i64 {
-    let Some(obj) = row.as_object() else {
+pub fn row_int(row: &Value, key: &str, fallback: i64) -> i64 {
+    let Some(v) = row.get(key) else {
         return fallback;
     };
-    for key in keys {
-        if let Some(v) = obj.get(*key) {
-            // 整数列（几乎每一行都是）：结果与下面按文字解析的相同，省去它的两次分配
-            if let Some(n) = v.as_i64() {
-                return n;
-            }
-            let text = match v {
-                Value::Null => continue,
-                Value::String(s) if s.is_empty() => continue,
-                other => value_to_string(other),
-            };
-            let digits: String = text
-                .trim()
-                .char_indices()
-                .take_while(|(i, c)| c.is_ascii_digit() || (*i == 0 && (*c == '-' || *c == '+')))
-                .map(|(_, c)| c)
-                .collect();
-            if let Ok(n) = digits.parse::<i64>() {
-                return n;
-            }
-        }
+    // 整数列（几乎每一行都是）：结果与下面按文字解析的相同，省去它的两次分配
+    if let Some(n) = v.as_i64() {
+        return n;
     }
-    fallback
+    let text = match v {
+        Value::Null => return fallback,
+        Value::String(s) if s.is_empty() => return fallback,
+        other => value_to_string(other),
+    };
+    let digits: String = text
+        .trim()
+        .char_indices()
+        .take_while(|(i, c)| c.is_ascii_digit() || (*i == 0 && (*c == '-' || *c == '+')))
+        .map(|(_, c)| c)
+        .collect();
+    digits.parse().unwrap_or(fallback)
 }
 
 /// 十进制、不带前导零的无符号 ID（小数取整数部分）；为空、不是数字，或取整后不是正数时为 `None`。
@@ -78,15 +57,16 @@ mod tests {
         let row = serde_json::json!({
             "a": 42, "b": -7, "c": "  123abc", "d": null, "e": "", "f": 1.9, "g": u64::MAX, "h": "+5"
         });
-        assert_eq!(row_int(&row, &["a"], 0), 42);
-        assert_eq!(row_int(&row, &["b"], 0), -7);
-        assert_eq!(row_int(&row, &["c"], 0), 123);
-        // null 和空字符串跳过，看下一个键
-        assert_eq!(row_int(&row, &["d", "e", "a"], 0), 42);
-        assert_eq!(row_int(&row, &["f"], 0), 1);
-        // 超出 i64 的范围：与读不出的值一样跳过
-        assert_eq!(row_int(&row, &["g", "b"], 0), -7);
-        assert_eq!(row_int(&row, &["h"], 0), 5);
-        assert_eq!(row_int(&row, &["missing"], 9), 9);
+        assert_eq!(row_int(&row, "a", 0), 42);
+        assert_eq!(row_int(&row, "b", 0), -7);
+        assert_eq!(row_int(&row, "c", 0), 123);
+        // null 和空字符串与没有这个字段一样
+        assert_eq!(row_int(&row, "d", 9), 9);
+        assert_eq!(row_int(&row, "e", 9), 9);
+        assert_eq!(row_int(&row, "f", 0), 1);
+        // 超出 i64 的范围：与读不出的值一样
+        assert_eq!(row_int(&row, "g", 9), 9);
+        assert_eq!(row_int(&row, "h", 0), 5);
+        assert_eq!(row_int(&row, "missing", 9), 9);
     }
 }

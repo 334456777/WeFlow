@@ -26,6 +26,7 @@ fn members_panel_is_sorted_and_enriched() {
     assert_eq!(entries[0]["nickname"], "Bob");
     assert_eq!(entries[0]["displayName"], "Bobby");
     assert_eq!(entries[0]["alias"], "bobby_id");
+    assert_eq!(entries[0]["remark"], "Bobby");
     assert_eq!(
         entries[2]["isFriend"], false,
         "quiet is in the group but not a friend"
@@ -47,13 +48,68 @@ fn group_chats_and_full_members() {
     assert_eq!(groups[0].member_count, 3);
     let members = hub.group_members_full("room1@chatroom").unwrap();
     assert_eq!(members.len(), 3);
-    let bob = members
-        .iter()
-        .find(|m| m["username"] == "wxid_bob")
-        .unwrap();
-    assert_eq!(bob["groupNickname"], "Bob in room");
-    assert_eq!(bob["isOwner"], true);
+    let member = |u: &str| members.iter().find(|m| m["username"] == u).unwrap();
+    // 名字取自联系人表中成员的那一行，群昵称取自群的 `ext_buffer`
+    assert_eq!(
+        *member("wxid_bob"),
+        serde_json::json!({ "username": "wxid_bob", "displayName": "Bobby", "nickname": "Bob", "alias": "bobby_id",
+            "remark": "Bobby", "groupNickname": "Bob in room", "avatarUrl": "https://example.com/bob.png",
+            "isOwner": true })
+    );
+    assert_eq!(
+        *member("wxid_quiet"),
+        serde_json::json!({ "username": "wxid_quiet", "displayName": "Quiet", "nickname": "Quiet", "alias": "",
+            "remark": "", "groupNickname": "", "isOwner": false })
+    );
     assert_eq!(members.iter().filter(|m| m["isOwner"] == true).count(), 1);
+}
+
+/// 群主是群的 `owner` 指的那个成员；`owner` 为空，或者指的人已经不在群里时，没有成员是群主。
+#[test]
+fn the_owner_is_the_member_the_room_names() {
+    use weflow_native::fixture::{ContactSpec, RoomSpec, SessionSpec, T0};
+    let (_root, hub, _f) = common::custom_hub("group-owner", |f| {
+        let members: &[(&str, &str)] = &[("wxid_me", ""), ("wxid_bob", "")];
+        f.contact_db(
+            &[
+                ContactSpec::new("wxid_me", 1, "Me"),
+                ContactSpec::new("wxid_bob", 1, "Bob"),
+                ContactSpec::new("none@chatroom", 2, "No owner"),
+                ContactSpec::new("gone@chatroom", 2, "Owner left"),
+            ],
+            &[
+                RoomSpec {
+                    username: "none@chatroom",
+                    owner: "",
+                    members,
+                },
+                RoomSpec {
+                    username: "gone@chatroom",
+                    owner: "wxid_gone",
+                    members,
+                },
+            ],
+        );
+        let session = |username| SessionSpec {
+            username,
+            summary: "",
+            last_timestamp: T0,
+            unread: 0,
+            last_msg_type: 1,
+        };
+        f.session_db(&[session("none@chatroom"), session("gone@chatroom")]);
+    });
+    for room in ["none@chatroom", "gone@chatroom"] {
+        let members = hub.group_members_full(room).unwrap();
+        assert_eq!(members.len(), 2, "{room}");
+        assert!(
+            members.iter().all(|m| m["isOwner"] == false),
+            "{room}: {members:?}"
+        );
+        let (panel, _) = hub.group_members_panel(room, false).unwrap();
+        assert_eq!(panel.len(), 2, "{room}");
+        assert!(panel.iter().all(|m| !m.is_owner), "{room}");
+    }
 }
 
 #[test]
