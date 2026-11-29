@@ -10,7 +10,7 @@ use super::*;
 use crate::api;
 use crate::chat_msg::{self, ChatMessage};
 use crate::contract::{Contact, ContactKind, Session};
-use crate::message::row::{row_field, row_int};
+use crate::message::row::row_int;
 use weflow_native::wcdb::Databases;
 
 fn js_int(v: Option<&Value>) -> Option<i64> {
@@ -64,10 +64,6 @@ fn should_keep_session(username: &str, local_type: Option<i64>) -> bool {
         && session_kind(username, "") != SessionKind::Service
 }
 
-fn session_local_type(row: &Value) -> Option<i64> {
-    row_field(row, &["local_type", "localType", "WCDB_CT_local_type"]).and_then(|v| js_int(Some(v)))
-}
-
 /// 按最后一条消息生成的公众号会话摘要（[`chat_msg::summary_line`]）。
 fn summary_from_message(m: &ChatMessage) -> String {
     chat_msg::summary_line(m).unwrap_or_else(|| chat_msg::message_type_label(m.local_type).into())
@@ -96,19 +92,17 @@ impl ServiceHub {
             .ok()
             .and_then(|m| m.get(username).and_then(Value::as_str).map(str::to_string))
             .filter(|a| !a.is_empty() && !a.contains("base64,ffd8"));
-        let pick = |keys: &[&str]| {
-            contact.as_ref().and_then(|c| {
-                keys.iter().find_map(|k| {
-                    c.get(*k)
-                        .and_then(Value::as_str)
-                        .filter(|s| !s.is_empty())
-                        .map(str::to_string)
-                })
-            })
+        let pick = |key: &str| {
+            contact
+                .as_ref()
+                .and_then(|c| c.get(key))
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
         };
-        let name = pick(&["remark"])
-            .or_else(|| pick(&["nickName", "nick_name"]))
-            .or_else(|| pick(&["alias"]))
+        let name = pick("remark")
+            .or_else(|| pick("nick_name"))
+            .or_else(|| pick("alias"))
             .unwrap_or_else(|| username.to_string());
         Some((avatar, name))
     }
@@ -128,7 +122,7 @@ impl ServiceHub {
     ///
     /// # Errors
     ///
-    /// 账号没有配置好时返回配置错误；读取数据库失败或会话表报错时返回数据库层的错误。
+    /// 账号没有配置好时返回配置错误；读取数据库失败或读不出会话表时返回数据库层的错误。
     pub fn chat_sessions_list(&self) -> AppResult<Vec<Session>> {
         let wcdb = self.open_wcdb()?;
         // 列表依次读会话、会话的联系人和消息
@@ -147,40 +141,16 @@ impl ServiceHub {
     ) -> AppResult<Vec<Session>> {
         let raw = wcdb.sessions().map_err(AppError::from_native)?;
         let rows = raw.as_array().cloned().unwrap_or_default();
-        if let Some(first) = rows.first() {
-            if first.get("_error").is_some() || first.get("_info").is_some() {
-                let detail = first
-                    .get("_error")
-                    .or_else(|| first.get("_info"))
-                    .map(|v| {
-                        v.as_str()
-                            .map(str::to_string)
-                            .unwrap_or_else(|| v.to_string())
-                    })
-                    .unwrap_or_default();
-                return Err(AppError::native(format!("session table error: {detail}")));
-            }
-        }
-        let username_keys = [
-            "username",
-            "user_name",
-            "userName",
-            "usrName",
-            "UsrName",
-            "talker",
-            "talker_id",
-            "talkerId",
-        ];
         let openim_ids: Vec<String> = rows
             .iter()
-            .map(|r| first_str(r, &username_keys).trim().to_string())
+            .map(|r| first_str(r, &["username"]).trim().to_string())
             .filter(|u| is_enterprise_openim(u))
             .collect();
         let mut openim_types: HashMap<String, i64> = HashMap::new();
         if !openim_ids.is_empty() {
             for row in self.contacts_compact_for(wcdb, &openim_ids) {
                 let u = first_str(&row, &["username"]).trim().to_string();
-                if let (false, Some(t)) = (u.is_empty(), session_local_type(&row)) {
+                if let (false, Some(t)) = (u.is_empty(), js_int(row.get("local_type"))) {
                     openim_types.insert(u, t);
                 }
             }
@@ -188,78 +158,22 @@ impl ServiceHub {
         let my = self.my_wxid_cleaned();
         let mut sessions: Vec<Session> = Vec::new();
         for row in &rows {
-            let username = first_str(row, &username_keys);
-            let mut local_type = session_local_type(row);
-            if local_type.is_none() && is_enterprise_openim(&username) {
-                local_type = openim_types.get(&username).copied();
-            }
-            if !should_keep_session(&username, local_type) {
+            let username = first_str(row, &["username"]);
+            // 会话表的行没有联系人的类型：企业微信联系人的类型取自联系人表
+            if !should_keep_session(&username, openim_types.get(&username).copied()) {
                 continue;
             }
-            let sort_ts = js_int(
-                ["sort_timestamp", "sortTimestamp", "sort_time", "sortTime"]
-                    .iter()
-                    .filter_map(|k| row.get(*k))
-                    .find(|v| truthy(v)),
-            )
-            .unwrap_or(0);
-            let last_ts = js_int(
-                [
-                    "last_timestamp",
-                    "lastTimestamp",
-                    "last_msg_time",
-                    "lastMsgTime",
-                ]
-                .iter()
-                .filter_map(|k| row.get(*k))
-                .find(|v| truthy(v)),
-            )
-            .unwrap_or(sort_ts);
-            let summary = chat_msg::clean_utf16(&first_str(
-                row,
-                &["summary", "digest", "last_msg", "lastMsg"],
-            ));
-            let last_msg_type = js_int(
-                row.get("last_msg_type")
-                    .filter(|v| truthy(v))
-                    .or_else(|| row.get("lastMsgType").filter(|v| truthy(v))),
-            )
-            .unwrap_or(0);
-            let hint_raw = [
-                "message_count",
-                "messageCount",
-                "msg_count",
-                "msgCount",
-                "total_count",
-                "totalCount",
-                "n_msg",
-                "nMsg",
-                "message_num",
-                "messageNum",
-            ]
-            .iter()
-            .filter_map(|k| row.get(*k))
-            .find(|v| !v.is_null());
-            let hint = hint_raw
-                .and_then(|v| {
-                    v.as_f64()
-                        .or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
-                })
-                .filter(|n: &f64| n.is_finite() && *n >= 0.0)
-                .map(|n| crate::num::saturating_i64(n.floor()));
-
+            let sort_ts = js_int(row.get("sort_timestamp").filter(|v| truthy(v))).unwrap_or(0);
+            let last_ts =
+                js_int(row.get("last_timestamp").filter(|v| truthy(v))).unwrap_or(sort_ts);
+            let summary = chat_msg::clean_utf16(&first_str(row, &["summary"]));
+            let last_msg_type = js_int(row.get("last_msg_type").filter(|v| truthy(v))).unwrap_or(0);
             let text = |key: &str| row.get(key).and_then(Value::as_str).map(str::to_string);
             sessions.push(Session {
                 display_name: username.clone(),
                 username,
                 kind: js_int(row.get("type").filter(|v| truthy(v))).unwrap_or(0),
-                unread_count: js_int(
-                    ["unread_count", "unreadCount", "unreadcount"]
-                        .iter()
-                        .filter_map(|k| row.get(*k))
-                        .find(|v| truthy(v)),
-                )
-                .unwrap_or(0),
+                unread_count: js_int(row.get("unread_count").filter(|v| truthy(v))).unwrap_or(0),
                 summary: if summary.is_empty() {
                     chat_msg::message_type_label(last_msg_type).to_string()
                 } else {
@@ -268,7 +182,8 @@ impl ServiceHub {
                 sort_timestamp: sort_ts,
                 last_timestamp: last_ts,
                 last_msg_type,
-                message_count_hint: hint,
+                // 会话表没有消息数，公众号的由它的消息表得出（见下）
+                message_count_hint: None,
                 last_msg_sender: text("last_msg_sender"),
                 last_sender_display_name: text("last_sender_display_name"),
                 self_wxid: my.clone(),
@@ -286,9 +201,7 @@ impl ServiceHub {
                     continue;
                 }
                 let lowered = username.to_lowercase();
-                let local_type =
-                    row_field(&row, &["local_type", "localType", "WCDB_CT_local_type"])
-                        .and_then(|v| js_int(Some(v)));
+                let local_type = js_int(row.get("local_type"));
                 let official = is_official(&username);
                 let special_weixin = lowered.starts_with("weixin") && lowered != "weixin";
                 let special_openim = allowed_openim_by_local_type(&username, local_type);
@@ -342,32 +255,19 @@ impl ServiceHub {
             let (mut total, mut latest_snapshot) = (0i64, 0i64);
             if let Some(Value::Array(tables)) = stats {
                 for t in tables {
-                    let c = ["count", "message_count", "messageCount"]
-                        .iter()
-                        .filter_map(|k| t.get(*k))
-                        .find_map(|v| {
-                            v.as_f64()
-                                .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
-                        })
-                        .unwrap_or(0.0);
+                    let number = |key: &str| {
+                        t.get(key)
+                            .and_then(|v| {
+                                v.as_f64()
+                                    .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
+                            })
+                            .unwrap_or(0.0)
+                    };
+                    let c = number("count");
                     if c.is_finite() && c > 0.0 {
                         total += crate::num::saturating_i64(c.floor());
                     }
-                    let l = [
-                        "last_timestamp",
-                        "lastTimestamp",
-                        "last_time",
-                        "lastTime",
-                        "max_create_time",
-                        "maxCreateTime",
-                    ]
-                    .iter()
-                    .filter_map(|k| t.get(*k))
-                    .find_map(|v| {
-                        v.as_f64()
-                            .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
-                    })
-                    .unwrap_or(0.0);
+                    let l = number("last_timestamp");
                     if l.is_finite() && crate::num::saturating_i64(l) > latest_snapshot {
                         latest_snapshot = crate::num::saturating_i64(l.floor());
                     }
@@ -380,7 +280,7 @@ impl ServiceHub {
                 s.sort_timestamp = s.sort_timestamp.max(latest);
             }
             if total > 0 {
-                s.message_count_hint = Some(s.message_count_hint.unwrap_or(0).max(total));
+                s.message_count_hint = Some(total);
             }
             let mut unread = 0i64;
             let mut latest_msg: Option<ChatMessage> = None;
@@ -430,52 +330,22 @@ impl ServiceHub {
         Ok(sessions)
     }
 
-    /// 联系人标签：联系人数据库中标签 ID → 名称的对应表，没有标签时为空。
+    /// 联系人标签：`contact_label` 中标签 ID（`label_id_`）到名称（`label_name_`）的对应表；没有标签时为空。
     fn contact_label_names(&self, wcdb: &weflow_native::wcdb::Wcdb) -> HashMap<i64, String> {
         let mut map = HashMap::new();
-        let Ok(info) = wcdb.exec_query(
-            "contact",
-            "",
-            "select name from pragma_table_info('contact_label')",
-        ) else {
-            return map;
-        };
-        let columns: Vec<String> = info
-            .as_array()
-            .map(|a| {
-                a.iter()
-                    .filter_map(|r| r["name"].as_str().map(str::to_string))
-                    .collect()
-            })
-            .unwrap_or_default();
-        let id = crate::contact_extra::pick_column(
-            &columns,
-            &["label_id_", "label_id", "labelId", "labelid", "id"],
-        );
-        let name = crate::contact_extra::pick_column(
-            &columns,
-            &[
-                "label_name_",
-                "label_name",
-                "labelName",
-                "labelname",
-                "name",
-            ],
-        );
-        let (Some(id), Some(name)) = (id, name) else {
-            return map;
-        };
-        let sql =
-            format!("select \"{id}\" as label_id, \"{name}\" as label_name from contact_label");
         for row in wcdb
-            .exec_query("contact", "", &sql)
+            .exec_query(
+                "contact",
+                "",
+                "select label_id_, label_name_ from contact_label",
+            )
             .ok()
             .and_then(|v| v.as_array().cloned())
             .unwrap_or_default()
         {
             let (Some(id), name) = (
-                row["label_id"].as_i64(),
-                first_str(&row, &["label_name"]).trim().to_string(),
+                row["label_id_"].as_i64(),
+                first_str(&row, &["label_name_"]).trim().to_string(),
             ) else {
                 continue;
             };
@@ -502,14 +372,8 @@ impl ServiceHub {
         let mut last_contact: HashMap<String, i64> = HashMap::new();
         if let Ok(Value::Array(sessions)) = wcdb.sessions() {
             for s in sessions {
-                let u = first_str(&s, &["username", "user_name", "userName"]);
-                let ts = js_int(
-                    ["sort_timestamp", "sortTimestamp"]
-                        .iter()
-                        .filter_map(|k| s.get(*k))
-                        .find(|v| truthy(v)),
-                )
-                .unwrap_or(0);
+                let u = first_str(&s, &["username"]);
+                let ts = js_int(s.get("sort_timestamp").filter(|v| truthy(v))).unwrap_or(0);
                 if !u.is_empty() && ts != 0 {
                     last_contact.insert(u, ts);
                 }
@@ -522,10 +386,8 @@ impl ServiceHub {
             if username.is_empty() || weflow_native::db::same_identity(&username, &me) {
                 continue;
             }
-            let local_type = row_int(row, &["local_type", "localType", "WCDB_CT_local_type"], 0);
-            let quan_pin = first_str(row, &["quan_pin", "quanPin", "WCDB_CT_quan_pin"])
-                .trim()
-                .to_string();
+            let local_type = row_int(row, "local_type", 0);
+            let quan_pin = first_str(row, &["quan_pin"]).trim().to_string();
             let lowered = username.to_lowercase();
             let openim = is_enterprise_openim(&username);
             if openim && !allowed_openim_by_local_type(&username, Some(local_type)) {

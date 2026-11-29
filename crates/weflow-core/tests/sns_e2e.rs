@@ -346,8 +346,12 @@ fn exports_json_html_and_arkmejson() {
     let ark: Value = serde_json::from_str(&outputs[2].1).unwrap();
     assert_eq!(ark["format"], "arkmejson");
     assert_eq!(ark["schemaVersion"], "1.0.0");
-    assert_eq!(ark["posts"][0]["author"]["wxid"], "wxid_bob");
-    assert_eq!(ark["posts"][0]["author"]["displayName"], "Bobby");
+    // 作者的名字取自联系人表中的那一行（没有微信号时不写 `alias` 和 `wechatId`）
+    assert_eq!(
+        ark["posts"][0]["author"],
+        serde_json::json!({ "username": "wxid_bob", "wxid": "wxid_bob", "remark": "Bobby", "nickName": "Bob",
+            "displayName": "Bobby" })
+    );
     assert_eq!(
         ark["posts"][0]["likesDetail"][0]["source"], "xml",
         "likes come from the post's like_user_list"

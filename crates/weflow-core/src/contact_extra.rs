@@ -51,18 +51,6 @@ fn value_text(v: &Value) -> String {
     }
 }
 
-/// 行中 `names` 里第一个存在的列的值（先按原名找，再不分大小写找）。
-fn field<'a>(row: &'a Value, names: &[&str]) -> Option<&'a Value> {
-    let obj = row.as_object()?;
-    names.iter().find_map(|n| {
-        obj.get(*n).or_else(|| {
-            obj.iter()
-                .find(|(k, _)| k.eq_ignore_ascii_case(n))
-                .map(|(_, v)| v)
-        })
-    })
-}
-
 /// 地区的一个部分，去掉 NUL 字符和 `-`、`null` 这类占位的值。
 fn normalize_part(raw: &str) -> String {
     let text = raw.replace('\0', "");
@@ -82,7 +70,7 @@ fn has_cjk(s: &str) -> bool {
 
 /// 行中 `extra_buffer` 的十六进制文字解码出的字节；没有或不是十六进制时为 `None`。
 fn extra_buffer_bytes(row: &Value) -> Option<Vec<u8>> {
-    let text = value_text(field(row, &["extra_buffer", "extraBuffer"])?);
+    let text = value_text(row.get("extra_buffer")?);
     let compact: String = text.split_whitespace().collect();
     if compact.len() < 2
         || !compact.len().is_multiple_of(2)
@@ -213,72 +201,10 @@ impl<'row> ContactRow<'row> {
 
 // ── 标签 ──
 
-/// 在 `columns` 中找第一个存在的候选列（不分大小写），返回它的实际名称。
-pub fn pick_column(columns: &[String], candidates: &[&str]) -> Option<String> {
-    candidates
-        .iter()
-        .find_map(|c| columns.iter().find(|n| n.eq_ignore_ascii_case(c)).cloned())
-}
-
 impl ContactRow<'_> {
-    /// 联系人的标签名：直接的标签列，其次是名称含 `label` 或 `tag` 的列（含 `img`、`head` 的除外），
-    /// 再次是 `extra_buffer` 字段 30 中的标签 ID 在 `label_names`（ID → 名称）中查到的名称。
+    /// 联系人的标签名：`extra_buffer` 字段 30 中的标签 ID 在 `label_names` 中查到的名称，
+    /// 按 ID 出现的顺序，重复的只列一次；`label_names` 是取自 `contact_label` 的 ID 到名称的对应表。
     pub fn labels(&self, label_names: &HashMap<i64, String>) -> Vec<String> {
-        let row = self.row;
-        fn split(value: &Value) -> Vec<String> {
-            let items: Vec<String> = match value {
-                Value::Array(a) => a.iter().map(|v| value_text(v).trim().to_string()).collect(),
-                other => {
-                    static SEP: OnceLock<Regex> = OnceLock::new();
-                    let text = value_text(other);
-                    rx(&SEP, "[；;、|]+")
-                        .replace_all(text.trim(), ",")
-                        .split(',')
-                        .map(|s| s.trim().to_string())
-                        .collect()
-                }
-            };
-            let mut seen = Vec::new();
-            for i in items.into_iter().filter(|s| !s.is_empty()) {
-                if !seen.contains(&i) {
-                    seen.push(i);
-                }
-            }
-            seen
-        }
-        if let Some(raw) = field(
-            row,
-            &[
-                "label_list",
-                "labelList",
-                "labels",
-                "label_names",
-                "labelNames",
-                "tags",
-                "tag_list",
-                "tagList",
-            ],
-        ) {
-            let direct = split(raw);
-            if !direct.is_empty() {
-                return direct;
-            }
-        }
-        if let Some(obj) = row.as_object() {
-            for (key, value) in obj {
-                let k = key.to_lowercase();
-                if !(k.contains("label") || k.contains("tag"))
-                    || k.contains("img")
-                    || k.contains("head")
-                {
-                    continue;
-                }
-                let fallback = split(value);
-                if !fallback.is_empty() {
-                    return fallback;
-                }
-            }
-        }
         static DIGITS: OnceLock<Regex> = OnceLock::new();
         let digits = rx(&DIGITS, r"\d+");
         let mut names: Vec<String> = Vec::new();
@@ -300,9 +226,8 @@ impl ContactRow<'_> {
         names
     }
 
-    /// 联系人的签名：签名或描述列，其次是名称像这类列的列，再次是 `extra_buffer` 的字段 4。
+    /// 联系人的签名：`description` 列，其次是 `extra_buffer` 的字段 4。
     pub fn signature(&self) -> String {
-        let row = self.row;
         let normalize = |raw: &str| -> String {
             let text = raw.replace('\0', "");
             let text = text.trim();
@@ -311,51 +236,10 @@ impl ContactRow<'_> {
                 _ => text.to_string(),
             }
         };
-        let names = [
-            "signature",
-            "sign",
-            "personal_signature",
-            "personalSignature",
-            "profile",
-            "introduction",
-            "detail_description",
-            "detailDescription",
-            "description",
-            "desc",
-            "contact_description",
-            "contactDescription",
-        ];
-        if let Some(v) = field(row, &names) {
+        if let Some(v) = self.row.get("description") {
             let direct = normalize(&value_text(v));
             if !direct.is_empty() {
                 return direct;
-            }
-        }
-        if let Some(obj) = row.as_object() {
-            for (key, value) in obj {
-                let k = key.to_lowercase();
-                let candidate = [
-                    "sign",
-                    "signature",
-                    "profile",
-                    "intro",
-                    "description",
-                    "detail",
-                    "desc",
-                ]
-                .iter()
-                .any(|t| k.contains(t));
-                if !candidate
-                    || ["avatar", "img", "head", "label", "tag"]
-                        .iter()
-                        .any(|t| k.contains(t))
-                {
-                    continue;
-                }
-                let text = normalize(&value_text(value));
-                if !text.is_empty() {
-                    return text;
-                }
             }
         }
         self.extra_strings(4)
@@ -507,44 +391,6 @@ fn city_name(raw: &str, province_raw: &str) -> String {
     text
 }
 
-/// 把一段地区文字拆开，逐个译成国家、省份或城市的中文名，再用空格连起来。
-fn region_text(raw: &str) -> String {
-    let text = normalize_part(raw);
-    if text.is_empty() {
-        return text;
-    }
-    static SPLIT: OnceLock<Regex> = OnceLock::new();
-    let tokens: Vec<String> = rx(&SPLIT, r"[\s,，、/|·]+")
-        .split(&text)
-        .map(normalize_part)
-        .filter(|t| !t.is_empty())
-        .collect();
-    if tokens.is_empty() {
-        return text;
-    }
-    let mut province_context = String::new();
-    let mapped: Vec<String> = tokens
-        .iter()
-        .map(|token| {
-            let country = country_name(token);
-            if country != *token {
-                return country;
-            }
-            let province = province_name(token);
-            if province != *token {
-                province_context = province.clone();
-                return province;
-            }
-            let city = city_name(token, &province_context);
-            if city != *token {
-                return city;
-            }
-            token.clone()
-        })
-        .collect();
-    mapped.join(" ").trim().to_string()
-}
-
 /// 是否不显示国家：国家为空，或者是中国且有省份或城市。
 fn hide_country(country: &str, has_province_or_city: bool) -> bool {
     if country.is_empty() {
@@ -557,73 +403,13 @@ fn hide_country(country: &str, has_province_or_city: bool) -> bool {
 }
 
 impl ContactRow<'_> {
-    /// 联系人的地区，写法如 `"广东 深圳"`；什么都不知道时为空。
+    /// 联系人的地区，写法如 `"广东 深圳"`：国家、省份和城市取自 `extra_buffer` 的字段 5、6、7；什么都不知道时为空。
     pub fn region(&self) -> String {
-        let row = self.row;
-        let pick_by_tokens = |tokens: &[&str]| -> String {
-            let Some(obj) = row.as_object() else {
-                return String::new();
-            };
-            for (key, value) in obj {
-                let k = key.to_lowercase();
-                if k.is_empty()
-                    || k.contains("avatar")
-                    || k.contains("img")
-                    || k.contains("head")
-                    || !tokens.iter().any(|t| k.contains(t))
-                {
-                    continue;
-                }
-                let text = normalize_part(&value_text(value));
-                if !text.is_empty() {
-                    return text;
-                }
-            }
-            String::new()
-        };
-        let direct = |names: &[&str], tokens: &[&str]| -> String {
-            let first = field(row, names)
-                .map(|v| normalize_part(&value_text(v)))
-                .unwrap_or_default();
-            if first.is_empty() {
-                pick_by_tokens(tokens)
-            } else {
-                first
-            }
-        };
-        let (direct_country, direct_province, direct_city) = (
-            direct(&["country", "Country"], &["country"]),
-            direct(&["province", "Province"], &["province"]),
-            direct(&["city", "City"], &["city"]),
-        );
-        let direct_region = direct(
-            &["region", "Region", "location", "area"],
-            &["region", "location", "area", "addr", "address"],
-        );
-        if !direct_region.is_empty() {
-            let normalized = region_text(&direct_region);
-            let parts: Vec<String> = normalized
-                .split_whitespace()
-                .map(normalize_part)
-                .filter(|p| !p.is_empty())
-                .collect();
-            if parts.len() > 1 && hide_country(&parts[0], true) {
-                return parts[1..].join(" ").trim().to_string();
-            }
-            return normalized;
-        }
         let extra = |n: u64| normalize_part(self.extra_strings(n).next().as_deref().unwrap_or(""));
-        let pick = |direct: &str, fallback: String| {
-            if direct.is_empty() {
-                fallback
-            } else {
-                direct.to_string()
-            }
-        };
-        let country = country_name(&pick(&direct_country, extra(5)));
-        let province_raw = pick(&direct_province, extra(6));
+        let country = country_name(&extra(5));
+        let province_raw = extra(6);
         let province = province_name(&province_raw);
-        let city = city_name(&pick(&direct_city, extra(7)), &province_raw);
+        let city = city_name(&extra(7), &province_raw);
         let has_province_or_city = !province.is_empty() || !city.is_empty();
         let mut parts: Vec<String> = Vec::new();
         if !hide_country(&country, has_province_or_city) {
@@ -714,18 +500,10 @@ mod tests {
         assert_eq!(contact.extra.get().map(|e| e.fields.len()), Some(5));
         assert_eq!(contact.labels(&names), ["Work"]);
         assert_eq!(contact.region(), "广东 深圳");
-        // 列中已经有答案的行不会解码它
-        let direct =
-            json!({ "signature": "s", "labels": "a", "region": "JP", "extra_buffer": "zz" });
+        // `description` 列中已经有签名的行，读签名时不解码它
+        let direct = json!({ "description": "s", "extra_buffer": "zz" });
         let contact = ContactRow::new(&direct);
-        assert_eq!(
-            (
-                contact.signature(),
-                contact.labels(&names),
-                contact.region()
-            ),
-            ("s".to_string(), vec!["a".to_string()], "日本".to_string())
-        );
+        assert_eq!(contact.signature(), "s");
         assert!(contact.extra.get().is_none());
     }
 
@@ -746,39 +524,17 @@ mod tests {
             contact_signature(&json!({ "remark": "x", "big_head_url": "http://sign" })),
             ""
         );
-        assert_eq!(
-            contact_signature(
-                &json!({ "detail_text": "found by key scan", "description_img": "no" })
-            ),
-            "found by key scan"
-        );
-        assert_eq!(
-            contact_signature(&json!({ "description_img": "no", "label_desc": "no" })),
-            "",
-            "image, label and tag columns never count"
-        );
-        assert_eq!(
-            contact_signature(&json!({ "my_signature_text": "scanned" })),
-            "scanned"
-        );
     }
 
     #[test]
-    fn labels_come_from_columns_or_extra_buffer_ids() {
+    fn labels_come_from_the_label_ids_in_extra_buffer() {
         let names: HashMap<i64, String> = [
             (1, "Family".to_string()),
             (2, "Work".to_string()),
             (3, "Gym".to_string()),
         ]
         .into();
-        assert_eq!(
-            contact_labels(&json!({ "labels": "A；B,A、C" }), &names),
-            ["A", "B", "C"]
-        );
-        assert_eq!(
-            contact_labels(&json!({ "label_list": ["x", "x", " y "] }), &names),
-            ["x", "y"]
-        );
+        // 按 ID 出现的顺序，重复的、0 和不认识的 ID 不列
         assert_eq!(
             contact_labels(
                 &json!({ "extra_buffer": buffer(&[(30, "2,1,2,99,0")]) }),
@@ -790,20 +546,9 @@ mod tests {
             contact_labels(&json!({ "extra_buffer": buffer(&[(30, "7")]) }), &names),
             Vec::<String>::new()
         );
-        assert!(
-            contact_labels(&json!({ "username": "x", "head_img_md5": "abc" }), &names).is_empty()
-        );
-        assert_eq!(contact_labels(&json!({ "tag_x": "t1" }), &names), ["t1"]);
-    }
-
-    #[test]
-    fn column_picking_ignores_case() {
-        let cols = vec!["Label_ID_".to_string(), "label_name_".to_string()];
-        assert_eq!(
-            pick_column(&cols, &["label_id_", "id"]).as_deref(),
-            Some("Label_ID_")
-        );
-        assert_eq!(pick_column(&cols, &["name"]), None);
+        // 微信给没有标签的联系人写空的字段 30
+        assert!(contact_labels(&json!({ "extra_buffer": buffer(&[(30, "")]) }), &names).is_empty());
+        assert!(contact_labels(&json!({ "username": "x" }), &names).is_empty());
     }
 
     #[test]
@@ -829,21 +574,6 @@ mod tests {
             "a bare domestic country is kept: nothing else says where"
         );
         assert_eq!(r("-", "null", "Hangzhou"), "杭州");
-    }
-
-    #[test]
-    fn direct_region_columns_win_over_extra_buffer() {
-        assert_eq!(
-            contact_region(
-                &json!({ "region": "CN Guangdong Shenzhen", "extra_buffer": buffer(&[(5, "JP")]) })
-            ),
-            "广东 深圳"
-        );
-        assert_eq!(contact_region(&json!({ "country": "JP" })), "日本");
-        assert_eq!(
-            contact_region(&json!({ "province": "浙江省", "city": "杭州市" })),
-            "浙江 杭州"
-        );
         assert_eq!(contact_region(&json!({ "username": "x" })), "");
     }
 

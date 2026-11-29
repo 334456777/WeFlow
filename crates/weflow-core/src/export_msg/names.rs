@@ -20,31 +20,22 @@ pub struct ContactInfo {
 }
 
 impl ContactInfo {
-    /// 从联系人的行 `v` 读出各个名字，键可以是 `snake_case` 或 `camelCase`；行里没有用户名时用 `username`。
+    /// 从联系人表的行 `v` 读出各个名字；行里没有用户名时用 `username`。
     pub fn from_value(username: &str, v: &Value) -> Self {
-        let s = |keys: &[&str]| {
-            keys.iter()
-                .filter_map(|k| v.get(*k).and_then(Value::as_str))
-                .find(|x| !x.is_empty())
-                .unwrap_or("")
-                .to_string()
-        };
+        let s = |key: &str| v.get(key).and_then(Value::as_str).unwrap_or("").to_string();
         ContactInfo {
             username: {
-                let u = s(&["username", "userName"]);
+                let u = s("username");
                 if u.is_empty() {
                     username.to_string()
                 } else {
                     u
                 }
             },
-            nickname: s(&["nickName", "nick_name", "nickname"]),
-            remark: s(&["remark"]),
-            alias: s(&["alias"]),
-            local_type: ["local_type", "localType"]
-                .iter()
-                .find_map(|k| v.get(*k).and_then(Value::as_i64))
-                .unwrap_or(0),
+            nickname: s("nick_name"),
+            remark: s("remark"),
+            alias: s("alias"),
+            local_type: v.get("local_type").and_then(Value::as_i64).unwrap_or(0),
         }
     }
 

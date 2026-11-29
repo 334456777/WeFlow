@@ -221,129 +221,6 @@ fn strip_emoji_owner_prefix(content: &str) -> String {
     rx(r"^\s*[01]\s*:\s*").replace(content, "").to_string()
 }
 
-fn record_field<'a>(rec: &'a Value, keys: &[&str]) -> Option<&'a Value> {
-    keys.iter()
-        .filter_map(|k| rec.get(*k))
-        .find(|v| !v.is_null())
-}
-
-fn coerce_string(v: Option<&Value>) -> String {
-    match v {
-        None | Some(Value::Null) => String::new(),
-        Some(Value::String(s)) => s.clone(),
-        Some(other) => other.to_string(),
-    }
-}
-
-fn coerce_bool(v: Option<&Value>) -> Option<bool> {
-    match v? {
-        Value::Null => None,
-        Value::Bool(b) => Some(*b),
-        Value::Number(n) => Some(n.as_f64() != Some(0.0)),
-        Value::String(s) => {
-            let n = s.trim().to_lowercase();
-            if n.is_empty() {
-                None
-            } else if [
-                "1", "true", "yes", "me", "self", "mine", "sent", "out", "outgoing",
-            ]
-            .contains(&n.as_str())
-            {
-                Some(true)
-            } else if [
-                "0", "false", "no", "friend", "peer", "other", "recv", "received", "in", "incoming",
-            ]
-            .contains(&n.as_str())
-            {
-                Some(false)
-            } else {
-                None
-            }
-        }
-        other => coerce_bool(Some(&Value::String(other.to_string()))),
-    }
-}
-
-struct EmojiCandidate {
-    is_me: Option<bool>,
-    md5: Option<String>,
-    url: Option<String>,
-    count: i64,
-}
-
-fn parse_emoji_candidate(item: &Value) -> EmojiCandidate {
-    let raw_content = coerce_string(record_field(
-        item,
-        &[
-            "content",
-            "xml",
-            "message_content",
-            "messageContent",
-            "msg",
-            "payload",
-            "raw",
-        ],
-    ));
-    let content = strip_emoji_owner_prefix(&raw_content);
-    let count = record_field(item, &["count", "cnt", "times", "total", "num"])
-        .map(num)
-        .filter(|n| *n > 0)
-        .unwrap_or(0);
-    let direct_md5 = normalize_emoji_md5(&coerce_string(record_field(
-        item,
-        &["md5", "emojiMd5", "emoji_md5", "emd5"],
-    )));
-    let md5 = direct_md5.or_else(|| extract_emoji_md5(&content));
-    let direct_url = normalize_emoji_url(&coerce_string(record_field(
-        item,
-        &[
-            "cdnUrl",
-            "cdnurl",
-            "emojiUrl",
-            "emoji_url",
-            "url",
-            "thumbUrl",
-            "thumburl",
-        ],
-    )));
-    let url = direct_url.or_else(|| extract_emoji_url(&content));
-    // 谁发的
-    let mut is_me = coerce_bool(record_field(
-        item,
-        &[
-            "isMe", "is_me", "isSent", "is_sent", "isSend", "is_send", "fromMe", "from_me",
-        ],
-    ));
-    if is_me.is_none() {
-        let side = coerce_string(record_field(
-            item,
-            &["side", "sender", "from", "owner", "role", "direction"],
-        ))
-        .trim()
-        .to_lowercase();
-        if ["me", "self", "mine", "out", "outgoing", "sent"].contains(&side.as_str()) {
-            is_me = Some(true);
-        } else if [
-            "friend", "peer", "other", "in", "incoming", "received", "recv",
-        ]
-        .contains(&side.as_str())
-        {
-            is_me = Some(false);
-        }
-    }
-    if is_me.is_none() {
-        if let Some(c) = rx(r"^\s*([01])\s*:\s*").captures(&raw_content) {
-            is_me = Some(&c[1] == "1");
-        }
-    }
-    EmojiCandidate {
-        is_me,
-        md5,
-        url,
-        count,
-    }
-}
-
 /// 从表情消息的 XML 中读出的 md5 和 CDN 地址。
 fn emoji_of(content: &str) -> (Option<String>, Option<String>) {
     let stripped = strip_emoji_owner_prefix(content);
@@ -395,10 +272,8 @@ impl ServiceHub {
             .unwrap_or_default();
         rows.iter()
             .map(|r| {
-                ["username", "user_name", "userName"]
-                    .iter()
-                    .filter_map(|k| r.get(*k).and_then(Value::as_str))
-                    .find(|s| !s.is_empty())
+                r.get("username")
+                    .and_then(Value::as_str)
                     .unwrap_or("")
                     .to_string()
             })
@@ -464,31 +339,22 @@ impl ServiceHub {
                 continue;
             };
             for t in tables {
-                let name = ["table_name", "name"]
-                    .iter()
-                    .find_map(|k| t.get(*k).and_then(Value::as_str))
-                    .unwrap_or("")
-                    .trim()
-                    .to_string();
-                let db = ["db_path", "dbPath"]
-                    .iter()
-                    .find_map(|k| t.get(*k).and_then(Value::as_str))
-                    .unwrap_or("")
-                    .trim()
-                    .to_string();
+                let text = |key: &str| {
+                    t.get(key)
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim()
+                        .to_string()
+                };
+                let (name, db) = (text("table_name"), text("db_path"));
                 if name.is_empty() || db.is_empty() {
                     continue;
                 }
                 let Ok(range) = wcdb.message_table_time_range(&db, &name) else {
                     continue;
                 };
-                let ts = |keys: &[&str]| {
-                    let n = keys
-                        .iter()
-                        .filter_map(|k| range.get(*k))
-                        .map(fnum)
-                        .find(|n| *n != 0.0)
-                        .unwrap_or(0.0);
+                let ts = |key: &str| {
+                    let n = range.get(key).map_or(0.0, fnum);
                     if n <= 0.0 || !n.is_finite() {
                         0
                     } else if n > 1e12 {
@@ -497,11 +363,7 @@ impl ServiceHub {
                         crate::num::saturating_i64(n.floor())
                     }
                 };
-                Self::add_years_from_range(
-                    &mut years,
-                    ts(&["first_ts", "firstTs", "min_ts", "minTs"]),
-                    ts(&["last_ts", "lastTs", "max_ts", "maxTs"]),
-                );
+                Self::add_years_from_range(&mut years, ts("first_ts"), ts("last_ts"));
             }
         }
         let mut strategy = "table-scan";
@@ -1425,29 +1287,8 @@ impl ServiceHub {
 
         let (mut my_md5, mut my_url, mut my_count) = (None::<String>, None::<String>, -1i64);
         let (mut fr_md5, mut fr_url, mut fr_count) = (None::<String>, None::<String>, -1i64);
-        for item in cpp
-            .get("emojis")
-            .and_then(Value::as_array)
-            .map(|a| a.as_slice())
-            .unwrap_or(&[])
-        {
-            let c = parse_emoji_candidate(item);
-            let (Some(md5), Some(is_me)) = (c.md5.clone(), c.is_me) else {
-                continue;
-            };
-            if c.count <= 0 {
-                continue;
-            }
-            if is_me {
-                if c.count > my_count {
-                    (my_count, my_md5, my_url) = (c.count, Some(md5), c.url);
-                }
-            } else if c.count > fr_count {
-                (fr_count, fr_md5, fr_url) = (c.count, Some(md5), c.url);
-            }
-        }
-        if emoji_count > 0 && (my_md5.is_none() || fr_md5.is_none()) {
-            // 后备：逐条扫描会话
+        // 只读数据库层只数表情的条数，双方最常用的表情在这里逐条扫描会话得出
+        if emoji_count > 0 {
             let mut tally: Vec<(bool, String, Option<String>, i64)> = Vec::new();
             if let Ok(cursor) = wcdb.open_message_cursor(
                 friend,
@@ -1496,19 +1337,11 @@ impl ServiceHub {
                     fr_top = Some(t);
                 }
             }
-            if my_md5.is_none() {
-                if let Some(t) = my_top {
-                    my_md5 = Some(t.1.clone());
-                    my_url = my_url.or(t.2.clone());
-                    my_count = t.3;
-                }
+            if let Some(t) = my_top {
+                (my_md5, my_url, my_count) = (Some(t.1.clone()), t.2.clone(), t.3);
             }
-            if fr_md5.is_none() {
-                if let Some(t) = fr_top {
-                    fr_md5 = Some(t.1.clone());
-                    fr_url = fr_url.or(t.2.clone());
-                    fr_count = t.3;
-                }
+            if let Some(t) = fr_top {
+                (fr_md5, fr_url, fr_count) = (Some(t.1.clone()), t.2.clone(), t.3);
             }
         }
         // 消息里没有地址的表情：用表情数据库中给它记的地址
