@@ -40,6 +40,7 @@
   - PR 描述用中文，用 `fixed`、`closed` 关联 issue；
   - 加标签，加入看板并设为 In Review。
 - 用户能看到的行为变了，先推送 Wiki，再合并 PR。
+- 开了自动合并后，在后台等到它合并或有检查失败，做法见 skill [weflow-pr](../.agents/skills/weflow-pr/SKILL.md#等-ci) 的「等 CI」：GitHub 合并时不会通知你。
 - 合并后，主工作副本要 `git pull`，删掉 worktree 和它的 target 目录。
 
 ## 同时有多个 bug
