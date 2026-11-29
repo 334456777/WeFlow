@@ -1026,6 +1026,71 @@ fn a_silence_scan_tells_of_each_new_insight() {
     );
 }
 
+/// 无法读取会话绑定的微博时，见解照常写出，stderr 上的一行警告写明会话和原因（#1406）。
+/// UID 不合法、Cookie 的 JSON 中没有微博的条目时不联网就失败；中文的警告中原因也是中文。
+/// 警告直接写到进程的 stderr，进程内的测试读取不到，因此运行 `weflow`，读它的 stderr。
+#[test]
+fn a_weibo_read_that_fails_is_warned_of() {
+    let fake = weflow_fake_model::FakeModel::start().unwrap();
+    let root = temp_root("insight-weibo");
+    let home = insight_home(&root, &fake);
+    let set = |key: &str, value: &str| {
+        let (exit, _, stderr) = run_cli(&home, &["config", "set", key, value]);
+        assert_eq!(exit, 0, "{key}: {stderr}");
+    };
+    let warnings = |lang: &str| -> Vec<String> {
+        let out = weflow(&home)
+            .env("WEFLOW_LANG", lang)
+            .args(["--json", "insight", "trigger", "wxid_bob"])
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert_eq!(out.status.code(), Some(0), "{lang}: {stderr}");
+        let record =
+            serde_json::from_slice::<Value>(&out.stdout).unwrap()["data"]["record"].clone();
+        assert_eq!(record["sessionId"], "wxid_bob", "{lang}: {record}");
+        stderr
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .filter(|event| event["type"] == "warning")
+            .map(|event| event["message"].as_str().unwrap().to_string())
+            .collect()
+    };
+    set("ai_insight_allow_social_context", "true");
+    set(
+        "ai_insight_weibo_bindings",
+        r#"{"wxid_bob": {"uid": "not-a-uid"}}"#,
+    );
+    assert_eq!(
+        warnings("en"),
+        [
+            r#"insight: Reading the Weibo posts of "Bobby" failed, so the model is asked without them: not a Weibo UID; give at least 5 digits, or a link such as weibo.com/u/<uid>"#
+        ]
+    );
+    assert_eq!(
+        warnings("zh"),
+        ["见解：读取「Bobby」的微博失败，这次提问不带微博：不是有效的微博 UID；应为至少 5 位数字，或 weibo.com/u/<uid> 这样的链接"]
+    );
+    set(
+        "ai_insight_weibo_bindings",
+        r#"{"wxid_bob": {"uid": "1234567890"}}"#,
+    );
+    set(
+        "ai_insight_weibo_cookie",
+        r#"[{"domain": ".example.com", "name": "SUB", "value": "x"}]"#,
+    );
+    assert_eq!(
+        warnings("en"),
+        [
+            r#"insight: Reading the Weibo posts of "Bobby" failed, so the model is asked without them: no usable Weibo cookie entries found in the cookie JSON"#
+        ]
+    );
+    assert_eq!(
+        warnings("zh"),
+        ["见解：读取「Bobby」的微博失败，这次提问不带微博：Cookie 的 JSON 中没有可用于微博的条目"]
+    );
+}
+
 /// `insight today-stats` 由服务自己回答（#1264）：计数保存在服务进程中的见解引擎里，子进程里的命令看不到。
 /// 比服务的启动时间新的消息算作活动，引擎为它写出见解，这个路由就把它计入。
 #[test]

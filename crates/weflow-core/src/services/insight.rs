@@ -77,7 +77,7 @@ fn skipped_message(name: &str, chat_sent: bool) -> String {
         )
 }
 
-/// 引擎的一次失败：在 stderr 上给出警告，然后继续处理下一个会话。
+/// 引擎的一次失败：在 stderr 上给出警告，跳过失败的这一步，引擎接着工作。
 fn log_failure(why: &str) {
     crate::output::warn(&format!("{}{why}", tr("insight: ", "见解：")));
 }
@@ -663,7 +663,9 @@ impl ServiceHub {
         )
     }
 
-    async fn insight_social_section(&self, session_id: &str) -> String {
+    /// 会话绑定的微博 UID（`ai_insight_weibo_bindings`）最近的公开微博，写成提示词的一节；
+    /// 没有开启、没有绑定或没有可用的微博时为空。读取失败时这次提问不带微博，警告写明会话 `name` 和原因。
+    async fn insight_social_section(&self, session_id: &str, name: &str) -> String {
         let c = self.fresh_config();
         let p = &self.profile_name;
         if !c.setting(Some(p), &keys::AI_INSIGHT_ALLOW_SOCIAL_CONTEXT) {
@@ -682,8 +684,16 @@ impl ServiceHub {
             return String::new();
         }
         let count = c.setting(Some(p), &keys::AI_INSIGHT_SOCIAL_CONTEXT_COUNT);
-        let Ok(posts) = crate::weibo::fetch_recent_posts(&uid, &cookie, count).await else {
-            return String::new();
+        let posts = match crate::weibo::fetch_recent_posts(&uid, &cookie, count).await {
+            Ok(posts) => posts,
+            Err(why) => {
+                // 原因先翻译：`localize` 按模板整句匹配，不翻译 `{}` 捕获的文字
+                let why = crate::locale::localize(why);
+                log_failure(&crate::locale::localize(format!(
+                    "Reading the Weibo posts of \"{name}\" failed, so the model is asked without them: {why}"
+                )));
+                return String::new();
+            }
         };
         if posts.is_empty() {
             return String::new();
@@ -758,7 +768,7 @@ impl ServiceHub {
             }
         }
         let moments = self.insight_moments_section(session_id);
-        let social = self.insight_social_section(session_id).await;
+        let social = self.insight_social_section(session_id, &name).await;
         let custom = cfg_str(&c, p, "ai_insight_system_prompt");
         let system = if custom.trim().is_empty() {
             ins::default_system_prompt().to_string()
