@@ -2,7 +2,7 @@
 import { useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
 import { ArrowClockwise, ArrowRight, ChatCircleDots, CircleNotch, Copy, Lightbulb, MagnifyingGlass, Sparkle, Trash } from '@phosphor-icons/react';
-import { ApiError } from '../api/client';
+import { apiReason } from '../api/client';
 import { clearInsights, getInsightLog, reasonLabel, triggerInsight, type InsightContact, type InsightLog, type InsightRecord } from '../api/insights';
 import { getInsightSessions, noSessionAllowed } from '../api/settings';
 import { Avatar } from '../Avatar';
@@ -12,8 +12,6 @@ import { GridSkeleton, ListSkeleton, MomentsSkeleton } from '../Skeleton';
 import type { InsightsState } from './useInsights';
 import { SampleNote } from '../shell/sample';
 import { locale, t } from '../i18n';
-
-const reason = (problem: unknown, fallback: string) => (problem instanceof ApiError && problem.message) || fallback;
 
 /** 见解旁边的列表：选全部见解或一个会话的见解，以及搜索的关键词。 */
 export function InsightContacts({ state, selected, onSelect, keyword, onKeyword, onRetry }: {
@@ -190,7 +188,7 @@ export function InsightTrigger({ session, name, onDone, onSettings }: {
       setNote({ text: done.record ? t('已为「{name}」写下一条见解。', { name: done.record.displayName }) : (done.message || t('已完成。')) });
       onDone();
     } catch (problem) {
-      setNote({ text: reason(problem, t('没有生成见解。')), error: true });
+      setNote({ text: apiReason(problem, t('没有生成见解。')), error: true });
     } finally {
       setBusy(false);
     }
@@ -224,7 +222,7 @@ export function InsightClear({ session, name, count, onDone }: { session: string
       setAsking(false);
       onDone();
     } catch (problem) {
-      setNote({ text: reason(problem, t('删除失败，请重试。')), error: true });
+      setNote({ text: apiReason(problem, t('删除失败，请重试。')), error: true });
     } finally {
       setBusy(false);
     }

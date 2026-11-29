@@ -4,9 +4,10 @@ import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 import { ArrowsClockwise, CircleNotch, Trash } from '@phosphor-icons/react';
 import { WEB, type Health } from '../api/backend';
+import { apiReason } from '../api/client';
 import { listKept, listPublished, pickVersion, pruneVersions, shownVersion, type KeptVersion, type PublishedVersion } from '../api/webVersions';
 import { formatSize } from '../format';
-import { NoteLine, reason, SettingRow, SettingsGroup, type Note } from './layout';
+import { NoteLine, SettingRow, SettingsGroup, type Note } from './layout';
 import { t } from '../i18n';
 
 /** 一个版本的一行：本机保存的信息和发布源给出的信息，至少有其中之一。 */
@@ -57,7 +58,7 @@ export function WebVersions({ health, onReload = () => window.location.reload() 
   useEffect(() => {
     const controller = new AbortController();
     listKept(controller.signal).then(list => setKept(Array.isArray(list) ? list : []), problem => {
-      if (!controller.signal.aborted) { setKept([]); setNote({ text: reason(problem, t('读不到本机的网页版本。')), error: true }); }
+      if (!controller.signal.aborted) { setKept([]); setNote({ text: apiReason(problem, t('读不到本机的网页版本。')), error: true }); }
     });
     return () => controller.abort();
   }, [round]);
@@ -70,7 +71,7 @@ export function WebVersions({ health, onReload = () => window.location.reload() 
       const latest = newest(list);
       setNote({ text: latest === null ? t('没有适用于这个 weflow 的已发布版本。') : latest === WEB.version ? t('已经是最新的适用版本。') : t('有新的适用版本 {version}。', { version: latest }) });
     } catch (problem) {
-      setNote({ text: reason(problem, t('读不到已发布的版本。')), error: true });
+      setNote({ text: apiReason(problem, t('读不到已发布的版本。')), error: true });
     } finally {
       setBusy(null);
     }
@@ -87,7 +88,7 @@ export function WebVersions({ health, onReload = () => window.location.reload() 
       setNote({ text: t('已选定 {version}。这次 weflow serve 指定了要显示的网页，下次启动时换上。', { version: chosen.version }) });
       setRound(n => n + 1);
     } catch (problem) {
-      setNote({ text: reason(problem, t('换版本失败，请重试。')), error: true });
+      setNote({ text: apiReason(problem, t('换版本失败，请重试。')), error: true });
     } finally {
       setBusy(null);
     }
@@ -103,7 +104,7 @@ export function WebVersions({ health, onReload = () => window.location.reload() 
       setNote({ text: removed + shown });
       setRound(n => n + 1);
     } catch (problem) {
-      setNote({ text: reason(problem, t('清理失败，请重试。')), error: true });
+      setNote({ text: apiReason(problem, t('清理失败，请重试。')), error: true });
     } finally {
       setBusy(null);
     }

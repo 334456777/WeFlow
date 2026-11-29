@@ -2,7 +2,7 @@
 // 图片和视频经过 `/api/sns/media` 读取，它从微信的服务器下载一次后保存下来。
 import { useEffect, useRef, useState } from 'react';
 import { ArrowClockwise, CircleNotch, Heart, ImageBroken, LinkSimple, MapPin, Play } from '@phosphor-icons/react';
-import { ApiError } from '../api/client';
+import { apiReason } from '../api/client';
 import { getTimeline, isVideo, isWechatMedia, snsMediaUrl, SNS_PAGE, type SnsFilter, type SnsMedia, type SnsPost } from '../api/sns';
 import { Avatar } from '../Avatar';
 import type { Preview } from '../MessageMedia';
@@ -16,7 +16,7 @@ type FeedState =
   | { status: 'ready'; posts: SnsPost[]; hasMore: boolean; more: boolean; error?: string }
   | { status: 'error'; message: string };
 
-const errorOf = (problem: unknown) => (problem instanceof ApiError && problem.message) || t('读取朋友圈失败');
+const errorOf = (problem: unknown) => apiReason(problem, t('读取朋友圈失败'));
 
 /** 朋友圈时间线。每个服务端或账号、每个筛选条件要给它不同的 `key`，换了之后从头开始。 */
 export function MomentsFeed({ filter, scroller, onPreview }: {

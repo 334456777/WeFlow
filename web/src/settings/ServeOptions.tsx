@@ -3,9 +3,10 @@
 import { useEffect, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import { ArrowRight, CircleNotch } from '@phosphor-icons/react';
+import { apiReason } from '../api/client';
 import { getSetting, setSetting, unsetSetting } from '../api/settings';
 import { GridSkeleton } from '../Skeleton';
-import { NoteLine, reason, SaveBar, SettingRow, SettingsGroup, Toggle, wholeIn, wholeWarning, type Note } from './layout';
+import { NoteLine, SaveBar, SettingRow, SettingsGroup, Toggle, wholeIn, wholeWarning, type Note } from './layout';
 import { msg, t } from '../i18n';
 
 /** 整数选项，带标签和没有保存时服务端使用的值；显示时经过 t()。 */
@@ -49,7 +50,7 @@ export function ServeOptions({ onAi }: { onAi(): void }) {
     Promise.all(KEYS.map(k => getSetting(k, controller.signal))).then(values => {
       const read = Object.fromEntries(KEYS.map((k, i) => [k, values[i] ?? '']));
       setSaved(read); setForm(read);
-    }, problem => { if (!controller.signal.aborted) setNote({ text: reason(problem, t('读不到启动选项。')), error: true }); });
+    }, problem => { if (!controller.signal.aborted) setNote({ text: apiReason(problem, t('读不到启动选项。')), error: true }); });
     return () => controller.abort();
   }, []);
   const set = (key: string, value: string) => setForm(old => (old ? { ...old, [key]: value } : old));
@@ -77,7 +78,7 @@ export function ServeOptions({ onAi }: { onAi(): void }) {
       }
       setNote({ text: t('已保存，重启 weflow serve 后生效。') });
     } catch (problem) {
-      setNote({ text: reason(problem, t('保存失败，请重试。')), error: true });
+      setNote({ text: apiReason(problem, t('保存失败，请重试。')), error: true });
     } finally {
       setSaved(next);
       setBusy(false);

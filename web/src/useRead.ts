@@ -1,6 +1,6 @@
 // 视图随进展显示的一次 `weflow serve` 读取：读取中、读到的回答，或者失败的原因。
 import { useEffect, useRef, useState } from 'react';
-import { ApiError } from './api/client';
+import { apiReason } from './api/client';
 import { t } from './i18n';
 
 /** 一次读取的状态：读取中、读到的回答，或者用文字写的失败原因。 */
@@ -17,7 +17,7 @@ export function useRead<T>(key: string, read: (signal: AbortSignal) => Promise<T
     setState({ status: 'loading' });
     // 已经换掉的 key 的回答不显示：与别处共用的读取不会随中止而取消，它的回答仍会到来
     latest.current(controller.signal).then(value => { if (!controller.signal.aborted) setState({ status: 'ready', value }); }, problem => {
-      if (!controller.signal.aborted) setState({ status: 'error', message: (problem instanceof ApiError && problem.message) || t('读取失败') });
+      if (!controller.signal.aborted) setState({ status: 'error', message: apiReason(problem, t('读取失败')) });
     });
     return () => controller.abort();
   }, [key, round]);

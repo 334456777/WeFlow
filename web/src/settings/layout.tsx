@@ -2,11 +2,7 @@
 // 行上的开关、保存多组表单的保存栏、说明操作结果的一行字，以及需要服务端的分区在没有服务端时显示的内容。
 import type { ReactNode } from 'react';
 import { Plugs } from '@phosphor-icons/react';
-import { ApiError } from '../api/client';
 import { t } from '../i18n';
-
-/** 服务端说明的出错原因；没有时为 `fallback`。 */
-export const reason = (problem: unknown, fallback: string) => (problem instanceof ApiError && problem.message) || fallback;
 
 /**
  * `text` 是否为空，或者是 `min` 到 `max` 之间的整数：这是 `config set` 对相应的键接受的范围

@@ -5,7 +5,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode, RefObject } from 'react';
 import { ArrowSquareOut, CaretDown, ChatsCircle, CircleNotch, FilePdf, FileText, MagnifyingGlass, Warning, X } from '@phosphor-icons/react';
-import { ApiError } from '../api/client';
+import { apiReason } from '../api/client';
 import type { ChatSession } from '../api/chat';
 import { listResources, voiceSeconds, type Resource, type ResourceQuery, type ResourceType } from '../api/details';
 import { mediaUrl, type ParsedMessage } from '../api/messages';
@@ -57,7 +57,7 @@ type Pages =
   | { status: 'error'; message: string }
   | { status: 'ready'; items: Resource[]; next: string | null; more: boolean; error?: string };
 
-const errorOf = (problem: unknown) => (problem instanceof ApiError && problem.message) || t('读取资源失败');
+const errorOf = (problem: unknown) => apiReason(problem, t('读取资源失败'));
 
 /** `query` 已经读到的各页，读取下一页的 `more`，以及从第一页重读的函数。 */
 function usePages(query: ResourceQuery): [Pages, () => void, () => void] {

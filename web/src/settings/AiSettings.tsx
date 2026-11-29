@@ -4,12 +4,13 @@
 import { useEffect, useId, useState } from 'react';
 import type { FormEvent } from 'react';
 import { ArrowRight, CheckCircle, CircleNotch, Key, ListBullets, Plugs, WarningCircle } from '@phosphor-icons/react';
+import { apiReason } from '../api/client';
 import type { ModelApiFormat, ModelInfo, ModelProbe } from '../api/contract.gen';
 import { AI_KEYS, getInsightSessions, getSetting, listModels, sameSessions, setInsightSessions, setSetting, testAi, unsetSetting, type InsightSessions as Sessions } from '../api/settings';
 import type { Profile } from '../api/setup';
 import { GridSkeleton } from '../Skeleton';
 import { InsightSessions } from './InsightSessions';
-import { NoteLine, reason, SaveBar, SettingRow, SettingsGroup, Toggle, wholeIn, wholeWarning, type Note } from './layout';
+import { NoteLine, SaveBar, SettingRow, SettingsGroup, Toggle, wholeIn, wholeWarning, type Note } from './layout';
 import { endpointOf, formatInfo, formatOf, FORMATS, SUGGESTED_MODELS } from './modelApi';
 import { t } from '../i18n';
 
@@ -53,7 +54,7 @@ export function AiSetting({ profile, engine, onSaved, onServe }: {
       const read = { ...Object.fromEntries(AI_KEYS.map((k, i) => [k, values[i] ?? ''])), key: '' } as AiForm;
       setSaved(read); setForm(read);
       setSavedSessions(chosen); setSessions(chosen);
-    }, problem => { if (!controller.signal.aborted) setNote({ text: reason(problem, t('读不到 AI 设置。')), error: true }); });
+    }, problem => { if (!controller.signal.aborted) setNote({ text: apiReason(problem, t('读不到 AI 设置。')), error: true }); });
     return () => controller.abort();
   }, []);
   const set = (key: keyof AiForm, value: string) => setForm(old => (old ? { ...old, [key]: value } : old));
@@ -101,7 +102,7 @@ export function AiSetting({ profile, engine, onSaved, onServe }: {
       setTest(null);
       onSaved();
     } catch (problem) {
-      setNote({ text: reason(problem, t('保存失败，请重试。')), error: true });
+      setNote({ text: apiReason(problem, t('保存失败，请重试。')), error: true });
     } finally {
       setBusy(null);
     }
@@ -112,13 +113,13 @@ export function AiSetting({ profile, engine, onSaved, onServe }: {
       const reply = await testAi();
       setTest(reply.probe ? { probe: reply.probe } : { error: reply.message || t('没有回应。') });
     } catch (problem) {
-      setTest({ error: reason(problem, t('没有回应。')) });
+      setTest({ error: apiReason(problem, t('没有回应。')) });
     }
   };
   const fetchModels = async () => {
     setModels({ running: true });
     try { setModels({ list: (await listModels()).models }); }
-    catch (problem) { setModels({ error: reason(problem, t('读不到模型列表。')) }); }
+    catch (problem) { setModels({ error: apiReason(problem, t('读不到模型列表。')) }); }
   };
 
   if (!form) return <SettingsGroup>{note ? <NoteLine note={note} /> : <GridSkeleton label={t('正在读取 AI 设置')} cells={4} />}</SettingsGroup>;

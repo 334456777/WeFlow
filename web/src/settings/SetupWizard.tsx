@@ -4,7 +4,7 @@ import { useEffect, useState, useSyncExternalStore } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import { ArrowClockwise, Check, CircleNotch, FolderOpen, Key, X } from '@phosphor-icons/react';
 import type { Health } from '../api/backend';
-import { ApiError, sampling } from '../api/client';
+import { ApiError, apiReason, sampling } from '../api/client';
 import { isFinished, jobEventsUrl } from '../api/jobs';
 import { onPresence, present } from '../api/presence';
 import {
@@ -13,7 +13,6 @@ import {
 } from '../api/setup';
 import { SteadyLabel } from '../Chip';
 import { findJob, removeJob, runJob, type JobsState } from '../jobs/useJobs';
-import { reason } from './layout';
 import { msg, t } from '../i18n';
 
 /** 配置的各步，按顺序；名称用 `msg()` 标出。 */
@@ -50,7 +49,7 @@ function DirStep({ profile, onSaved }: { profile: Profile | undefined; onSaved()
     detectDirs(controller.signal).then(found => {
       setDirs(found);
       setRoot(old => old || (found.length === 1 ? found[0] : ''));
-    }, problem => { if (!controller.signal.aborted) { setDirs([]); setNote({ text: reason(problem, t('查找微信数据目录失败。')), error: true }); } });
+    }, problem => { if (!controller.signal.aborted) { setDirs([]); setNote({ text: apiReason(problem, t('查找微信数据目录失败。')), error: true }); } });
     return () => controller.abort();
   }, []);
 
@@ -65,7 +64,7 @@ function DirStep({ profile, onSaved }: { profile: Profile | undefined; onSaved()
     }, problem => {
       if (controller.signal.aborted) return;
       setAccounts([]);
-      setNote({ text: reason(problem, t('这个文件夹里没有找到微信账号。')) + ' ' + t('换一个文件夹试试，它应当是微信的数据目录（如 xwechat_files）。'), error: true });
+      setNote({ text: apiReason(problem, t('这个文件夹里没有找到微信账号。')) + ' ' + t('换一个文件夹试试，它应当是微信的数据目录（如 xwechat_files）。'), error: true });
     });
     return () => controller.abort();
   }, [root]);
@@ -78,7 +77,7 @@ function DirStep({ profile, onSaved }: { profile: Profile | undefined; onSaved()
       await setConfig('wxid', wxid);
       onSaved();
     } catch (problem) {
-      setNote({ text: reason(problem, t('保存失败，请重试。')), error: true });
+      setNote({ text: apiReason(problem, t('保存失败，请重试。')), error: true });
     } finally {
       setBusy(false);
     }
@@ -186,7 +185,7 @@ function KeyStep({ profile, platform, jobs, onSaved, onNext }: {
     setNote(null);
     setStarting(true);
     try { setWatched((await runJob(t('获取数据库密钥'), 'POST', 'key/db', { save: true }, false)).id); }
-    catch (problem) { setNote({ text: reason(problem, t('没有开始，请重试。')), error: true }); }
+    catch (problem) { setNote({ text: apiReason(problem, t('没有开始，请重试。')), error: true }); }
     finally { setStarting(false); }
   };
   const cancel = () => { if (job) removeJob(job.id).catch(() => setNote({ text: t('取消失败，请重试。'), error: true })); };
@@ -198,7 +197,7 @@ function KeyStep({ profile, platform, jobs, onSaved, onNext }: {
       setNote({ text: t('已保存数据库密钥。') });
       onSaved();
     } catch (problem) {
-      setNote({ text: reason(problem, t('保存失败，请重试。')), error: true });
+      setNote({ text: apiReason(problem, t('保存失败，请重试。')), error: true });
     }
   };
 
@@ -247,7 +246,7 @@ function ImageStep({ profile, platform, onSaved, onNext }: {
       setNote(await fromCache());
       onSaved();
     } catch (problem) {
-      setNote({ text: reason(problem, t('获取图片密钥失败。')) + ' ' + t('先在微信里打开几张图片，再重试。'), error: true });
+      setNote({ text: apiReason(problem, t('获取图片密钥失败。')) + ' ' + t('先在微信里打开几张图片，再重试。'), error: true });
     } finally {
       setBusy(false);
     }
@@ -267,7 +266,7 @@ function ImageStep({ profile, platform, onSaved, onNext }: {
 
 /** 用网页自己的话说明 `db test` 失败的原因，以及能改正它的那一步。 */
 function testFailure(problem: unknown): { text: string; back: Step } {
-  const message = reason(problem, t('打不开数据库。'));
+  const message = apiReason(problem, t('打不开数据库。'));
   if (problem instanceof ApiError && problem.code === 'config_error') {
     if (/db_path|wxid/.test(message)) return { text: t('还没有设置数据库目录。'), back: 'dir' };
     if (/decrypt_key/.test(message)) return { text: t('还没有数据库密钥。'), back: 'key' };

@@ -4,10 +4,11 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Check, MagnifyingGlass, WarningCircle } from '@phosphor-icons/react';
 import { getExcludeCandidates, type Candidate } from '../api/analytics';
+import { apiReason } from '../api/client';
 import type { InsightSessionMode, InsightSessions as Sessions } from '../api/settings';
 import { Segmented } from '../Segmented';
 import { ListSkeleton } from '../Skeleton';
-import { reason, SettingRow, SettingsGroup } from './layout';
+import { SettingRow, SettingsGroup } from './layout';
 import { locale, msg, t } from '../i18n';
 
 /** 名单的两种用法，按选项里的顺序。 */
@@ -38,7 +39,7 @@ export function InsightSessions({ value, saved, onChange }: { value: Sessions; s
     const controller = new AbortController();
     setPeople(null);
     getExcludeCandidates(controller.signal).then(list => setPeople(Array.isArray(list) ? list : []), problem => {
-      if (!controller.signal.aborted) setPeople({ error: reason(problem, t('读不到私聊列表。')) });
+      if (!controller.signal.aborted) setPeople({ error: apiReason(problem, t('读不到私聊列表。')) });
     });
     return () => controller.abort();
   }, [round]);

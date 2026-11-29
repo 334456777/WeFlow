@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ApiError } from '../api/client';
+import { apiReason } from '../api/client';
 import { onLive, useLive } from '../api/live';
 import { currentScope, onNewScope } from '../api/scope';
 import { getMessages, PAGE_SIZE, type PageFrom, type ParsedMessage } from '../api/messages';
@@ -70,7 +70,7 @@ onLive(event => {
   else cache.delete(event.sessionId);
 });
 
-const messageOf = (problem: unknown) => (problem instanceof ApiError && problem.message) || t('读取消息失败');
+const messageOf = (problem: unknown) => apiReason(problem, t('读取消息失败'));
 
 /** 目标附近的消息：某一天开始的一页，或者搜索结果前后的消息。 */
 async function threadAt(sessionId: string, target: Target, seq: number, signal: AbortSignal): Promise<Thread> {

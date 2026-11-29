@@ -4,7 +4,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { Article, ArrowClockwise, CircleNotch, Image as ImageIcon } from '@phosphor-icons/react';
-import { ApiError } from '../api/client';
+import { apiReason } from '../api/client';
 import { BIZ_PAGE, getBizPushes, type BizArticle, type BizPush } from '../api/biz';
 import type { ChatSession } from '../api/chat';
 import { LIVE_READ_MS, useGathered, useLive } from '../api/live';
@@ -24,7 +24,7 @@ interface Feed {
 
 const LOADING: Feed = { status: 'loading', pushes: [], hasMore: false, loadingMore: false };
 
-const messageOf = (problem: unknown) => (problem instanceof ApiError && problem.message) || t('读取推送失败');
+const messageOf = (problem: unknown) => apiReason(problem, t('读取推送失败'));
 
 function Cover({ src, className }: { src: string; className: string }) {
   const [failed, setFailed] = useState(false);

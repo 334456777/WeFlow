@@ -4,6 +4,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { DownloadSimple } from '@phosphor-icons/react';
+import { errorReason } from '../api/client';
 import { lookupMessage, type Resource } from '../api/details';
 import { jobDetail, jobFileUrl } from '../api/jobs';
 import type { SearchHit } from '../api/messages';
@@ -157,7 +158,7 @@ export function useChatPage(shell: Shell, prefs: Preferences): ChatPage {
       });
       setExportJobId(job.id);
     } catch (problem) {
-      setExportError(problem instanceof Error && problem.message ? problem.message : t('导出没有开始，请重试。'));
+      setExportError(errorReason(problem, t('导出没有开始，请重试。')));
     }
   };
   const cancelExport = () => {

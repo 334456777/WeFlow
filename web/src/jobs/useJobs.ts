@@ -3,7 +3,7 @@
 // 有作业在排队时反复重读列表，从中看到排队的作业开始运行。页面放开长连接时（#799，见 presence.ts）
 // 既不跟踪也不重读；重新可见后重读列表，重新跟踪正在运行的作业。
 import { useEffect, useSyncExternalStore } from 'react';
-import { ApiError, sampling, type Params } from '../api/client';
+import { ApiError, apiReason, sampling, type Params } from '../api/client';
 import { dropJob, getJob, isFinished, jobEventsUrl, listJobs, startJob, type Job } from '../api/jobs';
 import { onPresence, present } from '../api/presence';
 import { t } from '../i18n';
@@ -67,7 +67,7 @@ export function refreshJobs(): Promise<void> {
       const missing = state.jobs.filter(j => isFinished(j.status) && !j.result && (state.labels[j.id] || j.status === 'failed'));
       await Promise.all(missing.map(j => getJob(j.id).then(merge, () => {})));
     } catch (problem) {
-      set({ error: (problem instanceof ApiError && problem.message) || t('读取任务列表失败') });
+      set({ error: apiReason(problem, t('读取任务列表失败')) });
     } finally {
       reading = null;
     }
