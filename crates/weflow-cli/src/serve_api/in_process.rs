@@ -632,21 +632,17 @@ async fn sns_media(hub: &Hub, url: &str, key: Option<&str>) -> AppResult<MediaFi
         ));
     }
     let fetched = hub.get()?.sns_fetch_media(url, key).await?;
-    match (
-        fetched.content_type.starts_with("video/"),
-        fetched.cache_path,
-        fetched.data,
-    ) {
-        (true, Some(path), _) => Ok(MediaFile {
-            body: MediaBody::File(path),
-            mime: "video/mp4",
-        }),
-        (false, _, Some(bytes)) => Ok(MediaFile {
+    // 视频没有内容，只保存在缓存的文件中；取到的图片带着内容
+    Ok(match fetched.data {
+        Some(bytes) => MediaFile {
             mime: image_mime(&bytes),
             body: MediaBody::Bytes(bytes),
-        }),
-        _ => Err(AppError::runtime("the media could not be read")),
-    }
+        },
+        None => MediaFile {
+            body: MediaBody::File(fetched.cache_path),
+            mime: "video/mp4",
+        },
+    })
 }
 
 #[cfg(test)]

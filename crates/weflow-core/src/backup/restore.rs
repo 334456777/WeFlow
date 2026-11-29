@@ -63,9 +63,8 @@ pub fn restore_backup(
         let Some((expected, _)) = listed.get(name.as_str()) else {
             bail!("{name} is in the archive but not in the backup manifest");
         };
-        if !seen.insert(name.clone()) {
-            bail!("{name} appears twice in the archive");
-        }
+        // zip 读取时同名的条目只留一个，所以每个名字只出现一次，两遍读到的也是同一个条目
+        seen.insert(name);
         progress_cb(done, total);
         done += 1;
         verify_copy(&mut entry, &mut io::sink(), expected)?;

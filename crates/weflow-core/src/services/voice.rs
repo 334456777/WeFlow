@@ -78,11 +78,10 @@ impl ServiceHub {
 
     /// 媒体数据库中一条语音消息的 SILK 数据。
     ///
-    /// 候选的用户名先用不含自己的集合，再用完整的集合；每一轮先试单条的调用，再试批量的调用。
+    /// 候选的用户名先用不含自己的集合，再用完整的集合。
     fn voice_silk_from_media_db(
         &self,
         wcdb: &weflow_native::wcdb::Wcdb,
-        session_id: &str,
         create_time: i64,
         local_id: i64,
         svr_id: &str,
@@ -110,27 +109,6 @@ impl ServiceHub {
             if let Ok(hex) = wcdb.voice_data(ct, lid, svr, &plan) {
                 if let Some(bytes) = decode_voice_blob(&hex).filter(|b| !b.is_empty()) {
                     return Some(bytes);
-                }
-            }
-            let svr_value: Value = if svr_id.chars().all(|c| c.is_ascii_digit())
-                && !svr_id.is_empty()
-                && svr_id.len() <= 15
-            {
-                json!(svr)
-            } else {
-                json!(svr_id)
-            };
-            let request = json!([{ "session_id": session_id, "create_time": ct, "local_id": lid, "svr_id": svr_value, "candidates": plan }]);
-            if let Ok(rows) = wcdb.voice_data_batch(&request) {
-                if let Some(hex) = rows
-                    .as_array()
-                    .and_then(|a| a.first())
-                    .and_then(|r| r.get("hex"))
-                    .and_then(Value::as_str)
-                {
-                    if let Some(bytes) = decode_voice_blob(hex).filter(|b| !b.is_empty()) {
-                        return Some(bytes);
-                    }
                 }
             }
         }
@@ -230,14 +208,7 @@ impl ServiceHub {
             &self.my_wxid_cleaned(),
         );
         let silk = self
-            .voice_silk_from_media_db(
-                wcdb,
-                session_id,
-                create_time,
-                local_id,
-                &server,
-                &candidates,
-            )
+            .voice_silk_from_media_db(wcdb, create_time, local_id, &server, &candidates)
             .ok_or_else(|| {
                 AppError::not_found(
                     "voice data not found\nPlay the voice message in WeChat once first.",

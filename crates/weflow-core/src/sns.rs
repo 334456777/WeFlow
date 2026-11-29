@@ -195,7 +195,6 @@ pub fn parse_comments_from_xml(xml: &str) -> Vec<SnsComment> {
     }
     let list_patterns = [
         r"(?is)<CommentUserList>(.*?)</CommentUserList>",
-        r"(?is)<commentUserList>(.*?)</commentUserList>",
         r"(?is)<commentList>(.*?)</commentList>",
         r"(?is)<comment_user_list>(.*?)</comment_user_list>",
     ];
@@ -206,7 +205,7 @@ pub fn parse_comments_from_xml(xml: &str) -> Vec<SnsComment> {
 
     let mut items: Vec<SnsComment> = Vec::new();
     let item_re = rx(
-        r"(?is)<(?:CommentUser|commentUser|comment|user_comment)>(.*?)</(?:CommentUser|commentUser|comment|user_comment)>",
+        r"(?is)<(?:CommentUser|comment|user_comment)>(.*?)</(?:CommentUser|comment|user_comment)>",
     );
     for m in item_re.captures_iter(&list) {
         let c = &m[1];
@@ -215,8 +214,7 @@ pub fn parse_comments_from_xml(xml: &str) -> Vec<SnsComment> {
             r"(?is)<(?:cmtid|commentId|comment_id|id)>([^<]*)</(?:cmtid|commentId|comment_id|id)>",
         );
         let username = tag_value(c, r"(?is)<username>([^<]*)</username>");
-        let nickname = tag_value(c, r"(?is)<nickname>([^<]*)</nickname>")
-            .or_else(|| tag_value(c, r"(?is)<nickName>([^<]*)</nickName>"));
+        let nickname = tag_value(c, r"(?is)<nickname>([^<]*)</nickname>");
         let content = tag_value(c, r"(?is)<content>([^<]*)</content>");
         let ref_id = tag_value(
             c,
@@ -224,7 +222,7 @@ pub fn parse_comments_from_xml(xml: &str) -> Vec<SnsComment> {
         );
         let ref_nick = tag_value(
             c,
-            r"(?is)<(?:refNickname|refNickName|replyNickname)>([^<]*)</(?:refNickname|refNickName|replyNickname)>",
+            r"(?is)<(?:refNickname|replyNickname)>([^<]*)</(?:refNickname|replyNickname)>",
         );
         let ref_user = tag_value(c, r"(?is)<ref_username>([^<]*)</ref_username>");
 
@@ -304,7 +302,6 @@ pub struct LikeUser {
 fn like_list(xml: &str) -> Option<String> {
     [
         r"(?is)<LikeUserList>(.*?)</LikeUserList>",
-        r"(?is)<likeUserList>(.*?)</likeUserList>",
         r"(?is)<likeList>(.*?)</likeList>",
         r"(?is)<like_user_list>(.*?)</like_user_list>",
     ]
@@ -314,8 +311,7 @@ fn like_list(xml: &str) -> Option<String> {
 }
 
 /// 点赞列表中一项的正则。
-const LIKE_ITEM: &str =
-    r"(?is)<(?:LikeUser|likeUser|user_comment)>(.*?)</(?:LikeUser|likeUser|user_comment)>";
+const LIKE_ITEM: &str = r"(?is)<(?:LikeUser|user_comment)>(.*?)</(?:LikeUser|user_comment)>";
 
 /// 动态 `xml` 的点赞者，按 XML 中的顺序；没有列出时为空。
 pub fn parse_like_users_from_xml(xml: &str) -> Vec<LikeUser> {
@@ -331,11 +327,7 @@ pub fn parse_like_users_from_xml(xml: &str) -> Vec<LikeUser> {
         let username =
             tag_value(block, r"(?is)<username>([^<]*)</username>").and_then(|u| opt_str(&u));
         let nickname = tag_value(block, r"(?is)<nickname>([^<]*)</nickname>")
-            .and_then(|n| opt_str(&decode_xml_text(&n)))
-            .or_else(|| {
-                tag_value(block, r"(?is)<nickName>([^<]*)</nickName>")
-                    .and_then(|n| opt_str(&decode_xml_text(&n)))
-            });
+            .and_then(|n| opt_str(&decode_xml_text(&n)));
         if username.is_some() || nickname.is_some() {
             out.push(LikeUser { username, nickname });
         }
@@ -1391,6 +1383,32 @@ mod tests {
         assert_eq!(likes[0].nickname.as_deref(), Some("A&B"));
         assert!(parse_like_users_from_xml("").is_empty());
         assert!(parse_like_users_from_xml("<TimelineObject/>").is_empty());
+    }
+
+    /// 评论和点赞的元素名不区分大小写：`<commentUserList>`、`<commentUser>`、`<nickName>`、`<refNickName>`、
+    /// `<likeUserList>` 和 `<likeUser>` 同样读出。
+    #[test]
+    fn comment_and_like_element_names_are_read_in_any_case() {
+        let xml = "<commentUserList><commentUser><cmtid>1</cmtid><username>wxid_a</username>\
+            <nickName>A</nickName><content>hi</content></commentUser><commentUser><cmtid>2</cmtid>\
+            <nickName>B</nickName><content>yo</content><refCommentId>1</refCommentId>\
+            <refNickName>A</refNickName></commentUser></commentUserList>";
+        let read: Vec<(String, Option<String>)> = parse_comments_from_xml(xml)
+            .into_iter()
+            .map(|c| (c.nickname, c.ref_nickname))
+            .collect();
+        assert_eq!(
+            read,
+            [
+                ("A".to_string(), None),
+                ("B".to_string(), Some("A".to_string()))
+            ]
+        );
+        let likes = parse_like_users_from_xml(
+            "<likeUserList><likeUser><username>wxid_a</username></likeUser></likeUserList>",
+        );
+        assert_eq!(likes.len(), 1);
+        assert_eq!(likes[0].username.as_deref(), Some("wxid_a"));
     }
 
     /// 只写了国家和城市的位置在页面上只显示它们；空的属性和元素都不算写了位置。

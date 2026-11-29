@@ -202,7 +202,7 @@ fn a_cover_on_the_video_server_is_kept_as_a_picture() {
         let got = rt.block_on(hub.sns_fetch_media(&url, Some("99"))).unwrap();
         assert_eq!(got.content_type, "image/jpeg");
         assert_eq!(got.data.as_deref(), Some(cover.as_slice()));
-        assert_eq!(std::fs::read(got.cache_path.unwrap()).unwrap(), cover);
+        assert_eq!(std::fs::read(got.cache_path).unwrap(), cover);
     }
     assert_eq!(
         requests(&log, "/snsvideodownload/cover"),
@@ -230,7 +230,7 @@ fn media_fetches_heal_a_bad_cache_and_tell_a_deleted_medium_from_a_failure() {
     let rt = tokio::runtime::Runtime::new().unwrap();
     let url = format!("{base}/img?token=SECRET");
     let first = rt.block_on(hub.sns_fetch_media(&url, None)).unwrap();
-    let cached = first.cache_path.unwrap();
+    let cached = first.cache_path;
     std::fs::write(&cached, b"cut short").unwrap();
     let again = rt.block_on(hub.sns_fetch_media(&url, None)).unwrap();
     assert_eq!(again.data.as_deref(), Some(plain.as_slice()));
@@ -282,8 +282,7 @@ fn pictures_a_page_showed_are_kept_in_memory_up_to_a_limit() {
     let cache = rt
         .block_on(hub.sns_fetch_media(&url(120), None))
         .unwrap()
-        .cache_path
-        .unwrap();
+        .cache_path;
     let dir = cache.parent().unwrap();
     for entry in std::fs::read_dir(dir).unwrap() {
         std::fs::remove_file(entry.unwrap().path()).unwrap();
@@ -331,7 +330,7 @@ fn image_and_video_media_are_decrypted_and_cached() {
             .unwrap();
         assert_eq!(img.data.as_deref(), Some(plain.as_slice()));
         assert_eq!(img.content_type, "image/jpeg");
-        assert!(img.cache_path.as_ref().unwrap().exists());
+        assert!(img.cache_path.exists());
 
         // 没加密的图片原样传出
         let raw = hub
@@ -353,10 +352,7 @@ fn image_and_video_media_are_decrypted_and_cached() {
         assert_eq!(vid.content_type, "video/mp4");
         // 刚下载的视频与缓存里的一样只在磁盘上，内容不随回答留在内存里（#1457）
         assert_eq!(vid.data, None);
-        assert_eq!(
-            std::fs::read(vid.cache_path.as_ref().unwrap()).unwrap(),
-            video_plain
-        );
+        assert_eq!(std::fs::read(&vid.cache_path).unwrap(), video_plain);
 
         match hub
             .sns_proxy_image(&format!("{base}/img"), Some("123456"))
@@ -371,7 +367,7 @@ fn image_and_video_media_are_decrypted_and_cached() {
             .await
             .unwrap()
         {
-            SnsProxyResult::VideoPath(p) => assert!(p.unwrap().exists()),
+            SnsProxyResult::VideoPath(p) => assert!(p.exists()),
             other => panic!("unexpected {other:?}"),
         }
     });
