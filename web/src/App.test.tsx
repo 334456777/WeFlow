@@ -174,7 +174,10 @@ describe('App', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: '选择WeFlow 开发群' })).toBeTruthy());
     fireEvent.click(screen.getByRole('button', { name: '公众号' }));
     await waitFor(() => expect(Array.from(document.querySelectorAll('.conversation-name'), name => name.textContent))
-      .toEqual(['微信支付', '书法日课', 'WeFlow 更新日志', '健康生活小贴士', 'Rust 编程手记', '界面设计观察']));
+      .toEqual(['微信支付', '书法日课', '健康生活小贴士', 'WeFlow 更新日志', 'Rust 编程手记', '界面设计观察']));
+    // 最新一次是纯文字推送的公众号，预览是推送的原文（#1326）
+    expect(document.querySelector('.conversation-row[data-row-id="gh_sample_health"] .conversation-preview')?.textContent)
+      .toBe('降温了，出门记得加一件外套，晚上泡脚水别太烫。');
   });
 
   it('lists the conversations of a running backend', async () => {

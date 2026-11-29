@@ -1,4 +1,5 @@
-// 公众号的推送（#203）：不用聊天气泡，而是 `biz messages` 读到的文章卡片列表，最新的在最上面；点卡片打开文章。
+// 公众号的推送（#203）：不用聊天气泡，而是 `biz messages` 读到的推送列表，最新的在最上面。
+// 图文推送显示为文章卡片，点卡片打开文章；纯文字推送（#1326）显示原文。
 // 微信电脑版可能没有在本机保存某个公众号的任何推送（#113），这时显示说明。
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
@@ -47,15 +48,19 @@ function PushCard({ push }: { push: BizPush }) {
   const more = push.contentList.filter((item, index) => !(index === 0 && item.url === push.url && item.title === push.title));
   return <article className="biz-push">
     <time className="biz-push-time" dateTime={time.toISOString()}>{formatDayHeading(dayOf(seconds), new Date())} {formatClock(seconds)}</time>
-    <ArticleLink article={push} className="biz-lead">
-      <Cover src={push.cover} className="biz-lead-cover" />
-      <strong className="biz-lead-title clamp-2">{push.title || t('无标题')}</strong>
-      {push.description && <span className="biz-lead-summary clamp-2">{push.description}</span>}
-    </ArticleLink>
-    {more.map((item, index) => <ArticleLink key={index} article={item} className="biz-item">
-      <span className="biz-item-title clamp-2">{item.title || t('无标题')}</span>
-      <Cover src={item.cover} className="biz-item-cover" />
-    </ArticleLink>)}
+    {push.text
+      ? <p className="biz-text">{push.text}</p>
+      : <>
+        <ArticleLink article={push} className="biz-lead">
+          <Cover src={push.cover} className="biz-lead-cover" />
+          <strong className="biz-lead-title clamp-2">{push.title || t('无标题')}</strong>
+          {push.description && <span className="biz-lead-summary clamp-2">{push.description}</span>}
+        </ArticleLink>
+        {more.map((item, index) => <ArticleLink key={index} article={item} className="biz-item">
+          <span className="biz-item-title clamp-2">{item.title || t('无标题')}</span>
+          <Cover src={item.cover} className="biz-item-cover" />
+        </ArticleLink>)}
+      </>}
   </article>;
 }
 

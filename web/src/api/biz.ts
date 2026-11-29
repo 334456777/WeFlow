@@ -1,4 +1,4 @@
-// 公众号（#203）：关注的公众号（`biz accounts`），以及一个公众号按文章列出的推送（`biz messages`），
+// 公众号（#203）：关注的公众号（`biz accounts`），以及一个公众号的推送（`biz messages`），
 // 都在服务进程内读取（`/api/`，见 Wiki 的「命令 API」页）。
 import { get } from './client';
 import type * as Contract from './contract.gen';
@@ -15,7 +15,7 @@ export interface BizAccount {
 /** 推送里的一篇文章，一次推送有一篇或几篇（契约的类型，#430）。 */
 export type BizArticle = Contract.BizArticle;
 
-/** 公众号的一次推送：第一篇文章和其余的文章（`contentList`）。 */
+/** 公众号的一次推送：图文推送是第一篇文章和其余的文章（`contentList`），纯文字推送是原文（`text`）。 */
 export type BizPush = Contract.BizMessage;
 
 /** 每页的推送数。 */

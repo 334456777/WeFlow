@@ -12,7 +12,7 @@ pub struct BizMessages {
     pub messages: Vec<BizMessage>,
 }
 
-/// 公众号的一次推送：头条文章和随它一起发出的其他文章。
+/// 公众号的一次推送：图文推送是头条文章和随它一起发出的其他文章，纯文字推送是它的原文。
 #[derive(Clone, Debug, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct BizMessage {
@@ -20,6 +20,8 @@ pub struct BizMessage {
     pub local_id: Option<i64>,
     /// 发出的时间；消息行中没有时为 `null`。
     pub create_time: Option<i64>,
+    /// 纯文字推送（消息的内容不是 XML）的原文，去掉首尾的空白，这时文章的各项都为空；图文推送为空。
+    pub text: String,
     /// 头条文章的标题；推送中没有时为空。
     pub title: String,
     /// 头条文章的摘要（`<des>`）。

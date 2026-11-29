@@ -62,8 +62,8 @@ function sessions(): Session[] {
     const latest = pushes.get(official.username)?.[0];
     if (!latest?.createTime) continue;
     rows.push({
-      username: official.username, type: 0, displayName: official.name, summary: latest.title, unreadCount: 0,
-      sortTimestamp: latest.createTime, lastTimestamp: latest.createTime, lastMsgType: 49, selfWxid: ME,
+      username: official.username, type: 0, displayName: official.name, summary: latest.text || latest.title, unreadCount: 0,
+      sortTimestamp: latest.createTime, lastTimestamp: latest.createTime, lastMsgType: latest.text ? 1 : 49, selfWxid: ME,
     });
   }
   return rows.sort((a, b) => b.sortTimestamp - a.sortTimestamp);

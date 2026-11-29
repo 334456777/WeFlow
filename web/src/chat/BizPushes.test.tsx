@@ -10,7 +10,7 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.useRealTimers(); });
 const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
 const session = { username: 'gh_news', displayName: '每日新闻', summary: '', unreadCount: 0, sortTimestamp: 0, lastTimestamp: 0, lastMsgType: 49 };
 const push = (n: number, extra: object = {}) => ({
-  localId: n, createTime: 1_760_000_000 - n * 3600, title: '标题 ' + n, description: '摘要 ' + n, url: 'https://mp.example/' + n, cover: '',
+  localId: n, createTime: 1_760_000_000 - n * 3600, text: '', title: '标题 ' + n, description: '摘要 ' + n, url: 'https://mp.example/' + n, cover: '',
   contentList: [], ...extra,
 });
 
@@ -121,6 +121,23 @@ describe('BizPushes (#203)', () => {
     expect(titles()[0]).toBe('标题 0');
     expect(titles().at(-1)).toBe('标题 20');
     expect(screen.getByRole<HTMLButtonElement>('button', { name: '加载更早的推送' }).disabled).toBe(false);
+  });
+
+  it('shows a plain text push as its text, without an article card or a link (#1326)', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => json({ success: true, data: { messages: [
+      push(1, { text: '降温了，出门记得加一件外套。', title: '', description: '', url: '', cover: '' }),
+      push(2),
+    ] } })));
+    render(<BizPushes session={session} />);
+    expect(await screen.findByText('降温了，出门记得加一件外套。')).toBeTruthy();
+    const cards = document.querySelectorAll('.biz-push');
+    // 纯文字推送只显示原文：没有文章卡片（不出现「无标题」），也没有链接
+    expect(cards[0].querySelector('.biz-text')?.textContent).toBe('降温了，出门记得加一件外套。');
+    expect(cards[0].querySelector('.biz-lead, a')).toBeNull();
+    expect(screen.queryByText('无标题')).toBeNull();
+    // 同一页的图文推送仍是文章卡片
+    expect(cards[1].querySelector('.biz-text')).toBeNull();
+    expect(screen.getByRole('link', { name: '标题 2' }).getAttribute('href')).toBe('https://mp.example/2');
   });
 
   it('shows an article whose address is not a web page without a link (#818)', async () => {

@@ -185,12 +185,27 @@ fn without_section(xml: &str, tag: &str) -> String {
     }
 }
 
-/// 公众号的消息 `messages` 中的推送，每条是头条文章和随它发送的其他文章；没有内容的消息跳过。
+/// 公众号的消息 `messages` 中的推送：图文推送是头条文章和随它发送的其他文章，纯文字推送是它的原文；
+/// 没有内容的消息跳过。
 pub fn parse_biz_messages(messages: &[MsgRow]) -> Vec<BizMessage> {
     let mut result = Vec::new();
     for msg in messages {
         let content = msg.content.as_str();
         if content.is_empty() {
+            continue;
+        }
+        // 纯文字推送：微信保存的是原文，外面没有 XML
+        if !content.trim_start().starts_with('<') {
+            result.push(BizMessage {
+                local_id: Some(msg.local_id),
+                create_time: msg.create_time,
+                text: content.trim().to_string(),
+                title: String::new(),
+                description: String::new(),
+                url: String::new(),
+                cover: String::new(),
+                content_list: Vec::new(),
+            });
             continue;
         }
         // 取头条文章自己的字段，而不是后面列出的其他文章中的第一篇
@@ -207,6 +222,7 @@ pub fn parse_biz_messages(messages: &[MsgRow]) -> Vec<BizMessage> {
         result.push(BizMessage {
             local_id: Some(msg.local_id),
             create_time: msg.create_time,
+            text: String::new(),
             title,
             description: des,
             url,
@@ -345,9 +361,22 @@ mod tests {
         )];
         let parsed = json!(parse_biz_messages(&news));
         assert_eq!(parsed.as_array().unwrap().len(), 1);
+        assert_eq!(parsed[0]["text"], "");
         assert_eq!(parsed[0]["title"], "Daily");
         assert_eq!(parsed[0]["description"], "Digest");
         assert_eq!(parsed[0]["contentList"][0]["title"], "A1");
+    }
+
+    #[test]
+    fn reads_a_plain_text_push_as_its_text() {
+        let texts = [row(9, 1700000002, 1, "  A notice  ")];
+        let parsed = json!(parse_biz_messages(&texts));
+        assert_eq!(parsed.as_array().unwrap().len(), 1);
+        assert_eq!(parsed[0]["text"], "A notice");
+        assert_eq!(parsed[0]["title"], "");
+        assert_eq!(parsed[0]["description"], "");
+        assert_eq!(parsed[0]["url"], "");
+        assert_eq!(parsed[0]["contentList"], json!([]));
     }
 
     #[test]
