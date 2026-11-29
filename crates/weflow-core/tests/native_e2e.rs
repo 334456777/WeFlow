@@ -425,6 +425,14 @@ fn chat_detail_lists_shard_tables_with_counts_and_times() {
     let (_root, hub) = common::mock_hub("n-detail");
     let d = json!(hub.chat_detail("wxid_bob").unwrap());
     assert_eq!(d["displayName"], "Bobby");
+    assert_eq!(
+        (
+            d["remark"].as_str(),
+            d["nickName"].as_str(),
+            d["alias"].as_str()
+        ),
+        (Some("Bobby"), Some("Bob"), Some("bobby_id"))
+    );
     assert_eq!(d["avatarUrl"], "https://example.com/bob.png");
     assert_eq!(d["messageCount"], 5);
     assert_eq!(d["firstMessageTime"], 1_700_000_000_i64);
@@ -468,6 +476,13 @@ fn export_stats_report_type_counts_and_group_relations() {
         room["groupMutualFriends"], 1,
         "of bob/me/quiet only bob is a friend other than me"
     );
+    // 只问私聊时，它所在的群从会话列表中找出
+    let alone = serde_json::to_value(
+        hub.chat_export_stats(&strs(&["wxid_bob"]), 0, 0, true)
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(alone["data"]["wxid_bob"]["privateMutualGroups"], 1);
 }
 
 #[test]

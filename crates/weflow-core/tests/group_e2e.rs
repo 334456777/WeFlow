@@ -26,6 +26,7 @@ fn members_panel_is_sorted_and_enriched() {
     assert_eq!(entries[0]["nickname"], "Bob");
     assert_eq!(entries[0]["displayName"], "Bobby");
     assert_eq!(entries[0]["alias"], "bobby_id");
+    assert_eq!(entries[0]["remark"], "Bobby");
     assert_eq!(
         entries[2]["isFriend"], false,
         "quiet is in the group but not a friend"
@@ -47,12 +48,19 @@ fn group_chats_and_full_members() {
     assert_eq!(groups[0].member_count, 3);
     let members = hub.group_members_full("room1@chatroom").unwrap();
     assert_eq!(members.len(), 3);
-    let bob = members
-        .iter()
-        .find(|m| m["username"] == "wxid_bob")
-        .unwrap();
-    assert_eq!(bob["groupNickname"], "Bob in room");
-    assert_eq!(bob["isOwner"], true);
+    let member = |u: &str| members.iter().find(|m| m["username"] == u).unwrap();
+    // 名字取自联系人表中成员的那一行，群昵称取自群的 `ext_buffer`
+    assert_eq!(
+        *member("wxid_bob"),
+        serde_json::json!({ "username": "wxid_bob", "displayName": "Bobby", "nickname": "Bob", "alias": "bobby_id",
+            "remark": "Bobby", "groupNickname": "Bob in room", "avatarUrl": "https://example.com/bob.png",
+            "isOwner": true })
+    );
+    assert_eq!(
+        *member("wxid_quiet"),
+        serde_json::json!({ "username": "wxid_quiet", "displayName": "Quiet", "nickname": "Quiet", "alias": "",
+            "remark": "", "groupNickname": "", "isOwner": false })
+    );
     assert_eq!(members.iter().filter(|m| m["isOwner"] == true).count(), 1);
 }
 

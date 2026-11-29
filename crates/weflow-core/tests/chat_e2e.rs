@@ -286,6 +286,14 @@ fn group_hint_roundtrip_and_transfer_names() {
         .chat_transfer_names("room1@chatroom", "wxid_bob", "wxid_me")
         .unwrap();
     assert_eq!(t.payer_name, "Bob in room");
+    // 没有群昵称的成员用联系人表中的昵称
+    let t = hub
+        .chat_transfer_names("room1@chatroom", "wxid_quiet", "wxid_bob")
+        .unwrap();
+    assert_eq!(
+        (t.payer_name.as_str(), t.receiver_name.as_str()),
+        ("Quiet", "Bob in room")
+    );
 }
 
 #[test]
@@ -981,6 +989,9 @@ fn an_unknown_media_type_is_a_usage_error() {
 fn a_negative_media_stream_offset_is_the_first_page() {
     let (_root, hub) = common::mock_hub("c-media-offset");
     let first = hub.chat_media_stream(None, "all", 0, 0, 10, 0).unwrap();
+    // 会话取自会话表：标准账号的图片和视频只有 bob 发的一张图片
+    let sessions: Vec<&str> = first.items.iter().map(|i| i.session_id.as_str()).collect();
+    assert_eq!(sessions, ["wxid_bob"]);
     let negative = hub.chat_media_stream(None, "all", 0, 0, 10, -5).unwrap();
     assert_eq!(negative.items.len(), first.items.len());
     assert_eq!(negative.next_offset, first.next_offset);
