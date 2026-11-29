@@ -23,7 +23,7 @@ const LISTED = 8;
 function summary({ mode, list }: Sessions): { text: string; none: boolean } {
   const n = list.length.toLocaleString(locale());
   if (mode === 'blacklist') return { text: list.length ? t('为选中的 {n} 个以外的所有私聊写见解。', { n }) : t('为所有私聊写见解。'), none: false };
-  return list.length ? { text: t('只为选中的 {n} 个私聊写见解。', { n }), none: false } : { text: t('还没有选会话：灵感引擎和「生成见解」都不会写见解。'), none: true };
+  return list.length ? { text: t('只为选中的 {n} 个私聊写见解。', { n }), none: false } : { text: t('还没有选会话：灵感引擎不会写见解，「生成见解」只为在灵感信箱里选中的会话写。'), none: true };
 }
 
 /**

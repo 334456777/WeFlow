@@ -173,7 +173,7 @@ describe('AI settings', () => {
     expect(screen.getByRole('button', { name: '选中的会话除外' }).getAttribute('aria-pressed')).toBe('true');
     fireEvent.click(screen.getByRole('checkbox', { name: '林沐' }));
     fireEvent.click(screen.getByRole('button', { name: '只处理选中的会话' }));
-    expect(document.body.textContent).toContain('还没有选会话：灵感引擎和「生成见解」都不会写见解。');
+    expect(document.body.textContent).toContain('还没有选会话：灵感引擎不会写见解，「生成见解」只为在灵感信箱里选中的会话写。');
     fireEvent.click(screen.getByRole('button', { name: '保存' }));
     await act(async () => {});
     expect(calls.filter(c => c.method === 'DELETE').map(c => c.url)).toEqual([
