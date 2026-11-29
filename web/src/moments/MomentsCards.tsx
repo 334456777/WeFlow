@@ -27,7 +27,7 @@ export function MomentsFilter({ filter, onChange }: { filter: SnsFilter; onChang
     onChange({ ...filter, keyword: keyword.trim(), start: startOf(range.from), end: endOf(range.to) });
   };
   const narrowed = Boolean(filter.keyword || filter.start || filter.end);
-  return <form className="moments-filter" onSubmit={submit}>
+  return <form className="filter-card" onSubmit={submit}>
     <div className="search-form">
       <div className="search-input"><MagnifyingGlass size={16} aria-hidden="true" />
         <input type="search" aria-label={t('朋友圈里的文字')} placeholder={t('朋友圈里的文字')} value={keyword} onChange={event => setKeyword(event.target.value)} />
@@ -36,7 +36,7 @@ export function MomentsFilter({ filter, onChange }: { filter: SnsFilter; onChang
     </div>
     <div className="search-date-row"><span className="field-label">{t('时间范围')}</span>
       <DateRange label={t('朋友圈的时间范围')} from={range.from} to={range.to} onChange={setRange} /></div>
-    {narrowed && <button type="button" className="text-button moments-clear" onClick={() => { setKeyword(''); setRange({ from: '', to: '' }); onChange({ ...filter, keyword: '', start: 0, end: 0 }); }}>
+    {narrowed && <button type="button" className="text-button filter-clear" onClick={() => { setKeyword(''); setRange({ from: '', to: '' }); onChange({ ...filter, keyword: '', start: 0, end: 0 }); }}>
       <X size={12} />{t('清除筛选')}</button>}
   </form>;
 }

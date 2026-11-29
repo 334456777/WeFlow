@@ -124,7 +124,7 @@ export function InsightList({ state, narrowed, canChat, onRead, onChat, onMore }
   }
   return <div className="insights" aria-label={t('见解')}>
     {records.map(r => <InsightCard key={r.id} record={r} canChat={canChat(r.sessionId)} onRead={() => onRead(r.id)} onChat={() => onChat(r.sessionId)} />)}
-    <div className="moments-end">
+    <div className="feed-end">
       {state.more
         ? <button type="button" className="secondary-button" disabled={state.loadingMore} onClick={onMore}>{state.loadingMore ? <><CircleNotch size={14} className="spin" />{t('正在读取')}</> : t('显示更早的见解')}</button>
         : <p>{t('共 {total} 条', { total: total.toLocaleString(locale()) })}</p>}

@@ -346,7 +346,6 @@ time, .num { font-variant-numeric: tabular-nums; }
 /* 朋友圈（#202）：一列动态，每条一张卡片；动态里的图片（最多九张的宫格）等在 moments/moments.css。 */
 .moments { display: flex; flex-direction: column; gap: var(--space-4); max-width: 560px; margin: 0 auto; }
 .moment { display: flex; gap: var(--space-3); padding: var(--space-3); border-radius: var(--radius-lg); background: var(--card-bg); box-shadow: var(--card-shadow); }
-.moments-end { display: flex; justify-content: center; padding: var(--space-2) 0 var(--space-4); color: var(--fg-subtle); font-size: var(--text-xs); }
 .choice-chips { display: flex; flex-wrap: wrap; gap: var(--space-2); min-width: 0; }
 .chip {
   height: var(--control-sm); padding: 0 var(--space-3); border-radius: var(--radius-full);
@@ -362,8 +361,11 @@ time, .num { font-variant-numeric: tabular-nums; }
 .steady-label::after { content: attr(data-label); height: 0; overflow: hidden; visibility: hidden; font-weight: var(--weight-semibold); }
 .payments { display: flex; flex-direction: column; gap: var(--space-3); max-width: 560px; margin: 0 auto; }
 .pay-card { display: flex; gap: var(--space-3); padding: var(--space-3); border-radius: var(--radius-lg); background: var(--card-bg); box-shadow: var(--card-shadow); }
-.moments-filter { display: flex; flex-direction: column; gap: var(--space-1); }
-.moments-clear { align-self: flex-start; display: inline-flex; align-items: center; gap: 4px; margin-top: var(--space-1); }
+/* 一列卡片（朋友圈、支付记录、见解）的末尾：显示更早的按钮或总条数。 */
+.feed-end { display: flex; justify-content: center; padding: var(--space-2) 0 var(--space-4); color: var(--fg-subtle); font-size: var(--text-xs); }
+/* 操作控制台里筛选的卡片：各项上下排列，有筛选时最后是「清除筛选」。 */
+.filter-card { display: flex; flex-direction: column; gap: var(--space-1); }
+.filter-clear { align-self: flex-start; display: inline-flex; align-items: center; gap: 4px; margin-top: var(--space-1); }
 .mobile-bar { display: none; }
 
 /* 消息的一行（#198）：聊天窗口和它的加载占位（Skeleton.tsx）共用；其余的规则在 chat/chat.css。 */

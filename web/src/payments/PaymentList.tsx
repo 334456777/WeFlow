@@ -65,7 +65,7 @@ export function PaymentList({ payments, scroller, narrowed }: {
         <PaymentCard payment={p} />
       </div>;
     })}
-    <div ref={end} className="moments-end">
+    <div ref={end} className="feed-end">
       {more
         ? <button type="button" className="secondary-button" onClick={() => setShown(n => n + BATCH)}>{t('显示更早的记录')}</button>
         : <p>{t('共 {length} 笔', { length: payments.length.toLocaleString(locale()) })}</p>}
