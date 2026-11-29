@@ -104,7 +104,7 @@ fn parse_local_day(s: &str) -> Option<chrono::DateTime<Local>> {
 }
 
 fn day_index(dt: chrono::DateTime<Local>) -> i64 {
-    // 本地午夜换算成 Unix 天数，与桌面版的 `Math.floor(dayDate.getTime() / 86400000)` 相同
+    // 本地午夜换算成 Unix 天数：午夜的 Unix 秒数除以 86400 后向下取整，与桌面版的天数相同
     let midnight = Local
         .from_local_datetime(&dt.date_naive().and_time(NaiveTime::MIN))
         .earliest()
@@ -394,7 +394,7 @@ impl ServiceHub {
         })
     }
 
-    /// 年度报告（桌面版的 `annualReport:generateReport`）。
+    /// `year` 年的年度报告（`0` 为所有年份）。
     ///
     /// # Errors
     /// `year` 既不是 `0`（所有年份）也不是 1970 到 2100 之间的年份时返回 `invalid_arguments`；
@@ -1169,7 +1169,7 @@ impl ServiceHub {
         rows
     }
 
-    /// 双人报告（桌面版的 `dualReport:generateReport`）。
+    /// 与好友 `friend` 在 `year` 年（`0` 为所有年份）的双人报告，常用语不含 `exclude_words`。
     ///
     /// # Errors
     /// `year` 既不是 `0`（所有年份）也不是 1970 到 2100 之间的年份时返回 `invalid_arguments`；

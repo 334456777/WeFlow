@@ -1,5 +1,7 @@
-//! 会话列表和联系人列表（`chat sessions`、`chat contacts --parsed`），按桌面版的方式筛选和分类，
-//! 以及联系人的显示名和头像。
+//! 会话列表和联系人列表（`chat sessions`、`chat contacts --parsed`），以及联系人的显示名和头像。
+//!
+//! 会话列表显示人、群、账号自己的会话、文件传输助手和类型为 5 的企业微信联系人，并补上会话表里没有的公众号等会话，
+//! 不显示微信的系统会话、文件夹和客服；联系人列表只含好友、群、公众号和曾经的好友，最近联系的在前。
 
 use std::collections::{HashMap, HashSet};
 
@@ -191,7 +193,7 @@ impl ServiceHub {
             });
         }
 
-        // 补上会话表里没有的公众号等会话（桌面版的 `addMissingOfficialSessions`）
+        // 补上会话表里没有的公众号等会话
         let mut existing: HashSet<String> = sessions.iter().map(|s| s.username.clone()).collect();
         // 只取可能属于这几类的联系人，而不是每个联系人一行
         if let Ok(Value::Array(contacts)) = wcdb.contacts_maybe_special() {
@@ -233,7 +235,7 @@ impl ServiceHub {
             }
         }
 
-        // 给公众号算出未读数（桌面版的 `applySyntheticUnreadCounts`），公众号没有未读数的列
+        // 给公众号算出未读数，公众号没有未读数的列
         let official_session = |s: &Session| is_official(s.username.trim());
         let official: Vec<String> = sessions
             .iter()
