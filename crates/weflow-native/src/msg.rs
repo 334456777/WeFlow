@@ -14,13 +14,15 @@ mod lookup;
 mod page;
 mod tables;
 
-/// 消息所在的一处位置：哪个分片的哪张表。
+/// 消息所在的一处位置：哪个分片的哪张表，由 [`Account::message_tables`] 和 [`Account::message_tables_by_name`] 列出。
 #[derive(Clone, Debug)]
 pub struct MsgTable {
     /// 所在的消息库，`message_<n>.db` 或 `biz_message_<n>.db`。
     pub db: PathBuf,
     /// 表名 `Msg_<md5>`，其中 `<md5>` 是用户名的 md5。
     pub table: String,
+    /// 所在消息库的分片号（见 [`shard_name`]），列出消息库时由 `db` 的文件名得出。
+    pub(crate) shard: u32,
 }
 
 /// 消息的排序键：`sort_seq`、`create_time`、`local_id` 和所在分片的序号。
@@ -196,13 +198,6 @@ pub fn shard_name(shard: u32) -> String {
         Some(n) => format!("biz_message_{n}"),
         None => format!("message_{shard}"),
     }
-}
-
-/// 表所在消息库的编号。
-pub(crate) fn shard_of(t: &MsgTable) -> Option<u32> {
-    t.db.file_name()
-        .and_then(|n| n.to_str())
-        .and_then(is_message_db)
 }
 
 fn is_message_db(name: &str) -> Option<u32> {
