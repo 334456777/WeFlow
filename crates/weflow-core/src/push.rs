@@ -114,7 +114,7 @@ fn push_xml_value(xml: &str, tag: &str) -> String {
 /// `m` 是否是微信的系统消息（基础类型，即类型的低 32 位，为 10000 或 10002）：撤回提示只可能是这种消息，
 /// 只是提到撤回的文字或引用回复不算（#1146）。
 fn is_system_notice(m: &ChatMessage) -> bool {
-    matches!(m.local_type & 0xFFFF_FFFF, 10000 | 10002)
+    crate::message::kind::is_system_type(m.local_type)
 }
 
 /// `m` 是否是撤回的提示：含 `<revokemsg>` 或 `<replacemsg>` 元素，或者文字中有「撤回」的系统消息。

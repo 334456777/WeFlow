@@ -276,15 +276,16 @@ impl<'a> MsgXml<'a> {
             .get_or_init(|| app_type_in(self.once(), self.twice()))
     }
 
-    /// 消息是否为文字可读的系统消息：类型为 10000，或者内容在发送者之后有 `<sysmsg>`。
+    /// 消息是否为文字可读的系统消息：类型是系统消息（[`is_system_type`](super::kind::is_system_type)），
+    /// 或者内容在发送者之后有 `<sysmsg>`。
     pub fn readable_system_once(&self, local_type: i64) -> bool {
-        local_type == 10000 || has_sysmsg(self.once())
+        super::kind::is_system_type(local_type) || has_sysmsg(self.once())
     }
 
     /// 对 [`once`](Self::once) 做 [`readable_system_once`](Self::readable_system_once) 的判断，
     /// 即看再规范化一次的内容。
     pub(crate) fn readable_system_twice(&self, local_type: i64) -> bool {
-        local_type == 10000 || has_sysmsg(self.twice())
+        super::kind::is_system_type(local_type) || has_sysmsg(self.twice())
     }
 
     /// 内容中是否可能有引用（见 [`normalized_may_contain`]）。

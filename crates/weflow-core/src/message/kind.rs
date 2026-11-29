@@ -3,6 +3,12 @@
 use super::appmsg::{app_message_kind_in, app_type, row_kept_in, row_of_kind, AppType};
 use super::xml::{extract_app_message_type, normalize_app_message_content, MsgXml};
 
+/// `local_type` 是否为微信的系统消息：类型的低 32 位为 10000 或 10002（撤回提示等）。
+/// 聊天窗口、摘要、导出和推送都按它判断，不另写一份（#1430）。
+pub(crate) fn is_system_type(local_type: i64) -> bool {
+    matches!(local_type & 0xFFFF_FFFF, 10000 | 10002)
+}
+
 /// 消息在导出中的类型码（ChatLab 的 `type`）：可读的系统消息为 80；app 消息取 [`MsgXml`] 给出的 `<type>`
 /// 或种类在表中的那一行；其余按 `local_type`。
 pub fn convert_message_type_in(local_type: i64, x: &MsgXml<'_>) -> i64 {
@@ -34,7 +40,7 @@ pub fn convert_message_type_in(local_type: i64, x: &MsgXml<'_>) -> i64 {
         48 => 8,
         42 => 27,
         50 => 23,
-        10000 => 80,
+        t if is_system_type(t) => 80,
         _ => 99,
     }
 }
@@ -78,7 +84,7 @@ fn message_type_name_of(local_type: i64) -> &'static str {
         47 => "动画表情",
         48 => "位置消息",
         50 => "通话消息",
-        10000 => "系统消息",
+        t if is_system_type(t) => "系统消息",
         _ => "其他消息",
     }
 }
