@@ -47,8 +47,11 @@ weflow.exe
 !.claude/loop.md
 # skill（Agent Skills）：大多数智能体读 `.agents/skills`，Claude Code 读指向它的符号链接 `.claude/skills`
 !.claude/skills
+# 子智能体的定义：正本在 `.agents/agents`，Claude Code 读指向它的符号链接 `.claude/agents`
+!.claude/agents
 .agents/*
 !.agents/skills/
+!.agents/agents/
 .codex
 /temp/*
 

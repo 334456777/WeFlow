@@ -1,5 +1,5 @@
-//! 让仓库里的 Markdown 保持自洽：README、CLAUDE.md 和 skill 中的相对链接和锚点（`#…`）都能找到，
-//! 汉字旁的逗号是全角的（`，`），每个 skill 都有 Agent Skills 格式的 front matter，
+//! 让仓库里的 Markdown 保持自洽：README、CLAUDE.md、skill 和子智能体的定义中的相对链接和锚点（`#…`）都能找到，
+//! 汉字旁的逗号是全角的（`，`），每个 skill 和子智能体的定义都有 front matter，
 //! 智能体读取的符号链接检出为链接。逗号只报告，不自动改写。代码注释的写法在 `comments` 模块里检查。
 #![expect(clippy::unwrap_used, reason = "测试辅助函数用 panic 让测试失败")]
 
@@ -17,6 +17,12 @@ fn root() -> PathBuf {
 /// skill 所在的目录：Agent Skills，多数智能体从这里读取，Claude Code 经 `.claude/skills` 符号链接读取。
 fn skills_dir() -> PathBuf {
     root().join(".agents/skills")
+}
+
+/// 子智能体的定义所在的目录，每个文件定义一个：Claude Code 经 `.claude/agents` 符号链接读取，
+/// 不能按文件定义子智能体的平台由派活方把文件的正文交给子智能体。
+fn agents_dir() -> PathBuf {
+    root().join(".agents/agents")
 }
 
 /// `dir` 及其子目录中的 Markdown 文件，按路径排序。
@@ -37,7 +43,7 @@ fn markdown_under(dir: &Path) -> Vec<PathBuf> {
     found
 }
 
-/// 检查覆盖的文档：两份 README、给智能体的说明（CLAUDE.md）和各个 skill。
+/// 检查覆盖的文档：两份 README、给智能体的说明（CLAUDE.md）、各个 skill 和子智能体的定义。
 /// 文档本身在 GitHub Wiki 里，不在这个仓库中。
 fn doc_files() -> Vec<PathBuf> {
     let mut files = vec![
@@ -46,7 +52,37 @@ fn doc_files() -> Vec<PathBuf> {
         root().join("CLAUDE.md"),
     ];
     files.extend(markdown_under(&skills_dir()));
+    files.extend(markdown_under(&agents_dir()));
     files
+}
+
+/// front matter 的 `name` 和 `description` 不合格时的问题：`name` 是 `expected`（由单个连字符连接的小写字母和数字，
+/// 最多 64 个字符），`description` 是一行不超过 1024 个字符的文字，智能体凭它决定什么时候用。`at` 是报告里的位置。
+fn name_and_description_problems(
+    fields: &HashMap<String, String>,
+    expected: &str,
+    at: &str,
+) -> Vec<String> {
+    let name_form = Regex::new(r"^[a-z0-9]+(-[a-z0-9]+)*$").unwrap();
+    let mut problems = Vec::new();
+    let name = fields.get("name").map_or("", String::as_str);
+    if name != expected {
+        problems.push(format!("{at}: name is \"{name}\", not \"{expected}\""));
+    } else if !name_form.is_match(name) || name.len() > 64 {
+        problems.push(format!(
+            "{at}: name must be lowercase letters and digits joined by single hyphens, at most 64 characters"
+        ));
+    }
+    let description = fields.get("description").map_or("", String::as_str);
+    if description.is_empty() || description.starts_with(['|', '>']) {
+        problems.push(format!("{at}: description must be one non-empty line"));
+    } else if description.chars().count() > 1024 {
+        problems.push(format!(
+            "{at}: description has {} characters, more than 1024",
+            description.chars().count()
+        ));
+    }
+    problems
 }
 
 /// Markdown 文件 front matter 中的 `key: value` 行，即第一行的 `---` 与下一个 `---` 之间的内容。
@@ -196,11 +232,9 @@ fn commas_next_to_chinese_are_full_width() {
 }
 
 /// `.agents/skills` 中的每个目录都是 Agent Skills 格式的 skill：它的 `SKILL.md` 以 front matter 开头，
-/// 其中 `name` 是目录名（由单个连字符连接的小写字母和数字，最多 64 个字符），`description`
-/// 是一行不超过 1024 个字符的文字，智能体凭它决定什么时候用这个 skill。
+/// 其中 `name` 是目录名，`description` 是一行文字，要求见 [`name_and_description_problems`]。
 #[test]
 fn skills_follow_the_agent_skills_format() {
-    let name_form = Regex::new(r"^[a-z0-9]+(-[a-z0-9]+)*$").unwrap();
     let mut problems = Vec::new();
     let mut skills = 0;
     for entry in std::fs::read_dir(skills_dir()).unwrap() {
@@ -214,27 +248,12 @@ fn skills_follow_the_agent_skills_format() {
             problems.push(format!("{folder}: no SKILL.md"));
             continue;
         };
-        let fields = front_matter(&text);
-        let name = fields.get("name").map_or("", String::as_str);
         let expected = dir.file_name().unwrap().to_string_lossy();
-        if name != expected {
-            problems.push(format!(
-                "{folder}: name is \"{name}\", not the folder's name"
-            ));
-        } else if !name_form.is_match(name) || name.len() > 64 {
-            problems.push(format!(
-                "{folder}: name must be lowercase letters and digits joined by single hyphens, at most 64 characters"
-            ));
-        }
-        let description = fields.get("description").map_or("", String::as_str);
-        if description.is_empty() || description.starts_with(['|', '>']) {
-            problems.push(format!("{folder}: description must be one non-empty line"));
-        } else if description.chars().count() > 1024 {
-            problems.push(format!(
-                "{folder}: description has {} characters, more than 1024",
-                description.chars().count()
-            ));
-        }
+        problems.extend(name_and_description_problems(
+            &front_matter(&text),
+            &expected,
+            &folder,
+        ));
     }
     assert!(skills > 0, "no skills found in {}", rel(&skills_dir()));
     assert!(
@@ -244,15 +263,47 @@ fn skills_follow_the_agent_skills_format() {
     );
 }
 
-/// `AGENTS.md` 和 `.claude/skills` 已检出为指向 `CLAUDE.md` 和 `.agents/skills` 的符号链接。
-/// Windows 上的 Git 在没有开启开发者模式和 `core.symlinks` 时，把符号链接检出为内容是目标路径的普通文件；
-/// 读取这个文件的智能体会读不到说明或 skill，又没有任何报错，所以用这项检查提醒。
+/// `.agents/agents` 中的每个文件都是子智能体的定义：以 front matter 开头，其中 `name` 是去掉 `.md` 的文件名，
+/// `description` 是一行文字，要求与 skill 相同：派活方按 `name` 指定子智能体，智能体凭 `description` 决定什么时候用它。
+#[test]
+fn agents_have_a_name_and_description() {
+    let mut problems = Vec::new();
+    let mut agents = 0;
+    for entry in std::fs::read_dir(agents_dir()).unwrap() {
+        let path = entry.unwrap().path();
+        let file = rel(&path);
+        if path.extension().is_none_or(|e| e != "md") {
+            problems.push(format!("{file}: not a Markdown file"));
+            continue;
+        }
+        agents += 1;
+        let text = std::fs::read_to_string(&path).unwrap();
+        let expected = path.file_stem().unwrap().to_string_lossy();
+        problems.extend(name_and_description_problems(
+            &front_matter(&text),
+            &expected,
+            &file,
+        ));
+    }
+    assert!(agents > 0, "no agents found in {}", rel(&agents_dir()));
+    assert!(
+        problems.is_empty(),
+        "agents without a valid name and description:\n{}",
+        problems.join("\n")
+    );
+}
+
+/// `AGENTS.md`、`.claude/skills` 和 `.claude/agents` 已检出为指向 `CLAUDE.md`、`.agents/skills` 和
+/// `.agents/agents` 的符号链接。Windows 上的 Git 在没有开启开发者模式和 `core.symlinks` 时，
+/// 把符号链接检出为内容是目标路径的普通文件；读取这个文件的智能体会读不到说明、skill 或子智能体的定义，
+/// 又没有任何报错，所以用这项检查提醒。
 #[test]
 fn symlinks_are_checked_out_as_links() {
     let mut problems = Vec::new();
     for (link, target) in [
         ("AGENTS.md", "CLAUDE.md"),
         (".claude/skills", ".agents/skills"),
+        (".claude/agents", ".agents/agents"),
     ] {
         let resolved = std::fs::canonicalize(root().join(link)).ok();
         let expected = std::fs::canonicalize(root().join(target)).ok();

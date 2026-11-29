@@ -22,7 +22,7 @@ Linux、macOS、Windows 都可以开发。命令里的 `VAR=1 命令` 是 POSIX 
   - 放过某条警告用带 `reason` 的 `#[expect]`；警告随平台时有时无、`expect` 会落空时才用带 `reason` 的 `#[allow]`
 - 只在部分平台编译的代码：开头写了 `#![cfg(...)]` 的文件在别的平台上不编译，如 [`insight_e2e.rs`](crates/weflow-core/tests/insight_e2e.rs) 只在 Linux 编译。改了这类文件用到的公开接口，或者测试依赖 `cfg!(windows)`、反斜杠路径、符号链接时，在对应的平台上（Windows 上用 WSL）跑一次相关的 clippy 和测试
 - `make docs-check`（`cargo test -p weflow-native --test docs_consistency`）只报告，不自动修改：
-  - 两份 README、skill 和本文件的相对链接和锚点、汉字旁的逗号是否为中文逗号、skill 的格式，以及 `AGENTS.md`、`.claude/skills` 是否检出为符号链接
+  - 两份 README、skill、子智能体的定义和本文件的相对链接和锚点、汉字旁的逗号是否为中文逗号、skill 和子智能体定义的格式，以及 `AGENTS.md`、`.claude/skills`、`.claude/agents` 是否检出为符号链接
   - 代码注释（文件类型与 weflow-trim-prose 的 `list_comments.py` 列出的相同，字符串里的文字不算）：汉字旁的逗号、句号、冒号、分号和括号用全角，不在两个汉字之间断行，一行不超过 120 列显示宽度
 - [`rust-toolchain.toml`](rust-toolchain.toml) 固定了 Rust 版本（本地与 CI 共用）
 - `target/` 不会自动清理：用 `cargo sweep` 清理过期的编译缓存，不为了腾空间直接 `cargo clean`
@@ -117,11 +117,17 @@ Linux、macOS、Windows 都可以开发。命令里的 `VAR=1 命令` 是 POSIX 
 
 ### Skills（`.agents/skills/`）
 常见流程的步骤和易错之处写成 skill（[Agent Skills 规范](https://agentskills.io/specification)），智能体启动时读到每个 skill 的名字和描述，按任务自己使用；设计和原因见 Wiki 的[智能体的流程](https://github.com/334456777/WeFlow/wiki/开发指南#智能体的流程)。维护 skill 时：
-- 只改 `.agents/skills/` 下的正本；`.claude/skills` 是给 Claude Code 的符号链接，Claude Code 不允许写 `.claude/` 下的文件。Windows 上要开启开发者模式并设 `core.symlinks` 才能检出这个链接和 `AGENTS.md`，见 Wiki 的 [Windows 上的符号链接](https://github.com/334456777/WeFlow/wiki/开发指南#windows-上的符号链接)
+- 只改 `.agents/skills/` 下的正本；`.claude/skills` 是给 Claude Code 的符号链接，Claude Code 不允许写 `.claude/` 下的文件。Windows 上要开启开发者模式并设 `core.symlinks` 才能检出这个链接、`.claude/agents` 和 `AGENTS.md`，见 Wiki 的 [Windows 上的符号链接](https://github.com/334456777/WeFlow/wiki/开发指南#windows-上的符号链接)
 - `name` 用 `weflow-` 开头；智能体只凭 `description` 决定用不用，写清做什么、什么时候用，写成一行
 - 只写步骤和易错之处，规则和原因链接到本文件和 Wiki，不重复；需要维护者权限的步骤标「维护者」
 - skill 是公开的，写给所有贡献者和各种智能体：不写本地路径、个人情况和只适用于某个智能体平台的做法；用中文、只写现状，脚本注释同样用中文
 - 流程（命令、参数、工作流、规则）变了同步改对应的 skill；用 skill 时发现过时或缺了坑，直接改
+
+### 子智能体（`.agents/agents/`）
+用同样的说明反复派同一类活时，把说明写成一份子智能体的定义，派活方只写这一次的具体内容（如 `weflow-pr-worker`：做一个 issue、开一个 PR，无人值守循环和修 bug 的智能体都按它派活）。设计见 Wiki 的[智能体的流程](https://github.com/334456777/WeFlow/wiki/开发指南#智能体的流程)。
+- 每个文件一个，front matter 写 `name`（与文件名相同，`weflow-` 开头）和一行 `description`
+- 只改 `.agents/agents/` 下的正本，Claude Code 读指向它的符号链接 `.claude/agents`；派活方在不能按文件定义子智能体的平台上把正文交给子智能体，所以正文不写某个平台的做法
+- 其余写法与 skill 相同
 
 ### Wiki（`wiki/`）
 文档写在 GitHub Wiki（ https://github.com/334456777/WeFlow/wiki ），仓库里不新增文档文件。
