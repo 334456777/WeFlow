@@ -83,6 +83,29 @@ describe('dual report', () => {
     expect(screen.getByRole('button', { name: '林沐' }).textContent).toBe('林林沐');
   });
 
+  it('lists fifty people, says how many more a search finds, and says why the people could not be read', async () => {
+    const everyone = Array.from({ length: 63 }, (_, i) => ({ username: 'wxid_' + i, displayName: '好友 ' + i, wechatId: 'friend' + i }));
+    let failing = true;
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      if (!url.startsWith('/api/analytics/rankings')) return json({ success: true, data: everyone });
+      if (failing) { failing = false; return json({ success: false, error: { code: 'runtime_error', message: '统计缓存损坏' } }, 500); }
+      return json({ success: true, data: [] });
+    }));
+    render(<FriendPicker selected={null} onSelect={() => {}} />);
+    fireEvent.click(screen.getByRole('button', { name: /选择一位好友/ }));
+    await act(async () => {});
+    expect(screen.getByRole('alert').textContent).toBe('统计缓存损坏');
+    fireEvent.click(screen.getByRole('button', { name: '重试' }));
+    await act(async () => {});
+    expect(screen.getAllByRole('option')).toHaveLength(50);
+    expect(screen.getByText('还有 13 位，搜索名字或微信号找到 TA。')).toBeTruthy();
+    fireEvent.change(screen.getByRole('searchbox', { name: '搜索好友' }), { target: { value: 'friend6' } });
+    expect(screen.getAllByRole('option').map(o => o.textContent)).toEqual(['好好友 6', '好好友 60', '好好友 61', '好好友 62']);
+    expect(screen.queryByText(/还有 \d+ 位/)).toBeNull();
+    fireEvent.change(screen.getByRole('searchbox', { name: '搜索好友' }), { target: { value: '没有这个人' } });
+    expect(screen.getByText('没有找到。')).toBeTruthy();
+  });
+
   it('reads the dual report of the year with the friend picked', async () => {
     const urls: string[] = [];
     vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {

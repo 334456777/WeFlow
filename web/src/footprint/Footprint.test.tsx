@@ -157,6 +157,31 @@ describe('my footprint', () => {
     expect(screen.getByLabelText('AI 足迹总结').textContent).toBe('本周这周和林沐聊得最多。');
   });
 
+  it('says the AI gave no summary, in the words of the page or of the server, and that turning it on failed', async () => {
+    const answers = [
+      json({ success: true, data: { message: '' } }),
+      json({ success: true, data: { message: '模型回答 SKIP，这段时间没有可总结的' } }),
+      json({ success: false, error: { code: 'runtime_error', message: 'AI 足迹总结未开启' } }, 400),
+      json({ success: false, error: { code: 'config_error', message: '配置文件被占用' } }, 500),
+    ];
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => (url.startsWith('/api/chat/contacts') ? json({ success: true, data: [] }) : answers.shift()!)));
+    render(<FootprintAi range={{ label: '本周', from: '2026-10-19', to: '2026-10-21' }} data={DATA} aiReady />);
+    await act(async () => {});
+    const ask = async () => { fireEvent.click(screen.getByRole('button', { name: '总结「本周」' })); await act(async () => {}); };
+    // 回答里没有总结：页面自己的说法
+    await ask();
+    expect(screen.getByRole('alert').textContent).toBe('AI 没有给出总结。');
+    expect(screen.queryByLabelText('AI 足迹总结')).toBeNull();
+    await ask();
+    expect(screen.getByRole('alert').textContent).toBe('模型回答 SKIP，这段时间没有可总结的');
+    expect(screen.queryByRole('button', { name: '开启 AI 足迹总结' })).toBeNull();
+    // 没有开启：给出开启的按钮，开启失败时说为什么
+    await ask();
+    fireEvent.click(screen.getByRole('button', { name: '开启 AI 足迹总结' }));
+    await act(async () => {});
+    expect(screen.getByRole('alert').textContent).toBe('配置文件被占用');
+  });
+
   it('says where in the settings to fill in the API key while there is none', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => json({ success: true, data: [] })));
     render(<FootprintAi range={{ label: '本周', from: '2026-10-19', to: '2026-10-21' }} data={DATA} aiReady={false} />);

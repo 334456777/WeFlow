@@ -41,12 +41,14 @@ function query(params: Params): string {
   return decodeURIComponent(words.toString());
 }
 
-/** 打开网页，等它从示例服务端读到会话列表、打开最新的会话。 */
+/** 示例服务端本来的回答。 */
+const ANSWER = server.answer;
+
+/** 打开网页，等它从示例服务端读到会话列表、打开最新的会话。返回网页的 fetch 和记下请求的 spy。 */
 async function start() {
   asked = [];
-  const answer = server.answer;
-  vi.spyOn(server, 'answer').mockImplementation((method: Method, path: string, params: Params, async: boolean) => {
-    const reply = answer.call(server, method, path, params, async);
+  const spy = vi.spyOn(server, 'answer').mockImplementation((method: Method, path: string, params: Params, async: boolean) => {
+    const reply = ANSWER.call(server, method, path, params, async);
     const words = query(params);
     asked.push({ line: method + ' ' + path + (words ? (path.includes('?') ? '&' : '?') + words : ''), route: method + ' ' + path.split('?')[0], answer: reply });
     return reply;
@@ -56,7 +58,7 @@ async function start() {
   vi.stubGlobal('fetch', fetch);
   render(<App />);
   await waitFor(() => expect(document.querySelector('.message-pane')?.textContent).toContain('改成讲 WeFlow 自己的'));
-  return fetch;
+  return Object.assign(fetch, { answers: spy });
 }
 
 /** `step` 让页面向示例服务端发出的请求，从它开始到页面安静下来为止。 */
@@ -334,6 +336,24 @@ describe('the pages while no server is connected, answered by the sample server 
     act(() => sounds[0].element.onplaying?.());
     act(() => sounds[0].element.onended?.());
     expect(screen.getByRole('button', { name: '播放语音，6″' }).classList.contains('idle')).toBe(true);
+  });
+
+  it('says in its own words why a read failed that the server did not answer, unless it shows the page\'s own errors (#1421)', async () => {
+    const { answers } = await start();
+    // 示例服务端自己出了错（不是服务端回答的失败）
+    answers.mockImplementation((method, path, params, async) => {
+      if (path === 'api/cache/list' || path === 'insight/footprint-summary') throw new TypeError("Cannot read properties of undefined (reading 'bytes')");
+      return ANSWER.call(server, method, path, params, async);
+    });
+    // 缓存用 apiReason：只有服务端给的原因才照原样显示，其余的用页面自己的话
+    fireEvent.click(screen.getByRole('button', { name: '设置' }));
+    await requestsOf(settingsSection('缓存'), () => expect(screen.getByRole('alert')).toBeTruthy());
+    expect(screen.getByRole('alert').textContent).toBe('读不到缓存。');
+    // 足迹的 AI 总结用 errorReason：页面和 api 代码的错误也照原样显示
+    await requestsOf(nav('我的足迹'), () => expect(screen.getByRole('region', { name: '总览' })).toBeTruthy());
+    const ai = card('footprint-ai');
+    await requestsOf(() => { fireEvent.click(within(ai).getByRole('button', { name: /^总结/ })); }, () => expect(within(ai).getByRole('alert')).toBeTruthy());
+    expect(within(ai).getByRole('alert').textContent).toBe("Cannot read properties of undefined (reading 'bytes')");
   });
 
   it('settings that need a server say so and lead to the connection (#776)', async () => {
