@@ -608,6 +608,52 @@ mod tests {
         }
     }
 
+    /// 页的边界上两行的排序位置相同，其中一行的 `sort_seq` 存成了实数（与另一行的整数相等）：
+    /// 只有读出整个键的那一步看得到这个实数，而它与 SQLite 的排序不一定一致，所以这一页改为逐行读取，
+    /// 结果与读出全部的行再排序相同。
+    #[test]
+    fn a_page_ending_on_a_key_also_stored_as_a_real_reads_every_row() {
+        let mut rows: Vec<(i64, String, String)> = (1..=6)
+            .map(|i| (i, (i * 1000).to_string(), i.to_string()))
+            .collect();
+        // 相同的值在 `sort_seq` 索引中按 rowid 排列：倒着读索引时 rowid 0 排在整数的那一行之后，
+        // 只读排名的那一步读不到它
+        rows.push((0, "3000.0".to_string(), "3".to_string()));
+        let (_dir, acct) = keyed_account("real-tie", &[rows]);
+        let tables = acct.message_tables("wxid_bob").unwrap();
+        assert!(matches!(
+            acct.offset_position(&tables, 3, 1).unwrap(),
+            OffsetPosition::Unusual
+        ));
+        for offset in 0..=8 {
+            assert_eq!(
+                acct.messages("wxid_bob", 1, offset).unwrap(),
+                acct.newest_rows(&tables, offset as usize, 1).unwrap(),
+                "offset {offset}"
+            );
+        }
+    }
+
+    /// 给 [`keyed_account`] 的一个数据库的行：发送时间在 `T0` 之后的 10 秒内，`sort_seq` 是毫秒的发送时间前后两秒以内
+    /// （真实账号上见过相差一两秒的），也有没有 `sort_seq` 的行（null 或 0）；每个数据库的本地 ID 都从 1 开始。
+    fn jittered_rows() -> impl proptest::strategy::Strategy<Value = Vec<(i64, String, String)>> {
+        use proptest::prelude::*;
+        prop::collection::vec((0u8..8, 0i64..10, -2000i64..=2000), 0..25).prop_map(|cells| {
+            (1i64..)
+                .zip(cells)
+                .map(|(id, (kind, time, jitter))| {
+                    let create = T0 + time;
+                    let seq = match kind {
+                        0 => "null".to_string(),
+                        1 => "0".to_string(),
+                        _ => (create * 1000 + jitter).to_string(),
+                    };
+                    (id, seq, create.to_string())
+                })
+                .collect()
+        })
+    }
+
     /// 给 [`keyed_account`] 的一个数据库的行：`sort_seq` 有相同的、缺失的（null 或 0）、负的和正的，
     /// `create_time` 也有相同的；每个数据库的本地 ID 都从 1 开始，所以彼此重复。
     fn shard_rows() -> impl proptest::strategy::Strategy<Value = Vec<(i64, String, String)>> {
@@ -662,6 +708,42 @@ mod tests {
             }
             acct.close_message_cursor(cursor).unwrap();
             proptest::prop_assert_eq!(read, every);
+        }
+    }
+
+    proptest::proptest! {
+        #![proptest_config(crate::property_cases(16))]
+
+        /// 任何时刻（[`MsgPos::at_time`]）都把会话的消息分成两段：`Before` 这一刻的页是排在它之前的全部消息，
+        /// `After` 的页是排在它之后的全部消息，两段接起来正是全部消息；从这一刻往新的方向一页一页地翻，
+        /// 每条更新的消息恰好经过一次（#242）。
+        #[test]
+        fn any_moment_splits_the_messages_into_the_pages_before_and_after_it(
+            shards in proptest::collection::vec(jittered_rows(), 1..=3),
+            moment in -1i64..12,
+            limit in 1i32..6,
+        ) {
+            let (_dir, acct) = keyed_account("at-time", &shards);
+            let tables = acct.message_tables("wxid_bob").unwrap();
+            let every = acct.newest_rows(&tables, 0, 0).unwrap();
+            let at = MsgPos::at_time(T0 + moment);
+            let (newer, older): (Vec<MsgRow>, Vec<MsgRow>) =
+                every.iter().cloned().partition(|r| r.key() > at.key());
+            let all = |from| acct.messages_from("wxid_bob", 0, from).unwrap();
+            proptest::prop_assert_eq!(&all(PageFrom::After(at)), &newer);
+            proptest::prop_assert_eq!(all(PageFrom::Before(at)), older);
+            let mut walked: Vec<MsgRow> = Vec::new();
+            let mut from = at;
+            loop {
+                let page = acct
+                    .messages_from("wxid_bob", limit, PageFrom::After(from))
+                    .unwrap();
+                // 页里最新的在前：下一页从这一页最新的那条往后翻
+                let Some(newest) = page.first() else { break };
+                from = newest.pos();
+                walked = page.into_iter().chain(walked).collect();
+            }
+            proptest::prop_assert_eq!(walked, newer);
         }
     }
 }

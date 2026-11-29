@@ -1610,6 +1610,298 @@ mod tests {
             "snapshots are read-only"
         );
     }
+
+    /// `plain` 中最后一个表的叶子页的页号：行按 id 的顺序写入，这一页存放最后写入的行。
+    fn last_leaf(plain: &[u8]) -> u32 {
+        let index = (1..plain.len() / PAGE_SIZE)
+            .rev()
+            .find(|&i| plain[i * PAGE_SIZE] == 13)
+            .expect("a table leaf page");
+        index as u32 + 1
+    }
+
+    /// 一个只提交一帧的 WAL，这一帧是 `plain` 的第 `pgno` 页；`damage` 先改动加密后的页，再计算帧的校验和，
+    /// 所以按 SQLite 的规则这一帧照样被采用，只有页的 HMAC 能发现它不对。
+    fn wal_of_page(
+        cipher: &PageCipher,
+        plain: &[u8],
+        pgno: u32,
+        damage: impl FnOnce(&mut [u8]),
+    ) -> Vec<u8> {
+        let at = (pgno as usize - 1) * PAGE_SIZE;
+        let mut page = encrypt_page(cipher, pgno, &plain[at..at + PAGE_SIZE], [3; 16]);
+        damage(&mut page);
+        let mut wal = encrypted_wal_header((1, 2));
+        let pages = (plain.len() / PAGE_SIZE) as u32;
+        push_wal_frame(&mut wal, pgno, pages, (1, 2), &page);
+        wal
+    }
+
+    /// WAL 中已提交的一页 HMAC 对不上：读到它的查询失败，快照被标为过期，报错指出是哪个文件的哪一页。
+    /// 叶子页扫描一次校验几页时，先交出这一页之前的页，再因这一页失败（与逐页读取相同）。
+    #[test]
+    fn a_wal_page_that_fails_its_hmac_fails_the_read_and_names_the_page() {
+        let dir = temp_dir("wal-hmac");
+        let cipher = PageCipher::derive(&KEY, &SALT);
+        let path = dir.join("a.db");
+        let plain = big("w");
+        fs::write(&path, encrypt_db(&plain, &cipher)).unwrap();
+        let leaf = last_leaf(&plain);
+        let wal = wal_of_page(&cipher, &plain, leaf, |page| page[100] ^= 0x10);
+        fs::write(sibling(&path, "-wal"), &wal).unwrap();
+
+        let (cf, conn) = open(&path);
+        assert!(conn
+            .query_row("select count(v) from t", [], |r| r.get::<_, i64>(0))
+            .is_err());
+        assert!(cf.is_stale());
+        let why = cf.read_error().unwrap();
+        assert!(
+            why.contains(&format!("HMAC check failed for page {leaf}")) && why.contains("a.db"),
+            "{why}"
+        );
+
+        let cf = CipherFile::open(&path, &KEY, None).unwrap();
+        let mut seen = Vec::new();
+        let err = cf
+            .with_checked_pages(&[leaf - 1, leaf], |pgno, raw| {
+                seen.push((pgno, raw.is_some()));
+                ControlFlow::<()>::Continue(())
+            })
+            .unwrap_err();
+        assert_eq!(
+            seen,
+            [(leaf - 1, true)],
+            "the page before it, from the main file"
+        );
+        assert!(err.to_string().contains(&format!("page {leaf}")), "{err}");
+        assert!(cf.is_stale());
+        let err = cf.with_checked_page(leaf, <[u8]>::len).unwrap_err();
+        assert!(err.to_string().contains("HMAC"), "{err}");
+        // 其他页照常读取
+        assert_eq!(
+            cf.with_checked_page(leaf - 1, <[u8]>::len).unwrap(),
+            Some(PAGE_SIZE)
+        );
+    }
+
+    /// WAL 中第 1 页的副本解密失败：打开时重试几次，一直失败时报告这个原因。
+    #[test]
+    fn a_wal_whose_first_page_fails_its_hmac_is_not_opened() {
+        let dir = temp_dir("wal-page-1");
+        let cipher = PageCipher::derive(&KEY, &SALT);
+        let path = dir.join("a.db");
+        let plain = plain_db(&["x"]);
+        fs::write(&path, encrypt_db(&plain, &cipher)).unwrap();
+        let wal = wal_of_page(&cipher, &plain, 1, |page| page[300] ^= 0x01);
+        fs::write(sibling(&path, "-wal"), &wal).unwrap();
+        let err = CipherFile::open(&path, &KEY, None).unwrap_err();
+        assert!(
+            format!("{err:#}").contains("HMAC check failed for page 1"),
+            "{err:#}"
+        );
+    }
+
+    /// 微信正在 WAL 末尾追加一个事务时打开快照：写到一半的提交帧连同它的事务都不采用，读到的是之前提交的状态。
+    #[test]
+    fn a_transaction_cut_off_at_the_end_of_the_wal_is_not_read() {
+        let dir = temp_dir("wal-cut");
+        let cipher = PageCipher::derive(&KEY, &SALT);
+        let path = dir.join("a.db");
+        let one = plain_db(&["one"]);
+        fs::write(&path, encrypt_db(&one, &cipher)).unwrap();
+        let mut wal = encrypt_wal(&cipher, &one, &plain_db(&["two"]), (1, 2));
+        // 第二个事务只改写表的叶子页（第 2 页），这一帧提交
+        let three = plain_db(&["three"]);
+        let pages = (three.len() / PAGE_SIZE) as u32;
+        let leaf = encrypt_page(&cipher, 2, &three[PAGE_SIZE..2 * PAGE_SIZE], [4; 16]);
+        push_wal_frame(&mut wal, 2, pages, (1, 2), &leaf);
+        fs::write(sibling(&path, "-wal"), &wal).unwrap();
+        assert_eq!(rows(&open(&path).1), ["three"]);
+
+        wal.truncate(wal.len() - PAGE_SIZE / 2);
+        fs::write(sibling(&path, "-wal"), &wal).unwrap();
+        assert_eq!(rows(&open(&path).1), ["two"]);
+    }
+
+    /// 快照打开之后主文件被截短（删除大量消息后 checkpoint 让数据库变小）：读截掉的那部分的查询失败，
+    /// 报告读不了这个文件，快照被标为过期，调用方据此在新的快照上重新执行。
+    #[test]
+    fn a_main_file_cut_short_while_it_is_read_fails_the_read() {
+        let dir = temp_dir("cut-short");
+        let cipher = PageCipher::derive(&KEY, &SALT);
+        let path = dir.join("a.db");
+        fs::write(&path, encrypt_db(&big("s"), &cipher)).unwrap();
+        let (cf, conn) = open(&path);
+        File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_len(2 * PAGE_SIZE as u64)
+            .unwrap();
+        assert!(conn
+            .query_row("select count(v) from t", [], |r| r.get::<_, i64>(0))
+            .is_err());
+        assert!(cf.is_stale());
+        let why = cf.read_error().unwrap();
+        assert!(
+            why.starts_with("cannot read ") && why.contains("a.db"),
+            "{why}"
+        );
+    }
+
+    /// 不到一页的文件（微信刚建好数据库，第一页还没写完）打不开，报错说明这一点。
+    #[test]
+    fn a_file_shorter_than_a_page_is_refused() {
+        let dir = temp_dir("short");
+        let path = dir.join("a.db");
+        for bytes in [Vec::new(), vec![0x5a; PAGE_SIZE - 1]] {
+            fs::write(&path, &bytes).unwrap();
+            let err = CipherFile::open(&path, &KEY, None).unwrap_err();
+            assert!(
+                format!("{err:#}").contains("is smaller than one page"),
+                "{} bytes: {err:#}",
+                bytes.len()
+            );
+        }
+    }
+
+    /// 读取期间 wal-index 读不出来：被截短（Unix 上第一个打开它的连接会把它截成 0 字节），或者两份头不一致
+    /// （正在改写）。这时无法确认读到的页属于快照，读取失败，快照被标为过期。
+    #[test]
+    fn a_wal_index_that_cannot_be_read_while_reading_makes_the_snapshot_stale() {
+        let dir = temp_dir("shm-unreadable");
+        let cipher = PageCipher::derive(&KEY, &SALT);
+        let path = dir.join("a.db");
+        let plain = big("i");
+        fs::write(&path, encrypt_db(&plain, &cipher)).unwrap();
+        fs::write(sibling(&path, "-wal"), wal_page_1(&cipher, &plain, (1, 2))).unwrap();
+        let mut rewritten = shm((1, 2), 1, 1);
+        rewritten[48 + 16] ^= 0x01; // 第二份头中的帧数
+        for (tag, index) in [
+            ("empty", Vec::new()),
+            ("short", shm((1, 2), 1, 1)[..100].to_vec()),
+            ("rewritten", rewritten),
+        ] {
+            fs::write(sibling(&path, "-shm"), shm((1, 2), 1, 1)).unwrap();
+            let (cf, conn) = open(&path);
+            fs::write(sibling(&path, "-shm"), &index).unwrap();
+            assert!(
+                conn.query_row("select count(v) from t", [], |r| r.get::<_, i64>(0))
+                    .is_err(),
+                "{tag}"
+            );
+            assert!(cf.is_stale(), "{tag}");
+            let why = cf.read_error().unwrap();
+            assert!(
+                why.contains("changed while it was being read"),
+                "{tag}: {why}"
+            );
+        }
+    }
+
+    /// 打开时有 checkpoint 正在处理快照不持有的帧：先等它，第 4 次尝试起不再等，照常打开；
+    /// 这个 checkpoint 没有完成时，从主文件读取都会失败。它完成之后打开的快照照常读取。
+    #[test]
+    fn a_checkpoint_in_progress_delays_the_open_and_fails_the_reads_until_it_is_done() {
+        let dir = temp_dir("checkpointing");
+        let cipher = PageCipher::derive(&KEY, &SALT);
+        let path = dir.join("a.db");
+        let plain = big("k");
+        fs::write(&path, encrypt_db(&plain, &cipher)).unwrap();
+        fs::write(sibling(&path, "-wal"), wal_page_1(&cipher, &plain, (1, 2))).unwrap();
+        // 快照的 WAL 有 1 帧，checkpoint 已经开始写回第 5 帧
+        fs::write(sibling(&path, "-shm"), shm((1, 2), 1, 5)).unwrap();
+        let started = std::time::Instant::now();
+        let (cf, conn) = open(&path);
+        assert!(
+            started.elapsed() >= std::time::Duration::from_millis(20 + 40 + 60),
+            "it waited three times before opening"
+        );
+        assert!(conn
+            .query_row("select count(v) from t", [], |r| r.get::<_, i64>(0))
+            .is_err());
+        assert!(cf.is_stale());
+
+        fs::write(sibling(&path, "-shm"), shm((1, 2), 5, 5)).unwrap();
+        let (cf, conn) = open(&path);
+        assert_eq!(rows(&conn).len(), 2000);
+        assert!(!cf.is_stale());
+    }
+
+    /// SQLite 对 `xRead` 的约定：读到文件末尾之外时返回 `SQLITE_IOERR_SHORT_READ`，并把没读到的部分填成 0。
+    #[test]
+    fn a_read_past_the_end_is_short_and_filled_with_zeros() {
+        let dir = temp_dir("short-read");
+        let cipher = PageCipher::derive(&KEY, &SALT);
+        let path = dir.join("a.db");
+        fs::write(&path, encrypt_db(&big("r"), &cipher)).unwrap();
+        let cf = CipherFile::open(&path, &KEY, None).unwrap();
+        let mut last = vec![0u8; PAGE_SIZE];
+        cf.page(cf.page_count(), &mut last).unwrap();
+        let half = PAGE_SIZE / 2;
+        let mut out = vec![0xaa; PAGE_SIZE];
+        assert_eq!(
+            cf.read(&mut out, cf.size() - half as u64),
+            ffi::SQLITE_IOERR_SHORT_READ
+        );
+        assert_eq!(out[..half], last[half..]);
+        assert!(out[half..].iter().all(|b| *b == 0));
+        out.fill(0xaa);
+        assert_eq!(
+            cf.read(&mut out, cf.size() + 10),
+            ffi::SQLITE_IOERR_SHORT_READ
+        );
+        assert!(out.iter().all(|b| *b == 0));
+        assert_eq!(
+            cf.read(&mut out, cf.size() - PAGE_SIZE as u64),
+            ffi::SQLITE_OK
+        );
+        assert_eq!(out, last);
+    }
+
+    /// Windows 上经句柄查到的修改时间与标准库从元数据读到的相同，1970 年之前的时间也一样；
+    /// 文件系统不记录时间（值为 0）时没有时间。
+    #[cfg(windows)]
+    #[test]
+    fn modification_times_from_the_handle_are_those_of_the_metadata() {
+        use std::time::{Duration, SystemTime};
+        let dir = temp_dir("mtime");
+        let path = dir.join("a.db");
+        fs::write(&path, b"x").unwrap();
+        let file = File::options().write(true).open(&path).unwrap();
+        for at in [
+            SystemTime::UNIX_EPOCH + Duration::from_nanos(1_700_000_000_123_456_700),
+            SystemTime::UNIX_EPOCH,
+            SystemTime::UNIX_EPOCH - Duration::from_secs(5 * 365 * 86_400),
+        ] {
+            file.set_modified(at).unwrap();
+            let mtime = held(&file).unwrap().stamp.mtime;
+            assert_eq!(mtime, Some(at));
+            assert_eq!(mtime, file.metadata().unwrap().modified().ok());
+        }
+        assert_eq!(file_time(0), None);
+    }
+
+    /// 快照和它的密钥打印出来只有文件和页数，不含密钥和解密后的页。
+    #[test]
+    fn a_snapshot_prints_its_file_but_not_its_keys() {
+        let dir = temp_dir("debug");
+        let cipher = PageCipher::derive(&KEY, &SALT);
+        let path = dir.join("a.db");
+        fs::write(&path, encrypt_db(&plain_db(&["secret text"]), &cipher)).unwrap();
+        let cf = CipherFile::open(&path, &KEY, None).unwrap();
+        let printed = format!("{cf:?}");
+        assert!(
+            printed.starts_with("CipherFile { path: ")
+                && printed.contains("a.db")
+                && printed.contains(&format!("total_pages: {}", cf.page_count()))
+                && printed.ends_with(", .. }"),
+            "{printed}"
+        );
+        assert!(!printed.contains("secret"), "{printed}");
+        assert_eq!(format!("{:?}", cf.cipher()), "PageCipher { .. }");
+    }
 }
 
 /// `cargo kani` 的证明（#501）。

@@ -159,27 +159,31 @@ mod tests {
     use crate::fixture::TestDir;
     use crate::msg::table_name_for;
     use crate::msg::tests::{account, shard, T0};
-    use crate::sqlcipher::testutil::{encrypt_db, plain_db_with, KEY, SALT};
-    use crate::sqlcipher::PageCipher;
+    use crate::sqlcipher::testutil::{
+        encrypt_db, encrypt_page, encrypted_wal_header, plain_connection, plain_db_with,
+        plain_image, push_wal_frame, KEY, SALT,
+    };
+    use crate::sqlcipher::{PageCipher, PAGE_SIZE};
     use rusqlite::Connection;
 
-    /// 只有一个数据库、一个会话的账号：`fill`（建表之后运行的 SQL）把行写进表 `t`；
+    /// 消息表 `t`：微信的几列，`create_time` 没有类型。
+    const MESSAGES: &str = "create table \"t\"(local_id integer primary key, server_id integer, local_type integer,
+        sort_seq integer, real_sender_id integer, create_time, status integer, message_content text);";
+
+    /// 只有一个数据库、一个会话（`session`）的账号：`sql` 在 `Name2Id` 之外建表并写入行，其中会话的消息表写作 `"t"`；
     /// 加密后的文件写入磁盘之前先交给 `damage`。
-    fn scanned_account(
+    fn table_account(
         tag: &str,
-        fill: &str,
+        session: &str,
+        sql: &str,
         damage: impl FnOnce(&[u8], &mut Vec<u8>),
     ) -> (TestDir, Account) {
         let dir = TestDir::new(&format!("weflow-scan-{tag}"));
         std::fs::create_dir_all(dir.join("message")).unwrap();
-        let table = table_name_for("wxid_bob");
-        let fill = fill.replace("\"t\"", &format!("\"{table}\""));
+        let sql = sql.replace("\"t\"", &format!("\"{}\"", table_name_for(session)));
         let plain = plain_db_with(move |c: &Connection| {
             c.execute_batch(&format!(
-                "create table Name2Id(user_name text primary key, is_session integer);
-                 create table \"{table}\"(local_id integer primary key, server_id integer, local_type integer,
-                     sort_seq integer, real_sender_id integer, create_time, status integer, message_content text);
-                 {fill}"
+                "create table Name2Id(user_name text primary key, is_session integer); {sql}"
             ))
             .unwrap();
         });
@@ -189,6 +193,74 @@ mod tests {
         let acct = Account::new(dir.path(), &hex(&KEY)).unwrap();
         (dir, acct)
     }
+
+    /// `wxid_bob` 的消息表是 [`MESSAGES`]、行由 `fill` 写入的 [`table_account`]。
+    fn scanned_account(
+        tag: &str,
+        fill: &str,
+        damage: impl FnOnce(&[u8], &mut Vec<u8>),
+    ) -> (TestDir, Account) {
+        table_account(tag, "wxid_bob", &format!("{MESSAGES} {fill}"), damage)
+    }
+
+    /// `plain` 中最后一个表的叶子页的页号：消息按 `local_id` 的顺序写入，最新的消息在这一页。
+    fn last_leaf(plain: &[u8]) -> u32 {
+        let index = (1..plain.len() / PAGE_SIZE)
+            .rev()
+            .find(|&i| plain[i * PAGE_SIZE] == 13)
+            .expect("a table leaf page");
+        u32::try_from(index + 1).unwrap()
+    }
+
+    /// `wxid_bob` 的消息分在两处的账号：主文件是 `before` 写入后的状态（上一次 checkpoint），之后 `after`
+    /// 改写的页和新分配的页只在 WAL 里，作为一个已提交的事务。`damaged` 对 WAL 之后状态的明文和页号返回真时，
+    /// 这一页在 WAL 中的副本被改动一个字节，HMAC 对不上（帧的校验和照改动后的字节计算，所以这一帧仍被采用）。
+    /// 还返回 WAL 之后状态的明文。
+    fn wal_account(
+        tag: &str,
+        before: &str,
+        after: &str,
+        damaged: impl Fn(&[u8], u32) -> bool,
+    ) -> (TestDir, Account, Vec<u8>) {
+        let dir = TestDir::new(&format!("weflow-scan-{tag}"));
+        std::fs::create_dir_all(dir.join("message")).unwrap();
+        let table = format!("\"{}\"", table_name_for("wxid_bob"));
+        let conn = plain_connection();
+        conn.execute_batch(
+            &format!("create table Name2Id(user_name text primary key, is_session integer); {MESSAGES} {before}")
+                .replace("\"t\"", &table),
+        )
+        .unwrap();
+        let old = plain_image(&conn);
+        conn.execute_batch(&after.replace("\"t\"", &table)).unwrap();
+        let new = plain_image(&conn);
+        let cipher = PageCipher::derive(&KEY, &SALT);
+        std::fs::write(dir.join("message/message_0.db"), encrypt_db(&old, &cipher)).unwrap();
+        let pages = u32::try_from(new.len() / PAGE_SIZE).unwrap();
+        let page = |pgno: u32| (pgno as usize - 1) * PAGE_SIZE..pgno as usize * PAGE_SIZE;
+        let changed: Vec<u32> = (1..=pages)
+            .filter(|&pgno| old.get(page(pgno)) != new.get(page(pgno)))
+            .collect();
+        let mut wal = encrypted_wal_header((7, 8));
+        for (i, &pgno) in changed.iter().enumerate() {
+            let mut enc = encrypt_page(&cipher, pgno, &new[page(pgno)], [0x33; 16]);
+            if damaged(&new, pgno) {
+                enc[1000] ^= 0x20;
+            }
+            let commit = if i + 1 == changed.len() { pages } else { 0 };
+            push_wal_frame(&mut wal, pgno, commit, (7, 8), &enc);
+        }
+        std::fs::write(dir.join("message/message_0.db-wal"), wal).unwrap();
+        let acct = Account::new(dir.path(), &hex(&KEY)).unwrap();
+        (dir, acct, new)
+    }
+
+    /// 上一次 checkpoint 之后写入的 3000 条消息，以及改了发送时间的 100 条旧消息。
+    const NEWER_ROWS: &str =
+        "with recursive n(i) as (select 6001 union all select i + 1 from n where i < 9000)
+        insert into \"t\"(local_id, local_type, sort_seq, create_time, message_content)
+        select i, 1, i * 1000, 1735000000 + i * 600, printf('new %d', i) from n;
+        update \"t\" set create_time = 1736000000 where local_id between 100 and 199;";
 
     /// 跨一年多的 6000 行：B 树有好几层，每 40 行中有一行的文字长到要用溢出页，有的行时间为 null、0 或负数。
     const MANY_ROWS: &str =
@@ -311,15 +383,166 @@ mod tests {
     fn a_leaf_page_damaged_on_disk_fails_the_date_counts() {
         // 文件中最后一个表叶页属于这个会话：它的行是最后写入的
         let (_dir, acct) = scanned_account("damaged", MANY_ROWS, |plain, file| {
-            let leaf = (0..plain.len() / crate::sqlcipher::PAGE_SIZE)
-                .rev()
-                .find(|&p| p > 0 && plain[p * crate::sqlcipher::PAGE_SIZE] == 13)
-                .expect("a leaf page");
             // 改动页内远在扫描所解密的单元格开头字节之后的一个字节
-            file[leaf * crate::sqlcipher::PAGE_SIZE + 3000] ^= 0x40;
+            file[(last_leaf(plain) as usize - 1) * PAGE_SIZE + 3000] ^= 0x40;
         });
         let err = acct.session_message_date_counts("wxid_bob").unwrap_err();
         assert!(format!("{err:#}").contains("HMAC"), "{err:#}");
+    }
+
+    /// 扫描读不了的几种消息表：时间列是后加的（加列之前写入、之后没再改过的行里没有它）、时间列排在长文字之后
+    /// （长文字的行把它存进了溢出页）、没有 rowid 的表。按日期的统计改用 SQL，结果与 SQL 的相同，
+    /// 后加的列取它的默认值。
+    #[test]
+    fn tables_the_scan_cannot_read_are_counted_through_sql() {
+        let numbers =
+            "with recursive n(i) as (select 1 union all select i + 1 from n where i < 3000)";
+        let shapes = [
+            (
+                "added-column",
+                format!(
+                    "create table \"t\"(local_id integer primary key, local_type integer, sort_seq integer,
+                         real_sender_id integer, message_content text);
+                     {numbers} insert into \"t\"(local_id, local_type, message_content) select i, 1, printf('m%d', i) from n;
+                     alter table \"t\" add column create_time integer default 1700000000;
+                     update \"t\" set create_time = 1700000000 + local_id * 7919 where local_id % 3 = 0;"
+                ),
+            ),
+            (
+                "time-in-overflow",
+                format!(
+                    "create table \"t\"(local_id integer primary key, local_type integer, message_content text,
+                         create_time integer);
+                     {numbers} insert into \"t\" select i, 1,
+                         case when i % 50 = 0 then printf('%.6000c', 'x') else printf('m%d', i) end,
+                         1700000000 + i * 7919 from n;"
+                ),
+            ),
+            (
+                "without-rowid",
+                format!(
+                    "create table \"t\"(local_id integer primary key, local_type integer, create_time integer,
+                         message_content text) without rowid;
+                     {numbers} insert into \"t\" select i, 1, 1700000000 + i * 7919, printf('m%d', i) from n;"
+                ),
+            ),
+        ];
+        for (tag, sql) in &shapes {
+            let (_dir, acct) = table_account(tag, "wxid_bob", sql, |_, _| {});
+            let t = &acct.message_tables("wxid_bob").unwrap()[0];
+            assert!(acct.date_counts_by_scan(t).unwrap().is_none(), "{tag}");
+            let by_sql: Map<String, Value> = sorted(acct.date_counts_by_sql(t).unwrap())
+                .into_iter()
+                .map(|(d, n)| (d, json!(n)))
+                .collect();
+            let counts = acct.session_message_date_counts("wxid_bob").unwrap();
+            assert_eq!(counts, Value::Object(by_sql), "{tag}");
+            let total: i64 = counts
+                .as_object()
+                .unwrap()
+                .values()
+                .map(|n| n.as_i64().unwrap())
+                .sum();
+            assert_eq!(total, 3000, "{tag}");
+        }
+    }
+
+    /// 上一次 checkpoint 之后的消息只在 WAL 里（改写的页和新分配的页）：叶子页扫描读的是这些页在 WAL 中的副本，
+    /// 按日期的统计与直接读 WAL 之后状态的明文得到的相同。
+    #[test]
+    fn date_counts_read_the_pages_still_in_the_wal() {
+        let (_dir, acct, newer) = wal_account("wal", MANY_ROWS, NEWER_ROWS, |_, _| false);
+        let t = &acct.message_tables("wxid_bob").unwrap()[0];
+        let scanned = acct
+            .date_counts_by_scan(t)
+            .unwrap()
+            .expect("the scan reads the table");
+        let mut plain = Connection::open_in_memory().unwrap();
+        plain
+            .deserialize_read_exact(rusqlite::MAIN_DB, &newer[..], newer.len(), true)
+            .unwrap();
+        let sql = format!(
+            "select date(create_time, 'unixepoch', 'localtime'), count(*) from \"{}\"
+             where create_time > 0 group by 1",
+            t.table
+        );
+        let want: Vec<(String, i64)> = plain
+            .prepare(&sql)
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert!(
+            want.iter().any(|(day, _)| day.starts_with("2025")),
+            "the messages only in the WAL are from 2025"
+        );
+        assert_eq!(sorted(scanned), sorted(want));
+    }
+
+    /// WAL 中新消息所在的叶子页 HMAC 对不上：扫描到这一页时校验失败，按日期的统计报告这个错误和页号。
+    #[test]
+    fn a_wal_page_that_fails_its_hmac_fails_the_date_counts() {
+        let (_dir, acct, newer) =
+            wal_account("wal-damaged", MANY_ROWS, NEWER_ROWS, |plain, pgno| {
+                pgno == last_leaf(plain)
+            });
+        let leaf = last_leaf(&newer);
+        let err = acct.session_message_date_counts("wxid_bob").unwrap_err();
+        assert!(
+            format!("{err:#}").contains(&format!("HMAC check failed for page {leaf}")),
+            "{err:#}"
+        );
+    }
+
+    /// 群聊的按类型统计（`session_message_type_stats_batch`）经叶子页扫描和经 SQL 得到的相同，有时间范围时也一样：
+    /// 消息数按类型分开，群的发送者只算 `Name2Id` 里查得到的。
+    #[test]
+    fn type_statistics_of_a_group_from_the_leaf_scan_are_those_of_sql() {
+        // 发送者：账号所有者、两个成员、`Name2Id` 里没有的 4 和 0、没有发送者；类型含转账、红包和空值
+        let fill = format!(
+            "{MANY_ROWS}
+             insert into Name2Id(rowid, user_name) values (1, 'wxid_me'), (2, 'wxid_bob'), (3, 'wxid_carol');
+             update \"t\" set real_sender_id = case when local_id % 11 = 0 then null else local_id % 5 end,
+                 local_type = case local_id % 10 when 0 then null when 1 then 3 when 2 then 34 when 3 then 43
+                     when 4 then 47 when 5 then 50 when 6 then (2000 << 32) | 49 when 7 then (2001 << 32) | 49
+                     when 8 then 49 else 1 end;"
+        );
+        let (_dir, acct) = table_account(
+            "group-types",
+            "room@chatroom",
+            &format!("{MESSAGES} {fill}"),
+            |_, _| {},
+        );
+        let acct = acct.with_my_wxid(Some("wxid_me".into()));
+        let ids = vec!["room@chatroom".to_string()];
+        let read = |acct: &Account| {
+            (
+                acct.session_message_type_stats_batch(&ids, &json!({}))
+                    .unwrap(),
+                acct.session_message_type_stats_batch(
+                    &ids,
+                    &json!({"begin": 1_705_000_000, "end": 1_720_000_000}),
+                )
+                .unwrap(),
+            )
+        };
+        let scanned = read(&acct);
+        let room = &scanned.0["room@chatroom"];
+        assert_eq!(room["group_sender_count"], 3, "{room}");
+        for kind in [
+            "image_messages",
+            "voice_messages",
+            "transfer_messages",
+            "red_packet_messages",
+            "group_my_messages",
+        ] {
+            assert!(room[kind].as_i64().unwrap() > 0, "{kind}: {room}");
+        }
+        crate::leaf_scan::SQL_ONLY.with(|off| off.set(true));
+        let by_sql = read(&acct);
+        crate::leaf_scan::SQL_ONLY.with(|off| off.set(false));
+        assert_eq!(scanned, by_sql);
     }
 
     #[test]

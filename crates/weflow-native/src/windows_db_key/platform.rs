@@ -1268,4 +1268,183 @@ mod tests {
         target.child.wait().unwrap();
         assert!(hook.cleanup().unwrap_err().to_string().contains("exited"));
     }
+
+    /// 名为 `name`（不区分大小写）的一个正在运行的进程的 ID。
+    fn process_named(name: &str) -> Option<u32> {
+        // SAFETY: 参数都是普通的整数；返回的句柄在下面检查，由 `Handle` 持有。
+        let snapshot = Handle(unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) });
+        if snapshot.0 == INVALID_HANDLE_VALUE {
+            return None;
+        }
+        let mut entry = PROCESSENTRY32W {
+            dwSize: size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: `entry` 是设好了 `dwSize` 的 `PROCESSENTRY32W`，快照句柄处于打开状态。
+        let mut available = unsafe { Process32FirstW(snapshot.0, &raw mut entry) } != 0;
+        while available {
+            let length = entry
+                .szExeFile
+                .iter()
+                .position(|c| *c == 0)
+                .unwrap_or(entry.szExeFile.len());
+            if String::from_utf16_lossy(&entry.szExeFile[..length]).eq_ignore_ascii_case(name) {
+                return Some(entry.th32ProcessID);
+            }
+            // SAFETY: 与上面的 `Process32FirstW` 相同：`entry` 的 `dwSize` 保持不变，快照仍然打开。
+            available = unsafe { Process32NextW(snapshot.0, &raw mut entry) } != 0;
+        }
+        None
+    }
+
+    /// 只读进程内存、不附加调试器的检查：进程没有加载 `Weixin.dll`（微信刚启动，或者根本不是微信）时报告模块还没加载，
+    /// 取钥判断为还没准备好；列不出模块的进程（csrss 的模块谁都列不出）报告拒绝访问，取钥判断为没有权限。
+    #[test]
+    fn processes_without_weixin_or_that_refuse_access_give_no_key() {
+        use crate::wxkey::{DbKeyError, WxKey};
+        for pid in [0, std::process::id()] {
+            let err = Hook::inspect(pid).unwrap_err().to_string();
+            assert!(err.contains("current process or PID zero"), "{pid}: {err}");
+        }
+        let get = |pid: u32| {
+            WxKey::new().unwrap().get_db_key_with_tick(
+                pid,
+                Duration::from_secs(1),
+                &mut |_, _| {},
+                &mut |_| {},
+            )
+        };
+        let mut target = Target::spawn();
+        assert_eq!(
+            Hook::inspect(target.child.id()).unwrap_err().to_string(),
+            "Weixin.dll is not loaded yet"
+        );
+        assert_eq!(
+            get(target.child.id()),
+            Err(DbKeyError::NotReady("Weixin.dll is not loaded yet".into()))
+        );
+        target.assert_detached();
+
+        let csrss = process_named("csrss.exe").expect("csrss.exe runs in every session");
+        let err = Hook::inspect(csrss).unwrap_err().to_string();
+        assert!(
+            err.starts_with("ACCESS_DENIED: enumerate WeChat modules: "),
+            "{err}"
+        );
+        assert_eq!(get(csrss), Err(DbKeyError::AccessDenied(err)));
+    }
+
+    /// 本进程（测试程序）的主模块的基址和映像大小，以及读它的 PE 头得到的节。
+    fn this_module(process: HANDLE) -> (usize, usize, locator::PeLayout) {
+        let exe = std::env::current_exe().unwrap();
+        let name = exe.file_name().unwrap().to_str().unwrap();
+        let entry = module(std::process::id(), name).unwrap();
+        let (base, size) = (entry.modBaseAddr as usize, entry.modBaseSize as usize);
+        let mut headers = vec![0; size.min(64 * 1024)];
+        read(process, base, &mut headers).unwrap();
+        (base, size, locator::pe_layout(&headers, size).unwrap())
+    }
+
+    /// `bytes` 中与 `pattern` 相同的每一段的起点。
+    fn positions<'a>(bytes: &'a [u8], pattern: &'a [u8]) -> impl Iterator<Item = usize> + 'a {
+        bytes
+            .windows(pattern.len())
+            .enumerate()
+            .filter(move |(_, window)| *window == pattern)
+            .map(|(at, _)| at)
+    }
+
+    /// 分块读出一节时，每一处匹配恰好找到一次：跨两块的匹配由多读的字节读全，又只算在它开始的那一块里。
+    /// 读的是测试程序自己的 `.text`（比两块大），拿块的开头和末尾、跨块边界、节的开头和末尾等位置的字节当特征码，
+    /// 与把整节一次读出后查找的结果比较。
+    #[test]
+    fn scanning_a_section_in_chunks_finds_every_match_once() {
+        const CHUNK: usize = 1024 * 1024;
+        const LEN: usize = 9;
+        // SAFETY: 取本进程的伪句柄，没有参数，不需要关闭。
+        let process = unsafe { GetCurrentProcess() };
+        let (base, _, layout) = this_module(process);
+        let text = layout.text;
+        assert!(text.size > 2 * CHUNK + LEN, "{} bytes of .text", text.size);
+        let mut whole = vec![0; text.size];
+        read(process, base + text.rva, &mut whole).unwrap();
+        for at in [
+            0,
+            CHUNK - LEN,
+            CHUNK - LEN + 1,
+            CHUNK - 4,
+            CHUNK - 1,
+            CHUNK,
+            2 * CHUNK - 2,
+            text.size - LEN,
+        ] {
+            let pattern = &whole[at..at + LEN];
+            let want: Vec<usize> = positions(&whole, pattern).map(|i| text.rva + i).collect();
+            assert!(want.contains(&(text.rva + at)));
+            let mut found = Vec::new();
+            scan_section(process, base, text, LEN, |bytes, owned| {
+                found.extend(
+                    positions(bytes, pattern)
+                        .map(|i| owned.start + i)
+                        .filter(|point| owned.contains(point)),
+                );
+            })
+            .unwrap();
+            assert_eq!(found, want, "the {LEN} bytes at {at:#x}");
+        }
+    }
+
+    /// 读模块文件的版本资源：系统的 ntdll.dll 的版本以 10.0 开头（Windows 10 起），第三段是系统的内部版本号；
+    /// 没有版本资源的文件（测试程序自己）报错，指出是哪一步。
+    #[test]
+    fn file_versions_are_read_from_the_version_resource() {
+        let ntdll = module(std::process::id(), "ntdll.dll").unwrap();
+        let version = file_version(&ntdll.szExePath).unwrap();
+        assert!(
+            version[0] == 10 && version[1] == 0 && version[2] >= 10240,
+            "{version:?}"
+        );
+        let exe = std::env::current_exe().unwrap();
+        let this = module(
+            std::process::id(),
+            exe.file_name().unwrap().to_str().unwrap(),
+        )
+        .unwrap();
+        let err = file_version(&this.szExePath).unwrap_err().to_string();
+        assert!(err.starts_with("GetFileVersionInfoSizeW: "), "{err}");
+    }
+
+    /// 用读进程内存得到的头和异常目录解析真实的映像（测试程序自己，由链接器生成）：在 `.text` 中每隔一段取一个地址，
+    /// [`locator::function_ranges`] 给出的包含它的函数，与 Windows 回溯栈时（`RtlLookupFunctionEntry`）查到的相同。
+    #[test]
+    fn the_function_table_of_a_real_image_is_the_one_windows_unwinds_with() {
+        // SAFETY: 取本进程的伪句柄，没有参数，不需要关闭。
+        let process = unsafe { GetCurrentProcess() };
+        let (base, _, layout) = this_module(process);
+        let mut exceptions = vec![0; layout.exceptions.size];
+        read(process, base + layout.exceptions.rva, &mut exceptions).unwrap();
+        let functions = locator::function_ranges(&exceptions, layout.text).unwrap();
+        let text = layout.text;
+        let mut inside = 0;
+        for rva in (text.rva..text.rva + text.size).step_by(4093) {
+            let mut image = 0u64;
+            // SAFETY: 查询本进程已加载的映像的函数表；`image` 是存活的局部变量，不用历史表。
+            let entry = unsafe {
+                RtlLookupFunctionEntry((base + rva) as u64, &raw mut image, std::ptr::null_mut())
+            };
+            let windows = (!entry.is_null()).then(|| {
+                assert_eq!(image as usize, base);
+                // SAFETY: 不为空时指向映像的异常目录中的一条记录，映像在进程运行期间一直加载着。
+                let entry = unsafe { *entry };
+                entry.BeginAddress as usize..entry.EndAddress as usize
+            });
+            let ours = functions.iter().find(|f| f.contains(&rva)).cloned();
+            assert_eq!(ours, windows, "rva {rva:#x}");
+            inside += usize::from(windows.is_some());
+        }
+        assert!(
+            inside > 100,
+            "{inside} of the addresses are inside functions"
+        );
+    }
 }
