@@ -31,9 +31,7 @@ struct MemberContact {
     nick_name: String,
     alias: String,
     username: String,
-    user_name: String,
     encrypt_username: String,
-    encrypt_user_name: String,
     local_type: i64,
 }
 
@@ -44,36 +42,24 @@ const SENDER_LINE: &str = r"(?i)^\s*([a-zA-Z0-9_@-]{4,}):\s*(?:\r?\n|<br\s*/?>)"
 /// 所以 CDATA 段（`<![CDATA[0]]>`）和用方括号括起的备注都不算。
 const TEXT_EMOJI: &str = r"\[[^\[\]<>\s]{1,12}\]";
 
-fn pick_str(row: &Value, keys: &[&str]) -> String {
-    for k in keys {
-        if let Some(v) = row.get(*k).filter(|v| !v.is_null()) {
-            let t = match v {
-                Value::String(s) => s.trim().to_string(),
-                other => other.to_string().trim().to_string(),
-            };
-            if !t.is_empty() {
-                return t;
-            }
-        }
+/// `row` 中字段 `key` 去掉首尾空白的文字（数字等其他值取它的 JSON 写法）；没有这个字段或为 null 时为空。
+fn pick_str(row: &Value, key: &str) -> String {
+    match row.get(key) {
+        None | Some(Value::Null) => String::new(),
+        Some(Value::String(s)) => s.trim().to_string(),
+        Some(other) => other.to_string().trim().to_string(),
     }
-    String::new()
 }
 
-fn pick_int(row: &Value, keys: &[&str], fallback: i64) -> i64 {
-    for k in keys {
-        if let Some(v) = row.get(*k) {
-            if v.is_null() || v.as_str() == Some("") {
-                continue;
-            }
-            let n = v
-                .as_f64()
-                .or_else(|| v.as_str().and_then(|s| s.trim().parse::<f64>().ok()));
-            if let Some(n) = n.filter(|n| n.is_finite()) {
-                return crate::num::saturating_i64(n.floor());
-            }
-        }
-    }
-    fallback
+/// `row` 中字段 `key` 的数（数字或数字的文字）向下取整；没有这个字段或读不出时为 0。
+fn pick_int(row: &Value, key: &str) -> i64 {
+    row.get(key)
+        .and_then(|v| {
+            v.as_f64()
+                .or_else(|| v.as_str().and_then(|s| s.trim().parse::<f64>().ok()))
+        })
+        .filter(|n| n.is_finite())
+        .map_or(0, |n| crate::num::saturating_i64(n.floor()))
 }
 
 fn non_neg_int(v: &Value) -> i64 {
@@ -134,30 +120,22 @@ fn member_contacts_and_nicknames(
     for u in usernames {
         let mc = match wcdb.contact(u).ok().filter(Value::is_object) {
             Some(c) => MemberContact {
-                remark: pick_str(&c, &["remark"]),
-                nick_name: pick_str(&c, &["nickName", "nick_name"]),
-                alias: pick_str(&c, &["alias"]),
-                username: pick_str(&c, &["username"]),
-                user_name: pick_str(&c, &["userName", "user_name"]),
-                encrypt_username: pick_str(&c, &["encryptUsername", "encrypt_username"]),
-                encrypt_user_name: pick_str(&c, &["encryptUserName"]),
+                remark: pick_str(&c, "remark"),
+                nick_name: pick_str(&c, "nick_name"),
+                alias: pick_str(&c, "alias"),
+                username: pick_str(&c, "username"),
+                encrypt_username: pick_str(&c, "encrypt_username"),
                 local_type: 0,
             },
             None => MemberContact::default(),
         };
         contacts.insert(u.clone(), mc);
     }
-    let mut vals: Vec<String> = members
-        .iter()
-        .map(|m| pick_str(m, &["username"]))
-        .chain(members.iter().map(|m| pick_str(m, &["originalName"])))
-        .collect();
+    let mut vals: Vec<String> = members.iter().map(|m| pick_str(m, "username")).collect();
     for c in contacts.values() {
         vals.extend([
             c.username.clone(),
-            c.user_name.clone(),
             c.encrypt_username.clone(),
-            c.encrypt_user_name.clone(),
             c.alias.clone(),
         ]);
     }
@@ -353,7 +331,7 @@ impl ServiceHub {
     ) -> Option<String> {
         let mut lookup: HashMap<String, String> = HashMap::new();
         for m in members {
-            let username = pick_str(m, &["username"]);
+            let username = pick_str(m, "username");
             if username.is_empty() {
                 continue;
             }
@@ -376,7 +354,7 @@ impl ServiceHub {
             }
         }
         if let Ok(ext) = wcdb.chat_room_ext_buffer(chatroom_id) {
-            let buf = pick_str(&ext, &["ext_buffer"]);
+            let buf = pick_str(&ext, "ext_buffer");
             if !buf.is_empty() {
                 if let Some(o) = extract_owner(&json!({ "ext_buffer": buf }), &lookup, 0) {
                     return Some(o);
@@ -400,40 +378,14 @@ impl ServiceHub {
             };
             for row in rows {
                 let c = MemberContact {
-                    remark: pick_str(&row, &["remark", "WCDB_CT_remark"]),
-                    nick_name: pick_str(&row, &["nick_name", "nickName", "WCDB_CT_nick_name"]),
-                    alias: pick_str(&row, &["alias", "WCDB_CT_alias"]),
-                    username: pick_str(&row, &["username", "WCDB_CT_username"]),
-                    user_name: pick_str(&row, &["user_name", "userName", "WCDB_CT_user_name"]),
-                    encrypt_username: pick_str(
-                        &row,
-                        &[
-                            "encrypt_username",
-                            "encryptUsername",
-                            "WCDB_CT_encrypt_username",
-                        ],
-                    ),
-                    encrypt_user_name: pick_str(
-                        &row,
-                        &[
-                            "encrypt_user_name",
-                            "encryptUserName",
-                            "WCDB_CT_encrypt_user_name",
-                        ],
-                    ),
-                    local_type: pick_int(
-                        &row,
-                        &["local_type", "localType", "WCDB_CT_local_type"],
-                        0,
-                    ),
+                    remark: pick_str(&row, "remark"),
+                    nick_name: pick_str(&row, "nick_name"),
+                    alias: pick_str(&row, "alias"),
+                    username: pick_str(&row, "username"),
+                    encrypt_username: pick_str(&row, "encrypt_username"),
+                    local_type: pick_int(&row, "local_type"),
                 };
-                for key in build_id_candidates(&[
-                    &c.username,
-                    &c.user_name,
-                    &c.encrypt_username,
-                    &c.encrypt_user_name,
-                    &c.alias,
-                ]) {
+                for key in build_id_candidates(&[&c.username, &c.encrypt_username, &c.alias]) {
                     lookup
                         .entry(key.to_lowercase())
                         .or_insert_with(|| c.clone());
@@ -500,7 +452,7 @@ impl ServiceHub {
         }
         let usernames: Vec<String> = members
             .iter()
-            .map(|m| pick_str(m, &["username"]))
+            .map(|m| pick_str(m, "username"))
             .filter(|u| !u.is_empty())
             .collect();
         if usernames.is_empty() {
@@ -518,18 +470,12 @@ impl ServiceHub {
         let mut nick_candidates: Vec<String> = Vec::new();
         {
             let mut vals: Vec<&str> = Vec::new();
-            let owned: Vec<String> = members
-                .iter()
-                .map(|m| pick_str(m, &["username"]))
-                .chain(members.iter().map(|m| pick_str(m, &["originalName"])))
-                .collect();
+            let owned: Vec<String> = members.iter().map(|m| pick_str(m, "username")).collect();
             vals.extend(owned.iter().map(String::as_str));
             for c in contact_lookup.values() {
                 vals.extend([
                     c.username.as_str(),
-                    c.user_name.as_str(),
                     c.encrypt_username.as_str(),
-                    c.encrypt_user_name.as_str(),
                     c.alias.as_str(),
                 ]);
             }
@@ -543,12 +489,11 @@ impl ServiceHub {
 
         let mut data: Vec<(GroupMember, String)> = Vec::new();
         for member in &members {
-            let wxid = pick_str(member, &["username"]);
+            let wxid = pick_str(member, "username");
             if wxid.is_empty() {
                 continue;
             }
-            let original = pick_str(member, &["originalName"]);
-            let contact = build_id_candidates(&[&wxid, &original])
+            let contact = build_id_candidates(&[&wxid])
                 .iter()
                 .find_map(|id| contact_lookup.get(&id.to_lowercase()))
                 .cloned();
@@ -558,15 +503,8 @@ impl ServiceHub {
                 .unwrap_or_default();
             let normalized_wxid = clean_account_dir_name(&wxid);
             let c = contact.clone().unwrap_or_default();
-            let mut lookup_candidates = build_id_candidates(&[
-                &wxid,
-                &original,
-                &c.username,
-                &c.user_name,
-                &c.encrypt_username,
-                &c.encrypt_user_name,
-                &alias,
-            ]);
+            let mut lookup_candidates =
+                build_id_candidates(&[&wxid, &c.username, &c.encrypt_username, &alias]);
             if normalized_wxid == my_wxid {
                 lookup_candidates.push(my_wxid.clone());
             }
@@ -664,7 +602,7 @@ impl ServiceHub {
             .cloned()
             .unwrap_or_default()
             .iter()
-            .map(|r| pick_str(r, &["username", "user_name", "userName"]))
+            .map(|r| pick_str(r, "username"))
             .filter(|u| u.contains("@chatroom"))
             .collect();
         let counts = wcdb
@@ -711,7 +649,7 @@ impl ServiceHub {
         let members = self.members_of(wcdb, chatroom_id)?;
         let usernames: Vec<String> = members
             .iter()
-            .map(|m| pick_str(m, &["username"]))
+            .map(|m| pick_str(m, "username"))
             .filter(|u| !u.is_empty())
             .collect();
         let (names, _) = self.names_and_avatars(wcdb, &usernames);
@@ -722,16 +660,13 @@ impl ServiceHub {
         Ok(members
             .iter()
             .map(|m| {
-                let wxid = pick_str(m, &["username"]);
+                let wxid = pick_str(m, "username");
                 let contact = contacts.get(&wxid).cloned().unwrap_or_default();
                 let normalized = clean_account_dir_name(&wxid);
                 let mut lookup = build_id_candidates(&[
                     &wxid,
-                    &pick_str(m, &["originalName"]),
                     &contact.username,
-                    &contact.user_name,
                     &contact.encrypt_username,
-                    &contact.encrypt_user_name,
                     &contact.alias,
                 ]);
                 if normalized == my_wxid {
@@ -1395,13 +1330,13 @@ impl ServiceHub {
                 .iter()
                 .find(|m| is_same_wxid(m["username"].as_str().unwrap_or(""), member))
             {
-                member_display = pick_str(m, &["displayName"]);
+                member_display = pick_str(m, "displayName");
                 if member_display.is_empty() {
                     member_display = default_member;
                 }
-                alias = pick_str(m, &["alias"]);
-                remark = pick_str(m, &["remark"]);
-                group_nick = pick_str(m, &["groupNickname"]);
+                alias = pick_str(m, "alias");
+                remark = pick_str(m, "remark");
+                group_nick = pick_str(m, "groupNickname");
             }
         }
         let collected =
@@ -1565,7 +1500,7 @@ impl ServiceHub {
         let session_remark = wcdb
             .contact(chatroom_id)
             .ok()
-            .map(|c| pick_str(&c, &["remark"]))
+            .map(|c| pick_str(&c, "remark"))
             .unwrap_or_default();
         let members = self.members_of(&wcdb, chatroom_id)?;
         if members.is_empty() {
@@ -1573,7 +1508,7 @@ impl ServiceHub {
         }
         let usernames: Vec<String> = members
             .iter()
-            .map(|m| pick_str(m, &["username"]))
+            .map(|m| pick_str(m, "username"))
             .filter(|u| !u.is_empty())
             .collect();
         let (display, _) = self.names_and_avatars(&wcdb, &usernames);
@@ -1582,7 +1517,7 @@ impl ServiceHub {
         let my_wxid = self.my_wxid_cleaned();
         let mut rows: Vec<[String; 5]> = Vec::new();
         for m in &members {
-            let wxid = pick_str(m, &["username"]);
+            let wxid = pick_str(m, "username");
             let c = contacts.get(&wxid).cloned().unwrap_or_default();
             let fallback = display.get(&wxid).cloned().unwrap_or_default();
             let nick = if !c.nick_name.is_empty() {
@@ -1590,15 +1525,8 @@ impl ServiceHub {
             } else {
                 fallback
             };
-            let mut cands = build_id_candidates(&[
-                &wxid,
-                &pick_str(m, &["originalName"]),
-                &c.username,
-                &c.user_name,
-                &c.encrypt_username,
-                &c.encrypt_user_name,
-                &c.alias,
-            ]);
+            let mut cands =
+                build_id_candidates(&[&wxid, &c.username, &c.encrypt_username, &c.alias]);
             if clean_account_dir_name(&wxid) == my_wxid {
                 cands.push(my_wxid.clone());
             }
