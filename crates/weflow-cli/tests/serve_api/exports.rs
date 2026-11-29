@@ -5,7 +5,10 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 
-use super::common::{account_home, account_home_with, run_cli, start, temp_root, TOKEN};
+use super::common::{
+    account_home, account_home_with, add_bob_image, run_cli, set_image_xor_key, start, temp_root,
+    TOKEN,
+};
 
 #[test]
 fn contacts_come_parsed_and_export_by_kind() {
@@ -290,31 +293,11 @@ fn the_footprint_is_exported_as_json_or_as_a_timeline() {
 #[test]
 fn a_messages_zip_names_its_media_folder_inside_the_zip() {
     use std::io::Read;
-    use weflow_native::fixture::{DAY, T0};
     let root = temp_root("messages-zip-media");
-    // 代替真正 JPEG 的数据：SOI、若干字节、EOI（没有结尾标记时会被当成截短的图片）
-    let mut jpeg = vec![0xFF, 0xD8, 0xFF, 0xE0];
-    jpeg.extend((0..3000u32).map(|i| (i as u8).wrapping_mul(7) | 1));
-    jpeg.extend([0xFF, 0xD9]);
     let home = account_home_with(&root, |f| {
-        // `wxid_bob` 的消息 3 的图片，旧格式的 `.dat`：整个文件做了异或
-        let img = f
-            .account_dir
-            .join("msg/attach")
-            .join(weflow_core::image::session_dir_for_storage("wxid_bob"))
-            .join(weflow_core::image::year_month_from_create_time(Some(
-                T0 + DAY,
-            )))
-            .join("Img");
-        std::fs::create_dir_all(&img).unwrap();
-        std::fs::write(
-            img.join("aabbccddeeff00112233445566778899.dat"),
-            jpeg.iter().map(|b| b ^ 0x5a).collect::<Vec<u8>>(),
-        )
-        .unwrap();
+        add_bob_image(f);
     });
-    let (exit, _, stderr) = run_cli(&home, &["config", "set", "image_xor_key", "90"]);
-    assert_eq!(exit, 0, "{stderr}");
+    set_image_xor_key(&home);
 
     let out = root.join("out").join("bob.zip");
     let (exit, stdout, stderr) = run_cli(

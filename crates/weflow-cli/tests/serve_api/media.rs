@@ -5,36 +5,19 @@ use std::path::{Path, PathBuf};
 use serde_json::{json, Value};
 
 use super::common::{
-    account_home, account_home_with, form_parts, percent, run_cli, start, temp_root, TOKEN,
+    account_home, account_home_with, add_bob_image, fake_jpeg, form_parts, percent, run_cli,
+    set_image_xor_key, start, temp_root, write_old_dat, BOB_IMAGE_MD5, TOKEN,
 };
 
 #[test]
 fn media_come_back_as_files_from_the_process() {
     use weflow_native::fixture::{VoiceSpec, DAY, T0};
     let root = temp_root("media");
-    // 代替真正 JPEG 的数据：SOI、若干字节、EOI（没有结尾标记时会被当成截短的图片）
-    let mut jpeg = vec![0xFF, 0xD8, 0xFF, 0xE0];
-    jpeg.extend((0..3000u32).map(|i| (i as u8).wrapping_mul(7) | 1));
-    jpeg.extend([0xFF, 0xD9]);
     let voice_at = T0 + 500;
-    let mut img_dir = PathBuf::new();
+    let (mut jpeg, mut img_dir) = (Vec::new(), PathBuf::new());
     let home = account_home_with(&root, |f| {
-        // `wxid_bob` 的消息 3 的图片（旧格式的 `.dat`：整个文件做了异或），以及一段真正的 SILK 语音
-        let img = f
-            .account_dir
-            .join("msg/attach")
-            .join(weflow_core::image::session_dir_for_storage("wxid_bob"))
-            .join(weflow_core::image::year_month_from_create_time(Some(
-                T0 + DAY,
-            )))
-            .join("Img");
-        std::fs::create_dir_all(&img).unwrap();
-        std::fs::write(
-            img.join("aabbccddeeff00112233445566778899.dat"),
-            jpeg.iter().map(|b| b ^ 0x5a).collect::<Vec<u8>>(),
-        )
-        .unwrap();
-        img_dir = img;
+        // `wxid_bob` 的消息 3 的图片，以及一段真正的 SILK 语音
+        (jpeg, img_dir) = add_bob_image(f);
         f.media_db(
             0,
             &[VoiceSpec {
@@ -47,8 +30,7 @@ fn media_come_back_as_files_from_the_process() {
             }],
         );
     });
-    let (exit, _, stderr) = run_cli(&home, &["config", "set", "image_xor_key", "90"]);
-    assert_eq!(exit, 0, "{stderr}");
+    set_image_xor_key(&home);
     let server = start(
         &home,
         &["--api-token", TOKEN, "--max-media", "1", "--max-reads", "1"],
@@ -142,11 +124,7 @@ fn media_come_back_as_files_from_the_process() {
     let thumb = format!("/api/chat/image-data?{query}&variant=thumb");
     assert_eq!(server.call("GET", &thumb, "").bytes, jpeg);
     let small: Vec<u8> = [0xFF, 0xD8, 0xFF, 0xE0, 1, 2, 3, 0xFF, 0xD9].to_vec();
-    std::fs::write(
-        img_dir.join("aabbccddeeff00112233445566778899_t.dat"),
-        small.iter().map(|b| b ^ 0x5a).collect::<Vec<u8>>(),
-    )
-    .unwrap();
+    write_old_dat(&img_dir.join(format!("{BOB_IMAGE_MD5}_t.dat")), &small);
     let r = server.call("GET", &thumb, "");
     assert_eq!(
         (r.status, r.headers["content-type"].as_str()),
@@ -190,14 +168,9 @@ fn media_come_back_as_files_from_the_process() {
     let normal_url = format!("/api/chat/image-data?{query}&variant=normal");
     assert_eq!(server.call("GET", &normal_url, "").bytes, jpeg);
     // 微信下载了原图之后：`hd` 是原图，`normal` 仍是之前打开的普通图
-    let mut original = vec![0xFF, 0xD8, 0xFF, 0xE0];
-    original.extend((0..6000u32).map(|i| (i as u8).wrapping_mul(13) | 1));
-    original.extend([0xFF, 0xD9]);
-    std::fs::write(
-        img_dir.join("aabbccddeeff00112233445566778899_h.dat"),
-        original.iter().map(|b| b ^ 0x5a).collect::<Vec<u8>>(),
-    )
-    .unwrap();
+    let original = fake_jpeg(6000, 13);
+    let hd_file = img_dir.join(format!("{BOB_IMAGE_MD5}_h.dat"));
+    write_old_dat(&hd_file, &original);
     assert_eq!(server.call("GET", &info, "").json()["data"]["hd"], true);
     let r = server.call("GET", &hd_url, "");
     assert_eq!((r.status, r.bytes == original), (200, true));
@@ -209,7 +182,7 @@ fn media_come_back_as_files_from_the_process() {
             .status,
         400
     );
-    std::fs::remove_file(img_dir.join("aabbccddeeff00112233445566778899_h.dat")).unwrap();
+    std::fs::remove_file(&hd_file).unwrap();
 
     // 一屏的图片同时请求、每次只解码一张：它们排队等待，不回答 429，也不占其他读取的名额
     let statuses: Vec<u16> = std::thread::scope(|s| {
@@ -582,11 +555,12 @@ fn images_of_a_username_with_a_folder_like_suffix_are_found() {
             .into_iter()
             .enumerate()
             .map(|(i, (session, folder))| {
-                let mut jpeg = vec![0xFF, 0xD8, 0xFF, 0xE0];
-                jpeg.extend((0..2000u32).map(|n| (n as u8).wrapping_mul(i as u8 + 3) | 1));
-                // EOI：没有结尾标记时，这份代替 JPEG 的数据会被当成截短的图片
-                jpeg.extend([0xFF, 0xD9]);
-                (session, folder, md5_hex(session), jpeg)
+                (
+                    session,
+                    folder,
+                    md5_hex(session),
+                    fake_jpeg(2000, i as u8 + 3),
+                )
             })
             .collect();
     let home = account_home_with(&root, |f| {
@@ -602,7 +576,6 @@ fn images_of_a_username_with_a_folder_like_suffix_are_found() {
             .collect();
         f.message_shard(2, &sessions);
         for (_, folder, image_md5, jpeg) in &cases {
-            // 旧格式的 `.dat`：整个文件做了异或
             let img = f
                 .account_dir
                 .join("msg/attach")
@@ -610,15 +583,10 @@ fn images_of_a_username_with_a_folder_like_suffix_are_found() {
                 .join(weflow_core::image::year_month_from_create_time(Some(at)))
                 .join("Img");
             std::fs::create_dir_all(&img).unwrap();
-            std::fs::write(
-                img.join(format!("{image_md5}.dat")),
-                jpeg.iter().map(|b| b ^ 0x5a).collect::<Vec<u8>>(),
-            )
-            .unwrap();
+            write_old_dat(&img.join(format!("{image_md5}.dat")), jpeg);
         }
     });
-    let (exit, _, stderr) = run_cli(&home, &["config", "set", "image_xor_key", "90"]);
-    assert_eq!(exit, 0, "{stderr}");
+    set_image_xor_key(&home);
     let server = start(&home, &["--api-token", TOKEN]);
     for (session, _, _, jpeg) in &cases {
         let own = server.call(

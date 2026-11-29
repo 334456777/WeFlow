@@ -1,17 +1,12 @@
 //! 服务本身：令牌，`/health` 和 `/openapi.json`，回答使用的语言，只回答指向本机的请求，提供的网页，
 //! 启动时的消息，保存在配置中的选项，以及没有配置账号时的回答。
 
-use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 
 use serde_json::{json, Value};
 use weflow_core::contract::API_VERSION;
 
-use super::common::{
-    account_home, run_cli, serve_command, start, start_env, temp_root, weflow, Server, TOKEN,
-};
-use super::stop;
+use super::common::{account_home, run_cli, start, start_env, temp_root, weflow, TOKEN};
 
 #[test]
 fn options_saved_in_the_config_apply_where_the_command_line_gives_none() {
@@ -397,25 +392,11 @@ fn a_link_out_of_the_webui_folder_is_not_followed() {
 #[test]
 fn without_a_webui_the_api_runs_alone() {
     let root = temp_root("no-webui");
-    let mut child = serve_command(&root)
-        .args(["--json", "serve", "--port", "0", "--api-token", TOKEN])
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut lines = BufReader::new(child.stderr.take().unwrap()).lines();
-    let event: Value = loop {
-        let line = lines.next().unwrap().unwrap();
-        if let Ok(v) = serde_json::from_str::<Value>(&line) {
-            break v;
-        }
-    };
-    stop::end(&mut child);
-    assert_eq!(event["ui"], false);
-    assert!(event["uiUrl"].is_null());
+    let server = start(&root, &["--api-token", TOKEN]);
+    assert_eq!(server.started["ui"], false);
+    assert!(server.started["uiUrl"].is_null());
 
     // 这里下载不了它自带的版本：`/ui/` 说明这一点（#946）
-    let server = start(&root, &["--api-token", TOKEN]);
     let r = server.request("GET", "/ui/", &[], "");
     assert_eq!(r.status, 503);
     let code = r.headers["x-weflow-error-code"].as_str();
@@ -449,31 +430,12 @@ fn without_a_webui_the_api_runs_alone() {
 fn the_startup_message_gives_the_webui_address_with_the_token() {
     let root = temp_root("webui-url");
     let dist = webui(&root);
-    let mut child = serve_command(&root)
-        .args([
-            "--json",
-            "serve",
-            "--port",
-            "0",
-            "--api-token",
-            TOKEN,
-            "--ui-dir",
-        ])
-        .arg(&dist)
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut lines = BufReader::new(child.stderr.take().unwrap()).lines();
-    let event: Value = loop {
-        let line = lines.next().unwrap().unwrap();
-        if let Ok(v) = serde_json::from_str::<Value>(&line) {
-            break v;
-        }
-    };
-    stop::end(&mut child);
-    assert_eq!(event["ui"], true);
-    let url = event["uiUrl"].as_str().unwrap();
+    let server = start(
+        &root,
+        &["--api-token", TOKEN, "--ui-dir", dist.to_str().unwrap()],
+    );
+    assert_eq!(server.started["ui"], true);
+    let url = server.started["uiUrl"].as_str().unwrap();
     assert!(url.starts_with("http://127.0.0.1:"), "{url}");
     assert!(url.ends_with(&format!("/ui/?token={TOKEN}")), "{url}");
 }
@@ -486,7 +448,11 @@ fn a_server_started_in_a_terminal_opens_the_webui_in_the_browser() {
     use std::io::Read;
     use std::os::fd::{FromRawFd, OwnedFd};
     use std::os::unix::fs::PermissionsExt;
+    use std::process::Stdio;
     use std::time::{Duration, Instant};
+
+    use super::common::{serve_command, Server};
+    use super::stop;
 
     let root = temp_root("browser");
     let dist = webui(&root);
@@ -585,6 +551,7 @@ fn a_server_started_in_a_terminal_opens_the_webui_in_the_browser() {
                     .unwrap()
                     .to_string(),
                 home: root.to_path_buf(),
+                started,
                 stderr: std::sync::Arc::default(),
             };
             assert_eq!(server.request("GET", "/health", &[], "").status, 200);
@@ -638,41 +605,16 @@ fn a_token_is_made_up_when_none_is_configured() {
     .enumerate()
     {
         let root = temp_root(&format!("gen-token-{n}"));
-        let mut cmd = serve_command(&root);
-        if let Some(value) = env {
-            cmd.env("WEFLOW_HTTP_TOKEN", value);
-        }
-        let mut child = cmd
-            .args(["--json", "serve", "--port", "0", "--api-only"])
-            .args(args)
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        // 一直持有到最后：服务会往里写
-        let mut lines = BufReader::new(child.stderr.take().unwrap()).lines();
-        let event: Value = loop {
-            let line = lines.next().unwrap().unwrap();
-            if let Ok(v) = serde_json::from_str::<Value>(&line) {
-                break v;
-            }
-        };
+        let env: Vec<(&str, &str)> = env
+            .map(|value| ("WEFLOW_HTTP_TOKEN", value))
+            .into_iter()
+            .collect();
+        let server = start_env(&root, &[&["--api-only"][..], args].concat(), &env);
+        let event = &server.started;
         assert_eq!(event["tokenConfigured"], false, "{n}");
         assert_eq!(event["generatedToken"].as_str().unwrap().len(), 32, "{n}");
-        let server = Server {
-            child,
-            addr: event["url"]
-                .as_str()
-                .unwrap()
-                .trim_start_matches("http://")
-                .to_string(),
-            home: root.to_path_buf(),
-            stderr: std::sync::Arc::default(),
-        };
         let r = server.request("GET", "/config/list?access_token=", &[], "");
         assert_eq!(r.status, 401, "{n}: {}", r.body);
-        drop(server);
-        drop(lines);
     }
 }
 

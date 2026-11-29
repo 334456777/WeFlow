@@ -486,12 +486,7 @@ fn versions_kept_by_another_weflow_are_checked_again() {
     assert_eq!(cli(&home, &reg, &["web", "info"])["picked"], "0.0.9");
 
     // 换成这个 weflow 之前选定的版本用不了：serve 改为显示已有的适用版本中最新的一个，什么也不下载
-    std::fs::write(
-        home.join("cache").join("web").join("current"),
-        "0.0.7
-",
-    )
-    .unwrap();
+    std::fs::write(home.join("cache").join("web").join("current"), "0.0.7\n").unwrap();
     // `web info` 和 `web list` 说明 serve 显示的是哪个版本，以及为什么跳过选定的版本
     let info = cli(&home, &reg, &["web", "info"]);
     assert_eq!(info["picked"], "0.0.7", "{info}");

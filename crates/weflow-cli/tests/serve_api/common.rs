@@ -1,4 +1,5 @@
-//! 各测试共用的辅助代码：运行 `weflow` 和 `weflow serve`，发送请求、读取回答，合成账号，以及用来检查回答的契约。
+//! 各测试共用的辅助代码：运行 `weflow` 和 `weflow serve`，发送请求、读取回答，合成账号和其中的图片，
+//! 以及用来检查回答的契约。
 //!
 //! # Panics
 //!
@@ -56,6 +57,8 @@ pub(crate) struct Server {
     pub(crate) child: Child,
     pub(crate) addr: String,
     pub(crate) home: PathBuf,
+    /// 服务启动时在 stderr 上打印的 `server_started` 事件。
+    pub(crate) started: Value,
     /// 服务启动后在 stderr 上打印的各行。
     pub(crate) stderr: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
 }
@@ -115,6 +118,7 @@ pub(crate) fn start_env(home: &Path, extra: &[&str], env: &[(&str, &str)]) -> Se
         child,
         addr,
         home: home.to_path_buf(),
+        started,
         stderr,
     }
 }
@@ -236,6 +240,54 @@ pub(crate) fn account(root: &Path) -> (PathBuf, Fixture) {
         assert_eq!(exit, 0, "{stderr}");
     }
     (home, fixture)
+}
+
+/// 标准账号里 `wxid_bob` 的消息 3 的图片的 md5，消息在 `T0 + DAY` 发出。
+pub(crate) const BOB_IMAGE_MD5: &str = "aabbccddeeff00112233445566778899";
+
+/// 旧格式的 `.dat` 与之异或的图片密钥（`image_xor_key`）。
+pub(crate) const IMAGE_XOR_KEY: u8 = 0x5a;
+
+/// 代替真正 JPEG 的数据：SOI、由 `seed` 算出的 `len` 个字节、EOI（没有结尾标记时会被当成截短的图片）。
+pub(crate) fn fake_jpeg(len: u32, seed: u8) -> Vec<u8> {
+    let mut jpeg = vec![0xFF, 0xD8, 0xFF, 0xE0];
+    jpeg.extend((0..len).map(|i| (i as u8).wrapping_mul(seed) | 1));
+    jpeg.extend([0xFF, 0xD9]);
+    jpeg
+}
+
+/// 把 `image` 写成旧格式的 `.dat` 文件 `path`：整个文件与 [`IMAGE_XOR_KEY`] 异或。
+pub(crate) fn write_old_dat(path: &Path, image: &[u8]) {
+    std::fs::write(
+        path,
+        image.iter().map(|b| b ^ IMAGE_XOR_KEY).collect::<Vec<u8>>(),
+    )
+    .unwrap();
+}
+
+/// 在标准账号 `fixture` 里放上 `wxid_bob` 的消息 3 的图片：[`fake_jpeg`] 写成的旧格式 `.dat`。
+/// 返回图片和它所在的文件夹，这张图片的缩略图（`_t.dat`）和原图（`_h.dat`）也放在那里。
+pub(crate) fn add_bob_image(fixture: &Fixture) -> (Vec<u8>, PathBuf) {
+    use weflow_native::fixture::{DAY, T0};
+    let jpeg = fake_jpeg(3000, 7);
+    let dir = fixture
+        .account_dir
+        .join("msg/attach")
+        .join(weflow_core::image::session_dir_for_storage("wxid_bob"))
+        .join(weflow_core::image::year_month_from_create_time(Some(
+            T0 + DAY,
+        )))
+        .join("Img");
+    std::fs::create_dir_all(&dir).unwrap();
+    write_old_dat(&dir.join(format!("{BOB_IMAGE_MD5}.dat")), &jpeg);
+    (jpeg, dir)
+}
+
+/// 在 `home` 的配置里设上解旧格式 `.dat` 用的 `image_xor_key`（[`IMAGE_XOR_KEY`]）。
+pub(crate) fn set_image_xor_key(home: &Path) {
+    let key = IMAGE_XOR_KEY.to_string();
+    let (exit, _, stderr) = run_cli(home, &["config", "set", "image_xor_key", &key]);
+    assert_eq!(exit, 0, "{stderr}");
 }
 
 /// `text` 写进查询串时的样子（百分号编码）。

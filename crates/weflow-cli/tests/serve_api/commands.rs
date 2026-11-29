@@ -960,9 +960,8 @@ fn insight_clear_wants_yes() {
     assert_eq!(done.json()["data"]["removed"], 2);
 }
 
-/// 标准账号上的设置：AI 接口指向假模型服务 `fake`，只为 Bob 打开见解。
-fn insight_home(root: &Path, fake: &weflow_fake_model::FakeModel) -> PathBuf {
-    let home = account_home(root);
+/// 在 `home` 的配置里让 AI 接口指向假模型服务 `fake`，只为 Bob 打开见解。
+fn use_fake_model(home: &Path, fake: &weflow_fake_model::FakeModel) {
     let base = fake.openai_base_url();
     for (key, value) in [
         ("ai_model_api_base_url", base.as_str()),
@@ -972,9 +971,15 @@ fn insight_home(root: &Path, fake: &weflow_fake_model::FakeModel) -> PathBuf {
         ("ai_insight_filter_mode", "whitelist"),
         ("ai_insight_filter_list", r#"["wxid_bob"]"#),
     ] {
-        let (exit, _, stderr) = run_cli(&home, &["config", "set", key, value]);
+        let (exit, _, stderr) = run_cli(home, &["config", "set", key, value]);
         assert_eq!(exit, 0, "{key}: {stderr}");
     }
+}
+
+/// 标准账号上的设置：AI 接口指向假模型服务 `fake`，只为 Bob 打开见解。
+fn insight_home(root: &Path, fake: &weflow_fake_model::FakeModel) -> PathBuf {
+    let home = account_home(root);
+    use_fake_model(&home, fake);
     home
 }
 
@@ -1126,7 +1131,6 @@ fn today_stats_reads_the_server_engine() {
         )],
     );
     let home = root.path().join("home");
-    let base = fake.openai_base_url();
     let key_hex = fixture.key_hex();
     let db_path = fixture.account_dir.to_string_lossy().to_string();
     for (key, value) in [
@@ -1134,17 +1138,12 @@ fn today_stats_reads_the_server_engine() {
         ("wxid", "wxid_me_ab12"),
         ("decrypt_key", key_hex.as_str()),
         ("serve_image_auto_download", "false"),
-        ("ai_model_api_base_url", base.as_str()),
-        ("ai_model_api_key", weflow_fake_model::KEY),
-        ("ai_model_api_model", "fake-chat"),
-        ("ai_insight_enabled", "true"),
-        ("ai_insight_filter_mode", "whitelist"),
-        ("ai_insight_filter_list", r#"["wxid_bob"]"#),
         ("ai_insight_notification_enabled", "false"),
     ] {
         let (exit, _, stderr) = run_cli(&home, &["config", "set", key, value]);
         assert_eq!(exit, 0, "{key}: {stderr}");
     }
+    use_fake_model(&home, &fake);
     let server = start(&home, &["--api-token", TOKEN, "--insight"]);
 
     // 引擎每 5 秒检查一次新消息

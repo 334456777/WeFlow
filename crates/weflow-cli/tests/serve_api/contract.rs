@@ -5,7 +5,8 @@ use std::io::{BufRead, BufReader, Write};
 use serde_json::{json, Value};
 
 use super::common::{
-    account_home, account_home_with, contract, misfits, percent, run_cli, start, temp_root, TOKEN,
+    account_home, account_home_with, add_bob_image, contract, misfits, percent, run_cli,
+    set_image_xor_key, start, temp_root, BOB_IMAGE_MD5, TOKEN,
 };
 
 #[test]
@@ -109,29 +110,10 @@ fn file_exports_fit_the_contract() {
 fn chat_media_answers_fit_the_contract() {
     use weflow_native::fixture::{DAY, T0};
     let root = temp_root("chat-media-contract");
-    // 代替真正 JPEG 的数据：SOI、若干字节、EOI（没有结尾标记时会被当成截短的图片）
-    let mut jpeg = vec![0xFF, 0xD8, 0xFF, 0xE0];
-    jpeg.extend((0..3000u32).map(|i| (i as u8).wrapping_mul(7) | 1));
-    jpeg.extend([0xFF, 0xD9]);
     let home = account_home_with(&root, |f| {
-        // `wxid_bob` 的消息 3 的图片，旧格式的 `.dat`：整个文件做了异或
-        let img = f
-            .account_dir
-            .join("msg/attach")
-            .join(weflow_core::image::session_dir_for_storage("wxid_bob"))
-            .join(weflow_core::image::year_month_from_create_time(Some(
-                T0 + DAY,
-            )))
-            .join("Img");
-        std::fs::create_dir_all(&img).unwrap();
-        std::fs::write(
-            img.join("aabbccddeeff00112233445566778899.dat"),
-            jpeg.iter().map(|b| b ^ 0x5a).collect::<Vec<u8>>(),
-        )
-        .unwrap();
+        add_bob_image(f);
     });
-    let (exit, _, stderr) = run_cli(&home, &["config", "set", "image_xor_key", "90"]);
-    assert_eq!(exit, 0, "{stderr}");
+    set_image_xor_key(&home);
     let server = start(&home, &["--api-token", TOKEN]);
     let contract = contract();
     let image_out = root.join("out").join("image.jpg");
@@ -339,44 +321,25 @@ fn tool_answers_fit_the_contract() {
 fn image_and_video_answers_fit_the_contract() {
     use weflow_native::fixture::{DAY, T0};
     let root = temp_root("image-contract");
-    // 代替真正 JPEG 的数据：SOI、若干字节、EOI（没有结尾标记时会被当成截短的图片）
-    let mut jpeg = vec![0xFF, 0xD8, 0xFF, 0xE0];
-    jpeg.extend((0..3000u32).map(|i| (i as u8).wrapping_mul(7) | 1));
-    jpeg.extend([0xFF, 0xD9]);
     let home = account_home_with(&root, |f| {
-        // `wxid_bob` 的消息 3 的图片，旧格式的 `.dat`：整个文件做了异或
-        let img = f
-            .account_dir
-            .join("msg/attach")
-            .join(weflow_core::image::session_dir_for_storage("wxid_bob"))
-            .join(weflow_core::image::year_month_from_create_time(Some(
-                T0 + DAY,
-            )))
-            .join("Img");
-        std::fs::create_dir_all(&img).unwrap();
-        std::fs::write(
-            img.join("aabbccddeeff00112233445566778899.dat"),
-            jpeg.iter().map(|b| b ^ 0x5a).collect::<Vec<u8>>(),
-        )
-        .unwrap();
+        add_bob_image(f);
     });
-    let (exit, _, stderr) = run_cli(&home, &["config", "set", "image_xor_key", "90"]);
-    assert_eq!(exit, 0, "{stderr}");
+    set_image_xor_key(&home);
     let server = start(&home, &["--api-token", TOKEN]);
     let contract = contract();
     let image = json!({
         "session": "wxid_bob",
-        "md5": "aabbccddeeff00112233445566778899",
+        "md5": BOB_IMAGE_MD5,
         "create-time": T0 + DAY,
         "no-data-url": true,
     });
     let payload = json!({
         "sessionId": "wxid_bob",
-        "imageMd5": "aabbccddeeff00112233445566778899",
+        "imageMd5": BOB_IMAGE_MD5,
         "createTime": T0 + DAY,
     });
     let resolve = format!(
-        "/image/resolve-cache?session=wxid_bob&md5=aabbccddeeff00112233445566778899&create-time={}&no-data-url=true",
+        "/image/resolve-cache?session=wxid_bob&md5={BOB_IMAGE_MD5}&create-time={}&no-data-url=true",
         T0 + DAY
     );
     let parse = format!(
