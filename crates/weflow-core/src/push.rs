@@ -2098,6 +2098,17 @@ mod tests {
         );
     }
 
+    /// 推送的头像地址去掉首尾空白；只有空白或没有时不带头像。
+    #[test]
+    fn an_avatar_address_is_trimmed_and_a_blank_one_left_out() {
+        assert_eq!(
+            normalize_avatar(Some(" https://example.com/a.png\n".into())).as_deref(),
+            Some("https://example.com/a.png")
+        );
+        assert_eq!(normalize_avatar(Some(" \t".into())), None);
+        assert_eq!(normalize_avatar(None), None);
+    }
+
     #[test]
     fn id_token_normalisation_and_session_types() {
         assert_eq!(normalize_id_token(" 000123 "), "123");
