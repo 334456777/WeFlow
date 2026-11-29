@@ -890,13 +890,14 @@ impl ServiceHub {
             .cloned()
             .unwrap_or_default();
         let main_types = [1i64, 3, 34, 43, 47, 49];
+        // 种类名随服务端的语言（#1389）
         let names = [
-            (1, "文本"),
-            (3, "图片"),
-            (34, "语音"),
-            (43, "视频"),
-            (47, "表情包"),
-            (49, "链接/文件"),
+            (1, crate::locale::tr("Text", "文本")),
+            (3, crate::locale::tr("Image", "图片")),
+            (34, crate::locale::tr("Voice", "语音")),
+            (43, crate::locale::tr("Video", "视频")),
+            (47, crate::locale::tr("Sticker", "表情包")),
+            (49, crate::locale::tr("Link/File", "链接/文件")),
         ];
         let mut counts: HashMap<i64, i64> = HashMap::new();
         let mut others = 0i64;
@@ -927,7 +928,7 @@ impl ServiceHub {
             .filter(|(_, _, c)| *c > 0)
             .collect();
         if others > 0 {
-            media.push((-1, "其他".into(), others));
+            media.push((-1, crate::locale::tr("Other", "其他").into(), others));
         }
         media.sort_by_key(|a| std::cmp::Reverse(a.2));
         let total: i64 = media.iter().map(|m| m.2).sum();

@@ -310,10 +310,14 @@ impl ServiceHub {
                 existing.insert(username.clone());
                 sessions.push(Session {
                     username,
+                    // 随服务端的语言（#1389）
                     summary: if official {
-                        "查看公众号历史消息"
+                        crate::locale::tr(
+                            "View the official account's past messages",
+                            "查看公众号历史消息",
+                        )
                     } else {
-                        "暂无会话记录"
+                        crate::locale::tr("No messages yet", "暂无会话记录")
                     }
                     .to_string(),
                     display_name: display,
