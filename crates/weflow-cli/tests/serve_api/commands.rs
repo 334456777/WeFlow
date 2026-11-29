@@ -535,6 +535,173 @@ fn key_db_ends_by_itself_when_its_stdin_ends() {
     assert_eq!(status.code(), Some(130));
 }
 
+/// 按微信 V2 缩略图的格式加密的 `plain`（一张 JPEG）：文件头之后是 AES 加密的第一个块和填充块，然后是原样的中段，
+/// 最后 `xor_len` 个字节与 XOR 密钥异或。密钥由 kvcomm 中的 `code` 和账号的 `identity` 派生。
+fn v2_thumbnail(plain: &[u8], code: u64, identity: &str, xor_len: usize) -> Vec<u8> {
+    use aes::cipher::{Array, BlockCipherEncrypt, KeyInit};
+    let (xor, aes) = weflow_core::keys::derive_image_keys(code, identity);
+    let cipher = aes::Aes128::new_from_slice(aes.as_bytes()).unwrap();
+    let mut out = vec![7, 8, 0x56, 0x32, 8, 7];
+    out.extend_from_slice(&16i32.to_le_bytes());
+    out.extend_from_slice(&i32::try_from(xor_len).unwrap().to_le_bytes());
+    out.push(1);
+    let mut block = Array::try_from(&plain[..16]).unwrap();
+    cipher.encrypt_block(&mut block);
+    out.extend_from_slice(&block);
+    let mut padding = Array::from([16; 16]);
+    cipher.encrypt_block(&mut padding);
+    out.extend_from_slice(&padding);
+    out.extend_from_slice(&plain[16..plain.len() - xor_len]);
+    out.extend(plain[plain.len() - xor_len..].iter().map(|b| b ^ xor));
+    out
+}
+
+/// `key image`（#216）：kvcomm 文件夹里的文件名给出候选的 code，用账号最新的 V2 缩略图验证由它派生的密钥对；
+/// 终端上写出 `config set` 要的键名和密钥，带 `--save` 时密钥写进当前档案、不出现在回答里。
+/// 文件夹里没有 code、账号里没有缩略图、扫描的预算为 0 时报各自的错误。
+#[test]
+fn image_keys_come_from_the_kvcomm_codes_and_can_go_to_the_profile() {
+    let root = temp_root("key-image");
+    let home = root.join("home");
+    let kvcomm = root.join("net").join("kvcomm");
+    std::fs::create_dir_all(&kvcomm).unwrap();
+    for name in ["key_123_456.statistic", "other_999"] {
+        std::fs::write(kvcomm.join(name), b"").unwrap();
+    }
+    let account = root.join("wxid_tester_1a2b");
+    let identity = weflow_core::image_keys::account_identities(&account, None)
+        .into_iter()
+        .next()
+        .unwrap();
+    let (xor, aes) = weflow_core::keys::derive_image_keys(123, &identity);
+    let mut jpeg = Vec::new();
+    let pixels: Vec<u8> = (0..32 * 32 * 3).map(|n| (n * 17 % 256) as u8).collect();
+    jpeg_encoder::Encoder::new(&mut jpeg, 90)
+        .encode(&pixels, 32, 32, jpeg_encoder::ColorType::Rgb)
+        .unwrap();
+    let images = account
+        .join("msg")
+        .join("attach")
+        .join("0a1b")
+        .join("2026-11")
+        .join("Img");
+    std::fs::create_dir_all(&images).unwrap();
+    std::fs::write(
+        images.join("c0ffee_t.dat"),
+        v2_thumbnail(&jpeg, 123, &identity, 64),
+    )
+    .unwrap();
+    let empty = root.join("empty");
+    std::fs::create_dir_all(&empty).unwrap();
+    // `weflow [--json] key image --kvcomm-dir <kv> --user-dir <user> <more>`
+    let key_image = |json: bool, kv: &Path, user: &Path, more: &[&str]| {
+        let (kv, user) = (kv.to_string_lossy(), user.to_string_lossy());
+        let mut args = vec![
+            "key",
+            "image",
+            "--kvcomm-dir",
+            kv.as_ref(),
+            "--user-dir",
+            user.as_ref(),
+        ];
+        if json {
+            args.insert(0, "--json");
+        }
+        args.extend_from_slice(more);
+        run_cli(&home, &args)
+    };
+
+    let (exit, stdout, stderr) = key_image(true, &kvcomm, &account, &[]);
+    assert_eq!(exit, 0, "{stdout}{stderr}");
+    let found = serde_json::from_str::<Value>(&stdout).unwrap()["data"].clone();
+    assert_eq!(
+        (
+            &found["image_xor_key"],
+            &found["image_aes_key"],
+            &found["verified"]
+        ),
+        (&json!(xor), &json!(aes), &json!(true)),
+        "{found}"
+    );
+    // 终端上：取得了什么，以及可以直接交给 `config set` 的键名和值
+    let (exit, stdout, stderr) = key_image(false, &kvcomm, &account, &[]);
+    assert_eq!(exit, 0, "{stderr}");
+    assert!(stdout.contains("Image keys obtained"), "{stdout}");
+    assert!(
+        stdout.contains(&format!("image_xor_key: {xor}")),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains(&format!("image_aes_key: {aes}")),
+        "{stdout}"
+    );
+
+    // `--save`：密钥进了档案，没有打印出来
+    let (exit, stdout, stderr) = key_image(false, &kvcomm, &account, &["--save"]);
+    assert_eq!(exit, 0, "{stderr}");
+    assert!(
+        stdout.contains("Image keys obtained and saved to the active profile"),
+        "{stdout}"
+    );
+    assert!(!stdout.contains(&aes), "{stdout}");
+    for (key, want) in [("image_xor_key", xor.to_string()), ("image_aes_key", aes)] {
+        let (_, value, _) = run_cli(&home, &["config", "get", key]);
+        assert_eq!(value.trim(), want, "{key}");
+    }
+    let (_, stdout, _) = key_image(true, &kvcomm, &account, &["--save"]);
+    let saved = serde_json::from_str::<Value>(&stdout).unwrap()["data"].clone();
+    assert_eq!(
+        saved["saved"],
+        json!(["image_xor_key", "image_aes_key"]),
+        "{saved}"
+    );
+    assert!(saved["image_aes_key"].is_null(), "{saved}");
+
+    // 文件夹里没有 code、账号里没有缩略图、扫描的预算为 0
+    let none: &[&str] = &[];
+    for (kv, user, more, exit_code, code) in [
+        (&empty, &account, none, 4, "image_key_no_candidates"),
+        (&kvcomm, &empty, none, 4, "image_key_no_template"),
+        (
+            &kvcomm,
+            &account,
+            &["--scan-budget", "0"][..],
+            2,
+            "invalid_arguments",
+        ),
+    ] {
+        let (exit, stdout, _) = key_image(true, kv, user, more);
+        assert_eq!(exit, exit_code, "{code}: {stdout}");
+        let error = serde_json::from_str::<Value>(&stdout).unwrap()["error"].clone();
+        assert_eq!(error["code"], code, "{error}");
+    }
+}
+
+/// `key image-mem` 用 `--ciphertext` 找到的密钥只用那一块验证过，不保存：与 `--save` 一起给出时报用法错误，
+/// 在任何平台上都不去读微信的内存。
+#[test]
+fn a_memory_key_checked_on_one_block_is_not_saved() {
+    let root = temp_root("key-image-mem");
+    let (exit, stdout, _) = run_cli(
+        &root,
+        &[
+            "--json",
+            "key",
+            "image-mem",
+            "--save",
+            "--ciphertext",
+            "00112233445566778899aabbccddeeff",
+        ],
+    );
+    assert_eq!(exit, 2, "{stdout}");
+    let error = serde_json::from_str::<Value>(&stdout).unwrap()["error"].clone();
+    assert_eq!(error["code"], "invalid_arguments", "{error}");
+    assert!(
+        error["message"].as_str().unwrap().contains("--ciphertext"),
+        "{error}"
+    );
+}
+
 /// 文字消息只有在第一行是发送者时才去掉这一行，微信就是这样写群里收到的消息的（#656）：
 /// 以 `PS:` 之类开头的私聊消息或自己发出的消息保留第一行，在终端、服务的读取和导出中都一样。
 #[test]
@@ -747,6 +914,72 @@ fn insight_clear_wants_yes() {
     let done = clear(json!({ "yes": true }));
     assert_eq!(done.status, 200, "{}", done.body);
     assert_eq!(done.json()["data"]["removed"], 2);
+}
+
+/// 标准账号上的设置：AI 接口指向假模型服务 `fake`，只为 Bob 打开见解。
+fn insight_home(root: &Path, fake: &weflow_fake_model::FakeModel) -> PathBuf {
+    let home = account_home(root);
+    let base = fake.openai_base_url();
+    for (key, value) in [
+        ("ai_model_api_base_url", base.as_str()),
+        ("ai_model_api_key", weflow_fake_model::KEY),
+        ("ai_model_api_model", "fake-chat"),
+        ("ai_insight_enabled", "true"),
+        ("ai_insight_filter_mode", "whitelist"),
+        ("ai_insight_filter_list", r#"["wxid_bob"]"#),
+    ] {
+        let (exit, _, stderr) = run_cli(&home, &["config", "set", key, value]);
+        assert_eq!(exit, 0, "{key}: {stderr}");
+    }
+    home
+}
+
+/// `insight scan` 运行一次静默扫描：很久没有消息的私聊（Bob 的最后一条消息在 2023 年）得到一条见解。
+/// 每条新见解在 stderr 上写成 `insight` 事件（`serve --insight` 打开通知时也这样写），终端上写成「见解记录」；
+/// 同一段静默不再写第二条。
+#[test]
+fn a_silence_scan_tells_of_each_new_insight() {
+    let fake = weflow_fake_model::FakeModel::start().unwrap();
+    let root = temp_root("insight-scan");
+    let home = insight_home(&root, &fake);
+    let (exit, stdout, stderr) = run_cli(&home, &["--json", "insight", "scan"]);
+    assert_eq!(exit, 0, "{stdout}{stderr}");
+    let data = serde_json::from_str::<Value>(&stdout).unwrap()["data"].clone();
+    assert_eq!(data["generated"], 1, "{data}");
+    let record = data["records"][0].clone();
+    assert_eq!(
+        (&record["sessionId"], &record["triggerReason"]),
+        (&json!("wxid_bob"), &json!("silence")),
+        "{record}"
+    );
+    assert!(!record["insight"].as_str().unwrap().is_empty(), "{record}");
+    let told: Vec<Value> = stderr
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|event| event["type"] == "insight")
+        .collect();
+    assert_eq!(told.len(), 1, "{stderr}");
+    assert_eq!(told[0]["record"], record);
+    // 记录留在账号的见解里
+    let (_, stdout, _) = run_cli(&home, &["--json", "insight", "records"]);
+    let records = serde_json::from_str::<Value>(&stdout).unwrap()["data"]["records"].clone();
+    assert_eq!(records, json!([record]));
+
+    let (exit, stdout, stderr) = run_cli(&home, &["--json", "insight", "scan"]);
+    assert_eq!(exit, 0, "{stdout}{stderr}");
+    let again = serde_json::from_str::<Value>(&stdout).unwrap()["data"].clone();
+    assert_eq!(again, json!({ "generated": 0, "records": [] }));
+    assert!(!stderr.contains(r#""type":"insight""#), "{stderr}");
+
+    // 终端上（另一个账号）：见解记录的标题和会话写在 stderr 上
+    let other = temp_root("insight-scan-terminal");
+    let home = insight_home(&other, &fake);
+    let (exit, _, stderr) = run_cli(&home, &["insight", "scan"]);
+    assert_eq!(exit, 0, "{stderr}");
+    assert!(
+        stderr.contains("Insight record") && stderr.contains("wxid_bob"),
+        "{stderr}"
+    );
 }
 
 /// `insight today-stats` 由服务自己回答（#1264）：计数保存在服务进程中的见解引擎里，子进程里的命令看不到。

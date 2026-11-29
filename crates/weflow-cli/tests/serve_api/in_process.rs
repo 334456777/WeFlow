@@ -300,6 +300,43 @@ fn answers_are_compressed_when_asked_and_cut_to_fields() {
         .unwrap()
         .keys()
         .eq(["username"])));
+    // `data` 是对象时，每行是其中各个列表里的对象；对象自己的其他键原样保留（其中的 `updatedAt` 是读取的时间，
+    // 两种路由各读一次，所以分开检查）
+    for route in ["/group/members", "/api/group/members"] {
+        let r = server.call(
+            "GET",
+            &format!("{route}?chatroom-id=room1@chatroom&fields=username,isOwner"),
+            "",
+        );
+        assert_eq!(r.status, 200, "{route}: {}", r.body);
+        let members = r.json()["data"].clone();
+        let mut keys: Vec<&String> = members.as_object().unwrap().keys().collect();
+        keys.sort();
+        assert_eq!(
+            keys,
+            ["chatroomId", "count", "members", "updatedAt"],
+            "{route}: {members}"
+        );
+        assert_eq!(
+            (&members["chatroomId"], &members["count"]),
+            (&json!("room1@chatroom"), &json!(3)),
+            "{route}: {members}"
+        );
+        let listed = members["members"].as_array().unwrap();
+        assert_eq!(listed.len(), 3, "{route}: {members}");
+        for member in listed {
+            let mut keys: Vec<&String> = member.as_object().unwrap().keys().collect();
+            keys.sort();
+            assert_eq!(keys, ["isOwner", "username"], "{route}: {members}");
+        }
+        // 群主是 Bob
+        assert!(
+            listed
+                .iter()
+                .any(|m| m["username"] == "wxid_bob" && m["isOwner"] == true),
+            "{route}: {members}"
+        );
+    }
     // 失败的回答原样返回
     let failed = server.call("GET", "/chat/messages?fields=local_id", "");
     assert_eq!(

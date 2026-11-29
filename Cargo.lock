@@ -3258,6 +3258,7 @@ dependencies = [
 name = "weflow-cli"
 version = "7.0.0"
 dependencies = [
+ "aes 0.9.3",
  "anyhow",
  "async-stream",
  "axum",

@@ -67,7 +67,7 @@ fn contacts_come_parsed_and_export_by_kind() {
     assert_eq!(exit, 2);
 }
 
-/// 列表导出成表格（#659）：每个会话或联系人一行；消息专用的格式被拒绝。
+/// 列表导出成表格（#659）：每个会话或联系人一行；JSON 和文本写出列表本身；消息专用的格式被拒绝。
 #[test]
 fn list_exports_write_the_rows_in_every_format() {
     use std::io::Read;
@@ -80,7 +80,8 @@ fn list_exports_write_the_rows_in_every_format() {
         ("/export/contacts", json!({})),
         ("/export/contacts", json!({ "parsed": true })),
     ] {
-        for format in ["html", "sql", "excel", "csv", "json"] {
+        let mut written = std::collections::HashMap::new();
+        for format in ["html", "sql", "excel", "csv", "json", "txt"] {
             let mut body = more.clone();
             body["format"] = json!(format);
             body["out"] = json!(out);
@@ -108,7 +109,18 @@ fn list_exports_write_the_rows_in_every_format() {
                 text.contains("wxid_bob"),
                 "{route} as {format} ({more}) has no row for wxid_bob"
             );
+            written.insert(format, text);
         }
+        // 文本是带缩进的 JSON，与 JSON 导出的是同一个列表
+        let list: Value = serde_json::from_str(&written["json"]).unwrap();
+        assert!(list.as_array().is_some_and(|rows| rows.len() > 1), "{list}");
+        let txt: Value = serde_json::from_str(&written["txt"])
+            .unwrap_or_else(|e| panic!("{route} as txt ({more}): {e}: {}", written["txt"]));
+        assert_eq!(txt, list, "{route} as txt ({more})");
+        assert!(
+            written["txt"].lines().count() > list.as_array().unwrap().len(),
+            "{route} as txt ({more}) is not laid out on lines"
+        );
         for format in ["chatlab", "weclone"] {
             let mut body = more.clone();
             body["format"] = json!(format);

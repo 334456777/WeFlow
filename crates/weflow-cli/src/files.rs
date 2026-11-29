@@ -197,6 +197,29 @@ mod tests {
         );
     }
 
+    /// 列表里没有对象时写成 `index,value` 两列，每个元素一行，值是元素的 JSON；空的列表只有表头。
+    /// 不是列表时报错，不写出文件。
+    #[test]
+    fn a_list_without_objects_is_written_as_index_and_value() {
+        let dir = weflow_native::fixture::TestDir::new("weflow-list-csv-values");
+        let out = dir.join("values.csv");
+        write_csv_file(&out, &json!(["wxid_bob", 3, true, null])).unwrap();
+        let text = std::fs::read_to_string(&out).unwrap();
+        assert_eq!(
+            text.trim_start_matches('\u{feff}'),
+            "index,value\n0,\"\"\"wxid_bob\"\"\"\n1,3\n2,true\n3,null\n"
+        );
+        write_csv_file(&out, &json!([])).unwrap();
+        let text = std::fs::read_to_string(&out).unwrap();
+        assert_eq!(text.trim_start_matches('\u{feff}'), "index,value\n");
+
+        let nested = dir.join("nested.csv");
+        let err = write_csv_file(&nested, &json!({ "rows": [] })).unwrap_err();
+        assert_eq!(err.code, "runtime_error");
+        assert!(err.message.contains("--format json"), "{}", err.message);
+        assert!(!nested.exists());
+    }
+
     #[test]
     fn a_zip_goes_to_a_zip_file_or_into_a_folder() {
         let zip = |out: &str| zip_target(Path::new(out), "chat.zip");

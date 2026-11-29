@@ -1,9 +1,15 @@
-//! 事件流：`/health/events`、作业的事件、服务停止时的 `bye`，以及新消息的推送。
+//! 事件流：`/health/events`、作业的事件、服务停止时的 `bye` 和清理，以及新消息的推送。
 
 use std::io::{Read, Write};
 use std::net::TcpStream;
 
+use weflow_native::fixture::Fixture;
+
 use super::common::{account, start, start_env, temp_root, Server, TOKEN};
+use super::stop;
+
+/// 等一个应当出现的事件的最长秒数。条件成立就不再等，所以给得宽：插桩的构建在负载高时也来得及。
+const WAIT: u64 = 60;
 
 /// 打开着的事件流连接，以及到目前为止收到的内容。
 struct EventStream {
@@ -63,7 +69,7 @@ fn health_events_say_hello_then_beat_without_a_token() {
     );
     let health = server.request("GET", "/health", &[], "").json();
     let mut events = EventStream::open_at(&server, "/health/events", &[]);
-    assert!(events.wait_for("event: heartbeat", 10), "{}", events.text);
+    assert!(events.wait_for("event: heartbeat", WAIT), "{}", events.text);
     assert!(events.text.starts_with("HTTP/1.1 200"), "{}", events.text);
     assert!(events.text.contains("text/event-stream"), "{}", events.text);
     // 先是 hello，内容与 `/health` 的回答相同；之后是带着 `data` 的心跳
@@ -127,7 +133,7 @@ fn job_events_beat_while_the_job_is_quiet() {
         &[("Authorization", &auth)],
     );
     assert!(
-        events.wait_for("event: heartbeat\ndata: {}\n\n", 10),
+        events.wait_for("event: heartbeat\ndata: {}\n\n", WAIT),
         "{}",
         events.text
     );
@@ -148,7 +154,8 @@ fn job_events_beat_while_the_job_is_quiet() {
 
 /// Ctrl+C，以及 `systemctl stop` 和关闭终端时发出的信号，以同样的方式停止服务（#810）：
 /// 事件流以 `bye` 结束，作业的进程也随服务结束。Ctrl+C 是中断（退出码 130）；其他信号是请服务结束，
-/// 服务正常结束（退出码 0）。Windows 无法只给另一个进程发送这些信号，所以只在 Unix 上测试。
+/// 服务正常结束（退出码 0）。Windows 上的 Ctrl+C 不能只发给一个进程组，只在 Unix 上测试；
+/// Windows 的 Ctrl+Break 见 [`a_server_asked_to_end_says_bye_cleans_up_and_exits_with_0`]。
 #[cfg(unix)]
 #[test]
 fn every_request_to_stop_says_bye_and_ends_the_jobs() {
@@ -173,7 +180,7 @@ fn every_request_to_stop_says_bye_and_ends_the_jobs() {
             &[("WEFLOW_WEB_REGISTRY", &registry_url)],
         );
         let mut events = EventStream::open_at(&server, "/health/events", &[]);
-        assert!(events.wait_for("event: hello", 10), "{}", events.text);
+        assert!(events.wait_for("event: hello", WAIT), "{}", events.text);
         let auth = format!("Bearer {TOKEN}");
         let r = server.request(
             "POST",
@@ -205,7 +212,7 @@ fn every_request_to_stop_says_bye_and_ends_the_jobs() {
             .unwrap();
         assert!(sent.success());
         assert!(
-            events.wait_for("event: bye", 5),
+            events.wait_for("event: bye", WAIT),
             "{signal}: {}",
             events.text
         );
@@ -232,44 +239,106 @@ fn every_request_to_stop_says_bye_and_ends_the_jobs() {
     drop(registry);
 }
 
+/// 被要求结束的服务以 `bye` 结束打开的事件流，删除它为返回的文件建的文件夹和锁（#815），然后以退出码 0 退出（#810）。
+/// 请求有两种：服务管理器的（Unix 上的 SIGTERM，Windows 上对服务的进程组发的 Ctrl+Break，与 `systemctl stop`、
+/// 关闭控制台窗口时相同；Windows 上测试没有控制台时发不出，这时跳过），以及带 `WEFLOW_CANCEL_ON_STDIN` 时 stdin 的结束
+/// （测试发不出前一种时用它，测试进程意外结束时服务也因此退出）。
 #[test]
-fn new_messages_are_pushed_as_events() {
+fn a_server_asked_to_end_says_bye_cleans_up_and_exits_with_0() {
+    for by_signal in [true, false] {
+        let root = temp_root(if by_signal {
+            "asked-to-end"
+        } else {
+            "stdin-ends"
+        });
+        let mut server = start(&root, &["--api-token", TOKEN, "--api-only"]);
+        let mut events = EventStream::open_at(&server, "/health/events", &[]);
+        assert!(events.wait_for("event: hello", WAIT), "{}", events.text);
+        // 服务运行期间持有 `serve-files/` 下自己的文件夹和它旁边的锁
+        let files = root.join("cache").join("serve-files");
+        let held = || -> Vec<String> {
+            let mut names: Vec<String> = std::fs::read_dir(&files)
+                .map(|dir| {
+                    dir.flatten()
+                        .map(|e| e.file_name().to_string_lossy().into_owned())
+                        .collect()
+                })
+                .unwrap_or_default();
+            names.sort();
+            names
+        };
+        let own = held();
+        assert_eq!(own.len(), 2, "{own:?}");
+        assert_eq!(own[1], format!("{}.lock", own[0]), "{own:?}");
+
+        if by_signal {
+            if !stop::ask_to_end(&mut server.child) {
+                continue;
+            }
+        } else {
+            drop(server.child.stdin.take());
+        }
+        assert!(
+            events.wait_for("event: bye", WAIT),
+            "by signal: {by_signal}: {}",
+            events.text
+        );
+        assert!(
+            events.text.contains("\"reason\":\"stopped\""),
+            "{}",
+            events.text
+        );
+        let ended = stop::wait_for_exit(&mut server.child, stop::PATIENCE)
+            .unwrap_or_else(|| panic!("by signal: {by_signal}: the server did not end by itself"));
+        assert_eq!(ended.code(), Some(0), "by signal: {by_signal}: {ended:?}");
+        assert_eq!(held(), Vec::<String>::new(), "by signal: {by_signal}");
+    }
+}
+
+/// `text` 中第一个含 `needle` 的事件的 ID：含 `needle` 的那一行之前最近的 `id:` 行。
+fn id_of(text: &str, needle: &str) -> Option<u64> {
+    let mut id = None;
+    for line in text.lines() {
+        if let Some(value) = line.strip_prefix("id: ") {
+            id = value.trim().parse().ok();
+        } else if line.contains(needle) {
+            return id;
+        }
+    }
+    None
+}
+
+/// 第 `n` 条探测消息的文字。
+fn probe(n: i64) -> String {
+    format!("probe {n} of the push engine")
+}
+
+/// 改写标准账号的第二个消息库和会话库：Bob 原有的两条消息，Carol 发来的 `probes` 条探测消息（一条比一条新），
+/// `news` 时还有 Bob 的一条新消息。
+fn write_push_account(fixture: &Fixture, probes: i64, news: bool) {
     use weflow_native::fixture::{MsgSpec, SessionSpec, DAY, T0};
-    let root = temp_root("push");
-    let (home, fixture) = account(&root);
-    let server = start(&home, &["--api-token", TOKEN]);
-
-    // 像浏览器那样带着 `Accept-Encoding` 请求：事件随到随发，不压缩
-    let mut first = EventStream::open(&server, &[("Accept-Encoding", "gzip, deflate, br")]);
-    assert!(first.wait_for("event: ready", 10), "{}", first.text);
-    assert!(
-        !first.text.to_ascii_lowercase().contains("content-encoding"),
-        "{}",
-        first.text
-    );
-    assert!(first.text.starts_with("HTTP/1.1 200"), "{}", first.text);
-    assert!(first.text.contains("text/event-stream"), "{}", first.text);
-    // 第一个订阅者连上后，推送引擎在一秒内记下基线
-    std::thread::sleep(std::time::Duration::from_secs(2));
-
-    // Bob 又发了消息：会话的时间更新了，第二个消息库里多了一条新消息
-    fixture.message_shard(
-        1,
-        &[(
-            "wxid_bob",
-            vec![
-                MsgSpec::text(4, "wxid_me", T0 + 3 * DAY, "later, compressed").compressed(),
-                MsgSpec::text(5, "wxid_bob", T0 + 4 * DAY, "see you"),
-                MsgSpec::text(6, "wxid_bob", T0 + 5 * DAY, "brand new"),
-            ],
-        )],
-    );
+    let probe_time = |n: i64| T0 + 6 * DAY + n * 60;
+    let mut bob = vec![
+        MsgSpec::text(4, "wxid_me", T0 + 3 * DAY, "later, compressed").compressed(),
+        MsgSpec::text(5, "wxid_bob", T0 + 4 * DAY, "see you"),
+    ];
+    let (bob_last, bob_summary, bob_unread) = if news {
+        bob.push(MsgSpec::text(6, "wxid_bob", T0 + 5 * DAY, "brand new"));
+        (T0 + 5 * DAY, "brand new", 3)
+    } else {
+        (T0 + 4 * DAY, "see you", 2)
+    };
+    let carol: Vec<MsgSpec> = (1..=probes)
+        .map(|n| MsgSpec::text(n, "wxid_carol", probe_time(n), &probe(n)))
+        .collect();
+    fixture.message_shard(1, &[("wxid_bob", bob), ("wxid_carol", carol)]);
+    let last_probe = probe(probes);
     fixture.session_db(&[
         SessionSpec {
             username: "wxid_bob",
-            summary: "brand new",
-            last_timestamp: T0 + 5 * DAY,
-            unread: 3,
+            summary: bob_summary,
+            last_timestamp: bob_last,
+            unread: bob_unread,
             last_msg_type: 1,
         },
         SessionSpec {
@@ -286,35 +355,74 @@ fn new_messages_are_pushed_as_events() {
             unread: 0,
             last_msg_type: 49,
         },
+        SessionSpec {
+            username: "wxid_carol",
+            summary: &last_probe,
+            last_timestamp: probe_time(probes),
+            unread: probes,
+            last_msg_type: 1,
+        },
     ]);
-    assert!(first.wait_for("brand new", 10), "{}", first.text);
+}
+
+#[test]
+fn new_messages_are_pushed_as_events() {
+    use std::time::{Duration, Instant};
+    let root = temp_root("push");
+    let (home, fixture) = account(&root);
+    let server = start(&home, &["--api-token", TOKEN]);
+
+    // 像浏览器那样带着 `Accept-Encoding` 请求：事件随到随发，不压缩
+    let mut first = EventStream::open(&server, &[("Accept-Encoding", "gzip, deflate, br")]);
+    assert!(first.wait_for("event: ready", WAIT), "{}", first.text);
+    assert!(
+        !first.text.to_ascii_lowercase().contains("content-encoding"),
+        "{}",
+        first.text
+    );
+    assert!(first.text.starts_with("HTTP/1.1 200"), "{}", first.text);
+    assert!(first.text.contains("text/event-stream"), "{}", first.text);
+    // 第一个事件流打开之后，推送引擎才读取基线，在那之前写入的消息算作已有的消息，不推送。
+    // 所以先写 Carol 的探测消息，几秒内没有推送出来就再写一条更新的，直到推送出来一条：
+    // 这时引擎已经记下基线、在按轮查找新消息
+    let deadline = Instant::now() + Duration::from_secs(2 * WAIT);
+    let mut probes = 0;
+    loop {
+        probes += 1;
+        write_push_account(&fixture, probes, false);
+        if first.wait_for(&probe(probes), 5) {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "none of {probes} probes was pushed: {}",
+            first.text
+        );
+    }
+
+    // Bob 又发了消息：会话的时间更新了，第二个消息库里多了一条新消息
+    write_push_account(&fixture, probes, true);
+    assert!(first.wait_for("brand new", WAIT), "{}", first.text);
     assert!(first.text.contains("event: message.new"), "{}", first.text);
     assert!(
         first.text.contains(r#""sessionId":"wxid_bob""#),
         "{}",
         first.text
     );
-    let id: u64 = first
-        .text
-        .lines()
-        .find_map(|l| l.strip_prefix("id: "))
-        .unwrap()
-        .trim()
-        .parse()
-        .unwrap();
+    let id = id_of(&first.text, "brand new").unwrap_or_else(|| panic!("{}", first.text));
 
     // 之后才连上的页面收到保留着的事件；在这些事件之后重新连上的页面不会再收到一次
     let mut later = EventStream::open(&server, &[]);
-    assert!(later.wait_for("brand new", 5), "{}", later.text);
+    assert!(later.wait_for("brand new", WAIT), "{}", later.text);
     let last = id.to_string();
     let mut again = EventStream::open(&server, &[("Last-Event-ID", &last)]);
-    assert!(again.wait_for("event: ready", 5), "{}", again.text);
+    assert!(again.wait_for("event: ready", WAIT), "{}", again.text);
     assert!(!again.wait_for("brand new", 2), "{}", again.text);
     // 带着上一次运行的 ID（比如从 1 开始的）重新连上的页面，不会漏掉这次运行的事件：
     // 这次运行的 ID 从服务启动时的毫秒时间开始
     assert!(id > 1_700_000_000_000, "{id}");
     let mut restarted = EventStream::open(&server, &[("Last-Event-ID", "57")]);
-    assert!(restarted.wait_for("brand new", 5), "{}", restarted.text);
+    assert!(restarted.wait_for("brand new", WAIT), "{}", restarted.text);
     // 没有新消息：每条消息只推送一次
     assert!(
         !first.wait_for(&format!("id: {}", id + 1), 2),

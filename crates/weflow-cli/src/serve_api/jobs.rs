@@ -687,6 +687,43 @@ mod tests {
         }
     }
 
+    /// `GET /jobs/{id}/events` 的读者跟不上作业时（作业写出的事件比通道能容纳的 256 个还多），
+    /// 改从作业保存的事件中补读错过的：每个事件只收到一次，顺序不变，最后是 `result`。
+    #[tokio::test]
+    async fn a_subscriber_that_falls_behind_reads_the_kept_events() {
+        let jobs = Arc::new(Jobs::new());
+        let job = Arc::new(job());
+        jobs.list.lock().unwrap().push_back(job.clone());
+        let path = ["jobs".to_string(), job.id.clone(), "events".to_string()];
+        let events = super::super::job_routes::route(&jobs, &axum::http::Method::GET, &path, None)
+            .await
+            .into_body();
+        // 读者已经订阅、还没开始读，作业写出了 600 行进度
+        for n in 0..600 {
+            job.stderr_line(&format!(r#"{{"type":"progress","current":{n}}}"#));
+        }
+        assert!(job.finish(Status::Succeeded, Some(0), 200, succeeded(1)));
+        let body = axum::body::to_bytes(events, usize::MAX).await.unwrap();
+        let text = String::from_utf8(body.to_vec()).unwrap();
+        let ids: Vec<u64> = text
+            .lines()
+            .filter_map(|l| l.strip_prefix("id: "))
+            .map(|id| id.parse().unwrap())
+            .collect();
+        // 运行的状态、600 个进度和结果
+        assert_eq!(ids, (1..=602).collect::<Vec<u64>>());
+        let names: Vec<&str> = text
+            .lines()
+            .filter_map(|l| l.strip_prefix("event: "))
+            .collect();
+        assert_eq!(names.first(), Some(&"status"));
+        assert_eq!(names.last(), Some(&"result"));
+        assert!(
+            text.contains(r#""current":599"#) && text.contains(r#""status":"succeeded""#),
+            "{text}"
+        );
+    }
+
     #[tokio::test]
     async fn a_queued_job_is_cancelled_before_it_runs_and_then_forgotten() {
         let jobs = Arc::new(Jobs::new());
