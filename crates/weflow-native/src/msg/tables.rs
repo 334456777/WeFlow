@@ -255,9 +255,8 @@ mod tests {
     use super::*;
     use crate::fixture::TestDir;
     use crate::msg::shard_name;
-    use crate::msg::tests::{account, texts};
-    use crate::sqlcipher::testutil::{encrypt_db, plain_db_with, KEY, SALT};
-    use crate::sqlcipher::PageCipher;
+    use crate::msg::tests::{account, texts, CIPHER};
+    use crate::sqlcipher::testutil::{encrypt_db, plain_db_with, KEY};
 
     #[test]
     fn biz_message_databases_are_read_with_numbers_of_their_own() {
@@ -313,7 +312,7 @@ mod tests {
                 .unwrap();
             }
         });
-        let mut enc = encrypt_db(&plain, &PageCipher::derive(&KEY, &SALT));
+        let mut enc = encrypt_db(&plain, &CIPHER);
         assert!(enc.len() > 2 * crate::sqlcipher::PAGE_SIZE);
         // 除第一页外每一页的 HMAC 都校验失败，如同写到一半的页
         for page in enc.chunks_mut(crate::sqlcipher::PAGE_SIZE).skip(1) {
@@ -369,10 +368,9 @@ mod tests {
             ))
             .unwrap();
         });
-        let cipher = PageCipher::derive(&KEY, &SALT);
         std::fs::write(
             fixture.db_storage().join("message/message_0.db"),
-            encrypt_db(&plain, &cipher),
+            encrypt_db(&plain, &CIPHER),
         )
         .unwrap();
         let acct = Account::new(fixture.db_storage(), &fixture.key_hex()).unwrap();

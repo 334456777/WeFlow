@@ -526,9 +526,8 @@ mod tests {
     use super::*;
     use crate::fixture::TestDir;
     use crate::msg::table_name_for;
-    use crate::msg::tests::{account, keyed_account, texts, DAY, T0};
-    use crate::sqlcipher::testutil::{encrypt_db, plain_db_with, KEY, SALT};
-    use crate::sqlcipher::PageCipher;
+    use crate::msg::tests::{account, keyed_account, texts, CIPHER, DAY, T0};
+    use crate::sqlcipher::testutil::{encrypt_db, plain_db_with};
 
     /// `wxid_bob` 的消息分在 `shards` 各个分片里的账号，每次调用用自己的目录。
     fn export_world(tag: &str, shards: &[Vec<crate::fixture::MsgSpec>]) -> (TestDir, Account) {
@@ -593,10 +592,9 @@ mod tests {
             ))
             .unwrap();
         });
-        let cipher = PageCipher::derive(&KEY, &SALT);
         std::fs::write(
             fixture.db_storage().join("message/message_0.db"),
-            encrypt_db(&plain, &cipher),
+            encrypt_db(&plain, &CIPHER),
         )
         .unwrap();
         let acct = Account::new(fixture.db_storage(), &fixture.key_hex()).unwrap();

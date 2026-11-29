@@ -392,10 +392,9 @@ mod tests {
     use super::*;
     use crate::db::hex;
     use crate::fixture::TestDir;
-    use crate::msg::tests::{keyed_account, texts, T0};
+    use crate::msg::tests::{keyed_account, texts, CIPHER, T0};
     use crate::msg::{table_name_for, Order};
-    use crate::sqlcipher::testutil::{encrypt_db, plain_db_with, KEY, SALT};
-    use crate::sqlcipher::PageCipher;
+    use crate::sqlcipher::testutil::{encrypt_db, plain_db_with, KEY};
     use rusqlite::{params, Connection};
 
     #[test]
@@ -430,10 +429,9 @@ mod tests {
                 .unwrap();
             }
         });
-        let cipher = PageCipher::derive(&KEY, &SALT);
         std::fs::write(
             dir.join("message/message_0.db"),
-            encrypt_db(&plain, &cipher),
+            encrypt_db(&plain, &CIPHER),
         )
         .unwrap();
         let acct = Account::new(dir.path(), &hex(&KEY)).unwrap();
