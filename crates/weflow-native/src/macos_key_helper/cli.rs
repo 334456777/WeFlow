@@ -178,12 +178,12 @@ mod tests {
         values.iter().map(|value| (*value).to_string()).collect()
     }
 
-    /// 辅助程序在各种进程上的失败输出，逐条与桌面版的 JSON 和退出码比较，退出码都为 0：
+    /// 辅助程序在各种进程上的失败输出，逐条检查 JSON 和退出码（都为 0）：
     /// 已经退出的进程、其他程序的进程附加失败，`result` 写明 `task_for_pid` 的错误；
     /// 本进程能附加，但其中没有微信的模块，扫描失败。普通用户才检查其他程序的进程，root 能附加它。
     /// macOS 以外的平台上没有这个辅助程序，附加总是失败。
     #[test]
-    fn failures_print_the_desktop_helpers_json() {
+    fn failures_on_processes_print_json_and_exit_with_zero() {
         let run = |pid: u32| run_helper(&args(&["helper", &pid.to_string()]));
         #[cfg(not(target_os = "macos"))]
         assert_eq!(
