@@ -330,52 +330,22 @@ impl ServiceHub {
         Ok(sessions)
     }
 
-    /// 联系人标签：联系人数据库中标签 ID → 名称的对应表，没有标签时为空。
+    /// 联系人标签：`contact_label` 中标签 ID（`label_id_`）到名称（`label_name_`）的对应表；没有标签时为空。
     fn contact_label_names(&self, wcdb: &weflow_native::wcdb::Wcdb) -> HashMap<i64, String> {
         let mut map = HashMap::new();
-        let Ok(info) = wcdb.exec_query(
-            "contact",
-            "",
-            "select name from pragma_table_info('contact_label')",
-        ) else {
-            return map;
-        };
-        let columns: Vec<String> = info
-            .as_array()
-            .map(|a| {
-                a.iter()
-                    .filter_map(|r| r["name"].as_str().map(str::to_string))
-                    .collect()
-            })
-            .unwrap_or_default();
-        let id = crate::contact_extra::pick_column(
-            &columns,
-            &["label_id_", "label_id", "labelId", "labelid", "id"],
-        );
-        let name = crate::contact_extra::pick_column(
-            &columns,
-            &[
-                "label_name_",
-                "label_name",
-                "labelName",
-                "labelname",
-                "name",
-            ],
-        );
-        let (Some(id), Some(name)) = (id, name) else {
-            return map;
-        };
-        let sql =
-            format!("select \"{id}\" as label_id, \"{name}\" as label_name from contact_label");
         for row in wcdb
-            .exec_query("contact", "", &sql)
+            .exec_query(
+                "contact",
+                "",
+                "select label_id_, label_name_ from contact_label",
+            )
             .ok()
             .and_then(|v| v.as_array().cloned())
             .unwrap_or_default()
         {
             let (Some(id), name) = (
-                row["label_id"].as_i64(),
-                first_str(&row, &["label_name"]).trim().to_string(),
+                row["label_id_"].as_i64(),
+                first_str(&row, &["label_name_"]).trim().to_string(),
             ) else {
                 continue;
             };

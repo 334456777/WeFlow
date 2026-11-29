@@ -82,7 +82,7 @@ fn has_cjk(s: &str) -> bool {
 
 /// 行中 `extra_buffer` 的十六进制文字解码出的字节；没有或不是十六进制时为 `None`。
 fn extra_buffer_bytes(row: &Value) -> Option<Vec<u8>> {
-    let text = value_text(field(row, &["extra_buffer", "extraBuffer"])?);
+    let text = value_text(row.get("extra_buffer")?);
     let compact: String = text.split_whitespace().collect();
     if compact.len() < 2
         || !compact.len().is_multiple_of(2)
@@ -213,72 +213,10 @@ impl<'row> ContactRow<'row> {
 
 // ── 标签 ──
 
-/// 在 `columns` 中找第一个存在的候选列（不分大小写），返回它的实际名称。
-pub fn pick_column(columns: &[String], candidates: &[&str]) -> Option<String> {
-    candidates
-        .iter()
-        .find_map(|c| columns.iter().find(|n| n.eq_ignore_ascii_case(c)).cloned())
-}
-
 impl ContactRow<'_> {
-    /// 联系人的标签名：直接的标签列，其次是名称含 `label` 或 `tag` 的列（含 `img`、`head` 的除外），
-    /// 再次是 `extra_buffer` 字段 30 中的标签 ID 在 `label_names`（ID → 名称）中查到的名称。
+    /// 联系人的标签名：`extra_buffer` 字段 30 中的标签 ID 在 `label_names`（ID → 名称，取自 `contact_label`）中
+    /// 查到的名称，按 ID 出现的顺序，重复的只列一次。
     pub fn labels(&self, label_names: &HashMap<i64, String>) -> Vec<String> {
-        let row = self.row;
-        fn split(value: &Value) -> Vec<String> {
-            let items: Vec<String> = match value {
-                Value::Array(a) => a.iter().map(|v| value_text(v).trim().to_string()).collect(),
-                other => {
-                    static SEP: OnceLock<Regex> = OnceLock::new();
-                    let text = value_text(other);
-                    rx(&SEP, "[；;、|]+")
-                        .replace_all(text.trim(), ",")
-                        .split(',')
-                        .map(|s| s.trim().to_string())
-                        .collect()
-                }
-            };
-            let mut seen = Vec::new();
-            for i in items.into_iter().filter(|s| !s.is_empty()) {
-                if !seen.contains(&i) {
-                    seen.push(i);
-                }
-            }
-            seen
-        }
-        if let Some(raw) = field(
-            row,
-            &[
-                "label_list",
-                "labelList",
-                "labels",
-                "label_names",
-                "labelNames",
-                "tags",
-                "tag_list",
-                "tagList",
-            ],
-        ) {
-            let direct = split(raw);
-            if !direct.is_empty() {
-                return direct;
-            }
-        }
-        if let Some(obj) = row.as_object() {
-            for (key, value) in obj {
-                let k = key.to_lowercase();
-                if !(k.contains("label") || k.contains("tag"))
-                    || k.contains("img")
-                    || k.contains("head")
-                {
-                    continue;
-                }
-                let fallback = split(value);
-                if !fallback.is_empty() {
-                    return fallback;
-                }
-            }
-        }
         static DIGITS: OnceLock<Regex> = OnceLock::new();
         let digits = rx(&DIGITS, r"\d+");
         let mut names: Vec<String> = Vec::new();
@@ -715,16 +653,11 @@ mod tests {
         assert_eq!(contact.labels(&names), ["Work"]);
         assert_eq!(contact.region(), "广东 深圳");
         // 列中已经有答案的行不会解码它
-        let direct =
-            json!({ "signature": "s", "labels": "a", "region": "JP", "extra_buffer": "zz" });
+        let direct = json!({ "signature": "s", "region": "JP", "extra_buffer": "zz" });
         let contact = ContactRow::new(&direct);
         assert_eq!(
-            (
-                contact.signature(),
-                contact.labels(&names),
-                contact.region()
-            ),
-            ("s".to_string(), vec!["a".to_string()], "日本".to_string())
+            (contact.signature(), contact.region()),
+            ("s".to_string(), "日本".to_string())
         );
         assert!(contact.extra.get().is_none());
     }
@@ -764,21 +697,14 @@ mod tests {
     }
 
     #[test]
-    fn labels_come_from_columns_or_extra_buffer_ids() {
+    fn labels_come_from_the_label_ids_in_extra_buffer() {
         let names: HashMap<i64, String> = [
             (1, "Family".to_string()),
             (2, "Work".to_string()),
             (3, "Gym".to_string()),
         ]
         .into();
-        assert_eq!(
-            contact_labels(&json!({ "labels": "A；B,A、C" }), &names),
-            ["A", "B", "C"]
-        );
-        assert_eq!(
-            contact_labels(&json!({ "label_list": ["x", "x", " y "] }), &names),
-            ["x", "y"]
-        );
+        // 按 ID 出现的顺序，重复的、0 和不认识的 ID 不列
         assert_eq!(
             contact_labels(
                 &json!({ "extra_buffer": buffer(&[(30, "2,1,2,99,0")]) }),
@@ -790,20 +716,9 @@ mod tests {
             contact_labels(&json!({ "extra_buffer": buffer(&[(30, "7")]) }), &names),
             Vec::<String>::new()
         );
-        assert!(
-            contact_labels(&json!({ "username": "x", "head_img_md5": "abc" }), &names).is_empty()
-        );
-        assert_eq!(contact_labels(&json!({ "tag_x": "t1" }), &names), ["t1"]);
-    }
-
-    #[test]
-    fn column_picking_ignores_case() {
-        let cols = vec!["Label_ID_".to_string(), "label_name_".to_string()];
-        assert_eq!(
-            pick_column(&cols, &["label_id_", "id"]).as_deref(),
-            Some("Label_ID_")
-        );
-        assert_eq!(pick_column(&cols, &["name"]), None);
+        // 微信给没有标签的联系人写空的字段 30
+        assert!(contact_labels(&json!({ "extra_buffer": buffer(&[(30, "")]) }), &names).is_empty());
+        assert!(contact_labels(&json!({ "username": "x" }), &names).is_empty());
     }
 
     #[test]
