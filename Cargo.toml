@@ -13,29 +13,28 @@ version = "7.0.0"
 edition = "2021"
 license = "Unlicense"
 
-# Lints every member inherits (`[lints] workspace = true`); CI turns warnings into errors (issue #142).
+# 每个成员都继承的 lint（`[lints] workspace = true`）；CI 把其中的警告当作错误（#142）。
 [workspace.lints.rust]
-# a type that borrows shows it, `Formatter<'_>` rather than `Formatter` (#1113)
+# 借用了数据的类型在路径里写出生命周期：写 `Formatter<'_>`，不写 `Formatter`（#1113）
 elided_lifetimes_in_paths = "warn"
-# a public type of plain values, a handful of numbers, flags or static strings, is `Copy` (#1113)
+# 只含简单值（几个数字、标志或静态字符串）的公开类型实现 `Copy`（#1113）
 missing_copy_implementations = "warn"
-# every public type can be printed with `{:?}`; one that holds a key or a secret writes its `Debug` by hand and leaves
-# them out (#1113)
+# 每个公开类型都能用 `{:?}` 打印；含密钥或令牌的类型手写 `Debug`，只显示它们有没有设置（#1113）
 missing_debug_implementations = "warn"
-# every public item, and every crate root (tests, examples and build scripts too), has a doc comment (#915)
+# 每个公开项和每个 crate 根（包括测试、示例和构建脚本）都有文档注释（#915）
 missing_docs = "warn"
-# the proofs of `cargo kani` (#501)
+# `cargo kani` 的证明（#501）用到的 `cfg(kani)`
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }
-# an `unsafe fn` says what its callers promise; each unsafe operation in it still has its own block and `SAFETY` (#1113)
+# `unsafe fn` 写明调用者要保证什么；其中的每个不安全操作仍各写在自己的 `unsafe` 块里，并带 `SAFETY` 说明（#1113）
 unsafe_op_in_unsafe_fn = "warn"
-# a path no longer than it needs to be, given what is in scope (#1113)
+# 作用域里已有的名字不再写多余的路径限定（#1113）
 unused_qualifications = "warn"
 
 [workspace.lints.clippy]
-# a warning let through says why (#1113)
+# 放过的警告要写明原因（#1113）
 allow_attributes_without_reason = "warn"
 cast_possible_truncation = "warn"
-# left from debugging (#1113)
+# 调试时留下的 `dbg!`（#1113）
 dbg_macro = "warn"
 expect_used = "warn"
 large_futures = "warn"
@@ -43,7 +42,7 @@ redundant_clone = "warn"
 todo = "warn"
 undocumented_unsafe_blocks = "warn"
 unwrap_used = "warn"
-# some of `pedantic`, each with few cases when it was turned on (#1113)
+# `pedantic` 中的几项，选的是开启时需要改的地方很少的（#1113）
 collapsible_else_if = "warn"
 elidable_lifetime_names = "warn"
 explicit_iter_loop = "warn"
@@ -58,18 +57,17 @@ semicolon_if_nothing_returned = "warn"
 single_char_pattern = "warn"
 uninlined_format_args = "warn"
 unnested_or_patterns = "warn"
-# a widening that cannot lose anything is `From`, which a later change of type turns into an error rather than a
-# silent truncation (#1113)
+# 不会丢失数据的扩宽转换用 `From`：以后改了类型时它会变成编译错误，而不是悄悄截断（#1113）
 cast_lossless = "warn"
-# between signed and unsigned, a value that fits is converted with `try_from` or `cast_signed`/`cast_unsigned`, which
-# say whether it may fail or is meant to keep its bits, rather than `as`, which wraps without a word (#1113)
+# 有符号与无符号之间的转换用 `try_from` 或 `cast_signed`/`cast_unsigned`，它们表明转换可能失败还是有意保留原来的位；
+# 不用 `as`，它溢出时悄悄回绕（#1113）
 cast_possible_wrap = "warn"
 cast_sign_loss = "warn"
-# an integer as a float goes through `num::count_f64`/`i64_f64` of weflow-core, which say why it is exact, or an
-# `expect` that says so (#1113)
+# 整数转成浮点数时用 weflow-core 的 `num::count_f64`/`i64_f64`，它们写明了为什么不丢精度；或者加上写明原因的
+# `#[expect]`（#1113）
 cast_precision_loss = "warn"
-# a pointer to a place is `&raw const`/`&raw mut`, and a pointer cast says its target type with `cast`, not `as`,
-# which also changes constness or casts to an integer without a word (#1113)
+# 取指针用 `&raw const`/`&raw mut`；指针的类型转换用 `cast` 写明目标类型，不用 `as`，因为 `as` 还会悄悄改变可变性，
+# 或者转成整数（#1113）
 borrow_as_ptr = "warn"
 ptr_as_ptr = "warn"
 ref_as_ptr = "warn"
@@ -88,27 +86,27 @@ dirs = "7.0.0"
 ecb = "0.2"
 flate2 = "1"
 futures = "0.3"
-# HEVC still-picture decoder for WXGF images (pure Rust, unsafe only in its SSE2 kernels); the thread pool feature is
-# not needed
+# 解码 WXGF 图片的 HEVC 静态图像解码器（纯 Rust，只有 SSE2 的内核里有 unsafe），不需要它的线程池 feature
 heic-rs = { version = "0.1", default-features = false, features = ["std"] }
-# HEVC video decoder for the WXGF pictures heic-rs does not decode: the range-extension coding tools it lacks
+# 解码 heic-rs 解不了的 WXGF 图片的 HEVC 视频解码器：这些图片用到了 heic-rs 不支持的范围扩展（range extension）
+# 编码工具
 rust_h265 = "0.4"
 indexmap = { version = "2.14.2", features = ["serde"] }
 jpeg-encoder = "0.7"
 icu_collator = "2.3"
 icu_locale_core = "2.3"
 md-5 = "0.11"
-# property tests (#502): without running each case in a process of its own or timing it out
+# 性质测试（#502），不启用把每个用例放进单独的进程运行、给用例设超时的功能
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }
 memchr = "2"
 mimalloc = { version = "0.1", default-features = false }
 mime_guess = "2.0.5"
 regex = "1"
-# Unicode word characters for the regex `\b` in the XML scanners (src/xml.rs of weflow-core)
+# weflow-core 的 XML 扫描（src/xml.rs）里与正则的 `\b` 一致的 Unicode 单词字符
 regex-syntax = "0.8"
 reqwest = { version = "0.13", features = ["json", "query", "rustls-no-provider", "gzip", "deflate", "brotli", "stream"], default-features = false }
 rust_xlsxwriter = { version = "0.100", features = ["constant_memory"] }
-# the JSON Schema of the command API's answers (#399), in /openapi.json
+# 生成命令 API 回答的 JSON Schema（#399），写在 /openapi.json 里
 schemars = { version = "1.2.3", default-features = false, features = ["derive", "indexmap2", "std"] }
 serde = { version = "1.0.219", features = ["derive"] }
 sha1 = "0.10"
@@ -116,7 +114,7 @@ terminal_size = "0.4"
 rand = "0.10"
 serde_json = { version = "1.0.140", features = ["preserve_order"] }
 sha2 = "0.11.1"
-# the directories of the tests, removed when a test ends (#685)
+# 测试用的目录，测试结束时删除（#685）
 tempfile = "3.27"
 thiserror = "2.0.12"
 tokio = { version = "1.45.1", features = ["macros", "rt-multi-thread", "signal", "net"] }
@@ -124,33 +122,32 @@ tower-http = { version = "0.7", default-features = false }
 toml = "1.1"
 tracing = "0.1.41"
 tracing-subscriber = { version = "0.3.19", features = ["env-filter", "fmt"] }
-# the columns text takes on a terminal (East Asian width, emoji sequences)
+# 文字在终端上占的列数（东亚宽度、emoji 序列）
 unicode-width = "0.2.3"
 walkdir = "2.5.0"
 zip = "2"
 zstd = "0.14"
 
-# Debug builds of the crypto/SQLite code are ~30x slower than release, which makes every database
-# open take tens of seconds; keep the dependencies and the native database crate optimized.
+# 加密和 SQLite 的代码在 debug 构建下比 release 慢约 30 倍，每次打开数据库都要几十秒；依赖和只读数据库层的 crate
+# 因此保持优化。
 [profile.dev.package."*"]
 opt-level = 2
 [profile.dev.package.weflow-native]
 opt-level = 2
 
-# Release builds: whole-program optimisation makes the single-file binary ~16% smaller and a few percent faster.
-# Panics keep unwinding: the SQLite VFS and the C ABI catch them at the FFI boundary.
+# release 构建：全程序优化让单文件的二进制小约 16%，快几个百分点。panic 仍然展开（unwind）：SQLite VFS 在 FFI
+# 边界上捕获它。
 [profile.release]
 lto = "thin"
 codegen-units = 1
 
-# heic-rs 0.1.4 with its 4:2:2 and 4:4:4 intra decoding fixed (tbraun96/heic-rs#15, #559) and the fork's speed-ups
-# (branch perf/hevc-decode-speed, #1103): the availability of a block's neighbours worked out once per block, a CABAC
-# decision without a branch, the coefficients' non-zero rectangle taken from residual coding, the inverse transform on
-# 16-bit values, the luma deblocking filter on SSE2, deblocking one strip of rows at a time, the decoded planes handed
-# over as the frame without a copy, and the reference samples gathered in place. The speed-ups are only in the fork: a
-# crates.io release with the fix would drop them
+# heic-rs 0.1.4 加上 4:2:2 和 4:4:4 帧内解码的修复（tbraun96/heic-rs#15，#559），以及 fork 上的提速（分支
+# perf/hevc-decode-speed，#1103）：相邻块是否可用每块只算一次，CABAC 的判定不用分支，
+# 系数的非零矩形范围从残差编码中取得，反变换用 16 位的值，亮度去块滤波用 SSE2，去块一次处理一条带的行，
+# 解码出的平面直接作为帧交出、不复制，参考样本就地收集。这些提速只在 fork 上：
+# 换成含这个修复的 crates.io 版本会失去它们
 [patch.crates-io]
 heic-rs = { git = "https://github.com/334456777/heic-rs", rev = "ea533996610641500e9cd038b5b55bc4a915abf3" }
-# sha2 0.11.1 whose SHA-512 AVX2 backend, picked at run time, also enables BMI1/BMI2 (RustCrypto/hashes#940, #535):
-# back to crates.io once a release has it
+# sha2 0.11.1，运行时选用的 SHA-512 AVX2 后端同时启用 BMI1/BMI2（RustCrypto/hashes#940，#535）；
+# 发布了含这项改动的版本后换回 crates.io
 sha2 = { git = "https://github.com/334456777/hashes", rev = "e717feec478ba9f18a0942bf7bc73194284a3eb7" }

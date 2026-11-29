@@ -1,6 +1,5 @@
-# Pins the Rust version for local builds and CI (rustup reads this file), so a new stable release cannot make
-# clippy or rustfmt fail on code that passed yesterday. To upgrade: change the channel, run `make ci`, fix what it
-# reports, and commit both together.
+# 固定本地构建和 CI 使用的 Rust 版本（rustup 读取这个文件），新的稳定版发布时，已经通过检查的代码不会因为 clippy
+# 或 rustfmt 的变化而失败。升级时改 `channel`，运行 `make ci`，修好它报告的问题，与版本的改动一起提交。
 [toolchain]
 channel = "1.99.1"
 profile = "minimal"
