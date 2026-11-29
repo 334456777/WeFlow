@@ -337,7 +337,7 @@ impl Exporter<'_, '_> {
             .quoted_with_names(msg.local_type, &x)
             .or_else(|| quote_of_system(&x));
         if quoted.is_none()
-            && (matches!(low, 10000 | 10002)
+            && (crate::message::kind::is_system_type(msg.local_type)
                 || x.app_type_twice() == "62"
                 || x.readable_system_twice(msg.local_type))
         {

@@ -91,7 +91,7 @@ pub fn message_type_label(local_type: i64) -> &'static str {
         47 => "[表情]",
         48 => "[位置]",
         50 => "[通话]",
-        10000 => "[系统消息]",
+        t if crate::message::kind::is_system_type(t) => "[系统消息]",
         _ => "[消息]",
     }
 }
@@ -250,7 +250,7 @@ fn parsed_content(
         }
         49 => parse_type49(&raw, sender, my_wxid),
         50 => parse_voip_message(&content),
-        10000 => system_message_text(&content),
+        l if crate::message::kind::is_system_type(l) => system_message_text(&content),
         // 存为 `(<type> << 32) | 49` 的 app 消息与存为 49 的读法相同（#1180）
         l if l & 0xFFFF_FFFF == 49 && looks_app => parse_type49(&raw, sender, my_wxid),
         // 没有 `<appmsg>` 的按存下的类型写标签
@@ -2388,6 +2388,19 @@ mod tests {
             "群聊人数已达 100"
         );
         assert_eq!(parsed_content("<a></a>", 10000, None), "[系统消息]");
+        // 类型为 10002 的系统消息，以及高 32 位不为 0 的，读法相同（#1430）
+        for local_type in [10002, (1 << 32) | 10000, (1 << 32) | 10002] {
+            assert_eq!(
+                parsed_content(revoke, local_type, None),
+                "\"Bob\" 撤回了一条消息",
+                "{local_type}"
+            );
+            assert_eq!(
+                parsed_content("<a></a>", local_type, None),
+                "[系统消息]",
+                "{local_type}"
+            );
+        }
     }
 
     #[test]

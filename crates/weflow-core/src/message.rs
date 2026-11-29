@@ -251,7 +251,7 @@ pub fn parse_message_content_in(
         47 => Some(format_emoji_semantic_text(emoji_caption)),
         48 => Some(location_text(content)),
         50 => Some(parse_voip_message(content)),
-        10000 => Some(clean_system_message(content)),
+        t if kind::is_system_type(t) => Some(clean_system_message(content)),
         // 拍一拍的标题带转义的实体：与聊天窗口一样由 `pat_text` 先解码整条内容的实体，再取 `<title>`（#1196）
         266287972401 => Some(pat_text(content)),
         244813135921 => match x.quoted_display() {
@@ -399,7 +399,7 @@ fn message_sender(
     session_id: &str,
     my_wxid: &str,
 ) -> String {
-    if local_type == 10000 || local_type == 266287972401 {
+    if kind::is_system_type(local_type) || local_type == 266287972401 {
         let info = extract_revoker_info(content);
         if !info.is_revoke {
             session_id.to_string()
@@ -454,7 +454,7 @@ pub fn msg_row_timestamp(row: &MsgRow) -> i64 {
 pub fn msg_row_sender(row: &MsgRow, session_id: &str, my_wxid: &str) -> String {
     message_sender(
         row.local_type,
-        if row.local_type == 10000 || row.local_type == 266287972401 {
+        if kind::is_system_type(row.local_type) || row.local_type == 266287972401 {
             &row.content
         } else {
             ""

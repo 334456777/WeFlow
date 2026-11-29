@@ -349,6 +349,34 @@ fn media_replies_keep_their_quote_and_no_app_fields_in_the_json_exports() {
     }
 }
 
+/// 类型为 10002 的系统消息（撤回提示）与 10000 的一样写出提示的文字，不写原始的 XML（#1430）。
+#[test]
+fn system_messages_of_type_10002_are_written_as_their_notice() {
+    const REVOKE: &str = "<sysmsg type=\"revokemsg\"><revokemsg><session>wxid_bob</session><msgid>1</msgid>                          <newmsgid>345</newmsgid><replacemsg><![CDATA[\"Bob\" 撤回了一条消息]]></replacemsg>                          </revokemsg></sysmsg>";
+    let (root, hub, _f) = common::custom_hub("system-10002", |f| {
+        f.session_db(&[session("wxid_bob")]);
+        f.contact_db(&[ContactSpec::new("wxid_bob", 1, "Bob")], &[]);
+        f.message_shard(
+            0,
+            &[(
+                "wxid_bob",
+                vec![
+                    MsgSpec::text(1, "wxid_bob", T0, "hi"),
+                    MsgSpec::text(2, "wxid_bob", T0 + 60, REVOKE).of_type(10002),
+                ],
+            )],
+        );
+    });
+    for format in ["json", "arkme-json", "chatlab", "txt", "html"] {
+        let out = root.join(format!("system-10002.{format}"));
+        hub.export_messages(&request("wxid_bob", format), &out)
+            .unwrap();
+        let written = std::fs::read_to_string(&out).unwrap();
+        assert!(written.contains("撤回了一条消息"), "{format}: {written}");
+        assert!(!written.contains("revokemsg"), "{format}: {written}");
+    }
+}
+
 fn txt_request(sender: Option<&str>, display_pref: DisplayPref) -> MessageExportRequest {
     MessageExportRequest {
         sender: sender.map(str::to_string),
