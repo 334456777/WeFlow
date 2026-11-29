@@ -50,6 +50,8 @@ tracing.workspace = true
 # 测试页密钥的派生（src/kdf.rs）时作参照
 pbkdf2 = { version = "0.13", default-features = false, features = ["hmac"] }
 proptest.workspace = true
+# `docs_consistency` 按显示宽度数注释的一行有多少列
+unicode-width.workspace = true
 # 本 crate 自己的测试不开 `test-fixtures` 也编译 `fixture`，同样需要它
 weflow-silk = { path = "../weflow-silk", features = ["test-encoder"] }
 tempfile.workspace = true

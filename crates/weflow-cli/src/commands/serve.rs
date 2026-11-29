@@ -19,34 +19,40 @@ pub(crate) struct ServeCommand {
     /// Run the AI insight engine
     #[arg(long)]
     insight: bool,
-    /// Listen address; default: 127.0.0.1. On a loopback address the command API only answers requests to localhost, 127.0.0.1 or ::1.
+    /// Listen address; default: 127.0.0.1. On a loopback address the command API only answers requests to
+    /// localhost, 127.0.0.1 or ::1.
     #[arg(long)]
     host: Option<String>,
     /// Listen port; default: 18108.
     #[arg(long, value_parser = clap::value_parser!(u16).range(keys::SERVE_PORT.min..=keys::SERVE_PORT.max))]
     port: Option<u16>,
-    /// Access token for the HTTP API; default: `http_api_token` from the config. Without one the command API makes one up for each run. An empty one counts as none.
+    /// Access token for the HTTP API; default: `http_api_token` from the config. Without one the command API
+    /// makes one up for each run. An empty one counts as none.
     #[arg(long, env = "WEFLOW_HTTP_TOKEN", hide_env_values = true)]
     api_token: Option<String>,
-    /// Tasks the command API runs at once, the `POST` commands such as exports, keys and backups; more are queued or refused. Default: 1
+    /// Tasks the command API runs at once, the `POST` commands such as exports, keys and backups;
+    /// more are queued or refused. Default: 1
     #[arg(long, value_parser = clap::value_parser!(u16).range(keys::SERVE_MAX_TASKS.min..=keys::SERVE_MAX_TASKS.max))]
     max_tasks: Option<u16>,
     /// Other commands the command API runs at once; default: the number of CPUs
     #[arg(long, value_parser = clap::value_parser!(u16).range(keys::SERVE_MAX_READS.min..=keys::SERVE_MAX_READS.max))]
     max_reads: Option<u16>,
-    /// Requests the command API's /api/ media routes (images, voices, videos and Moments media) serve at once; more wait in line. Default: the number of CPUs
+    /// Requests the command API's /api/ media routes (images, voices, videos and Moments media) serve at once;
+    /// more wait in line. Default: the number of CPUs
     #[arg(long, value_parser = clap::value_parser!(u16).range(keys::SERVE_MAX_MEDIA.min..=keys::SERVE_MAX_MEDIA.max))]
     max_media: Option<u16>,
     /// Print a line on stderr for each request of the command API: method, path without the query, status and time
     #[arg(long)]
     log_requests: bool,
-    /// Serve the WebUI at /ui/ from this folder of a built WebUI, such as web/dist, for this run only, instead of the installed one
+    /// Serve the WebUI at /ui/ from this folder of a built WebUI, such as web/dist, for this run only,
+    /// instead of the installed one
     #[arg(long, value_name = "DIR")]
     pub(super) ui_dir: Option<PathBuf>,
     /// Do not open the WebUI in the browser when the server starts
     #[arg(long)]
     no_browser: bool,
-    /// Show this WebUI version for this run, downloaded first when needed, instead of the one picked with `weflow web use`
+    /// Show this WebUI version for this run, downloaded first when needed, instead of the one picked with
+    /// `weflow web use`
     #[arg(long, value_name = "VERSION", conflicts_with = "ui_dir")]
     pub(super) web_version: Option<String>,
     /// Serve the API alone, without the WebUI

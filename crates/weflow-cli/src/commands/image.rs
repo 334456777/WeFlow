@@ -63,7 +63,8 @@ pub(crate) enum ImageSubcommand {
     Decrypt {
         #[command(flatten)]
         target: ImageTarget,
-        /// Use the HD original when it is on disk; without it a cached thumbnail may be returned. `export media` always uses the original
+        /// Use the HD original when it is on disk; without it a cached thumbnail may be returned.
+        /// `export media` always uses the original
         #[arg(long)]
         force: bool,
     },

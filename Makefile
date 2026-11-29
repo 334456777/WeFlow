@@ -94,7 +94,7 @@ $(CYAN)make build$(RESET)           当前平台 debug 构建 → $(DEBUG_BIN)
 $(CYAN)make release$(RESET)         当前平台 release 构建 → $(BIN)
 $(CYAN)make test$(RESET)            运行全部测试（单元测试和端到端测试）
 $(CYAN)make check$(RESET)           cargo check（只检查，不编译）
-$(CYAN)make docs-check$(RESET)      检查指定 Markdown 文档的一致性
+$(CYAN)make docs-check$(RESET)      检查 Markdown 文档的一致性和代码注释的写法
 $(CYAN)make fmt$(RESET)             格式化代码
 $(CYAN)make fmt-check$(RESET)       检查代码是否已按 rustfmt 格式化
 $(CYAN)make lint$(RESET)            Clippy 静态分析
@@ -204,7 +204,7 @@ test: check-rust
 	cargo test --workspace
 
 docs-check: check-rust
-	@printf "$(BOLD)检查指定 Markdown 文档的一致性$(RESET)\n"
+	@printf "$(BOLD)检查 Markdown 文档的一致性和代码注释的写法$(RESET)\n"
 	cargo test -p weflow-native --test docs_consistency
 
 check: check-rust

@@ -1,7 +1,7 @@
-// 网页的英文（#439）：src/ 中每个 `t('…')`、`msg('…')` 的文字都要在 src/i18n/en.ts 里有英文。`bun run i18n` 按文件列出
-// 缺少英文的文字、没有文字再用到的英文，以及页面上还没放进 `t()` 的中文；`bun run i18n --check` 在有前两种时失败（CI 运行
-// 它）。属于数据而不是页面用语的中文（如读到的微信支付消息里的标签）在那一行写 `// i18n-ignore: <原因>`，不列进清单；注释
-// 里的中文和注释里提到的 `t('…')` 都不算。
+// 网页的英文（#439）：src/ 中每个 `t('…')`、`msg('…')` 的文字都要在 src/i18n/en.ts 里有英文。`bun run i18n`
+// 按文件列出缺少英文的文字、没有文字再用到的英文，以及页面上还没放进 `t()` 的中文；`bun run i18n --check`
+// 在有前两种时失败（CI 运行它）。属于数据而不是页面用语的中文（如读到的微信支付消息里的标签）在那一行写
+// `// i18n-ignore: <原因>`，不列进清单；注释里的中文和注释里提到的 `t('…')` 都不算。
 import { readdirSync, readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -26,8 +26,8 @@ function files(dir: string): string[] {
 const unquote = (quote: string, body: string) => (quote === '`' ? body : JSON.parse('"' + body.replace(/\\'/g, "'").replace(/"/g, '\\"') + '"'));
 
 /**
- * 一行去掉注释后剩下的代码：`//` 之后的部分和块注释（包括 JSX 里的块注释）不算，引号里的不算注释。`state.block` 记录上一行的块注释
- * 是否还没结束；字符串跨行（多行的模板字符串）时按每行重新开始计算引号。
+ * 一行去掉注释后剩下的代码：`//` 之后的部分和块注释（包括 JSX 里的块注释）不算，引号里的不算注释。
+ * `state.block` 记录上一行的块注释是否还没结束；字符串跨行（多行的模板字符串）时按每行重新开始计算引号。
  */
 export function codeOf(line: string, state: { block: boolean }): string {
   let code = '';

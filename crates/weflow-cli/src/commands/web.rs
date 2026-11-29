@@ -17,7 +17,8 @@ pub(crate) struct WebCommand {
 
 #[derive(Subcommand, Debug)]
 enum WebSubcommand {
-    /// The WebUI `serve` shows: the version in use, the one picked, the default one of this weflow, and where they are kept
+    /// The WebUI `serve` shows: the version in use, the one picked, the default one of this weflow,
+    /// and where they are kept
     Info,
     /// WebUI versions kept on this machine, or with --remote the published ones, and whether they suit this weflow
     List {

@@ -21,7 +21,9 @@ Linux、macOS、Windows 都可以开发。命令里的 `VAR=1 命令` 是 POSIX 
   - 每个公开类型都实现 `Debug`（`missing_debug_implementations`）；含密钥、令牌的类型不派生，手写只显示有没有，参照 `config.rs` 的 `ProfileConfig`
   - 放过某条警告用带 `reason` 的 `#[expect]`；警告随平台时有时无、`expect` 会落空时才用带 `reason` 的 `#[allow]`
 - 只在部分平台编译的代码：开头写了 `#![cfg(...)]` 的文件在别的平台上不编译，如 [`insight_e2e.rs`](crates/weflow-core/tests/insight_e2e.rs) 只在 Linux 编译。改了这类文件用到的公开接口，或者测试依赖 `cfg!(windows)`、反斜杠路径、符号链接时，在对应的平台上（Windows 上用 WSL）跑一次相关的 clippy 和测试
-- `make docs-check`（`cargo test -p weflow-native --test docs_consistency`）检查两份 README、skill 和本文件的相对链接和锚点、汉字旁的逗号是否为中文逗号（只报告，不自动修改）、skill 的格式，以及 `AGENTS.md`、`.claude/skills` 是否检出为符号链接
+- `make docs-check`（`cargo test -p weflow-native --test docs_consistency`）只报告，不自动修改：
+  - 两份 README、skill 和本文件的相对链接和锚点、汉字旁的逗号是否为中文逗号、skill 的格式，以及 `AGENTS.md`、`.claude/skills` 是否检出为符号链接
+  - 代码注释（文件类型与 weflow-trim-prose 的 `list_comments.py` 列出的相同，字符串里的文字不算）：汉字旁的逗号、句号、冒号、分号和括号用全角，不在两个汉字之间断行，一行不超过 120 列显示宽度
 - [`rust-toolchain.toml`](rust-toolchain.toml) 固定了 Rust 版本（本地与 CI 共用）
 - `target/` 不会自动清理：用 `cargo sweep` 清理过期的编译缓存，不为了腾空间直接 `cargo clean`
 

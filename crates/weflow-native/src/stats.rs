@@ -614,8 +614,8 @@ impl Account {
     ///
     /// # Errors
     ///
-    /// `db` 不在账号的 `db_storage` 之内（为空时取第一个消息库，没有消息库也会失败），`table` 含有字母、数字和
-    /// 下划线以外的字符，或者读取失败（打开、解密或查询失败）。
+    /// `db` 不在账号的 `db_storage` 之内（为空时取第一个消息库，没有消息库也会失败），
+    /// `table` 含有字母、数字和下划线以外的字符，或者读取失败（打开、解密或查询失败）。
     pub fn message_table_time_range(&self, db: &str, table: &str) -> Result<Value> {
         let path = self.resolve_db_path("message", Some(db))?;
         check_ident(table)?;

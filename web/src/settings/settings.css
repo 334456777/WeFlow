@@ -107,8 +107,8 @@
 .settings-group > .clear-plan { margin-bottom: var(--space-2); }
 .account-skeleton-state { flex-shrink: 0; width: 72px; margin-left: auto; }
 
-/* 缓存（#213）和网页版本（#406）：每部分或每个版本一行，大小或状态和按钮在行末；某部分的清理计划和它的提示在它
-   下面单独占一行（#346）。 */
+/* 缓存（#213）和网页版本（#406）：每部分或每个版本一行，大小或状态和按钮在行末；
+   某部分的清理计划和它的提示在它下面单独占一行（#346）。 */
 .cache-list { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; }
 .cache-list > li { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); min-height: 44px; padding: var(--space-2) 0; }
 .cache-list > li > .account-note { flex-basis: 100%; margin: 0; }

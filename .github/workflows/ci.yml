@@ -1,8 +1,8 @@
 name: CI
 
 # 代码改动在 Linux 和 macOS 上运行 `make ci`（rustfmt、clippy 和 rustdoc，警告视为错误；全部测试），
-# 另外运行 `make docs-check`。只改 README、CLAUDE.md 或 skill 时改为运行 docs-check.yml；
-# 只改 HTML 导出的模板时运行 html-template.yml（在 main 上，它提交的副本会触发 CI）。
+# 另外运行 `make docs-check`；README、CLAUDE.md、skill 和 Rust 代码以外带注释的文件的改动由 docs-check.yml
+# 运行它。只改 HTML 导出的模板时运行 html-template.yml（在 main 上，它提交的副本会触发 CI）。
 # Windows x64（MSVC，发布的目标平台之一）编译 CLI、检查 API 文档、运行全部测试并运行一次 CLI，
 # 因为有些代码（分配器的设置、平台辅助程序）只在那里编译；Windows arm64 留给 release.yml，CI 因此覆盖三个主要平台。
 # 测试与 Linux、macOS 一样用 dev profile：release profile（thin LTO、一个 codegen unit）编译约

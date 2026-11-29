@@ -34,12 +34,14 @@ pub(crate) enum KeySubcommand {
         #[arg(long)]
         save: bool,
     },
-    /// Derive the image keys from WeChat's kvcomm cache and verify them against a .dat template; Windows, Linux x64 and macOS
+    /// Derive the image keys from WeChat's kvcomm cache and verify them against a .dat template;
+    /// Windows, Linux x64 and macOS
     Image {
         /// Account directory to search for templates; default: the configured account directory
         #[arg(long)]
         user_dir: Option<String>,
-        /// kvcomm directories; repeat for net, net_1 and the like. Default on Windows, Linux x64 and macOS: WeChat's existing net*/kvcomm directories
+        /// kvcomm directories; repeat for net, net_1 and the like. Default on Windows, Linux x64 and macOS:
+        /// WeChat's existing net*/kvcomm directories
         #[arg(long, action = clap::ArgAction::Append)]
         kvcomm_dir: Vec<PathBuf>,
         /// Maximum filesystem entries scanned for templates in the selected account; default: 10000
@@ -54,7 +56,8 @@ pub(crate) enum KeySubcommand {
         /// WeChat process id; default: the running WeChat
         #[arg(long)]
         pid: Option<u32>,
-        /// 32 hex characters of the 16-byte encrypted block; default: taken from the newest thumbnails of the configured account, which also give the XOR key
+        /// 32 hex characters of the 16-byte encrypted block; default: taken from the newest thumbnails of the
+        /// configured account, which also give the XOR key
         #[arg(long, value_name = "HEX")]
         ciphertext: Option<String>,
         /// Save the keys to the active profile instead of printing them

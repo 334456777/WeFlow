@@ -50,7 +50,8 @@ pub(crate) enum SnsSubcommand {
     },
     /// Moments statistics for the export page: total posts, users who posted, your posts
     Stats {
-        /// Use the counts kept from an earlier read while they have not expired, and skip the slow count over the timeline
+        /// Use the counts kept from an earlier read while they have not expired,
+        /// and skip the slow count over the timeline
         #[arg(long)]
         prefer_cache: bool,
     },
@@ -65,7 +66,8 @@ pub(crate) enum SnsSubcommand {
     },
     /// Export the timeline as json, html or arkmejson
     Export {
-        /// Output folder, made when missing; the export is written in it as 朋友圈导出_<time>.json or .html, the files of --media in its media folder
+        /// Output folder, made when missing; the export is written in it as 朋友圈导出_<time>.json or .html,
+        /// the files of --media in its media folder
         #[expect(
             rustdoc::invalid_html_tags,
             reason = "这段文档注释就是 --help 的文字，其中 <time> 表示导出时的本地时间"
