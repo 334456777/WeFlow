@@ -299,8 +299,9 @@ fn quoted_other_preview(refer_content: &str) -> String {
     }
 }
 
-/// 按被引用消息的类型 `refer_type` 写它的预览：app 消息（49）写标题、文件名或应用名，都没有时写类型的标签；
-/// 其他类型写导出给这种消息的文字；类型不是数字时按 [`quoted_other_preview`]。
+/// [`quote_info_of`] 写不出预览时（如被引用的内容为空或只剩分隔符）按被引用消息的类型 `refer_type` 写的预览：
+/// app 消息（49）写「[链接]」，它走到这里时内容只剩分隔符，没有标题和文件名；其他类型写导出给这种消息的文字；
+/// 类型不是数字时按 [`quoted_other_preview`]。
 pub(super) fn format_quoted_reference_preview(content: &str, refer_type: &str) -> String {
     let t: Option<i64> = refer_type.trim().parse().ok();
     let Some(ty) = t else {
@@ -308,24 +309,7 @@ pub(super) fn format_quoted_reference_preview(content: &str, refer_type: &str) -
         return if s.is_empty() { "[消息]".into() } else { s };
     };
     if ty == 49 {
-        let normalized = normalize_app_message_content(content);
-        let title = ["title", "filename", "appname"]
-            .iter()
-            .map(|k| extract_xml_value(&normalized, k))
-            .find(|v| !v.is_empty())
-            .unwrap_or_default();
-        if !title.is_empty() {
-            return strip_sender_prefix(&title);
-        }
-        return match extract_app_message_type(&normalized)
-            .parse::<i64>()
-            .unwrap_or(0)
-        {
-            6 => "[文件]".into(),
-            19 => "[聊天记录]".into(),
-            33 | 36 => "[小程序]".into(),
-            _ => "[链接]".into(),
-        };
+        return "[链接]".into();
     }
     // 导出给这种类型的消息写的文字（#1263）
     let out = super::parse_message_content(content, ty, None, None, None).unwrap_or_default();
