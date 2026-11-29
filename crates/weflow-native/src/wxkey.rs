@@ -364,4 +364,73 @@ mod tests {
             assert_eq!(kind(other), DbKeyError::Other(other.to_string()));
         }
     }
+
+    /// Linux 取钥代码（`linux_key_helper::platform`）的每一种报错被判断成的种类，以及给用户看的文字。
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[test]
+    fn the_linux_hooks_failures_are_told_apart() {
+        let kind = |m: &str| db_key_error(m.to_string());
+        assert_eq!(kind("interrupted by user"), DbKeyError::Interrupted);
+        assert_eq!(kind("Timeout waiting for 32-byte key"), DbKeyError::Timeout);
+        let denied = "Failed to attach to any thread; permission may be denied.";
+        assert_eq!(kind(denied), DbKeyError::AccessDenied(denied.to_string()));
+        assert_eq!(
+            kind(denied).to_string(),
+            format!("access denied: cannot open the WeChat process: {denied}")
+        );
+        for not_ready in [
+            "CANNOT_GET_EXEC_PATH",
+            "CANNOT_GET_BASE_ADDR",
+            "Failed to open task directory.",
+        ] {
+            assert_eq!(kind(not_ready), DbKeyError::NotReady(not_ready.to_string()));
+            assert_eq!(kind(not_ready).to_string(), not_ready);
+        }
+        for other in [
+            "String not found in .rodata.",
+            "Failed to find function prologue.",
+            "All threads exited or crashed.",
+            "No such process (os error 3)",
+        ] {
+            assert_eq!(kind(other), DbKeyError::Other(other.to_string()));
+        }
+        assert!(DbKeyError::Timeout
+            .to_string()
+            .starts_with("timed out waiting for the key; log in to WeChat"));
+    }
+
+    /// 经公开的入口在不是微信的进程上取钥：进程不存在时判断为还没准备好（读不到它的可执行文件），
+    /// 不是微信的进程得到扫描器的报错；两种都在挂钩之前失败，不报告「已挂钩」（#796）。
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[test]
+    fn a_process_that_is_gone_or_is_not_wechat_gives_no_key() {
+        let wxkey = WxKey::new().unwrap();
+        assert!(wxkey.is_available());
+        let mut statuses = Vec::new();
+        let mut get = |pid: u32| {
+            wxkey.get_db_key_with_tick(
+                pid,
+                std::time::Duration::from_secs(1),
+                &mut |message, level| statuses.push((message.to_string(), level)),
+                &mut |_| {},
+            )
+        };
+        assert_eq!(
+            get(0),
+            Err(DbKeyError::NotReady("CANNOT_GET_EXEC_PATH".into()))
+        );
+        let mut sleeper = std::process::Command::new("sleep")
+            .arg("60")
+            .stdin(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let not_wechat = get(sleeper.id());
+        let _ = sleeper.kill();
+        let _ = sleeper.wait();
+        assert_eq!(
+            not_wechat,
+            Err(DbKeyError::Other("String not found in .rodata.".into()))
+        );
+        assert!(statuses.is_empty(), "{statuses:?}");
+    }
 }
