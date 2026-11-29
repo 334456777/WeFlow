@@ -485,7 +485,17 @@ impl ServiceHub {
             .lock_or_panic()
             .last_timeline_fallback
             .is_none_or(|t| t.elapsed() >= TIMELINE_FALLBACK_COOLDOWN);
-        if allow_fallback && (total <= 0 || friends <= 0) && cooled_down {
+        let incomplete = total <= 0 || friends <= 0;
+        // 时间线还在冷却期内：表里认不出发布者时，按表数出的自己和好友都是 0，
+        // 沿用冷却期开始时保存的结果，不拿表的结果覆盖它（#1455）
+        if allow_fallback && incomplete && !cooled_down {
+            if let Some((v, at)) = &cached {
+                if at.elapsed() < TIMELINE_FALLBACK_COOLDOWN {
+                    return Ok(*v);
+                }
+            }
+        }
+        if allow_fallback && incomplete && cooled_down {
             fallback_attempted = true;
             match self.export_stats_from_timeline(&wcdb, my_wxid.as_deref()) {
                 Ok((t, f, m)) => {
