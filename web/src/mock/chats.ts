@@ -7,7 +7,7 @@ import { pictureUrl, type Picture } from './media';
 import { CALLIGRAPHY, DESIGN, DEV, DORM, FAMILY, ME, MINDFUL, PINGPONG, USERS } from './people';
 
 /** 示例数据里的一条消息，格式与 `chat messages --parsed` 的回答一致。 */
-export type Message = ParsedMessage & { _cursor: string };
+export type Message = ParsedMessage;
 
 /** 下面写消息用的草稿：谁发的、在前一条之后几分钟、是什么消息。 */
 interface Draft {

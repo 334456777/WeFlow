@@ -400,6 +400,8 @@ enum Summary {
 enum CacheShown {
     List,
     Cleared,
+    /// `cache clear-account`：清理之后还把账号移出了档案。
+    AccountCleared,
 }
 
 /// `key` 的哪一个子命令。
@@ -417,9 +419,8 @@ impl Summary {
         Some(match command {
             Commands::Cache(CacheCommand { command }) => Self::Cache(match command {
                 CacheSubcommand::List => CacheShown::List,
-                CacheSubcommand::Clear(_) | CacheSubcommand::ClearAccount { .. } => {
-                    CacheShown::Cleared
-                }
+                CacheSubcommand::Clear(_) => CacheShown::Cleared,
+                CacheSubcommand::ClearAccount { .. } => CacheShown::AccountCleared,
             }),
             Commands::Config(ConfigCommand {
                 command:

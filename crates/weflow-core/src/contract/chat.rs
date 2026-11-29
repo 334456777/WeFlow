@@ -17,8 +17,8 @@ pub struct ParsedMessage {
     pub message: ChatMessage,
     /// 消息在会话中的位置（游标）：作为 `before` 或 `after` 传入，就能读取它前后的消息。
     /// 它是不透明的，只有服务端解读它。
-    #[serde(rename = "_cursor", skip_serializing_if = "Option::is_none")]
-    pub cursor: Option<String>,
+    #[serde(rename = "_cursor")]
+    pub cursor: String,
     /// 搜到的消息所在的会话，只在 `chat search` 中有。
     #[serde(rename = "_session_id", skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
@@ -327,7 +327,7 @@ pub struct MessageLookup {
     /// 微信保存的这条消息。
     pub row: MessageRow,
     /// 查询命令列出它时的样子。
-    pub message: Option<MessageView>,
+    pub message: MessageView,
 }
 
 /// `chat resources` 中一条消息的资源种类。
@@ -530,7 +530,7 @@ mod tests {
         let message = crate::chat_msg::map_msg_rows(vec![row], "wxid_bob", "wxid_me").remove(0);
         let doc = json!(ParsedMessage {
             message,
-            cursor: Some("1.2.3".into()),
+            cursor: "1.2.3".into(),
             session_id: None,
         });
         assert_eq!(doc["serverId"], "9007199254740993");
@@ -541,8 +541,8 @@ mod tests {
         // 只写出消息中有的字段
         assert_eq!(doc["fileName"], "a.pdf");
         assert!(doc.get("linkUrl").is_none() && doc.get("quotedContent").is_none());
+        assert_eq!(doc["isSend"], 0);
         // 可为空的字段总是写出
-        assert!(doc["isSend"].is_null() || doc["isSend"].is_number());
         assert!(doc.as_object().unwrap().contains_key("senderUsername"));
     }
 }

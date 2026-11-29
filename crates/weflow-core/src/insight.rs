@@ -11,7 +11,9 @@ use crate::message::xml::rx;
 
 mod records;
 
-pub(crate) use records::{records_file, set_aside_records_files, split_legacy_records};
+pub(crate) use records::{
+    records_file, set_aside_records_files, split_legacy_records, start_of_today_ms,
+};
 pub use records::{InsightRecord, InsightRecordLog, NewRecord, RecordFilters, RecordStore};
 
 /// 现在的 Unix 毫秒时间；早于 1970 年时为 0。
@@ -222,7 +224,7 @@ pub fn build_context_section(messages: &[ChatMessage], peer: &str) -> String {
     let lines: Vec<String> = messages
         .iter()
         .map(|m| {
-            let sender = if m.is_send == Some(1) {
+            let sender = if m.is_send == 1 {
                 tr("Me", "我").to_string()
             } else {
                 peer.to_string()
@@ -325,13 +327,13 @@ mod tests {
     fn context_section_labels_speakers() {
         let msgs = vec![
             ChatMessage {
-                is_send: Some(1),
+                is_send: 1,
                 parsed_content: "hi".into(),
                 create_time: 1_700_000_000,
                 ..Default::default()
             },
             ChatMessage {
-                is_send: Some(0),
+                is_send: 0,
                 parsed_content: "yo".into(),
                 create_time: 1_700_000_060,
                 ..Default::default()

@@ -9,6 +9,7 @@ use aes_gcm::{Aes128Gcm, Aes256Gcm, Nonce};
 use md5::{Digest, Md5};
 use serde_json::Value;
 
+use crate::api::js_parse_int;
 use crate::contract::{SnsComment, SnsEmoji, SnsLivePhoto, SnsLocation, SnsMedia, SnsPost};
 use crate::image::ImageFormat;
 use crate::message::xml::rx;
@@ -35,12 +36,6 @@ pub fn parse_float(s: &str) -> Option<f64> {
         .parse::<f64>()
         .ok()
         .filter(|f| f.is_finite())
-}
-
-/// 与 JavaScript 的 `parseInt(x)` 一样读取开头的整数，结果为 NaN 时为 `None`。
-fn parse_int(s: &str) -> Option<i64> {
-    let m = rx(r"^\s*[+-]?\d+").find(s)?;
-    m.as_str().trim().parse::<i64>().ok()
 }
 
 /// 按 JavaScript 写 JSON 的方式表示一个数：整数写成整数。
@@ -256,8 +251,8 @@ pub fn parse_comments_from_xml(xml: &str) -> Vec<SnsComment> {
                 emojis.push(SnsEmoji {
                     url,
                     md5: md5.map(|m| m.trim().to_string()).unwrap_or_default(),
-                    width: w.and_then(|w| parse_int(&w)),
-                    height: h.and_then(|h| parse_int(&h)),
+                    width: w.and_then(|w| js_parse_int(&w)),
+                    height: h.and_then(|h| js_parse_int(&h)),
                     encrypt_url: encrypt_url.filter(|e| !e.is_empty()),
                     aes_key: aes_key.filter(|a| !a.is_empty()),
                 });

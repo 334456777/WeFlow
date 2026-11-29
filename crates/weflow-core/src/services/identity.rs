@@ -15,10 +15,6 @@ impl ServiceHub {
         clean_account_dir_name(&self.configured_wxid().unwrap_or_default())
     }
 
-    pub(super) fn wmy(&self) -> String {
-        self.my_wxid_cleaned()
-    }
-
     /// 只按档案找到的账号目录，不需要数据库密钥：媒体、图片密钥和取密钥的功能从这里读微信的文件。
     ///
     /// 档案没有数据库路径或账号，或者目录不存在时返回配置错误。打开数据库所用的目录见 [`Self::account_dir`]。

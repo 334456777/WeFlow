@@ -989,7 +989,7 @@ fn a_silence_scan_tells_of_each_new_insight() {
     let (exit, stdout, stderr) = run_cli(&home, &["--json", "insight", "scan"]);
     assert_eq!(exit, 0, "{stdout}{stderr}");
     let data = serde_json::from_str::<Value>(&stdout).unwrap()["data"].clone();
-    assert_eq!(data["generated"], 1, "{data}");
+    assert_eq!(data["records"].as_array().unwrap().len(), 1, "{data}");
     let record = data["records"][0].clone();
     assert_eq!(
         (&record["sessionId"], &record["triggerReason"]),
@@ -1012,7 +1012,7 @@ fn a_silence_scan_tells_of_each_new_insight() {
     let (exit, stdout, stderr) = run_cli(&home, &["--json", "insight", "scan"]);
     assert_eq!(exit, 0, "{stdout}{stderr}");
     let again = serde_json::from_str::<Value>(&stdout).unwrap()["data"].clone();
-    assert_eq!(again, json!({ "generated": 0, "records": [] }));
+    assert_eq!(again, json!({ "records": [] }));
     assert!(!stderr.contains(r#""type":"insight""#), "{stderr}");
 
     // 终端上（另一个账号）：见解记录的标题和会话写在 stderr 上

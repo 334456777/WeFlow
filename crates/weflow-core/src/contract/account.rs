@@ -93,11 +93,8 @@ pub struct DbKey {
     /// 数据库密钥；带 `save` 时写进了档案，这里省略。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub decrypt_key: Option<String>,
-    /// 总是 `wx_key`，即用 weflow 自带的实现挂钩微信。
-    pub method: String,
     /// 挂钩的微信进程的 ID。
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub pid: Option<u32>,
+    pub pid: u32,
     /// 带 `save` 时写入的档案键；不带时省略。
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub saved: Vec<String>,
@@ -115,8 +112,6 @@ pub struct ImageKeys {
     /// 两个密钥是否都校验过：AES 密钥能把缩略图的文件头解密成图片，并且有一张缩略图用这对密钥解码成完整的 JPEG；
     /// 为 `false` 时只校验了 AES 密钥。
     pub verified: bool,
-    /// 是否有一张缩略图用这对密钥解码成完整的 JPEG，与 `verified` 相同。
-    pub xor_verified: bool,
     /// 校验的方式：`jpeg_decode_and_xor_tail` 或 `aes_header_only`。
     pub verification: String,
     /// 推导出密钥的 code 来自哪些 `kvcomm` 文件。

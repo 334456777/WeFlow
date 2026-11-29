@@ -739,7 +739,7 @@ impl Account {
             sessions.push(json!({
                 "session_id": sid, "incoming_count": inc, "outgoing_count": out, "replied": inc > 0 && out > 0,
                 "first_incoming_ts": first_in, "first_reply_ts": first_reply, "latest_ts": latest,
-                "anchor_local_id": anchor, "anchor_create_time": latest
+                "anchor_local_id": anchor
             }));
         }
         sessions.sort_by(|a, b| {
@@ -818,8 +818,6 @@ impl Account {
             "private_sessions": sessions, "private_segments": segments, "mentions": mentions,
             "mention_groups": mention_groups.into_iter().map(|(s, c, l)| json!({ "session_id": s, "count": c, "latest_ts": l })).collect::<Vec<_>>(),
             "diagnostics": {
-                // 契约的 `FootprintDiagnostics` 有这三项；足迹不设上限，所以都是 false
-                "truncated": false, "private_truncated": false, "mention_truncated": false,
                 "scanned_dbs": self.message_dbs().len(), "elapsed_ms": u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
                 "private_session_count": private_ids.len(), "group_session_count": group_ids.len()
             }
@@ -866,9 +864,7 @@ impl Segment {
         o.insert("replied".into(), json!(self.inc > 0 && self.out > 0));
         o.insert("first_incoming_ts".into(), json!(self.first_in));
         o.insert("first_reply_ts".into(), json!(self.first_reply));
-        o.insert("latest_ts".into(), json!(self.end));
         o.insert("anchor_local_id".into(), json!(self.anchor_local_id));
-        o.insert("anchor_create_time".into(), json!(self.start));
         Value::Object(o)
     }
 }

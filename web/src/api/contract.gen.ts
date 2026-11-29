@@ -46,8 +46,8 @@ export interface ParsedMessage {
   createTime: number;
   /** 消息在聊天窗口中的排序位置，通常是毫秒的发送时间加一个计数。 */
   sortSeq: number;
-  /** 账号自己发的为 1，收到的为 0；行中没有时为 null。 */
-  isSend: number | null;
+  /** 账号自己发的为 1，收到的为 0。 */
+  isSend: number;
   /** 发送者：取行的发送者列，没有时取内容开头的 `<发送者>:`；都没有时为 null。 */
   senderUsername: string | null;
   /** 聊天窗口显示的文字。 */
@@ -162,7 +162,7 @@ export interface ParsedMessage {
    * 消息在会话中的位置（游标）：作为 `before` 或 `after` 传入，就能读取它前后的消息。
    * 它是不透明的，只有服务端解读它。
    */
-  _cursor?: string;
+  _cursor: string;
   /** 搜到的消息所在的会话，只在 `chat search` 中有。 */
   _session_id?: string;
 }
@@ -244,7 +244,7 @@ export interface MessageLookup {
   /** 微信保存的这条消息。 */
   row: MessageRow;
   /** 查询命令列出它时的样子。 */
-  message: MessageView | null;
+  message: MessageView;
 }
 
 /**
@@ -700,8 +700,8 @@ export interface ChatMessage {
   createTime: number;
   /** 消息在聊天窗口中的排序位置，通常是毫秒的发送时间加一个计数。 */
   sortSeq: number;
-  /** 账号自己发的为 1，收到的为 0；行中没有时为 null。 */
-  isSend: number | null;
+  /** 账号自己发的为 1，收到的为 0。 */
+  isSend: number;
   /** 发送者：取行的发送者列，没有时取内容开头的 `<发送者>:`；都没有时为 null。 */
   senderUsername: string | null;
   /** 聊天窗口显示的文字。 */
@@ -1432,7 +1432,7 @@ export interface BizMessages {
 /** 公众号的一次推送：图文推送是头条文章和随它一起发出的其他文章，纯文字推送是它的原文。 */
 export interface BizMessage {
   /** 消息的本地 ID，只在所在分片中唯一。 */
-  localId: number | null;
+  localId: number;
   /** 发出的时间；消息行中没有时为 `null`。 */
   createTime: number | null;
   /** 纯文字推送（消息的内容不是 XML）的原文，去掉首尾的空白，这时文章的各项都为空；图文推送为空。 */
@@ -1493,7 +1493,7 @@ export interface PayRecord {
   /** 通知发布的时间（`<pub_time>`），Unix 秒；通知中没有时为 0。 */
   timestamp: number;
   /** 消息的本地 ID，只在所在分片中唯一。 */
-  localId: number | null;
+  localId: number;
   /** 收到消息的时间；消息行中没有时为 `null`。 */
   createTime: number | null;
 }
@@ -1573,12 +1573,10 @@ export interface CacheCleared {
   warnings?: string[];
 }
 
-/** `cache clear-account` 删除了什么。 */
+/** `cache clear-account` 删除了什么。账号同时移出了档案（`db_path`、`wxid`、数据库密钥和图片密钥）。 */
 export interface AccountCleared {
   /** 删除的文件和文件夹：WeFlow 为这个账号保存的缓存和见解记录，以及以账号命名的导出。 */
   removedPaths: string[];
-  /** 账号是否已移出档案（`db_path`、`wxid`、数据库密钥和图片密钥），总是 `true`。 */
-  profileReset: boolean;
   /** 没有删掉的路径及原因；全部删掉时省略。 */
   warnings?: string[];
 }
@@ -1597,7 +1595,7 @@ export interface ConfigWritten {
   didYouMean?: string;
 }
 
-/** WeFlow 的配置文件（`config list`）：各个档案，以及所有档案共用的设置。 */
+/** WeFlow 的配置文件（`config list`）：各个档案，以及所有档案共用的设置。顶层不认识的键在读取时丢掉。 */
 export interface ConfigStore {
   /** 命令读取的档案；新的配置文件中为 `default`。 */
   current_profile: string;
@@ -1607,8 +1605,6 @@ export interface ConfigStore {
   serve: ServeSettings;
   /** 各个档案，以名称为键。 */
   profiles: Record<string, ProfileConfig>;
-  /** 文件顶层的 `extra` 对象中的键，原样保留；顶层其他不认识的键在读取时丢掉。 */
-  extra: Record<string, unknown>;
 }
 
 /**
@@ -1761,14 +1757,15 @@ export interface MediaExport {
   exported: number;
   /** 找到的媒体消息数。 */
   found: number;
-  /** 文件写不出来的媒体消息数，即 `found` 减去 `exported`。 */
+  /**
+   * 文件写不出来的媒体消息数，即 `found` 减去 `exported`：文件不在磁盘上（微信还没有下载），或者读不了、
+   * 转换不了；表情要联网才能取到。
+   */
   missing: number;
   /** 按种类分的 `missing`，键为 `image`、`voice`、`video`、`emoji`、`file`；没有缺失的种类不列出。 */
   missingByKind: Record<string, number>;
-  /** 导出的图片中只有缩略图的张数。 */
+  /** 导出的图片中只有缩略图的张数：在微信中打开原图之后再导出，才能得到高清图。 */
   thumbOnly: number;
-  /** `missing` 和 `thumbOnly` 的含义，英文。 */
-  note: string;
   /** 查看过的会话数。 */
   sessions: number;
   /** 写入的文件夹；每个会话的文件在以会话命名的子文件夹中。 */
@@ -1964,10 +1961,8 @@ export interface ScannedAccount {
 export interface DbKey {
   /** 数据库密钥；带 `save` 时写进了档案，这里省略。 */
   decrypt_key?: string;
-  /** 总是 `wx_key`，即用 weflow 自带的实现挂钩微信。 */
-  method: string;
   /** 挂钩的微信进程的 ID。 */
-  pid?: number;
+  pid: number;
   /** 带 `save` 时写入的档案键；不带时省略。 */
   saved?: string[];
 }
@@ -1983,8 +1978,6 @@ export interface ImageKeys {
    * 为 `false` 时只校验了 AES 密钥。
    */
   verified: boolean;
-  /** 是否有一张缩略图用这对密钥解码成完整的 JPEG，与 `verified` 相同。 */
-  xor_verified: boolean;
   /** 校验的方式：`jpeg_decode_and_xor_tail` 或 `aes_header_only`。 */
   verification: string;
   /** 推导出密钥的 code 来自哪些 `kvcomm` 文件。 */
@@ -2426,10 +2419,8 @@ export interface FootprintSession {
   first_reply_ts: number;
   /** 最后一条消息的时间。 */
   latest_ts: number;
-  /** 打开聊天时定位到的消息（最后一条）的本地 ID。 */
+  /** 打开聊天时定位到的消息（最后一条，时间为 `latest_ts`）的本地 ID。 */
   anchor_local_id: number;
-  /** 那条消息的时间，与 `latest_ts` 相同。 */
-  anchor_create_time: number;
 }
 
 /** 私聊中的一段。 */
@@ -2456,12 +2447,8 @@ export interface FootprintSegment {
   first_incoming_ts: number;
   /** 在那之后账号所有者第一条消息的时间。 */
   first_reply_ts: number;
-  /** 与 `end_ts` 相同。 */
-  latest_ts: number;
-  /** 打开聊天时定位到的消息（这一段的第一条）的本地 ID。 */
+  /** 打开聊天时定位到的消息（这一段的第一条，时间为 `start_ts`）的本地 ID。 */
   anchor_local_id: number;
-  /** 与 `start_ts` 相同。 */
-  anchor_create_time: number;
 }
 
 /** 群里 @ 了账号所有者的一条消息。 */
@@ -2492,12 +2479,6 @@ export interface MentionGroup {
 
 /** 读取足迹的情况。 */
 export interface FootprintDiagnostics {
-  /** 是否有列表因为达到上限而截断，即下面两项之一为 `true`。 */
-  truncated: boolean;
-  /** 私聊是否因为达到上限而截断；`insight footprint` 不设上限。 */
-  private_truncated: boolean;
-  /** @ 是否因为达到上限而截断；`insight footprint` 不设上限。 */
-  mention_truncated: boolean;
   /** 账号的消息库个数。 */
   scanned_dbs: number;
   /** 读取所用的毫秒数。 */
@@ -2709,8 +2690,6 @@ export interface InsightClearPlan {
 
 /** `insight scan` 的回答：静默扫描写下的见解。 */
 export interface InsightScan {
-  /** 写下的条数。 */
-  generated: number;
   /** 写下的记录。 */
   records: InsightSummary[];
 }

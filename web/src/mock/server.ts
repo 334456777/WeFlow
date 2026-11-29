@@ -125,7 +125,7 @@ function resources(): Resource[] {
       const kind = resourceKind(m);
       if (!kind) continue;
       all.push({
-        localId: m.localId, serverId: m.serverId, createTime: m.createTime, localType: m.localType, isSend: m.isSend ?? 0,
+        localId: m.localId, serverId: m.serverId, createTime: m.createTime, localType: m.localType, isSend: m.isSend,
         senderUsername: m.senderUsername ?? '', text: m.parsedContent, imageMd5: m.imageMd5, appMsgKind: m.appMsgKind,
         content: kind === 'voice' ? `<msg><voicemsg voicelength="${(m.voiceDurationSeconds ?? 0) * 1000}" /></msg>` : '',
         fileName: m.fileName, fileExt: m.fileExt, fileSize: m.fileSize,

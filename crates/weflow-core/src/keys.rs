@@ -5,8 +5,7 @@ use std::path::{Path, PathBuf};
 
 use aes::cipher::{Array, BlockCipherDecrypt, KeyInit};
 
-/// V2 `.dat` 文件开头的 6 个字节。
-const V2_MAGIC: [u8; 6] = [0x07, 0x08, 0x56, 0x32, 0x08, 0x07];
+use crate::decrypt::V2_MAGIC;
 
 /// 推导图片密钥用的 wxid：第二个下划线之前的部分；没有第二个下划线时为整个 wxid。
 pub fn clean_wxid(wxid: &str) -> String {

@@ -122,7 +122,6 @@ impl Exporter<'_, '_> {
                     remark,
                     group_nickname: group_nick,
                     display_name: display.clone(),
-                    ..Default::default()
                 },
             );
         }

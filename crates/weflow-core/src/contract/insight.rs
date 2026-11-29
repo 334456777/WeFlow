@@ -71,10 +71,8 @@ pub struct FootprintSession {
     pub first_reply_ts: i64,
     /// 最后一条消息的时间。
     pub latest_ts: i64,
-    /// 打开聊天时定位到的消息（最后一条）的本地 ID。
+    /// 打开聊天时定位到的消息（最后一条，时间为 `latest_ts`）的本地 ID。
     pub anchor_local_id: i64,
-    /// 那条消息的时间，与 `latest_ts` 相同。
-    pub anchor_create_time: i64,
 }
 
 /// 私聊中的一段。
@@ -103,12 +101,8 @@ pub struct FootprintSegment {
     pub first_incoming_ts: i64,
     /// 在那之后账号所有者第一条消息的时间。
     pub first_reply_ts: i64,
-    /// 与 `end_ts` 相同。
-    pub latest_ts: i64,
-    /// 打开聊天时定位到的消息（这一段的第一条）的本地 ID。
+    /// 打开聊天时定位到的消息（这一段的第一条，时间为 `start_ts`）的本地 ID。
     pub anchor_local_id: i64,
-    /// 与 `start_ts` 相同。
-    pub anchor_create_time: i64,
 }
 
 /// 群里 @ 了账号所有者的一条消息。
@@ -145,12 +139,6 @@ pub struct MentionGroup {
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct FootprintDiagnostics {
-    /// 是否有列表因为达到上限而截断，即下面两项之一为 `true`。
-    pub truncated: bool,
-    /// 私聊是否因为达到上限而截断；`insight footprint` 不设上限。
-    pub private_truncated: bool,
-    /// @ 是否因为达到上限而截断；`insight footprint` 不设上限。
-    pub mention_truncated: bool,
     /// 账号的消息库个数。
     pub scanned_dbs: u64,
     /// 读取所用的毫秒数。
@@ -323,8 +311,6 @@ impl InsightReply {
 /// `insight scan` 的回答：静默扫描写下的见解。
 #[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct InsightScan {
-    /// 写下的条数。
-    pub generated: usize,
     /// 写下的记录。
     pub records: Vec<InsightSummary>,
 }

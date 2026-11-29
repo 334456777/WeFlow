@@ -93,15 +93,11 @@ fn member_analytics_and_exports() {
     let text = std::fs::read_to_string(&csv).unwrap();
     assert!(text.starts_with("\u{feff}会话信息\n"), "{text}");
     assert!(
-        text.contains("会话信息") || text.contains("Session"),
-        "{text}"
-    );
-    assert!(
         text.contains("Bob,Bobby,Bob in room,wxid_bob,bobby_id"),
         "{text}"
     );
     assert!(
-        text.contains("微信昵称,微信备注,群昵称,wxid,微信号") || text.contains("wxid"),
+        text.contains("微信昵称,微信备注,群昵称,wxid,微信号"),
         "{text}"
     );
 

@@ -17,7 +17,7 @@ pub struct BizMessages {
 #[serde(rename_all = "camelCase")]
 pub struct BizMessage {
     /// 消息的本地 ID，只在所在分片中唯一。
-    pub local_id: Option<i64>,
+    pub local_id: i64,
     /// 发出的时间；消息行中没有时为 `null`。
     pub create_time: Option<i64>,
     /// 纯文字推送（消息的内容不是 XML）的原文，去掉首尾的空白，这时文章的各项都为空；图文推送为空。
@@ -79,7 +79,7 @@ pub struct PayRecord {
     /// 通知发布的时间（`<pub_time>`），Unix 秒；通知中没有时为 0。
     pub timestamp: i64,
     /// 消息的本地 ID，只在所在分片中唯一。
-    pub local_id: Option<i64>,
+    pub local_id: i64,
     /// 收到消息的时间；消息行中没有时为 `null`。
     pub create_time: Option<i64>,
 }

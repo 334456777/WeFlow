@@ -70,7 +70,6 @@ export function FootprintView({ data, keyword, onKeyword, names, onOpen }: {
         <div><dt>{t('@我')}</dt><dd className="num">{t('{mention_count} 次', { mention_count: n(s.mention_count) })}</dd></div>
         <div><dt>{t('涉及群聊')}</dt><dd className="num">{t('{mention_group_count} 个', { mention_group_count: n(s.mention_group_count) })}</dd></div>
       </dl>
-      {data.diagnostics.truncated && <p className="card-note">{t('记录太多，只统计了一部分。可以把时间范围缩短一些。')}</p>}
     </section>
 
     {data.mention_groups.length > 0 && <section className="analytics-block" aria-label={t('@我的群')}>
@@ -97,7 +96,7 @@ export function FootprintView({ data, keyword, onKeyword, names, onOpen }: {
                 <span className="rank-line"><strong>{name(g.session_id)}</strong><span className="num cache-text">{clock(g.start_ts)}{g.end_ts > g.start_ts ? '–' + clock(g.end_ts) : ''}</span></span>
                 <span className="cache-text">{t('收到 {incoming} · 发出 {outgoing}', { incoming: n(g.incoming_count), outgoing: n(g.outgoing_count) })} · {lasted(g.end_ts - g.start_ts)}{g.incoming_count > 0 && ' · ' + (g.replied ? t('已回复') : t('没有回复'))}</span>
               </span>
-              <button type="button" className="icon-button" aria-label={t('打开和{name}的这段聊天', { name: name(g.session_id) })} title={t('打开聊天')} onClick={() => onOpen(g.session_id, g.anchor_local_id, g.anchor_create_time)}><ArrowSquareOut size={14} /></button>
+              <button type="button" className="icon-button" aria-label={t('打开和{name}的这段聊天', { name: name(g.session_id) })} title={t('打开聊天')} onClick={() => onOpen(g.session_id, g.anchor_local_id, g.start_ts)}><ArrowSquareOut size={14} /></button>
             </li></Fragment>;
           }
           const m = e.mention;

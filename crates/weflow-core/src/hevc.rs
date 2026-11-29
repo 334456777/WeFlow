@@ -75,11 +75,6 @@ impl From<heic_rs::Error> for Unsupported {
     }
 }
 
-/// 把 Annex B 格式的 HEVC 码流的第一幅图像转成 JPEG；这里无法解码时为 `None`。
-pub fn to_jpeg(hevc: &[u8]) -> Option<Vec<u8>> {
-    decode_to_jpeg(hevc).ok()
-}
-
 /// 把 Annex B 格式的 HEVC 码流的第一幅图像转成 JPEG；这里无法解码时返回原因。
 ///
 /// # Errors
@@ -932,7 +927,7 @@ mod tests {
                 false,
             ),
         ] {
-            let jpg = to_jpeg(hevc).unwrap();
+            let jpg = decode_to_jpeg(hevc).unwrap();
             assert_eq!(&jpg[..3], &[0xff, 0xd8, 0xff]);
             let mut d = jpeg_decoder::Decoder::new(&jpg[..]);
             let rgb = d.decode().unwrap();
@@ -1260,14 +1255,14 @@ mod tests {
 
     #[test]
     fn a_stream_without_a_picture_is_not_decoded() {
-        assert!(to_jpeg(&[]).is_none());
-        assert!(to_jpeg(&FULL[..FULL.len() / 3]).is_none());
+        assert!(decode_to_jpeg(&[]).is_err());
+        assert!(decode_to_jpeg(&FULL[..FULL.len() / 3]).is_err());
         let sets_only: Vec<u8> = split_annexb(FULL)
             .into_iter()
             .filter(|u| nal_type(u) >= 32)
             .flat_map(|u| [&[0, 0, 0, 1][..], u].concat())
             .collect();
-        assert!(to_jpeg(&sets_only).is_none());
+        assert!(decode_to_jpeg(&sets_only).is_err());
     }
 
     /// 对码流的一处改动：在长度的某个比例处替换、删除、重复或插入一个字节。

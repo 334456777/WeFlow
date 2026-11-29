@@ -511,7 +511,6 @@ export const en: Record<string, string> = {
   "{mention_count} 次": "{mention_count} {mention_count|time|times}",
   "涉及群聊": "Groups involved",
   "{mention_group_count} 个": "{mention_group_count}",
-  "记录太多，只统计了一部分。可以把时间范围缩短一些。": "Too many records, so only part was counted. Try a shorter time range.",
   "@我的群": "Groups that @me",
   "联络时间线": "Contact timeline",
   "筛选时间线": "Filter the timeline",

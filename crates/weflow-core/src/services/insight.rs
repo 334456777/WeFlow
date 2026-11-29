@@ -103,22 +103,6 @@ impl Trigger {
     }
 }
 
-fn start_of_day() -> i64 {
-    let n = Local::now();
-    Local
-        .with_ymd_and_hms(
-            chrono::Datelike::year(&n),
-            chrono::Datelike::month(&n),
-            chrono::Datelike::day(&n),
-            0,
-            0,
-            0,
-        )
-        .earliest()
-        .map(|d| d.timestamp_millis())
-        .unwrap_or(0)
-}
-
 /// 两次静默扫描的间隔；`hours` 是从 `ai_insight_scan_interval_hours` 读出的值，
 /// 已在它的取值范围内（[`keys::AI_INSIGHT_SCAN_INTERVAL_HOURS`]）。
 fn scan_interval(hours: f64) -> Duration {
@@ -149,13 +133,9 @@ fn cfg_str(cfg: &ConfigStore, profile: &str, key: &str) -> String {
 }
 
 impl ServiceHub {
-    fn insight_cfg(&self) -> ConfigStore {
-        self.fresh_config()
-    }
-
     /// 档案设置中的模型接口（`ai_model_api_*`）。
     fn model_api(&self) -> ModelApi {
-        let c = self.insight_cfg();
+        let c = self.fresh_config();
         let p = &self.profile_name;
         ModelApi {
             format: c.setting(Some(p), &keys::AI_MODEL_API_FORMAT),
@@ -170,7 +150,7 @@ impl ServiceHub {
 
     /// 档案是否开启了 AI 见解（`ai_insight_enabled`）。
     pub fn insight_enabled(&self) -> bool {
-        self.insight_cfg()
+        self.fresh_config()
             .setting(Some(&self.profile_name), &keys::AI_INSIGHT_ENABLED)
     }
 
@@ -178,7 +158,7 @@ impl ServiceHub {
     ///
     /// 与其他见解设置一样每次从配置文件读取，所以 `serve` 运行期间的修改从下一轮起生效。
     pub fn insight_notifies(&self) -> bool {
-        self.insight_cfg().setting(
+        self.fresh_config().setting(
             Some(&self.profile_name),
             &keys::AI_INSIGHT_NOTIFICATION_ENABLED,
         )
@@ -186,7 +166,7 @@ impl ServiceHub {
 
     /// `serve --insight` 两次静默扫描的间隔（`ai_insight_scan_interval_hours`），每次从配置文件读取。
     pub fn insight_scan_interval(&self) -> Duration {
-        scan_interval(self.insight_cfg().setting(
+        scan_interval(self.fresh_config().setting(
             Some(&self.profile_name),
             &keys::AI_INSIGHT_SCAN_INTERVAL_HOURS,
         ))
@@ -194,12 +174,12 @@ impl ServiceHub {
 
     /// 最近的消息是否随提问发给模型（`ai_insight_allow_context`）。
     fn insight_sends_chat(&self) -> bool {
-        self.insight_cfg()
+        self.fresh_config()
             .setting(Some(&self.profile_name), &keys::AI_INSIGHT_ALLOW_CONTEXT)
     }
 
     fn insight_filter(&self) -> (String, Vec<String>) {
-        let c = self.insight_cfg();
+        let c = self.fresh_config();
         (
             c.setting(Some(&self.profile_name), &keys::AI_INSIGHT_FILTER_MODE)
                 .to_string(),
@@ -280,7 +260,7 @@ impl ServiceHub {
     /// 引擎今天为每个会话写了几次、在什么时间（`insight today-stats`）。
     pub fn insight_today_stats(&self) -> Vec<InsightTodayStat> {
         let mut st = self.insight_state.lock_or_panic();
-        let today = start_of_day();
+        let today = ins::start_of_today_ms();
         if today > st.today_date {
             st.today_date = today;
             st.today_triggers.clear();
@@ -381,7 +361,7 @@ impl ServiceHub {
     /// # Errors
     /// 足迹总结没有开启、设置中缺少模型接口的配置，或接口回答了错误时返回运行时错误。
     pub async fn insight_footprint_summary(&self, params: &Value) -> AppResult<InsightReply> {
-        let c = self.insight_cfg();
+        let c = self.fresh_config();
         let p = &self.profile_name;
         if !c.setting(Some(p), &keys::AI_FOOTPRINT_ENABLED) {
             return Err(AppError::runtime(tr(
@@ -572,7 +552,7 @@ impl ServiceHub {
         }
     }
 
-    async fn insight_display_name(&self, session_id: &str, fallback: &str) -> String {
+    fn insight_display_name(&self, session_id: &str, fallback: &str) -> String {
         let fb = fallback.trim();
         if !fb.is_empty() && !ins::looks_like_wxid(fb) {
             return fb.to_string();
@@ -598,8 +578,8 @@ impl ServiceHub {
         }
     }
 
-    async fn insight_moments_section(&self, session_id: &str) -> String {
-        let c = self.insight_cfg();
+    fn insight_moments_section(&self, session_id: &str) -> String {
+        let c = self.fresh_config();
         let p = &self.profile_name;
         if !c.setting(Some(p), &keys::AI_INSIGHT_ALLOW_MOMENTS_CONTEXT) {
             return String::new();
@@ -684,7 +664,7 @@ impl ServiceHub {
     }
 
     async fn insight_social_section(&self, session_id: &str) -> String {
-        let c = self.insight_cfg();
+        let c = self.fresh_config();
         let p = &self.profile_name;
         if !c.setting(Some(p), &keys::AI_INSIGHT_ALLOW_SOCIAL_CONTEXT) {
             return String::new();
@@ -756,13 +736,13 @@ impl ServiceHub {
             return Ok(None);
         }
         let api = self.model_api();
-        let c = self.insight_cfg();
+        let c = self.fresh_config();
         let p = &self.profile_name;
         let allow_context = self.insight_sends_chat();
         // 取值 1 到 1000，`usize` 装得下
         let context_count =
             usize::try_from(c.setting(Some(p), &keys::AI_INSIGHT_CONTEXT_COUNT)).unwrap_or(1);
-        let name = self.insight_display_name(session_id, display_name).await;
+        let name = self.insight_display_name(session_id, display_name);
         let avatar = self
             .chat_contact_avatar(session_id)
             .and_then(|(a, _)| a)
@@ -777,7 +757,7 @@ impl ServiceHub {
                 context = ins::build_context_section(&msgs, &name);
             }
         }
-        let moments = self.insight_moments_section(session_id).await;
+        let moments = self.insight_moments_section(session_id);
         let social = self.insight_social_section(session_id).await;
         let custom = cfg_str(&c, p, "ai_insight_system_prompt");
         let system = if custom.trim().is_empty() {
@@ -839,7 +819,7 @@ impl ServiceHub {
             context_count: context_count as u64,
             system_prompt: system,
             user_prompt: user,
-            raw_output: result.clone(),
+            raw_output: result,
             final_insight: insight.clone(),
             duration_ms: duration,
             created_at: ins::now_millis(),
@@ -871,7 +851,7 @@ impl ServiceHub {
             }
         }
         let mut st = self.insight_state.lock_or_panic();
-        let today = start_of_day();
+        let today = ins::start_of_today_ms();
         if today > st.today_date {
             st.today_date = today;
             st.today_triggers.clear();
@@ -997,7 +977,7 @@ impl ServiceHub {
         if !self.insight_enabled() {
             return 0;
         }
-        let c = self.insight_cfg();
+        let c = self.fresh_config();
         let days = c.setting(Some(&self.profile_name), &keys::AI_INSIGHT_SILENCE_DAYS);
         let threshold_ms = i64_f64(days) * 86_400_000.0;
         let now = i64_f64(ins::now_millis());
@@ -1055,7 +1035,7 @@ impl ServiceHub {
         if !self.insight_enabled() {
             return;
         }
-        let c = self.insight_cfg();
+        let c = self.fresh_config();
         let cooldown_ms =
             c.setting(Some(&self.profile_name), &keys::AI_INSIGHT_COOLDOWN_MINUTES) * 60_000;
         let now = ins::now_millis();

@@ -135,27 +135,29 @@ impl ServiceHub {
         })
     }
 
-    fn export_collect(
+    /// 两种导出共用的准备：检查 `--sender`，打开数据库并预读联系人和消息；返回数据库和账号的 wxid。
+    fn export_open(
         &self,
         req: &MessageExportRequest,
-    ) -> AppResult<(weflow_native::wcdb::Wcdb, Vec<crate::message::ExportMsg>)> {
-        use crate::message::CollectOptions;
+    ) -> AppResult<(weflow_native::wcdb::Wcdb, String)> {
         let (_, _, wxid) = self.connection_inputs()?;
         let my_wxid = clean_account_dir_name(&wxid.unwrap_or_default());
         check_sender(req.sender.as_deref(), &my_wxid)?;
         let wcdb = self.open_wcdb()?;
         // 导出要从联系人取发送者的名字，再读消息
         wcdb.prefetch(&[Databases::Contacts, Databases::Messages])
-            .map_err(|e| AppError::native(format!("{e:#}")))?;
-        let opts = CollectOptions {
-            session_id: &req.session_id,
-            my_wxid: &my_wxid,
-            start: req.start,
-            end: req.end,
-            sender_filter: req.sender.as_deref(),
-        };
+            .map_err(AppError::from_native)?;
+        Ok((wcdb, my_wxid))
+    }
+
+    fn export_collect(
+        &self,
+        req: &MessageExportRequest,
+    ) -> AppResult<(weflow_native::wcdb::Wcdb, Vec<crate::message::ExportMsg>)> {
+        let (wcdb, my_wxid) = self.export_open(req)?;
         // 按导出游标的顺序，与流式导出写出的顺序相同
-        let collected = export_stream::collect_export_messages(&wcdb, req, &opts)?;
+        let collected =
+            export_stream::collect_export_messages(&wcdb, req, &collect_options(req, &my_wxid))?;
         if collected.is_empty() {
             return Err(no_messages(req));
         }
@@ -170,21 +172,8 @@ impl ServiceHub {
         req: &MessageExportRequest,
         out: &Path,
     ) -> AppResult<crate::contract::MessagesExported> {
-        use crate::message::CollectOptions;
-        let (_, _, wxid) = self.connection_inputs()?;
-        let my_wxid = clean_account_dir_name(&wxid.unwrap_or_default());
-        check_sender(req.sender.as_deref(), &my_wxid)?;
-        let wcdb = self.open_wcdb()?;
-        // 导出要从联系人取发送者的名字，再读消息
-        wcdb.prefetch(&[Databases::Contacts, Databases::Messages])
-            .map_err(|e| AppError::native(format!("{e:#}")))?;
-        let opts = CollectOptions {
-            session_id: &req.session_id,
-            my_wxid: &my_wxid,
-            start: req.start,
-            end: req.end,
-            sender_filter: req.sender.as_deref(),
-        };
+        let (wcdb, my_wxid) = self.export_open(req)?;
+        let opts = collect_options(req, &my_wxid);
         let format = req.format.to_ascii_lowercase();
         let before = file_stamp(out);
         let render_ahead =
@@ -276,11 +265,8 @@ impl ServiceHub {
         let is_group = session_id.ends_with("@chatroom");
         let (group_nicks, group_members) = if is_group {
             let nick_value = wcdb.group_nicknames(session_id).unwrap_or(Value::Null);
-            let nick_obj = nick_value
-                .get("nicknames")
-                .and_then(Value::as_object)
-                .or_else(|| nick_value.as_object());
-            let entries: Vec<(String, String)> = nick_obj
+            let entries: Vec<(String, String)> = nick_value
+                .as_object()
                 .map(|o| {
                     o.iter()
                         .filter_map(|(k, v)| v.as_str().map(|n| (k.clone(), n.to_string())))
@@ -297,20 +283,11 @@ impl ServiceHub {
         };
 
         let session_display = names.display_name(session_id);
-        let session_contact = names.get(session_id);
         let my_display = names.display_name(&my_wxid);
         Ok(ExporterParts {
             session: SessionInfo {
                 id: session_id.to_string(),
                 display_name: session_display,
-                nickname: session_contact
-                    .as_ref()
-                    .map(|c| c.nickname.clone())
-                    .unwrap_or_default(),
-                remark: session_contact
-                    .as_ref()
-                    .map(|c| c.remark.clone())
-                    .unwrap_or_default(),
                 is_group,
             },
             my_wxid: my_wxid.clone(),
@@ -469,6 +446,20 @@ fn again_if_keys_changed<T>(mut export: impl FnMut() -> AppResult<T>) -> AppResu
 /// `--sender` 只接受裸 wxid：它是每条消息都有、唯一且不变的标识。
 ///
 /// 账号目录名（账号所有者的 wxid 加 `_xxxx` 后缀）按身份规则也能匹配，所以拒绝它，并在报错里给出应使用的裸 wxid。
+/// 导出 `req` 时读哪些消息：它的会话、时间范围和发送者。
+fn collect_options<'a>(
+    req: &'a MessageExportRequest,
+    my_wxid: &'a str,
+) -> crate::message::CollectOptions<'a> {
+    crate::message::CollectOptions {
+        session_id: &req.session_id,
+        my_wxid,
+        start: req.start,
+        end: req.end,
+        sender_filter: req.sender.as_deref(),
+    }
+}
+
 fn check_sender(sender: Option<&str>, my_wxid: &str) -> AppResult<()> {
     let Some(sender) = sender.map(str::trim).filter(|s| !s.is_empty()) else {
         return Ok(());
@@ -502,24 +493,13 @@ fn name_book(wcdb: &weflow_native::wcdb::Wcdb) -> crate::export_msg::names::Name
     })
 }
 
+/// 只读数据库层列出的群成员（`group_members`）的用户名，去掉空的和重复的。
 fn extract_member_ids(value: &Value) -> Vec<String> {
-    let list = value
-        .as_array()
-        .cloned()
-        .or_else(|| value.get("members").and_then(Value::as_array).cloned())
-        .unwrap_or_default();
     let mut out: Vec<String> = Vec::new();
-    for item in list {
-        let id = match &item {
-            Value::String(s) => s.clone(),
-            other => ["username", "userName", "wxid", "user_name"]
-                .iter()
-                .find_map(|k| other.get(*k).and_then(Value::as_str))
-                .unwrap_or("")
-                .to_string(),
-        };
-        if !id.is_empty() && !out.contains(&id) {
-            out.push(id);
+    for item in value.as_array().into_iter().flatten() {
+        let id = item["username"].as_str().unwrap_or("");
+        if !id.is_empty() && !out.iter().any(|o| o == id) {
+            out.push(id.to_string());
         }
     }
     out
@@ -531,10 +511,9 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn member_ids_from_various_shapes() {
-        let v = json!({"members": [{"username": "a"}, {"userName": "b"}, "c", {"username": "a"}]});
-        assert_eq!(extract_member_ids(&v), vec!["a", "b", "c"]);
-        assert_eq!(extract_member_ids(&json!(["x", "y"])), vec!["x", "y"]);
+    fn member_ids_are_the_usernames_without_repeats() {
+        let v = json!([{"username": "a"}, {"username": ""}, {"username": "b"}, {"username": "a"}]);
+        assert_eq!(extract_member_ids(&v), vec!["a", "b"]);
         assert!(extract_member_ids(&Value::Null).is_empty());
     }
 }

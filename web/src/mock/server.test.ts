@@ -42,7 +42,7 @@ describe('the sample server (#896)', () => {
 
     // 清除账号会把它从档案里去掉
     expect(ask<{ profileKeys: string[] }>('DELETE', 'cache/clear-account', { 'dry-run': true }).profileKeys).toEqual(['db_path', 'wxid', 'decrypt_key', 'image_xor_key', 'image_aes_key']);
-    expect(ask('DELETE', 'cache/clear-account', { yes: true })).toMatchObject({ profileReset: true });
+    expect(ask('DELETE', 'cache/clear-account', { yes: true })).toHaveProperty('removedPaths');
     expect(ask<ProfileSummary[]>('GET', 'api/config/profiles').find(p => p.current)).toMatchObject({ complete: false, dbPath: null });
     ask('PUT', 'config/set', { key: 'current_profile', value: 'default' });
     expect(ask<ProfileSummary[]>('GET', 'api/config/profiles').map(p => [p.name, p.current, p.complete])).toEqual([['default', true, true], ['work', false, false]]);

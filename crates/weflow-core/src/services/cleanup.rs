@@ -268,7 +268,6 @@ impl ServiceHub {
         self.image_forget_cached();
         Ok(crate::contract::AccountCleared {
             removed_paths: removed,
-            profile_reset: true,
             warnings,
         })
     }

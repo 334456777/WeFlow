@@ -35,8 +35,7 @@ impl ServiceHub {
         }
         #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
         linux_ptrace_check()?;
-        let wxkey = weflow_native::wxkey::WxKey::new()
-            .map_err(|err| AppError::native(format!("{err:#}")))?;
+        let wxkey = weflow_native::wxkey::WxKey::new().map_err(AppError::from_native)?;
         if !wxkey.is_available() {
             return Err(AppError::native(
                 "database-key extraction is not available on this platform",
@@ -193,8 +192,7 @@ impl ServiceHub {
         waiting.end(WaitEnd::Done);
         Ok(crate::contract::DbKey {
             decrypt_key: Some(key),
-            method: "wx_key".into(),
-            pid: Some(pid),
+            pid,
             saved: Vec::new(),
         })
     }
@@ -413,20 +411,7 @@ fn find_wechat_pid() -> Option<u32> {
             .first()
             .map(|process| process.pid)
     }
-    #[cfg(target_os = "linux")]
-    {
-        let output = std::process::Command::new("pgrep")
-            .arg("-x")
-            .arg("wechat")
-            .output()
-            .ok()?;
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        stdout
-            .lines()
-            .next()
-            .and_then(|line| line.trim().parse().ok())
-    }
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
     {
         wechat_pids().first().copied()
     }

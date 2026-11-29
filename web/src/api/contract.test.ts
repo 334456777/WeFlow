@@ -15,7 +15,7 @@ import { countKinds, getContacts, matchContacts } from './contacts';
 import type * as Contract from './contract.gen';
 import { listResources, type ResourceQuery } from './details';
 import { describeCommand, isFinished, jobDetail, listJobs, type Job } from './jobs';
-import { getMessages, searchMessages, type ParsedMessage } from './messages';
+import { getMessages, searchMessages } from './messages';
 
 const TEXT = readFileSync(new URL('../../contract/samples.json', import.meta.url), 'utf8');
 const SAMPLES = JSON.parse(TEXT) as {
@@ -65,15 +65,14 @@ describe('the samples of the contract (#400)', () => {
     const [, file, quote, system] = messages;
     expect([withoutLabel(file.parsedContent), formatFileSize(file.fileSize)]).toEqual(['report.pdf', '2.0 KB']);
     expect([quote.quotedContent, quote.quotedSender]).toEqual(['are you there?', 'Me']);
-    // 既没写发送者、也没写是不是我发的一行
-    expect([system.isSend, system.senderUsername]).toEqual([null, null]);
+    // 没写发送者的一行
+    expect([system.isSend, system.senderUsername]).toEqual([0, null]);
     // 消息没有内容的可选字段不出现，而不是 null
     expect('fileName' in quote).toBe(false);
   });
 
   it('page on from a cursor as the server wrote it, two messages with the same sort_seq apart', async () => {
-    // 网页的消息类型要求有 `_cursor`，契约的类型里它是可选的
-    const [first, , , lastOf2023, firstOf2024] = SAMPLES.ParsedMessage as Array<Contract.ParsedMessage & ParsedMessage>;
+    const [first, , , lastOf2023, firstOf2024] = SAMPLES.ParsedMessage;
     expect(lastOf2023.sortSeq).toBe(firstOf2024.sortSeq);
     expect(lastOf2023._cursor).not.toBe(firstOf2024._cursor);
     serve(ok([]), ok([]));

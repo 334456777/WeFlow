@@ -212,7 +212,6 @@ fn service_acquires_and_decodes_without_native_helpers_or_saved_image_keys() {
     assert_eq!(result["image_aes_key"], aes);
     assert_eq!(result["image_xor_key"], xor);
     assert_eq!(result["sources"].as_array().unwrap().len(), 2);
-    assert_eq!(result["xor_verified"], true);
     assert_eq!(result["verified"], true);
     let encoded = fs::read(account.join("msg/attach/current_t.dat")).unwrap();
     let key = weflow_core::decrypt::parse_aes_key(&aes).unwrap();
@@ -234,7 +233,6 @@ fn aes_header_alone_does_not_verify_xor_or_the_pair() {
     let result =
         serde_json::to_value(acquire_image_keys(&[dir], &account, Some("wxid_me"), 100).unwrap())
             .unwrap();
-    assert_eq!(result["xor_verified"], false);
     assert_eq!(result["verified"], false);
 }
 

@@ -15,14 +15,12 @@ impl ServiceHub {
     /// 账号没有配置好时返回配置错误，读取数据库失败时返回数据库层的错误。
     pub fn footprint(&self, begin: i64, end: i64) -> AppResult<Value> {
         let wcdb = self.open_wcdb()?;
-        let profile = self.profile()?;
         let options = json!({
-            "myWxid": profile.wxid.as_deref().unwrap_or_default(),
             "beginTimestamp": begin,
             "endTimestamp": end
         });
         wcdb.footprint_stats(&options)
-            .map_err(|err| AppError::native(format!("{err:#}")))
+            .map_err(AppError::from_native)
     }
 
     /// 把 [`Self::footprint`] 的结果写成 CSV 或 Excel 导出的行，带上会话的名字和 @ 账号所有者的人的名字（#315）。

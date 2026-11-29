@@ -57,7 +57,7 @@
       "localType": 10000,
       "createTime": 1704067199,
       "sortSeq": 1704067199000,
-      "isSend": null,
+      "isSend": 0,
       "senderUsername": null,
       "parsedContent": "\"Bob\" 撤回了一条消息",
       "rawContent": "\"Bob\" 撤回了一条消息",
@@ -221,18 +221,6 @@
         "text": "[图片]",
         "imageMd5": "aabbccddeeff00112233445566778899"
       }
-    },
-    {
-      "row": {
-        "localId": 9,
-        "localType": 10000,
-        "createTime": 1700000120,
-        "isSend": false,
-        "content": "",
-        "shard": 0,
-        "_cursor": "1700000120000.1700000120.9.0"
-      },
-      "message": null
     }
   ],
   "MessageRow": [

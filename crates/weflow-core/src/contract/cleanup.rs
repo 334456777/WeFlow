@@ -86,14 +86,12 @@ pub struct CacheCleared {
     pub warnings: Vec<String>,
 }
 
-/// `cache clear-account` 删除了什么。
+/// `cache clear-account` 删除了什么。账号同时移出了档案（`db_path`、`wxid`、数据库密钥和图片密钥）。
 #[derive(Clone, Debug, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountCleared {
     /// 删除的文件和文件夹：WeFlow 为这个账号保存的缓存和见解记录，以及以账号命名的导出。
     pub removed_paths: Vec<String>,
-    /// 账号是否已移出档案（`db_path`、`wxid`、数据库密钥和图片密钥），总是 `true`。
-    pub profile_reset: bool,
     /// 没有删掉的路径及原因；全部删掉时省略。
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,

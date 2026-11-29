@@ -78,14 +78,13 @@ pub struct MediaExport {
     pub exported: usize,
     /// 找到的媒体消息数。
     pub found: usize,
-    /// 文件写不出来的媒体消息数，即 `found` 减去 `exported`。
+    /// 文件写不出来的媒体消息数，即 `found` 减去 `exported`：文件不在磁盘上（微信还没有下载），或者读不了、
+    /// 转换不了；表情要联网才能取到。
     pub missing: usize,
     /// 按种类分的 `missing`，键为 `image`、`voice`、`video`、`emoji`、`file`；没有缺失的种类不列出。
     pub missing_by_kind: BTreeMap<String, usize>,
-    /// 导出的图片中只有缩略图的张数。
+    /// 导出的图片中只有缩略图的张数：在微信中打开原图之后再导出，才能得到高清图。
     pub thumb_only: usize,
-    /// `missing` 和 `thumbOnly` 的含义，英文。
-    pub note: String,
     /// 查看过的会话数。
     pub sessions: usize,
     /// 写入的文件夹；每个会话的文件在以会话命名的子文件夹中。

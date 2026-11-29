@@ -3,7 +3,6 @@
 //! 输入数据库的消息行（[`MsgRow`]），输出 [`ExportMsg`] 和给人读的文字。
 //! 文字与桌面版的导出相同，两边的导出可以逐条对照。`[图片]` 这类占位文字是数据，与桌面版一致，不随 CLI 的语言变化。
 
-use serde_json::Value;
 use weflow_native::msg_row::MsgRow;
 
 pub(crate) mod appmsg;
@@ -133,11 +132,6 @@ pub struct ExportMsg {
 const _: () = assert!(size_of::<ExportMsg>() == 536);
 
 impl ExportMsg {
-    /// 消息的 JSON 形式，即 [`crate::contract::MessageView`]。
-    pub fn to_json(&self, my_wxid: &str) -> Value {
-        serde_json::to_value(crate::contract::MessageView::of(self, my_wxid)).unwrap_or_default()
-    }
-
     /// 十进制、不带前导零的服务器 ID；没有时为 `None`。
     pub fn platform_message_id(&self) -> Option<String> {
         match &self.server_id_raw {
@@ -488,91 +482,13 @@ pub fn collect_rows(rows: Vec<MsgRow>, opts: &CollectOptions<'_>) -> Vec<ExportM
                 continue;
             }
         }
-        let MsgRow {
-            local_id,
-            server_id,
-            local_type,
-            content,
-            sender,
-            is_send,
-            packed_info,
-            ..
-        } = row;
-        let server_id = server_id.unwrap_or(0);
-        let server_id_raw = (server_id > 0).then(|| server_id.to_string());
-
-        let actual_sender = message_sender(
-            local_type,
-            &content,
-            is_send,
-            sender.as_deref().unwrap_or(""),
-            opts.session_id,
-            opts.my_wxid,
-        );
+        let sender = msg_row_sender(&row, opts.session_id, opts.my_wxid);
         if let Some(filter) = opts.sender_filter.filter(|f| !f.trim().is_empty()) {
-            if !is_same_wxid(&actual_sender, filter.trim()) {
+            if !is_same_wxid(&sender, filter.trim()) {
                 continue;
             }
         }
-
-        let mut msg = ExportMsg {
-            local_id,
-            server_id,
-            server_id_raw,
-            create_time,
-            local_type,
-            sender_username: actual_sender,
-            is_send,
-            ..Default::default()
-        };
-
-        if local_type == 48 && !content.is_empty() {
-            if let Some((lat, lng, poi, label)) = extract_location_meta(&content, local_type) {
-                msg.location_lat = lat;
-                msg.location_lng = lng;
-                msg.location_poiname = poi;
-                msg.location_label = label;
-            }
-        }
-        if local_type == 47 && !content.is_empty() {
-            msg.emoji_cdn_url = extract_emoji_url(&content);
-            msg.emoji_md5 = extract_emoji_md5(&content);
-        }
-        if local_type == 3 {
-            msg.image_dat_name = packed_info
-                .as_deref()
-                .and_then(dat_name_in_packed_info)
-                .or_else(|| extract_image_dat_name(&content));
-            if !content.is_empty() {
-                msg.image_md5 = extract_image_md5(&content);
-            }
-        }
-        if local_type == 43 && !content.is_empty() {
-            msg.video_md5 = extract_video_md5(&content);
-        }
-        {
-            // 只解析一次，下面各项共用
-            let x = MsgXml::new(&content);
-            let app_like =
-                local_type == 49 || content.contains("<appmsg") || content.contains("&lt;appmsg");
-            if !content.is_empty() && app_like {
-                if let Some(meta) = extract_file_app_message_meta_in(&x) {
-                    msg.xml_type = meta.xml_type;
-                    msg.file_name = meta.file_name;
-                    msg.file_size = meta.file_size;
-                    msg.file_ext = meta.file_ext;
-                    msg.file_md5 = meta.file_md5;
-                }
-                if x.app_type_twice() == "19" {
-                    msg.chat_record_list = parse_chat_history(x.once());
-                }
-            }
-            if local_type != 47 {
-                msg.sticker_md5 = appmsg_emoticon_md5_in(&x);
-            }
-        }
-        msg.content = content;
-        out.push(msg);
+        out.push(export_msg(row, create_time, sender));
     }
     out.sort_by(|a, b| {
         a.create_time
@@ -580,6 +496,86 @@ pub fn collect_rows(rows: Vec<MsgRow>, opts: &CollectOptions<'_>) -> Vec<ExportM
             .then(a.local_id.cmp(&b.local_id))
     });
     out
+}
+
+/// 会话 `session_id` 的一行转换成的导出消息，不做 [`collect_rows`] 的筛选；`my_wxid` 是账号的 wxid。
+pub fn export_msg_of(row: MsgRow, session_id: &str, my_wxid: &str) -> ExportMsg {
+    let create_time = msg_row_timestamp(&row);
+    let sender = msg_row_sender(&row, session_id, my_wxid);
+    export_msg(row, create_time, sender)
+}
+
+/// 一行转换成的导出消息，发送时间和发送者（[`msg_row_sender`]）已经算好。
+fn export_msg(row: MsgRow, create_time: i64, sender_username: String) -> ExportMsg {
+    let MsgRow {
+        local_id,
+        server_id,
+        local_type,
+        content,
+        is_send,
+        packed_info,
+        ..
+    } = row;
+    let server_id = server_id.unwrap_or(0);
+    let server_id_raw = (server_id > 0).then(|| server_id.to_string());
+    let mut msg = ExportMsg {
+        local_id,
+        server_id,
+        server_id_raw,
+        create_time,
+        local_type,
+        sender_username,
+        is_send,
+        ..Default::default()
+    };
+
+    if local_type == 48 && !content.is_empty() {
+        if let Some((lat, lng, poi, label)) = extract_location_meta(&content, local_type) {
+            msg.location_lat = lat;
+            msg.location_lng = lng;
+            msg.location_poiname = poi;
+            msg.location_label = label;
+        }
+    }
+    if local_type == 47 && !content.is_empty() {
+        msg.emoji_cdn_url = extract_emoji_url(&content);
+        msg.emoji_md5 = extract_emoji_md5(&content);
+    }
+    if local_type == 3 {
+        msg.image_dat_name = packed_info
+            .as_deref()
+            .and_then(dat_name_in_packed_info)
+            .or_else(|| extract_image_dat_name(&content));
+        if !content.is_empty() {
+            msg.image_md5 = extract_image_md5(&content);
+        }
+    }
+    if local_type == 43 && !content.is_empty() {
+        msg.video_md5 = extract_video_md5(&content);
+    }
+    {
+        // 只解析一次，下面各项共用
+        let x = MsgXml::new(&content);
+        let app_like =
+            local_type == 49 || content.contains("<appmsg") || content.contains("&lt;appmsg");
+        if !content.is_empty() && app_like {
+            if let Some(meta) = extract_file_app_message_meta_in(&x) {
+                msg.xml_type = meta.xml_type;
+                msg.file_name = meta.file_name;
+                msg.file_size = meta.file_size;
+                msg.file_ext = meta.file_ext;
+                msg.file_md5 = meta.file_md5;
+            }
+            if x.app_type_twice() == "19" {
+                msg.chat_record_list = parse_chat_history(x.once());
+            }
+        }
+        if local_type != 47 {
+            msg.sticker_md5 = appmsg_emoticon_md5_in(&x);
+        }
+    }
+    msg.content = content;
+    msg
 }
 
 #[cfg(test)]

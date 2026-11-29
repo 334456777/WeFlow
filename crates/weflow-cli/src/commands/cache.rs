@@ -321,7 +321,7 @@ pub(super) fn cache_summary(shown: CacheShown, data: &Value, paint: Paint) -> Op
             lines.for_each(|l| out.push_str(&format!("{l}\n")));
             Some(out)
         }
-        CacheShown::Cleared => {
+        CacheShown::Cleared | CacheShown::AccountCleared => {
             if data["dryRun"] == true {
                 let paths = data["paths"].as_array()?;
                 let mut out = String::from(if paths.is_empty() {
@@ -375,7 +375,7 @@ pub(super) fn cache_summary(shown: CacheShown, data: &Value, paint: Paint) -> Op
                     )
                 ));
             }
-            if data["profileReset"] == true {
+            if shown == CacheShown::AccountCleared {
                 out.push_str(&format!(
                     "{}\n",
                     success(tr(

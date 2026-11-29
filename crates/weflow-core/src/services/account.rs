@@ -87,7 +87,7 @@ impl ServiceHub {
         let (account_dir, key, _) = self.connection_inputs()?;
         let mut wcdb = weflow_native::wcdb::Wcdb::new();
         wcdb.test_connection(&account_dir, &key)
-            .map_err(|err| AppError::native(format!("{err:#}")))?;
+            .map_err(AppError::from_native)?;
         Ok(crate::contract::DbConnection { account_dir })
     }
 
@@ -95,7 +95,7 @@ impl ServiceHub {
         let (account_dir, key, wxid) = self.connection_inputs()?;
         let mut wcdb = weflow_native::wcdb::Wcdb::new();
         wcdb.open_unchecked(&account_dir, &key, wxid.as_deref())
-            .map_err(|err| AppError::native(format!("{err:#}")))?;
+            .map_err(AppError::from_native)?;
         // 校验密钥要在 `session.db` 上做一次很慢的密钥派生。校验通过后记下（密钥、`session.db` 的盐、账号）的指纹，
         // 之后用同样的密钥和数据库运行时跳过校验。
         let fingerprint = wcdb
@@ -106,8 +106,7 @@ impl ServiceHub {
             std::fs::read_to_string(&path).is_ok_and(|s| s.lines().any(|l| l == fp))
         });
         if !known {
-            wcdb.check_key()
-                .map_err(|err| AppError::native(format!("{err:#}")))?;
+            wcdb.check_key().map_err(AppError::from_native)?;
             if let Some(fp) = fingerprint {
                 remember_fingerprint(&path, &fp);
             }
@@ -137,7 +136,7 @@ impl ServiceHub {
     pub fn warm_chat_databases(&self) -> AppResult<usize> {
         self.open_wcdb()?
             .warm_chat_databases()
-            .map_err(|e| AppError::native(format!("{e:#}")))
+            .map_err(AppError::from_native)
     }
 
     pub(super) fn connection_inputs(&self) -> AppResult<(PathBuf, String, Option<String>)> {
@@ -162,11 +161,6 @@ impl ServiceHub {
         self.config
             .profile(Some(&self.profile_name))
             .ok_or_else(|| AppError::config(format!("profile not found: {}", self.profile_name)))
-    }
-
-    /// 读取的档案的名字。
-    pub fn profile_name(&self) -> &str {
-        &self.profile_name
     }
 
     /// 档案中写的账号 wxid：裸 wxid，或者带后缀的账号目录名。

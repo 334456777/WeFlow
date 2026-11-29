@@ -62,8 +62,8 @@ impl AppContext {
     }
 }
 
-/// WeFlow 的配置文件（`config list`）：各个档案，以及所有档案共用的设置。
-#[derive(Clone, Serialize, Deserialize, schemars::JsonSchema)]
+/// WeFlow 的配置文件（`config list`）：各个档案，以及所有档案共用的设置。顶层不认识的键在读取时丢掉。
+#[derive(Clone, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(default)]
 pub struct ConfigStore {
     /// 命令读取的档案；新的配置文件中为 `default`。
@@ -74,28 +74,6 @@ pub struct ConfigStore {
     pub serve: ServeSettings,
     /// 各个档案，以名称为键。
     pub profiles: BTreeMap<String, ProfileConfig>,
-    /// 文件顶层的 `extra` 对象中的键，原样保留；顶层其他不认识的键在读取时丢掉。
-    pub extra: BTreeMap<String, Value>,
-}
-
-/// 档案按 [`ProfileConfig`] 的写法显示，其他的键只显示名称。
-impl std::fmt::Debug for ConfigStore {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let Self {
-            current_profile,
-            lang,
-            serve,
-            profiles,
-            extra,
-        } = self;
-        f.debug_struct("ConfigStore")
-            .field("current_profile", current_profile)
-            .field("lang", lang)
-            .field("serve", serve)
-            .field("profiles", profiles)
-            .field("extra", &KeyNames(extra))
-            .finish()
-    }
 }
 
 /// 供 `Debug` 使用：只显示密钥或令牌是否设置，从不显示它的值。
@@ -304,7 +282,6 @@ impl Default for ConfigStore {
             lang: None,
             serve: ServeSettings::default(),
             profiles,
-            extra: BTreeMap::new(),
         }
     }
 }
@@ -471,9 +448,6 @@ impl ConfigStore {
         }
         if key == "profiles" {
             return serde_json::to_value(&self.profiles).unwrap_or(Value::Null);
-        }
-        if let Some(value) = self.extra.get(key) {
-            return value.clone();
         }
 
         let (profile, key) = self.split_profile_key(profile, key);
@@ -1167,7 +1141,7 @@ fn as_seconds(value: Value, key: &str) -> AppResult<u64> {
 }
 
 /// `config set` 列出的键名以外，档案不能使用的名称：配置文件本身的顶层键，以及记录在默认位置旁的 `config_path`。
-const RESERVED_PROFILE_NAMES: &[&str] = &["profiles", "serve", "extra", "config_path"];
+const RESERVED_PROFILE_NAMES: &[&str] = &["profiles", "serve", "config_path"];
 
 /// 用 `typed` 新建档案时的名称，去掉了首尾的空白（#1043）；名称不能用来指定档案时返回用法错误。
 ///
@@ -1217,9 +1191,6 @@ mod tests {
         };
         let mut store = ConfigStore::default();
         store.profiles.insert("default".into(), profile);
-        store
-            .extra
-            .insert("other".into(), json!({ "inner": "top-secret" }));
         let shown = format!("{store:?}");
         for secret in [
             "db-key-secret",
@@ -1228,7 +1199,6 @@ mod tests {
             "token-secret",
             "model-key-secret",
             "extra-secret",
-            "top-secret",
         ] {
             assert!(!shown.contains(secret), "{secret} in {shown}");
         }
@@ -1237,7 +1207,6 @@ mod tests {
             "decrypt_key: Some(..)",
             "wxid: None",
             "\"kept\"",
-            "\"other\"",
         ] {
             assert!(shown.contains(visible), "{visible} not in {shown}");
         }
@@ -1877,7 +1846,6 @@ mod tests {
             "no_progress",
             "profiles",
             "serve",
-            "extra",
             "config_path",
         ] {
             let err = store

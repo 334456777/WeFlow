@@ -70,6 +70,7 @@ fn pick_pids(entries: impl IntoIterator<Item = (String, u32)>, images: &[&str]) 
 }
 
 /// 一个运行中的进程：可执行文件名、进程号和父进程号。
+#[cfg(windows)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Process {
     /// 可执行文件名，如 `Weixin.exe`。

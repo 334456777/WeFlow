@@ -11,7 +11,8 @@ use anyhow::{anyhow, Context, Result};
 type Aes128EcbDec = ecb::Decryptor<aes::Aes128>;
 
 const V1_MAGIC: [u8; 6] = [0x07, 0x08, 0x56, 0x31, 0x08, 0x07];
-const V2_MAGIC: [u8; 6] = [0x07, 0x08, 0x56, 0x32, 0x08, 0x07];
+/// V2 `.dat` 文件开头的 6 个字节。
+pub(crate) const V2_MAGIC: [u8; 6] = [0x07, 0x08, 0x56, 0x32, 0x08, 0x07];
 
 /// 解密后的 `.dat` 文件。
 pub struct DecryptResult {
@@ -104,9 +105,14 @@ pub fn parse_aes_key(text: &str) -> Option<[u8; 16]> {
 ///
 /// V2 文件没有给出 `aes_key`，填充不是 PKCS #7（密钥不对），或者文件不够文件头声明的大小（[`CutShort`]）。
 pub fn decrypt_dat(data: &[u8], xor_key: u8, aes_key: Option<&[u8; 16]>) -> Result<DecryptResult> {
-    let version = detect_dat_version(data);
-    match version {
-        0 => {
+    match detect_dat_version(data) {
+        1 => decrypt_dat_v4(data, xor_key, &V1_AES_KEY),
+        2 => {
+            let aes = aes_key.ok_or_else(|| anyhow!("V2 .dat requires an AES key"))?;
+            decrypt_dat_v4(data, xor_key, aes)
+        }
+        // 没有文件头
+        _ => {
             let ext = detect_image_extension(data).to_string();
             if ext != ".bin" {
                 let is_wxgf = ext == ".wxgf";
@@ -133,12 +139,6 @@ pub fn decrypt_dat(data: &[u8], xor_key: u8, aes_key: Option<&[u8; 16]>) -> Resu
                 is_wxgf: false,
             })
         }
-        1 => decrypt_dat_v4(data, xor_key, &V1_AES_KEY),
-        2 => {
-            let aes = aes_key.ok_or_else(|| anyhow!("V2 .dat requires an AES key"))?;
-            decrypt_dat_v4(data, xor_key, aes)
-        }
-        _ => Err(anyhow!("unknown .dat version: {version}")),
     }
 }
 

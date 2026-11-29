@@ -4544,12 +4544,9 @@
             "description": "消息在聊天窗口中的排序位置，通常是毫秒的发送时间加一个计数。"
           },
           "isSend": {
-            "type": [
-              "integer",
-              "null"
-            ],
+            "type": "integer",
             "format": "int64",
-            "description": "账号自己发的为 1，收到的为 0；行中没有时为 null。"
+            "description": "账号自己发的为 1，收到的为 0。"
           },
           "senderUsername": {
             "type": [
@@ -4787,7 +4784,8 @@
           "senderUsername",
           "parsedContent",
           "rawContent",
-          "messageKey"
+          "messageKey",
+          "_cursor"
         ],
         "description": "聊天窗口显示的一条消息（带 `parsed` 的 `chat messages`、`chat message` 和 `chat search`）。"
       },
@@ -4950,14 +4948,7 @@
             "description": "微信保存的这条消息。"
           },
           "message": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/MessageView"
-              },
-              {
-                "type": "null"
-              }
-            ],
+            "$ref": "#/components/schemas/MessageView",
             "description": "查询命令列出它时的样子。"
           }
         },
@@ -6107,12 +6098,9 @@
             "description": "消息在聊天窗口中的排序位置，通常是毫秒的发送时间加一个计数。"
           },
           "isSend": {
-            "type": [
-              "integer",
-              "null"
-            ],
+            "type": "integer",
             "format": "int64",
-            "description": "账号自己发的为 1，收到的为 0；行中没有时为 null。"
+            "description": "账号自己发的为 1，收到的为 0。"
           },
           "senderUsername": {
             "type": [
@@ -7929,10 +7917,7 @@
         "type": "object",
         "properties": {
           "localId": {
-            "type": [
-              "integer",
-              "null"
-            ],
+            "type": "integer",
             "format": "int64",
             "description": "消息的本地 ID，只在所在分片中唯一。"
           },
@@ -8072,10 +8057,7 @@
             "description": "通知发布的时间（`<pub_time>`），Unix 秒；通知中没有时为 0。"
           },
           "localId": {
-            "type": [
-              "integer",
-              "null"
-            ],
+            "type": "integer",
             "format": "int64",
             "description": "消息的本地 ID，只在所在分片中唯一。"
           },
@@ -8349,10 +8331,6 @@
             },
             "description": "删除的文件和文件夹：WeFlow 为这个账号保存的缓存和见解记录，以及以账号命名的导出。"
           },
-          "profileReset": {
-            "type": "boolean",
-            "description": "账号是否已移出档案（`db_path`、`wxid`、数据库密钥和图片密钥），总是 `true`。"
-          },
           "warnings": {
             "type": "array",
             "items": {
@@ -8362,10 +8340,9 @@
           }
         },
         "required": [
-          "removedPaths",
-          "profileReset"
+          "removedPaths"
         ],
-        "description": "`cache clear-account` 删除了什么。"
+        "description": "`cache clear-account` 删除了什么。账号同时移出了档案（`db_path`、`wxid`、数据库密钥和图片密钥）。"
       },
       "ConfigWritten": {
         "type": "object",
@@ -8442,22 +8419,15 @@
                 "extra": {}
               }
             }
-          },
-          "extra": {
-            "type": "object",
-            "additionalProperties": true,
-            "description": "文件顶层的 `extra` 对象中的键，原样保留；顶层其他不认识的键在读取时丢掉。",
-            "default": {}
           }
         },
         "required": [
           "current_profile",
           "lang",
           "serve",
-          "profiles",
-          "extra"
+          "profiles"
         ],
-        "description": "WeFlow 的配置文件（`config list`）：各个档案，以及所有档案共用的设置。"
+        "description": "WeFlow 的配置文件（`config list`）：各个档案，以及所有档案共用的设置。顶层不认识的键在读取时丢掉。"
       },
       "ServeSettings": {
         "type": "object",
@@ -8938,7 +8908,7 @@
             "type": "integer",
             "format": "uint",
             "minimum": 0,
-            "description": "文件写不出来的媒体消息数，即 `found` 减去 `exported`。"
+            "description": "文件写不出来的媒体消息数，即 `found` 减去 `exported`：文件不在磁盘上（微信还没有下载），或者读不了、\n转换不了；表情要联网才能取到。"
           },
           "missingByKind": {
             "type": "object",
@@ -8953,11 +8923,7 @@
             "type": "integer",
             "format": "uint",
             "minimum": 0,
-            "description": "导出的图片中只有缩略图的张数。"
-          },
-          "note": {
-            "type": "string",
-            "description": "`missing` 和 `thumbOnly` 的含义，英文。"
+            "description": "导出的图片中只有缩略图的张数：在微信中打开原图之后再导出，才能得到高清图。"
           },
           "sessions": {
             "type": "integer",
@@ -8983,7 +8949,6 @@
           "missing",
           "missingByKind",
           "thumbOnly",
-          "note",
           "sessions",
           "out",
           "files"
@@ -9444,10 +9409,6 @@
             "type": "string",
             "description": "数据库密钥；带 `save` 时写进了档案，这里省略。"
           },
-          "method": {
-            "type": "string",
-            "description": "总是 `wx_key`，即用 weflow 自带的实现挂钩微信。"
-          },
           "pid": {
             "type": "integer",
             "format": "uint32",
@@ -9463,7 +9424,7 @@
           }
         },
         "required": [
-          "method"
+          "pid"
         ],
         "description": "`key db` 从微信读到的数据库密钥。"
       },
@@ -9484,10 +9445,6 @@
           "verified": {
             "type": "boolean",
             "description": "两个密钥是否都校验过：AES 密钥能把缩略图的文件头解密成图片，并且有一张缩略图用这对密钥解码成完整的 JPEG；\n为 `false` 时只校验了 AES 密钥。"
-          },
-          "xor_verified": {
-            "type": "boolean",
-            "description": "是否有一张缩略图用这对密钥解码成完整的 JPEG，与 `verified` 相同。"
           },
           "verification": {
             "type": "string",
@@ -9516,7 +9473,6 @@
         },
         "required": [
           "verified",
-          "xor_verified",
           "verification",
           "sources",
           "collection",
@@ -10560,12 +10516,7 @@
           "anchor_local_id": {
             "type": "integer",
             "format": "int64",
-            "description": "打开聊天时定位到的消息（最后一条）的本地 ID。"
-          },
-          "anchor_create_time": {
-            "type": "integer",
-            "format": "int64",
-            "description": "那条消息的时间，与 `latest_ts` 相同。"
+            "description": "打开聊天时定位到的消息（最后一条，时间为 `latest_ts`）的本地 ID。"
           }
         },
         "required": [
@@ -10576,8 +10527,7 @@
           "first_incoming_ts",
           "first_reply_ts",
           "latest_ts",
-          "anchor_local_id",
-          "anchor_create_time"
+          "anchor_local_id"
         ],
         "description": "足迹中的一个私聊。"
       },
@@ -10638,20 +10588,10 @@
             "format": "int64",
             "description": "在那之后账号所有者第一条消息的时间。"
           },
-          "latest_ts": {
-            "type": "integer",
-            "format": "int64",
-            "description": "与 `end_ts` 相同。"
-          },
           "anchor_local_id": {
             "type": "integer",
             "format": "int64",
-            "description": "打开聊天时定位到的消息（这一段的第一条）的本地 ID。"
-          },
-          "anchor_create_time": {
-            "type": "integer",
-            "format": "int64",
-            "description": "与 `start_ts` 相同。"
+            "description": "打开聊天时定位到的消息（这一段的第一条，时间为 `start_ts`）的本地 ID。"
           }
         },
         "required": [
@@ -10666,9 +10606,7 @@
           "replied",
           "first_incoming_ts",
           "first_reply_ts",
-          "latest_ts",
-          "anchor_local_id",
-          "anchor_create_time"
+          "anchor_local_id"
         ],
         "description": "私聊中的一段。"
       },
@@ -10743,18 +10681,6 @@
         "type": "object",
         "additionalProperties": false,
         "properties": {
-          "truncated": {
-            "type": "boolean",
-            "description": "是否有列表因为达到上限而截断，即下面两项之一为 `true`。"
-          },
-          "private_truncated": {
-            "type": "boolean",
-            "description": "私聊是否因为达到上限而截断；`insight footprint` 不设上限。"
-          },
-          "mention_truncated": {
-            "type": "boolean",
-            "description": "@ 是否因为达到上限而截断；`insight footprint` 不设上限。"
-          },
           "scanned_dbs": {
             "type": "integer",
             "format": "uint64",
@@ -10781,9 +10707,6 @@
           }
         },
         "required": [
-          "truncated",
-          "private_truncated",
-          "mention_truncated",
           "scanned_dbs",
           "elapsed_ms",
           "private_session_count",
@@ -11283,12 +11206,6 @@
       "InsightScan": {
         "type": "object",
         "properties": {
-          "generated": {
-            "type": "integer",
-            "format": "uint",
-            "minimum": 0,
-            "description": "写下的条数。"
-          },
           "records": {
             "type": "array",
             "items": {
@@ -11298,7 +11215,6 @@
           }
         },
         "required": [
-          "generated",
           "records"
         ],
         "description": "`insight scan` 的回答：静默扫描写下的见解。"
