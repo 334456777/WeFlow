@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test';
-import { lang, setLang, t } from '.';
+import { resetZone } from '#test';
+import { formatDate, lang, setLang, t } from '.';
 import { en } from './en';
 
 afterEach(() => setLang('zh'));
@@ -43,5 +44,21 @@ describe('the page speaks the server\'s language (#439)', () => {
   test('an English text keeps the names of its Chinese', () => {
     const names = (text: string) => [...text.matchAll(/\{(\w+)\}/g)].map(m => m[1]).sort();
     for (const [zh, english] of Object.entries(en)) expect(names(english)).toEqual(names(zh));
+  });
+});
+
+describe('dates', () => {
+  afterEach(resetZone);
+
+  test('follow the time zone after it changes (#1437)', () => {
+    // UTC 的 1 月 1 日 20 点是上海的 1 月 2 日凌晨
+    const moment = new Date(Date.UTC(2026, 0, 1, 20));
+    const day = { month: 'numeric', day: 'numeric' } as const;
+    process.env.TZ = 'UTC';
+    expect(formatDate(moment, day)).toBe('1/1');
+    process.env.TZ = 'Asia/Shanghai';
+    expect(formatDate(moment, day)).toBe('1/2');
+    // 写明了时区的照它写
+    expect(formatDate(moment, { ...day, timeZone: 'UTC' })).toBe('1/1');
   });
 });

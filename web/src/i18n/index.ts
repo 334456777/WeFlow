@@ -48,7 +48,9 @@ const formats = new Map<string, Intl.DateTimeFormat>();
 
 /** 用网页的语言写出的 `date`：由 `Intl.DateTimeFormat` 按 `options` 格式化（`10月12日`、`Oct 12`）。 */
 export function formatDate(date: Date, options: Intl.DateTimeFormatOptions): string {
-  const key = locale() + JSON.stringify(options);
+  // `Intl.DateTimeFormat` 创建时就定下了时区：键里带上时区，时区变了就新建一个（#1437）
+  const zone = options.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const key = locale() + zone + JSON.stringify(options);
   let format = formats.get(key);
   if (!format) formats.set(key, (format = new Intl.DateTimeFormat(locale(), options)));
   return format.format(date);
