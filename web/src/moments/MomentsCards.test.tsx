@@ -1,17 +1,15 @@
 // 朋友圈页的卡片和发布者列表（#202）：按文字和日期筛选、清除筛选，统计的总数，以及按名称搜索发布者。
 import { useState } from 'react';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
-import { afterEach, beforeEach, describe, expect, it, resetZone, vi } from '#test';
+import { afterEach, beforeEach, describe, expect, it, vi } from '#test';
 import { NO_FILTER, type SnsFilter } from '../api/sns';
 import { MomentPeople } from './MomentPeople';
 import { filterSummary, MomentsFilter, MomentsStats } from './MomentsCards';
 import type { MomentPerson } from './useMomentPeople';
 
-beforeEach(() => {
-  process.env.TZ = 'Asia/Shanghai';
-  vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 9, 20, 10) });
-});
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.useRealTimers(); resetZone(); });
+// 不改 `process.env.TZ`：i18n 缓存着按之前的时区创建的日期格式，日历上日子的名字会与它代表的日子差一天
+beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 9, 20, 10) }); });
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.useRealTimers(); });
 
 /** 筛选卡片，筛选条件由页面持有；记下每次提交的条件。 */
 function Filter({ changes }: { changes: SnsFilter[] }) {
@@ -22,7 +20,7 @@ function Filter({ changes }: { changes: SnsFilter[] }) {
 const day = (n: number) => screen.getByRole('gridcell', { name: new RegExp('^2026年10月' + n + '日') });
 
 describe('the filter of the Moments (#202)', () => {
-  it('filters by words and by whole days in the page\'s time zone, keeping the poster picked, and clears both', () => {
+  it('filters by words and by whole local days, keeping the poster picked, and clears both', () => {
     const changes: SnsFilter[] = [];
     render(<Filter changes={changes} />);
     expect(screen.queryByRole('button', { name: '清除筛选' })).toBeNull();
@@ -33,9 +31,8 @@ describe('the filter of the Moments (#202)', () => {
     // 选好日期还没有生效，提交后才生效
     expect(changes).toEqual([]);
     fireEvent.click(screen.getByRole('button', { name: '筛选' }));
-    // 从 3 日 0 点到 5 日的最后一秒（北京时间）
+    // 从 3 日 0 点到 5 日的最后一秒（本地时间）
     expect(changes).toEqual([{ username: 'wxid_lin', keyword: '山顶', start: new Date(2026, 9, 3).getTime() / 1000, end: new Date(2026, 9, 6).getTime() / 1000 - 1 }]);
-    expect(changes[0].start).toBe(Date.UTC(2026, 9, 2, 16) / 1000);
     expect(filterSummary(changes[0])).toBe('「山顶」 · 按日期');
 
     fireEvent.click(screen.getByRole('button', { name: '清除筛选' }));

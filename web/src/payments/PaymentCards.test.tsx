@@ -1,17 +1,15 @@
 // 微信支付页（#204）：日期范围和选中的商户、合计、导出成文件，以及分批画出的记录列表。
 import { useRef, useState } from 'react';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
-import { afterEach, beforeEach, describe, expect, it, resetZone, vi } from '#test';
+import { afterEach, beforeEach, describe, expect, it, vi } from '#test';
 import type { Payment } from '../api/pay';
 import { PaymentsExport, PaymentsFilter, PaymentsSummary, payFilterSummary } from './PaymentCards';
 import { PaymentList } from './PaymentList';
 import { ALL_PAYMENTS, type PayFilter } from './usePayments';
 
-beforeEach(() => {
-  process.env.TZ = 'Asia/Shanghai';
-  vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 9, 20, 10) });
-});
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); vi.useRealTimers(); resetZone(); });
+// 不改 `process.env.TZ`：i18n 缓存着按之前的时区创建的日期格式，日历上日子的名字和日期的分组会差一天
+beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 9, 20, 10) }); });
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); vi.useRealTimers(); });
 
 /** 2026-10-19 起每过一小时往前的一笔：多数是付出的钱，每第五笔退款，每第七笔没写金额。 */
 const payment = (i: number): Payment => ({
