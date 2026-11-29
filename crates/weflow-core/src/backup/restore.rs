@@ -334,6 +334,64 @@ mod tests {
         assert_eq!(fs::read_dir(&target).unwrap().count(), 0);
     }
 
+    /// 清单中同一个路径列了两次的备份不可信：在写入任何文件之前拒绝。
+    #[test]
+    fn a_path_listed_twice_in_the_manifest_is_refused() {
+        let dir = temp_dir("weflow-restore-twice");
+        let target = dir.join("target");
+        let archive = hand_made_archive(
+            &dir,
+            &[("db_storage/a.db", b"x")],
+            &[("db_storage/a.db", b"x"), ("db_storage/a.db", b"x")],
+        );
+        let err = restore_err(&archive, &target);
+        assert!(err.contains("listed twice"), "{err}");
+        assert!(!target.exists());
+    }
+
+    /// 没有给表情缓存时，备份中的表情（`emojis/…`）与其他文件一样恢复到目标文件夹中，回答说没有表情放回缓存。
+    #[test]
+    fn without_a_sticker_cache_the_stickers_go_to_the_target() {
+        let dir = temp_dir("weflow-restore-stickers");
+        let target = dir.join("target");
+        let archive = hand_made_archive(
+            &dir,
+            &[("emojis/0123.gif", b"GIF89a"), ("db_storage/a.db", b"db")],
+            &[("emojis/0123.gif", b"GIF89a"), ("db_storage/a.db", b"db")],
+        );
+        assert!(!restore_backup(&archive, &target, None, &|_, _| {}).unwrap());
+        assert_eq!(fs::read(target.join("emojis/0123.gif")).unwrap(), b"GIF89a");
+        assert_eq!(fs::read(target.join("db_storage/a.db")).unwrap(), b"db");
+    }
+
+    /// Windows 上目标文件夹中的 junction 与符号链接一样不穿过：穿过它会写到目标文件夹之外。
+    #[cfg(windows)]
+    #[test]
+    fn restore_refuses_to_write_through_a_junction() {
+        let dir = temp_dir("weflow-restore-junction");
+        let target = dir.join("target");
+        let elsewhere = dir.join("elsewhere");
+        fs::create_dir_all(&target).unwrap();
+        fs::create_dir_all(&elsewhere).unwrap();
+        let made = std::process::Command::new("cmd")
+            .arg("/C")
+            .arg("mklink")
+            .arg("/J")
+            .arg(target.join("db_storage"))
+            .arg(&elsewhere)
+            .stdout(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(made.success(), "mklink /J failed: {made}");
+        let archive = hand_made_archive(
+            &dir,
+            &[("db_storage/session/a.db", b"x")],
+            &[("db_storage/session/a.db", b"x")],
+        );
+        assert!(restore_err(&archive, &target).contains("refusing to restore through the link"));
+        assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 0);
+    }
+
     #[test]
     fn failed_restore_leaves_existing_files_alone() {
         let dir = temp_dir("weflow-restore-partial");

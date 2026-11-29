@@ -24,6 +24,7 @@ description: 给 WeFlow 的 Rust 代码写测试：选哪一层、用合成账�
 - `tests/common` 提供 `mock_hub`（标准账号）、`custom_hub`（在闭包里用 `Fixture` 自己建库）、`hub_for_account` 等。标准账号不够用时用 `custom_hub`，不改 `Fixture::standard`：别的测试依赖它的内容。
 - 合成账号缺少要测的表或列时，在 `weflow_native::fixture` 里加 `XxxSpec` 和建库的方法（参照 `session_db`、`message_shard`），表结构照真实账号的写，可以先用 `schema_probe` 查，见 [weflow-real-account](../weflow-real-account/SKILL.md#调研表结构)。网页开发和冒烟测试用的合成账号也要用到时，同步改 `crates/weflow-cli/examples/dev_account.rs`。
 - 返回账号或 hub 的辅助函数把 `TestDir` 放在元组第一位：`let (root, hub) = common::mock_hub("tag")`。后绑定的变量先被丢弃，所以 hub 先关闭打开的文件，目录后删除；反过来写在 Windows 上会删不掉目录。
+- 程序的语言（`weflow_core::locale`）在一个进程里只能设一次，`tests/common` 建 hub 时设成英文：测中文界面的输出另写一个测试程序（如 `tests/export_zh_e2e.rs`），在建任何 hub 之前设成中文。
 - 要写文件时用 `TestDir` 或 `common::temp_dir` 建自己的目录，不自己拼 `std::env::temp_dir()` 下的路径。要看测试留下的文件时设 `WEFLOW_KEEP_TEST_DIRS`，看完手动删除。
 - 测 AI 见解和模型接口时，用 `weflow_fake_model::FakeModel::start()` 在进程内启动假模型服务，用模型名切换场景（限流、过载、拒绝回答等），场景表见 Wiki [测试与基准#假模型服务](https://github.com/334456777/WeFlow/wiki/测试与基准#假模型服务)。不连真实的模型服务。
 

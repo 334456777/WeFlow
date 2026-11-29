@@ -166,4 +166,54 @@ mod tests {
             "no temporary file is left"
         );
     }
+
+    /// `<path>.lock` 的锁同一时间只有一个持有者：持有期间别人取不到，丢弃之后就能取到；锁文件不必事先存在。
+    #[test]
+    fn the_lock_beside_a_file_has_one_holder_at_a_time() {
+        let dir = weflow_native::fixture::TestDir::new("weflow-atomic-lock");
+        let path = dir.join("config.json");
+        let held = super::lock_beside(&path).unwrap();
+        let other = std::fs::OpenOptions::new()
+            .write(true)
+            .open(dir.join("config.json.lock"))
+            .unwrap();
+        assert!(matches!(
+            other.try_lock(),
+            Err(std::fs::TryLockError::WouldBlock)
+        ));
+        drop(held);
+        other.try_lock().unwrap();
+        other.unlock().unwrap();
+        let again = super::lock_beside(&path).unwrap();
+        drop(again);
+        assert!(!path.exists(), "only the lock file is made");
+    }
+
+    /// Windows 上，替换的目标正被别人打开着、不允许删除时，改名替换在约 200 毫秒内重试 20 次，
+    /// 一直替换不了就报告拒绝访问，两个文件都保持原样；对方关掉之后就能替换。
+    #[cfg(windows)]
+    #[test]
+    fn replacing_a_file_someone_has_open_is_tried_again_for_a_while() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = weflow_native::fixture::TestDir::new("weflow-atomic-busy");
+        let to = dir.join("records.json");
+        std::fs::write(&to, b"old").unwrap();
+        let from = dir.join("new.tmp");
+        std::fs::write(&from, b"new").unwrap();
+        // 只允许别人读：别人既不能写它，也不能把它换掉
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(&to)
+            .unwrap();
+        let started = std::time::Instant::now();
+        let err = super::rename_replacing(&from, &to).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied, "{err}");
+        assert!(started.elapsed() >= std::time::Duration::from_millis(190));
+        assert_eq!(std::fs::read(&to).unwrap(), b"old");
+        assert!(from.exists());
+        drop(held);
+        super::rename_replacing(&from, &to).unwrap();
+        assert_eq!(std::fs::read(&to).unwrap(), b"new");
+    }
 }

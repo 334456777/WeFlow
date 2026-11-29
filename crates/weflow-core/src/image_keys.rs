@@ -447,6 +447,72 @@ mod tests {
         assert!(net_kvcomm_dirs(&dir.join("missing")).is_empty());
     }
 
+    /// 只在子进程中运行的测试：父测试把用户的主目录和 `APPDATA` 指向自己的临时文件夹，并设上这个变量。
+    const CHILD: &str = "WEFLOW_TEST_KVCOMM_CHILD";
+
+    /// 在微信保存 `kvcomm` 的位置找到它的各个 `net*/kvcomm`：Windows 上在 `%APPDATA%\Tencent\xwechat` 下，
+    /// macOS 上在微信容器的 `app_data` 下，Linux x64 上在用户主目录的几个 `xwechat` 目录下。
+    #[test]
+    fn kvcomm_folders_are_found_where_wechat_keeps_them() {
+        let home = weflow_native::fixture::TestDir::new("weflow-kvcomm-home");
+        for dir in [
+            "Tencent/xwechat/net/kvcomm",
+            "Tencent/xwechat/net_1/kvcomm",
+            "Tencent/xwechat/other/kvcomm",
+            "Library/Containers/com.tencent.xinWeChat/Data/Documents/app_data/net/kvcomm",
+            ".xwechat/net/kvcomm",
+            "Documents/.xwechat/net_1/kvcomm",
+            "Documents/WeChat_Data/home/.xwechat/net/kvcomm",
+        ] {
+            std::fs::create_dir_all(home.join(dir)).unwrap();
+        }
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--ignored",
+                "--exact",
+                "image_keys::tests::lists_the_kvcomm_folders_under_home",
+                "--test-threads=1",
+            ])
+            .env("HOME", &*home)
+            .env("APPDATA", &*home)
+            .env(CHILD, "1")
+            .stdout(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success(), "the child test failed: {status}");
+    }
+
+    /// 由 [`kvcomm_folders_are_found_where_wechat_keeps_them`] 在主目录和 `APPDATA` 都指向临时文件夹的子进程中运行。
+    #[test]
+    #[ignore = "另一个测试的子进程"]
+    fn lists_the_kvcomm_folders_under_home() {
+        if std::env::var_os(CHILD).is_none() {
+            return;
+        }
+        let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+        let found = default_kvcomm_dirs();
+        let want: Vec<PathBuf> = if cfg!(windows) {
+            let xwechat = home.join("Tencent").join("xwechat");
+            vec![
+                xwechat.join("net").join("kvcomm"),
+                xwechat.join("net_1").join("kvcomm"),
+            ]
+        } else if cfg!(target_os = "macos") {
+            vec![home.join(MACOS_APP_DATA).join("net").join("kvcomm")]
+        } else if HAS_DEFAULT_KVCOMM_DIRS {
+            let mut dirs = vec![
+                home.join(".xwechat/net/kvcomm"),
+                home.join("Documents/.xwechat/net_1/kvcomm"),
+                home.join("Documents/WeChat_Data/home/.xwechat/net/kvcomm"),
+            ];
+            dirs.sort();
+            dirs
+        } else {
+            Vec::new()
+        };
+        assert_eq!(found, want);
+    }
+
     #[test]
     fn memory_ciphertexts_are_a_few_distinct_first_blocks_newest_first() {
         let samples = [sample(1), sample(1), sample(2), sample(3), sample(4)];

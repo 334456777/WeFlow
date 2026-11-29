@@ -530,6 +530,87 @@ fn official_accounts_carry_the_time_of_their_session() {
     assert_eq!(listed, [("gh_news", &json!(1_700_000_000_i64))]);
 }
 
+/// 微信支付的通知来自两处：微信支付账号自己的会话，以及服务通知里微信支付发的卡片。两处的消息按时间合在一起分页，
+/// 每一页都是合并后的那一段；别的公众号的卡片不列出，但分页时也算一条。
+#[test]
+fn pay_records_of_both_sessions_are_paged_as_one_list() {
+    use weflow_native::fixture::{MsgSpec, T0};
+    const PAY: &str = "gh_3dfda90e39d6";
+    let notice = |id: i64, at: i64, title: &str| {
+        let xml = format!(
+            "<msg><appmsg><title>{title}</title><des>付款金额¥1.00</des><mmreader><template_header>\
+             <display_name>Shop</display_name><pub_time>{}</pub_time></template_header></mmreader></appmsg></msg>",
+            T0 + at
+        );
+        MsgSpec::text(id, PAY, T0 + at, &xml).of_type(49)
+    };
+    let card = |id: i64, at: i64, from: &str, title: &str| {
+        let xml = format!(
+            "<msg><fromusername>{from}</fromusername><appmsg><title>{title}</title><des>d</des></appmsg></msg>"
+        );
+        MsgSpec::text(id, "notifymessage", T0 + at, &xml).of_type(49)
+    };
+    let (_root, hub, _f) = common::custom_hub("n-pay-merged", |f| {
+        f.session_db(&[]);
+        f.contact_db(&[], &[]);
+        f.biz_message_db(
+            0,
+            &[
+                (
+                    PAY,
+                    vec![
+                        notice(1, 0, "pay 1"),
+                        notice(2, 20, "pay 3"),
+                        notice(3, 40, "pay 5"),
+                    ],
+                ),
+                (
+                    "notifymessage",
+                    vec![
+                        card(1, 10, PAY, "card 2"),
+                        card(2, 30, "gh_other", "other 4"),
+                        card(3, 50, PAY, "card 6"),
+                    ],
+                ),
+            ],
+        );
+    });
+    let merged = ["card 6", "pay 5", "other 4", "pay 3", "card 2", "pay 1"];
+    for limit in 1..=7usize {
+        for offset in 0..=7usize {
+            let page = hub
+                .biz_pay_records(
+                    i32::try_from(limit).unwrap(),
+                    i32::try_from(offset).unwrap(),
+                )
+                .unwrap();
+            let titles: Vec<&str> = page.records.iter().map(|r| r.title.as_str()).collect();
+            let want: Vec<&str> = merged
+                .iter()
+                .skip(offset)
+                .take(limit)
+                .copied()
+                .filter(|t| !t.starts_with("other"))
+                .collect();
+            assert_eq!(titles, want, "limit {limit}, offset {offset}");
+            if offset + limit < merged.len() {
+                assert!(page.has_more, "limit {limit}, offset {offset}");
+            }
+            if merged.len().saturating_sub(offset) < limit {
+                assert!(!page.has_more, "limit {limit}, offset {offset}");
+            }
+        }
+    }
+    let all: Vec<String> = hub
+        .biz_pay_records(0, 0)
+        .unwrap()
+        .records
+        .into_iter()
+        .map(|r| r.title)
+        .collect();
+    assert_eq!(all, ["card 6", "pay 5", "pay 3", "card 2", "pay 1"]);
+}
+
 #[test]
 fn report_years_come_from_the_data() {
     let (_root, hub) = common::mock_hub("n-years");

@@ -582,6 +582,93 @@ mod tests {
         );
     }
 
+    /// `serve` 在 stderr 上给人看的几种事件：每个请求一行（时间、方法、路径、状态、用时），启动时写明地址、
+    /// 运行的服务、为这次运行生成的令牌和网页的地址，网页准备好或用不了时各写一行。
+    #[test]
+    fn serve_events_read_as_lines_for_people() {
+        let paint = Paint::plain();
+        let request = human_event(
+            &serde_json::json!({ "type": "request", "method": "GET", "path": "/api/chat", "status": 404, "ms": 12.34 }),
+            paint,
+        );
+        let (time, rest) = request.split_once(' ').unwrap();
+        assert!(
+            time.len() == 8 && time.chars().filter(|c| *c == ':').count() == 2,
+            "{request}"
+        );
+        assert_eq!(rest, "GET /api/chat 404 12.3 ms\n");
+
+        let started = human_event(
+            &serde_json::json!({
+                "type": "server_started", "url": "http://127.0.0.1:5031", "insight": true,
+                "imageAutoDownload": true, "generatedToken": "tok-123", "uiUrl": "http://127.0.0.1:5031/ui/"
+            }),
+            paint,
+        );
+        for part in [
+            "Server started: http://127.0.0.1:5031",
+            "HTTP API, insight, image auto download",
+            "Access token:",
+            "tok-123",
+            "set http_api_token or pass --api-token",
+            "Web UI:",
+            "http://127.0.0.1:5031/ui/",
+        ] {
+            assert!(started.contains(part), "{part:?} in {started}");
+        }
+        let api_only = human_event(
+            &serde_json::json!({ "type": "server_started", "url": "http://h", "ui": false }),
+            paint,
+        );
+        assert!(api_only.contains("API only, no WebUI"), "{api_only}");
+        assert!(
+            !api_only.contains("insight") && !api_only.contains("Access token"),
+            "{api_only}"
+        );
+        let downloading = human_event(
+            &serde_json::json!({ "type": "server_started", "url": "http://h", "ui": false, "uiDownloading": true }),
+            paint,
+        );
+        assert!(!downloading.contains("API only"), "{downloading}");
+
+        let ready = human_event(
+            &serde_json::json!({ "type": "webui_ready", "uiUrl": "http://h/ui/" }),
+            paint,
+        );
+        assert!(
+            ready.contains("Web UI:") && ready.contains("http://h/ui/"),
+            "{ready}"
+        );
+        for (kept, then) in [
+            (true, "The version already here is shown."),
+            (false, "The API runs alone."),
+        ] {
+            let gone = human_event(
+                &serde_json::json!({ "type": "webui_unavailable", "kept": kept, "error": "offline" }),
+                paint,
+            );
+            assert!(
+                gone.contains("offline") && gone.ends_with(&format!("{then}\n")),
+                "{gone}"
+            );
+        }
+        assert_eq!(
+            human_event(
+                &serde_json::json!({ "type": "auto_download_started" }),
+                paint
+            ),
+            ""
+        );
+        let insight = human_event(
+            &serde_json::json!({ "type": "insight", "record": { "insight": "call Bob" } }),
+            paint,
+        );
+        assert!(
+            insight.starts_with("Insight record\n") && insight.contains("call Bob"),
+            "{insight}"
+        );
+    }
+
     #[test]
     fn finished_bars_have_no_eta() {
         let s = render_bar("x", 10, 10, 5, Some(3), 8, 0);
