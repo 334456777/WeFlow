@@ -195,6 +195,12 @@ fn parse_type49(content: &str, sender: Option<&str>, my_wxid: Option<&str>) -> S
     })
 }
 
+/// 文字消息（`local_type` 1）显示的文字：去掉控制字符和 `sender` 的发送者行。
+/// 按输入的原样保留，不做反转义：其中的 `&lt;` 就是输入的文字，与导出相同（#1208）；公众号的纯文字推送也这样读。
+pub(crate) fn text_message_text(content: &str, sender: Option<&str>) -> String {
+    strip_sender_line(&clean_utf16(content), sender)
+}
+
 /// 聊天窗口给任意消息显示的一行（[`ChatMessage::parsed_content`]）。
 /// `sender` 是消息的发送者（[`ChatMessage::sender_username`]），`my_wxid` 是账号的 wxid；
 /// 导出的文字见 [`crate::message::parse_message_content`]。
@@ -219,9 +225,8 @@ fn parsed_content(
     if local_type == 266287972401 {
         return pat_text(content);
     }
-    // 文本按输入的原样保留，不做反转义：其中的 `&lt;` 就是输入的文字，与导出相同（#1208）
     if local_type == 1 {
-        return strip_sender_line(&clean_utf16(content), sender);
+        return text_message_text(content, sender);
     }
     // app 消息的读法与导出相同，实体解码一次（#1263）
     let raw = clean_utf16(content);

@@ -2,6 +2,7 @@
 
 use serde_json::Value;
 
+use crate::chat_msg::text_message_text;
 use crate::contract::{BizArticle, BizMessage, PayRecord};
 use crate::message::xml::extract_xml_value;
 use weflow_native::msg_row::MsgRow;
@@ -185,21 +186,25 @@ fn without_section(xml: &str, tag: &str) -> String {
     }
 }
 
-/// 公众号的消息 `messages` 中的推送：图文推送是头条文章和随它发送的其他文章，纯文字推送是它的原文；
-/// 没有内容的消息跳过。
+/// 公众号的消息 `messages` 中的推送：图文推送是头条文章和随它发送的其他文章，纯文字推送（文字消息）是它的文字，
+/// 读法与聊天窗口相同；去掉首尾空白后没有内容的消息跳过。
 pub fn parse_biz_messages(messages: &[MsgRow]) -> Vec<BizMessage> {
     let mut result = Vec::new();
     for msg in messages {
         let content = msg.content.as_str();
-        if content.is_empty() {
+        if content.trim().is_empty() {
             continue;
         }
-        // 纯文字推送：微信保存的是原文，外面没有 XML
-        if !content.trim_start().starts_with('<') {
+        if msg.local_type == 1 {
+            let text = text_message_text(content, msg.sender.as_deref());
+            let text = text.trim();
+            if text.is_empty() {
+                continue;
+            }
             result.push(BizMessage {
                 local_id: Some(msg.local_id),
                 create_time: msg.create_time,
-                text: content.trim().to_string(),
+                text: text.to_string(),
                 title: String::new(),
                 description: String::new(),
                 url: String::new(),
@@ -377,6 +382,36 @@ mod tests {
         assert_eq!(parsed[0]["description"], "");
         assert_eq!(parsed[0]["url"], "");
         assert_eq!(parsed[0]["contentList"], json!([]));
+    }
+
+    #[test]
+    fn a_text_push_is_told_by_its_type_and_read_as_the_chat_window_reads_it() {
+        let texts = [
+            // 以 `<` 开头的文字仍是文字，不当成 XML 解析
+            row(1, 1700000000, 1, "<通知>明天停课"),
+            row(2, 1700000001, 1, "a\u{1}b\u{7f}c\n第二行"),
+        ];
+        let parsed = parse_biz_messages(&texts);
+        let read: Vec<(&str, &str)> = parsed
+            .iter()
+            .map(|m| (m.text.as_str(), m.title.as_str()))
+            .collect();
+        assert_eq!(read, [("<通知>明天停课", ""), ("abc\n第二行", "")]);
+        for (m, row) in parsed.iter().zip(&texts) {
+            let chat = text_message_text(&row.content, None);
+            assert_eq!(m.text, chat.trim(), "{:?}", row.content);
+        }
+    }
+
+    #[test]
+    fn a_message_of_only_white_space_is_no_push() {
+        let blank = [
+            row(1, 1700000000, 1, " \n\t "),
+            row(2, 1700000001, 49, "  "),
+            // 去掉控制字符后什么也不剩的文字
+            row(3, 1700000002, 1, "\u{1}\u{2}"),
+        ];
+        assert!(parse_biz_messages(&blank).is_empty());
     }
 
     #[test]
