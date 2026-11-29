@@ -22,19 +22,25 @@ trap 'rm -rf "$work"' EXIT
   echo "<!-- /bench -->"
 } > "$work/section.md"
 gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json body -q .body > "$work/body.md"
-awk -v f="$work/section.md" '
+# 读两遍正文：第一遍只看有没有结束标记（#1474）
+awk -v f="$work/section.md" -v anchor='<a name="weflow-download"></a>' '
+  function flush() { for (; blank > 0; blank--) print "" }
   { sub(/\r$/, "") }
-  /^<!-- bench -->$/ { skip = 1; next }
+  pass == 1 { if ($0 == "<!-- /bench -->") closed = 1; next }
+  # 旧的一节有结束标记时整节去掉；只有开始标记（说明被改坏了）时只去掉这个标记，不删它后面的内容
+  /^<!-- bench -->$/ { skip = closed; next }
   skip && /^<!-- \/bench -->$/ { skip = 0; after = 1; next }
+  # 去掉旧的一节时遇到下载的锚点就停下，下载一节不随它删掉
+  skip && $0 == anchor { skip = 0 }
   skip { next }
   after && $0 == "" { after = 0; next }
   { after = 0 }
-  $0 == "<a name=\"weflow-download\"></a>" && !done { while ((getline l < f) > 0) print l; print ""; done = 1 }
-  { print }
-  END { if (!done) { print ""; while ((getline l < f) > 0) print l } }
-' "$work/body.md" |
-  # 去掉末尾的空行：读到的正文以空行结尾，每次运行都会再多出几行
-  awk 'NF { for (; blank > 0; blank--) print ""; print; next } { blank++ }' > "$work/notes.md"
+  # 空行等到后面有内容时才写出：正文末尾的空行不写，这一节前面每次都只空一行
+  $0 == "" { blank++; next }
+  $0 == anchor && !done { flush(); while ((getline l < f) > 0) print l; print ""; done = 1 }
+  { flush(); print; printed = 1 }
+  END { if (!done) { if (printed) print ""; while ((getline l < f) > 0) print l } }
+' pass=1 "$work/body.md" pass=2 "$work/body.md" > "$work/notes.md"
 gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --notes-file "$work/notes.md"
 if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
   cat "$work/section.md" >> "$GITHUB_STEP_SUMMARY"

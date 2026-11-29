@@ -318,8 +318,29 @@ class ReleaseNotes(Publish):
                 self.assertEqual(done.returncode, 0, done.stderr)
                 before, marker, rest = self.body().partition("<!-- bench -->\n")
                 self.assertEqual(marker + rest, section(MEASURED))
-                self.assertTrue(before.startswith(notes.rstrip("\n") + "\n\n"), before)
-                self.assertEqual(before.strip("\n"), notes.strip("\n"))
+                # 只空一行，再次运行时也不再多出空行（#1474）
+                self.assertEqual(before, notes.rstrip("\n") + "\n\n")
+                first = self.body()
+                for _ in range(2):
+                    self.assertEqual(self.notes(MEASURED).returncode, 0)
+                    self.assertEqual(self.body(), first)
+
+    def test_empty_notes_get_only_the_section(self):
+        # 正文为空：这一节前面不空行，再次运行也一样（#1474）
+        self.world(releases=[{"tagName": TAG, "body": ""}])
+        for _ in range(2):
+            done = self.notes(MEASURED)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertEqual(self.body(), section(MEASURED))
+
+    def test_a_start_marker_without_its_end_keeps_the_rest(self):
+        # 改坏的说明只剩开始标记：只去掉这个标记，后面的内容（包括下载一节）都留着（#1474）
+        broken = published().replace(ANCHOR, "<!-- bench -->\n- 旧的\n\n" + ANCHOR)
+        self.world(releases=[{"tagName": TAG, "body": broken}])
+        done = self.notes(MEASURED)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        kept = published().replace(ANCHOR, "- 旧的\n\n" + ANCHOR)
+        self.assertEqual(self.body(), with_section(kept, section(MEASURED)))
 
     def test_nothing_changes_without_the_highlights(self):
         # 两份结果不能比较时 cli.mjs 不写 highlights.md
