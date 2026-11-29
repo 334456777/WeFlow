@@ -202,8 +202,8 @@ impl<'row> ContactRow<'row> {
 // ── 标签 ──
 
 impl ContactRow<'_> {
-    /// 联系人的标签名：`extra_buffer` 字段 30 中的标签 ID 在 `label_names`（ID → 名称，取自 `contact_label`）中
-    /// 查到的名称，按 ID 出现的顺序，重复的只列一次。
+    /// 联系人的标签名：`extra_buffer` 字段 30 中的标签 ID 在 `label_names` 中查到的名称，
+    /// 按 ID 出现的顺序，重复的只列一次；`label_names` 是取自 `contact_label` 的 ID 到名称的对应表。
     pub fn labels(&self, label_names: &HashMap<i64, String>) -> Vec<String> {
         static DIGITS: OnceLock<Regex> = OnceLock::new();
         let digits = rx(&DIGITS, r"\d+");
