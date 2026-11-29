@@ -57,7 +57,8 @@ async function start() {
   const fetch = vi.fn(async (_url: string) => { throw new TypeError('没有服务端'); });
   vi.stubGlobal('fetch', fetch);
   render(<App />);
-  await waitFor(() => expect(document.querySelector('.message-pane')?.textContent).toContain('改成讲 WeFlow 自己的'));
+  // 示例服务端是第一次加载时才编译的单独模块，负载高时要等好几秒
+  await waitFor(() => expect(document.querySelector('.message-pane')?.textContent).toContain('改成讲 WeFlow 自己的'), { timeout: 10_000 });
   return Object.assign(fetch, { answers: spy });
 }
 
@@ -65,7 +66,7 @@ async function start() {
 async function requestsOf(step: () => void, until?: () => void): Promise<string[]> {
   const from = asked.length;
   await act(async () => { step(); });
-  if (until) await waitFor(until);
+  if (until) await waitFor(until, { timeout: 5000 });
   await act(async () => {});
   await act(async () => {});
   return asked.slice(from).map(a => a.line);
@@ -121,7 +122,7 @@ describe('the pages while no server is connected, answered by the sample server 
     expect(within(ai).getByLabelText('AI 足迹总结').textContent).toMatch(/^上周上周里，大部分对话都围绕 WeFlow：.*（示例数据）$/);
     // 什么都没有发给服务端
     expect(fetch.mock.calls.filter(([url]) => String(url).includes('/api/'))).toEqual([]);
-  });
+  }, 15_000);
 
   it('database backup: what the sample backup holds and what it misses (#212)', async () => {
     await start();
@@ -138,7 +139,7 @@ describe('the pages while no server is connected, answered by the sample server 
     expect(manifest.querySelector('.backup-gap')?.textContent).toBe('1 个文件读不了，没有备份进去：msg/attach/9f2c/2026-11/Img/0025.dat');
     // 恢复要先填文件夹
     expect(screen.getByRole<HTMLButtonElement>('button', { name: '恢复' }).disabled).toBe(true);
-  });
+  }, 15_000);
 
   it('insight mailbox: how one insight was written, read as it opens (#210)', async () => {
     await start();
@@ -154,7 +155,7 @@ describe('the pages while no server is connected, answered by the sample server 
     });
     expect(await requestsOf(() => { fireEvent.click(within(insight).getByRole('button', { name: '收起生成过程' })); })).toEqual([]);
     expect(insight.querySelector('.insight-log')).toBeNull();
-  });
+  }, 15_000);
 
   it('group analytics: the messages of the first group by kind and hour, its members, and one member\'s messages (#207)', async () => {
     await start();
@@ -192,7 +193,7 @@ describe('the pages while no server is connected, answered by the sample server 
       `GET api/group/hours?chatroom-id=${DEV}`,
       `GET api/group/ranking?chatroom-id=${DEV}&limit=20`,
     ]);
-  });
+  }, 15_000);
 
   it('dual report: a friend picked from the people chatted with, this year and all years (#208)', async () => {
     await start();
@@ -225,7 +226,7 @@ describe('the pages while no server is connected, answered by the sample server 
       'POST report/dual/generate?friend=wxid_sample_ajie&year=0',
     ]);
     expect(screen.getByRole('article', { name: '阿远和阿杰的双人报告' }).querySelector('.report-big')?.textContent).toBe('3,094');
-  });
+  }, 15_000);
 
   it('Moments: who posts, named by the whole contact table, and one poster\'s posts (#202)', async () => {
     await start();
@@ -251,7 +252,7 @@ describe('the pages while no server is connected, answered by the sample server 
       'GET api/sns/timeline?limit=20&offset=0&user=wxid_sample_xiaolu',
     ]);
     expect(Array.from(document.querySelectorAll('.moment-text'), p => p.textContent)).toContain('收到花了 🌷 某人这次真的没加班');
-  });
+  }, 15_000);
 
   it('cache settings: the size of each part, and one part cleared after showing what goes (#213)', async () => {
     await start();
@@ -275,7 +276,7 @@ describe('the pages while no server is connected, answered by the sample server 
     expect(row('表情').querySelector('.cache-size')?.textContent).toBe('0 B');
     expect(screen.getByRole<HTMLButtonElement>('button', { name: '清理表情' }).disabled).toBe(true);
     expect(row('图片').querySelector('.cache-size')?.textContent).toBe('393.0 MB · 1,284 个文件');
-  });
+  }, 15_000);
 
   it('AI settings: a test of the sample model, and the models its service lists (#210)', async () => {
     await start();
@@ -299,7 +300,7 @@ describe('the pages while no server is connected, answered by the sample server 
     expect(screen.getByLabelText<HTMLInputElement>('模型').value).toBe('sample-reasoner');
     expect(screen.getByText('有未保存的修改。')).toBeTruthy();
     expect(screen.getByRole<HTMLButtonElement>('button', { name: '测试连接' }).disabled).toBe(true);
-  });
+  }, 15_000);
 
   it('a voice message plays the sample\'s sound, one at a time (#879)', async () => {
     await start();
@@ -336,7 +337,7 @@ describe('the pages while no server is connected, answered by the sample server 
     act(() => sounds[0].element.onplaying?.());
     act(() => sounds[0].element.onended?.());
     expect(screen.getByRole('button', { name: '播放语音，6″' }).classList.contains('idle')).toBe(true);
-  });
+  }, 15_000);
 
   it('says in its own words why a read failed that the server did not answer, unless it shows the page\'s own errors (#1421)', async () => {
     const { answers } = await start();
@@ -354,7 +355,7 @@ describe('the pages while no server is connected, answered by the sample server 
     const ai = card('footprint-ai');
     await requestsOf(() => { fireEvent.click(within(ai).getByRole('button', { name: /^总结/ })); }, () => expect(within(ai).getByRole('alert')).toBeTruthy());
     expect(within(ai).getByRole('alert').textContent).toBe("Cannot read properties of undefined (reading 'bytes')");
-  });
+  }, 15_000);
 
   it('settings that need a server say so and lead to the connection (#776)', async () => {
     await start();
@@ -370,5 +371,5 @@ describe('the pages while no server is connected, answered by the sample server 
     expect(rows.getByRole('button', { name: /^连接状态/ }).getAttribute('aria-current')).toBe('true');
     expect(screen.getByRole('region', { name: '连接状态' })).toBeTruthy();
     expect(section.closest('.settings-detail')?.hasAttribute('hidden')).toBe(true);
-  });
+  }, 15_000);
 });

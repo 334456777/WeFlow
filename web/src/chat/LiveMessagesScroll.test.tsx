@@ -1,5 +1,5 @@
-// 聊天窗口里消息的位置（#198、#199、#201）：在上方阅读时下面来的实时消息只计数，回到最新消息；跳转到搜索结果时
-// 停在那里并标出它；更早的一页加到上方时，原来最上面的消息留在原处，窗口滚到最顶端时也是（#159）。
+// 聊天窗口里消息的位置（#198、#199、#201）：在上方阅读时下面来的实时消息只计数，回到最新消息；
+// 跳转到搜索结果时停在那里并标出它；更早的一页加到上方时，原来最上面的消息留在原处，窗口滚到最顶端时也是（#159）。
 import { useRef } from 'react';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from '#test';
