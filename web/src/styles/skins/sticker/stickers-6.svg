@@ -3,14 +3,14 @@
     <feDropShadow dx="1.5" dy="3" stdDeviation="1.6" flood-color="#60260e" flood-opacity=".35"/>
   </filter>
   <g stroke="#fffdf7" stroke-width="7" stroke-linejoin="round" paint-order="stroke">
-    <!-- a cup of coffee, steaming -->
+    <!-- 一杯冒着热气的咖啡 -->
     <g transform="translate(68 72) rotate(-6)" filter="url(#lift)">
       <path d="M-24 -6 L24 -6 L20 26 Q18 32 12 32 L-12 32 Q-18 32 -20 26 Z M24 2 q14 0 12 12 q-2 10 -14 8" fill="#fff4e4"/>
       <path d="M-22 4 L22 4 L20 14 L-20 14 Z" fill="#c98b5e" stroke="none"/>
       <g stroke="none" fill="#2a1e18"><circle cx="-7" cy="20" r="2.2"/><circle cx="7" cy="20" r="2.2"/></g>
       <path d="M-8 -14 c-5 -6 5 -10 0 -18 M4 -14 c-5 -6 5 -10 0 -18" fill="none" stroke="#fffdf7" stroke-width="3.5" stroke-linecap="round" paint-order="normal"/>
     </g>
-    <!-- a doughnut -->
+    <!-- 甜甜圈 -->
     <g transform="translate(150 132) rotate(16)" filter="url(#lift)">
       <circle r="28" fill="#f6cd62"/>
       <path d="M-24 -6 Q-26 -24 -6 -26 Q14 -28 24 -10 Q28 4 20 8 Q12 4 4 10 Q-6 14 -12 6 Q-20 4 -24 -6 Z" fill="#f4afa0" stroke="none"/>
@@ -18,7 +18,7 @@
       <path d="M-14 -16 l4 2 M8 -20 l2 4 M16 -6 l-4 2 M-18 -2 l3 -3 M2 -14 l-3 3" stroke="#fffdf7" stroke-width="2.4" stroke-linecap="round" paint-order="normal"/>
       <path d="M-4 -20 l3 2 M12 -12 l2 3" stroke="#9dd3da" stroke-width="2.4" stroke-linecap="round" paint-order="normal"/>
     </g>
-    <!-- two cherries -->
+    <!-- 两颗樱桃 -->
     <g transform="translate(74 188) rotate(-10)" filter="url(#lift)">
       <path d="M-12 8 Q-6 -16 4 -26 Q8 -10 14 8" fill="none" stroke-width="9"/>
       <path d="M-12 8 Q-6 -16 4 -26 Q8 -10 14 8" fill="none" stroke="#5f9d72" stroke-width="3" paint-order="normal"/>

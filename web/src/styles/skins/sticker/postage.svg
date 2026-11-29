@@ -2,13 +2,13 @@
   <filter id="lift" x="-30%" y="-30%" width="160%" height="160%">
     <feDropShadow dx="1.5" dy="3" stdDeviation="1.6" flood-color="#60260e" flood-opacity=".35"/>
   </filter>
-  <!-- ink that did not take everywhere -->
+  <!-- 墨迹，有些地方没有印上 -->
   <filter id="ink" x="-10%" y="-10%" width="120%" height="120%">
     <feTurbulence type="fractalNoise" baseFrequency=".9" seed="3" result="grit"/>
     <feColorMatrix in="grit" values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  -2 0 0 0 1.6" result="mask"/>
     <feComposite in="SourceGraphic" in2="mask" operator="in"/>
   </filter>
-  <!-- the perforations: dots along the edge, half of each cut out of the paper -->
+  <!-- 齿孔：沿着边缘的一圈圆点，每个都有一半从纸上挖掉 -->
   <mask id="perf-big" maskUnits="userSpaceOnUse" x="-50" y="-60" width="100" height="120">
     <rect x="-36" y="-44" width="72" height="88" fill="#fff"/>
     <rect x="-36" y="-44" width="72" height="88" fill="none" stroke="#000" stroke-width="5" stroke-dasharray="0 8" stroke-linecap="round"/>
@@ -22,14 +22,14 @@
   <pattern id="airmail" width="10" height="10" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
     <rect width="10" height="10" fill="#fffdf7"/><rect width="3.5" height="10" fill="#e8735f"/><rect x="5" width="3.5" height="10" fill="#5b6aa8"/>
   </pattern>
-  <!-- an airmail label -->
+  <!-- 航空邮件的标签 -->
   <g transform="translate(58 196) rotate(-6)" filter="url(#lift)">
     <rect x="-40" y="-18" width="80" height="36" rx="2" fill="url(#airmail)"/>
     <rect x="-33" y="-11" width="66" height="22" fill="#fffdf7"/>
     <path d="M-12 2 L14 -8 L2 9 Z" fill="#9dd3da" stroke="#2a1e18" stroke-width="1.2" stroke-linejoin="round"/>
     <path d="M-12 2 L14 -8 L-2 4 L-4 10 Z" fill="#fff4e4" stroke="#2a1e18" stroke-width="1.2" stroke-linejoin="round"/>
   </g>
-  <!-- a stamp of the hills at sunset -->
+  <!-- 画着日落时的山丘的邮票 -->
   <g transform="translate(76 86) rotate(-8)">
     <g filter="url(#lift)"><rect x="-36" y="-44" width="72" height="88" fill="#fffdf7" mask="url(#perf-big)"/></g>
     <g clip-path="url(#view-big)">
@@ -41,7 +41,7 @@
     <path d="M-20 32 h16 M-20 37 h10" stroke="#2a1e18" stroke-width="2" stroke-linecap="round"/>
     <path d="M18 34 C12 30 14 26 18 29 C22 26 24 30 18 34 Z" fill="#e8735f"/>
   </g>
-  <!-- a stamp of a flower -->
+  <!-- 画着一朵花的邮票 -->
   <g transform="translate(146 128) rotate(9)">
     <g filter="url(#lift)"><rect x="-30" y="-36" width="60" height="72" fill="#fffdf7" mask="url(#perf-small)"/></g>
     <g clip-path="url(#view-small)">
@@ -52,7 +52,7 @@
     </g>
     <path d="M-16 26 h12 M8 26 h8" stroke="#2a1e18" stroke-width="2" stroke-linecap="round"/>
   </g>
-  <!-- the postmark across both -->
+  <!-- 盖在两张邮票上的邮戳 -->
   <g filter="url(#ink)" fill="none" stroke="#3e4c8f" stroke-linecap="round" opacity=".85">
     <circle cx="104" cy="112" r="22" stroke-width="2.4"/>
     <circle cx="104" cy="112" r="16" stroke-width="1.2"/>
