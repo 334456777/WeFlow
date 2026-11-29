@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import { ArrowSquareOut, CircleNotch, FileText, VideoCamera } from '@phosphor-icons/react';
 import { ApiError } from '../api/client';
 import { getResources, RESOURCE_PAGE, type Resource, type ResourcePage, type ResourceType } from '../api/details';
-import { useGathered, useLive } from '../api/live';
+import { LIVE_READ_MS, useGathered, useLive } from '../api/live';
 import { mediaUrl, type ParsedMessage } from '../api/messages';
 import { HoverTrack } from '../HoverTrack';
 import { Segmented } from '../Segmented';
@@ -74,7 +74,7 @@ export function MediaPanel({ sessionId, active = true, onOpen }: { sessionId: st
   }, [sessionId, filter, round, active]);
 
   // 刚发的图片或文件出现在最上面（#201）；连续的消息合并成一次读取
-  const refresh = useGathered(() => setRound(n => n + 1));
+  const refresh = useGathered(() => setRound(n => n + 1), LIVE_READ_MS);
   useLive(event => {
     if (event.type === 'resumed' || event.sessionId === sessionId) refresh();
   });

@@ -2,7 +2,7 @@
 // `biz pay-records` 没有筛选参数，所以按日期和收款方筛选由页面自己做。
 import { useEffect, useRef, useState } from 'react';
 import { ApiError } from '../api/client';
-import { useGathered, useLive } from '../api/live';
+import { LIVE_READ_MS, useGathered, useLive } from '../api/live';
 import { t } from '../i18n';
 import { getPayRecords, paymentOf, PAY_PAGE, PAY_SESSIONS, type Payment } from '../api/pay';
 import { dayOf } from '../format';
@@ -19,7 +19,7 @@ export function usePayments(enabled: boolean, scope: number): [PaymentsState, ()
   const [round, setRound] = useState(0);
   // 只要服务端和账号没变、这期间也不可能来了新通知，离开页面再回来时保留已读到的记录
   const read = useRef<string | null>(null);
-  const refresh = useGathered(() => setRound(n => n + 1));
+  const refresh = useGathered(() => setRound(n => n + 1), LIVE_READ_MS);
   useLive(event => {
     if (event.type === 'resumed' || PAY_SESSIONS.includes(event.sessionId)) refresh();
   });

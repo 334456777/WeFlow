@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from '#test';
-import { emitLive, LIVE_COMMAND_MS } from '../api/live';
+import { emitLive, LIVE_READ_MS } from '../api/live';
 import { MediaPanel } from './MediaPanel';
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.useRealTimers(); });
@@ -48,7 +48,7 @@ it('reads a burst of live messages once and keeps the older pages shown (#201)',
 
   act(() => { for (let i = 0; i < 3; i++) emitLive({ type: 'message.new', sessionId: 'person' }); });
   emitLive({ type: 'message.new', sessionId: 'someone else' });
-  await act(async () => { await vi.advanceTimersByTimeAsync(LIVE_COMMAND_MS - 1); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(LIVE_READ_MS - 1); });
   expect(fetch).toHaveBeenCalledTimes(2);
   await act(async () => { await vi.advanceTimersByTimeAsync(1); });
   expect(fetch).toHaveBeenCalledTimes(3);
