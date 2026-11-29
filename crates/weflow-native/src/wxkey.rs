@@ -277,6 +277,8 @@ impl WxKey {
 fn macos_db_key_error(message: String) -> DbKeyError {
     if message == "interrupted by user" {
         DbKeyError::Interrupted
+    } else if crate::macos_key_helper::attach::is_no_such_process(&message) {
+        DbKeyError::NoSuchProcess(message)
     } else if message.starts_with("HOOK_TIMEOUT") {
         DbKeyError::Timeout
     } else if let Some(reason) = message.strip_prefix("scan:") {
@@ -304,6 +306,8 @@ fn macos_db_key_error(message: String) -> DbKeyError {
 pub enum DbKeyError {
     /// 无法打开微信进程（需要管理员权限，或者安全软件阻止了访问）。
     AccessDenied(String),
+    /// 没有这个进程：微信已经退出（macOS，#1466）。
+    NoSuchProcess(String),
     /// 超时前没有得到密钥：用户没有登录，或者微信没有用到密钥。
     Timeout,
     /// 运行被中断（Ctrl+C）。
@@ -321,6 +325,7 @@ impl std::fmt::Display for DbKeyError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::AccessDenied(d) => write!(f, "access denied: cannot open the WeChat process: {d}"),
+            Self::NoSuchProcess(d) => write!(f, "no such process: {d}"),
             Self::Timeout => write!(f, "timed out waiting for the key; log in to WeChat, or restart it, while the command is running"),
             Self::Interrupted => write!(f, "interrupted by user"),
             Self::NotReady(m) | Self::Unsupported(m) | Self::Other(m) => write!(f, "{m}"),
@@ -370,6 +375,17 @@ mod tests {
         ] {
             assert_eq!(kind(denied), DbKeyError::AccessDenied(denied.to_string()));
         }
+        // 已经退出的进程同样取不到 task 端口，但不是没有权限（#1466）
+        for gone in [
+            "attach:no_such_process:task_for_pid(5): (os/kern) failure",
+            "ERROR:ATTACH_FAILED:no_such_process:task_for_pid(5): (os/kern) failure",
+        ] {
+            assert_eq!(kind(gone), DbKeyError::NoSuchProcess(gone.to_string()));
+        }
+        assert_eq!(
+            kind("attach:no_such_process:task_for_pid(5): (os/kern) failure").to_string(),
+            "no such process: attach:no_such_process:task_for_pid(5): (os/kern) failure"
+        );
         assert_eq!(
             kind("CANNOT_GET_EXEC_PATH: pid 42"),
             DbKeyError::NotReady("CANNOT_GET_EXEC_PATH: pid 42".into())
@@ -404,9 +420,9 @@ mod tests {
         }
     }
 
-    /// 经公开的入口在不是微信的进程上取钥（Apple Silicon）：已经退出的进程和普通用户运行时其他程序的进程取不到
-    /// task 端口，判断为没有权限；本进程取得到，但其中没有微信的模块，判断为不支持。都在挂钩之前失败，
-    /// 不报告「已挂钩」。
+    /// 经公开的入口在不是微信的进程上取钥（Apple Silicon）：已经退出的进程取不到 task 端口，判断为进程不存在
+    /// （#1466）；普通用户运行时其他程序的进程也取不到，判断为没有权限；本进程取得到，但其中没有微信的模块，
+    /// 判断为不支持。都在挂钩之前失败，不报告「已挂钩」。
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     #[test]
     fn a_process_that_is_gone_or_is_not_wechat_gives_no_key_on_apple_silicon() {
@@ -423,10 +439,15 @@ mod tests {
                 &mut |_| {},
             )
         };
+        assert_eq!(
+            get(gone_pid()),
+            Err(DbKeyError::NoSuchProcess(
+                "attach:no_such_process:task_for_pid(5): (os/kern) failure".into()
+            ))
+        );
         let denied = Err(DbKeyError::AccessDenied(
             "attach:task_for_pid(5): (os/kern) failure".into(),
         ));
-        assert_eq!(get(gone_pid()), denied);
         if !running_as_root() {
             let sleeper = Sleeper::spawn();
             assert_eq!(get(sleeper.pid()), denied);

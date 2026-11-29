@@ -179,7 +179,7 @@ mod tests {
     }
 
     /// 辅助程序在各种进程上的失败输出，逐条检查 JSON 和退出码（都为 0）：
-    /// 已经退出的进程、其他程序的进程附加失败，`result` 写明 `task_for_pid` 的错误；
+    /// 已经退出的进程、其他程序的进程附加失败，`result` 写明 `task_for_pid` 的错误，已经退出的进程另外写明进程不存在；
     /// 本进程能附加，但其中没有微信的模块，扫描失败。普通用户才检查其他程序的进程，root 能附加它。
     /// macOS 以外的平台上没有这个辅助程序，附加总是失败。
     #[test]
@@ -203,7 +203,14 @@ mod tests {
                     .to_string(),
                 0,
             );
-            assert_eq!(run(gone_pid()), attach_failed);
+            assert_eq!(
+                run(gone_pid()),
+                (
+                    "{\"success\":false,\"result\":\"ERROR:ATTACH_FAILED:no_such_process:task_for_pid(5): (os/kern) failure\"}\n"
+                        .to_string(),
+                    0
+                )
+            );
             if !running_as_root() {
                 let sleeper = Sleeper::spawn();
                 assert_eq!(run(sleeper.pid()), attach_failed);

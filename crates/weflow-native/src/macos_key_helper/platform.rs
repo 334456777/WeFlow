@@ -27,6 +27,7 @@ use mach2::vm::{mach_vm_protect, mach_vm_read_overwrite, mach_vm_region, mach_vm
 use mach2::vm_region::{vm_region_basic_info_64, VM_REGION_BASIC_INFO_64};
 use mach2::vm_types::{integer_t, mach_vm_address_t, mach_vm_size_t, vm_offset_t};
 
+use super::attach;
 use super::locator;
 use super::module;
 use super::process;
@@ -86,12 +87,18 @@ fn mach_error(kr: i32) -> String {
     }
 }
 
+/// 进程 `pid` 的 task 端口。
+///
+/// 失败时返回 `task_for_pid` 的错误码和说明；进程已经不存在时前面加上 [`attach::NO_SUCH_PROCESS`]。
 pub(super) fn task_port(pid: u32) -> Result<task_t, String> {
     let mut task = 0;
     // SAFETY: `this_task()` 是本进程的 task 端口，`task` 是接收新端口权限的存活局部变量。
     let kr = unsafe { libc::task_for_pid(this_task(), pid as libc::pid_t, &raw mut task) };
     if kr != KERN_SUCCESS {
-        return Err(format!("task_for_pid({kr}): {}", mach_error(kr)));
+        return Err(attach::task_port_error(
+            format!("task_for_pid({kr}): {}", mach_error(kr)),
+            attach::process_exists(pid),
+        ));
     }
     Ok(task)
 }
@@ -455,7 +462,8 @@ impl Hook {
     ///
     /// # Errors
     ///
-    /// `task_for_pid` 失败时返回 `attach:…`，找不到 sink 时返回 `scan:…`；
+    /// `task_for_pid` 失败时返回 `attach:…`（进程已经不存在时为 `attach:no_such_process:…`），找不到 sink 时返回
+    /// `scan:…`；
     /// 附加、读取原指令或写入断点失败时返回对应的报错，如 `ptrace_attach_failed:…`、`attach_wait_timeout`、
     /// `patch_breakpoint_failed:…`。
     pub fn start(pid: u32, timeout: Duration) -> Result<Self, String> {

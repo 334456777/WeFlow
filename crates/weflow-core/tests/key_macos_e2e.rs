@@ -135,6 +135,38 @@ fn wechat_is_listed_and_reading_it_needs_sudo() {
     }
 }
 
+/// 已经退出并被回收的进程，与刚退出的微信一样：`key image-mem --pid` 和 Apple Silicon 上的 `key db --pid`
+/// 说明微信已经不在运行，不提示用 `sudo` 运行，以 root 运行时也一样（#1466）。
+#[test]
+fn a_process_that_is_gone_is_not_running() {
+    let (_root, hub) = common::mock_hub("key-macos-gone");
+    let mut child = Command::new("/usr/bin/true").spawn().unwrap();
+    child.wait().unwrap();
+    let pid = child.id();
+    let gone = format!(
+        "WeChat is not running: there is no process with pid {pid}\nOpen WeChat, then run the command again; `weflow key processes` lists WeChat's processes."
+    );
+    let read = hub
+        .key_image_mem(Some(pid), Some(&"00".repeat(16)))
+        .unwrap_err();
+    assert_eq!(
+        (read.code.as_str(), read.exit_code, read.message.as_str()),
+        ("runtime_error", 1, gone.as_str())
+    );
+    // Intel 上 `key db` 用 DTrace 读密钥，不经过 `task_for_pid`
+    if cfg!(target_arch = "aarch64") {
+        let hooked = hub.key_db(Some(pid), 5).unwrap_err();
+        assert_eq!(
+            (
+                hooked.code.as_str(),
+                hooked.exit_code,
+                hooked.message.as_str()
+            ),
+            ("runtime_error", 1, gone.as_str())
+        );
+    }
+}
+
 /// Apple Silicon 上挂钩之前先在微信的代码里找接收密钥的位置：这个测试进程能附加，但其中没有微信的模块，
 /// `key db` 说明找不到这个位置、要确认什么，并写明原因。
 #[cfg(target_arch = "aarch64")]

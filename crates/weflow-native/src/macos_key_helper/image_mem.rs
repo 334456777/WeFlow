@@ -7,6 +7,7 @@ use mach2::vm::mach_vm_region;
 use mach2::vm_region::{vm_region_basic_info_64, VM_REGION_BASIC_INFO_64};
 use mach2::vm_types::{integer_t, mach_vm_size_t};
 
+use super::attach;
 use super::platform::{deallocate_task, read_memory, task_port, this_task};
 use crate::image_key_scan::{find_key, Block, MemoryScanError, READ_OVERLAP};
 
@@ -18,14 +19,18 @@ const MAX_MAPPING: u64 = 0x320_0001;
 ///
 /// # Errors
 ///
-/// 没有 root 权限等原因使 `task_for_pid` 拒绝给出微信的 task 端口时，
-/// 返回 [`MemoryScanError::PermissionDenied`]。
+/// 进程 `pid` 不存在时返回 [`MemoryScanError::NoSuchProcess`]；进程还在、但没有 root 权限等原因使 `task_for_pid`
+/// 拒绝给出微信的 task 端口时，返回 [`MemoryScanError::PermissionDenied`]。
 pub fn scan_image_key(
     pid: u32,
     ciphertexts: &[Block],
     accept: &mut dyn FnMut(&Block) -> bool,
 ) -> Result<Option<Block>, MemoryScanError> {
-    let task = task_port(pid).map_err(MemoryScanError::PermissionDenied)?;
+    let task =
+        task_port(pid).map_err(|error| match error.strip_prefix(attach::NO_SUCH_PROCESS) {
+            Some(detail) => MemoryScanError::NoSuchProcess(detail.to_string()),
+            None => MemoryScanError::PermissionDenied(error),
+        })?;
     let result = scan(task, ciphertexts, accept);
     deallocate_task(task);
     Ok(result)
@@ -94,15 +99,20 @@ mod tests {
     /// JFIF 格式的 JPEG 的第一个块，微信的缩略图就是这样开头的。
     const JFIF: Block = *b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01";
 
-    /// 取不到 task 端口的进程（已经退出的进程，普通用户运行时其他程序的进程）报告为没有权限，写明 `task_for_pid`
-    /// 的错误，`key image-mem` 据此提示用 `sudo` 运行。
+    /// 取不到 task 端口时写明 `task_for_pid` 的错误：已经退出的进程报告为进程不存在（#1466），
+    /// 普通用户运行时其他程序的进程报告为没有权限，`key image-mem` 据此提示用 `sudo` 运行。
     #[test]
     fn a_process_whose_task_port_is_refused_says_why() {
-        let denied = MemoryScanError::PermissionDenied("task_for_pid(5): (os/kern) failure".into());
+        let gone = MemoryScanError::NoSuchProcess("task_for_pid(5): (os/kern) failure".into());
         assert_eq!(
             scan_image_key(gone_pid(), &[JFIF], &mut |_| true),
-            Err(denied.clone())
+            Err(gone.clone())
         );
+        assert_eq!(
+            gone.to_string(),
+            "no such process: task_for_pid(5): (os/kern) failure"
+        );
+        let denied = MemoryScanError::PermissionDenied("task_for_pid(5): (os/kern) failure".into());
         assert_eq!(
             denied.to_string(),
             "permission denied reading WeChat's memory: task_for_pid(5): (os/kern) failure"
