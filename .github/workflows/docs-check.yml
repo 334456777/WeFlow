@@ -1,10 +1,11 @@
 name: Docs check
 
-# 改动 README、CLAUDE.md、skill（.agents/skills）或指向它们的符号链接（AGENTS.md、.claude/skills），或者改动
-# Rust 代码和 Makefile 以外带注释的源文件（网页、工作流、脚本、HTML 导出的模板、SVG、.gitignore 这类配置）时，
-# 运行 `make docs-check`：README、CLAUDE.md 和 skill 中的相对链接和锚点都有效，汉字旁的逗号是全角的，
-# 每个 skill 都有 Agent Skills 格式的 front matter，符号链接检出为链接；代码注释里汉字旁的标点是全角的，
-# 不在两个汉字之间断行，一行不超过 120 列。Rust 代码和 Makefile 在 ci.yml 检查的路径里，由 ci.yml 运行这项检查。
+# 改动 README、CLAUDE.md、skill（.agents/skills）、子智能体的定义（.agents/agents）或指向它们的符号链接
+# （AGENTS.md、.claude/skills、.claude/agents），或者改动 Rust 代码和 Makefile 以外带注释的源文件
+# （网页、工作流、脚本、HTML 导出的模板、SVG、.gitignore 这类配置）时，运行 `make docs-check`：
+# 这些 Markdown 中的相对链接和锚点都有效，汉字旁的逗号是全角的，每个 skill 和子智能体的定义都有合格的
+# front matter，符号链接检出为链接；代码注释里汉字旁的标点是全角的，不在两个汉字之间断行，一行不超过 120 列。
+# Rust 代码和 Makefile 在 ci.yml 检查的路径里，由 ci.yml 运行这项检查。
 #
 # 每个 PR 都运行这个工作流，main 的 ruleset 要求的检查 `Docs check passed` 因此总有结果：
 # `changes` 作业读取 PR 改动的文件，其中包含 `on.push` 的路径时才运行 `make docs-check`。
@@ -19,7 +20,9 @@ on:
       - "CLAUDE.md"
       - "AGENTS.md"
       - ".agents/skills/**"
+      - ".agents/agents/**"
       - ".claude/skills"
+      - ".claude/agents"
       - ".github/workflows/docs-check.yml"
       # 检查注释的文件类型（见 `crates/weflow-native/tests/docs_consistency/comments.rs`），Rust 代码和 Makefile 除外
       - "**.ts"
@@ -51,8 +54,8 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  # 按 PR 的文件路径（改名的文件也看旧路径）判断它是否改了 `on.push` 的路径：README、CLAUDE.md、skill，
-  # 或者 Rust 代码和 Makefile 以外带注释的源文件。推送和手动运行时都运行检查。
+  # 按 PR 的文件路径（改名的文件也看旧路径）判断它是否改了 `on.push` 的路径：README、CLAUDE.md、skill、
+  # 子智能体的定义，或者 Rust 代码和 Makefile 以外带注释的源文件。推送和手动运行时都运行检查。
   changes:
     name: changes
     runs-on: ubuntu-latest
@@ -75,8 +78,8 @@ jobs:
           docs=false
           while read -r path; do
             case "$path" in
-              README.md | README.zh-CN.md | CLAUDE.md | AGENTS.md | .agents/skills/* | .claude/skills | \
-                .github/workflows/docs-check.yml) docs=true ;;
+              README.md | README.zh-CN.md | CLAUDE.md | AGENTS.md | .agents/skills/* | .agents/agents/* | \
+                .claude/skills | .claude/agents | .github/workflows/docs-check.yml) docs=true ;;
               # `case` 的 `*` 也匹配 `/`：`*.ts` 是任何目录下的 `.ts`，`*.gitignore` 包括根目录的 `.gitignore`
               *.ts | *.tsx | *.js | *.mjs | *.css | *.html | *.svg | *.py | *.sh | *.ps1 | *.yml | *.yaml | *.toml | \
                 *.gitignore | *.gitattributes | *.npmrc) docs=true ;;
