@@ -1190,8 +1190,8 @@ unsafe extern "C" fn io_device_characteristics(_: *mut ffi::sqlite3_file) -> c_i
 mod tests {
     use super::*;
     use crate::sqlcipher::testutil::{
-        encrypt_db, encrypt_page, encrypt_wal, encrypted_wal_header, plain_db, wal_checksum_be,
-        KEY, SALT,
+        encrypt_db, encrypt_page, encrypt_wal, encrypted_wal_header, plain_db, push_wal_frame, KEY,
+        SALT,
     };
 
     fn temp_dir(tag: &str) -> crate::fixture::TestDir {
@@ -1287,21 +1287,8 @@ mod tests {
     fn wal_page_1(cipher: &PageCipher, plain: &[u8], salt: (u32, u32)) -> Vec<u8> {
         let mut wal = encrypted_wal_header(salt);
         let first_page = encrypt_page(cipher, 1, &plain[..PAGE_SIZE], [7; 16]);
-        let sum = (
-            u32::from_be_bytes(wal[24..28].try_into().unwrap()),
-            u32::from_be_bytes(wal[28..32].try_into().unwrap()),
-        );
         let pages = (plain.len() / PAGE_SIZE) as u32;
-        let mut fh = Vec::new();
-        fh.extend(1u32.to_be_bytes());
-        fh.extend(pages.to_be_bytes());
-        fh.extend(salt.0.to_be_bytes());
-        fh.extend(salt.1.to_be_bytes());
-        let s = wal_checksum_be(&first_page, wal_checksum_be(&fh[..8], sum));
-        fh.extend(s.0.to_be_bytes());
-        fh.extend(s.1.to_be_bytes());
-        wal.extend(fh);
-        wal.extend(first_page);
+        push_wal_frame(&mut wal, 1, pages, salt, &first_page);
         wal
     }
 

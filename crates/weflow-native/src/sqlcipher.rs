@@ -706,21 +706,45 @@ pub mod testutil {
         })
     }
 
-    /// 大端 WAL 的 SQLite 校验和，从 `sum` 接着累加。
-    pub fn wal_checksum_be(data: &[u8], sum: (u32, u32)) -> (u32, u32) {
-        wal_checksum(data, true, sum.0, sum.1)
-    }
-
     /// 代次（盐）为 `salt` 的 WAL 的 32 字节头。
     pub fn encrypted_wal_header(salt: (u32, u32)) -> Vec<u8> {
         let mut h = Vec::new();
         for v in [0x377f0683u32, 3007000, PAGE_SIZE as u32, 0, salt.0, salt.1] {
             h.extend(v.to_be_bytes());
         }
-        let (c0, c1) = wal_checksum_be(&h, (0, 0));
+        let (c0, c1) = wal_checksum(&h, true, 0, 0);
         h.extend(c0.to_be_bytes());
         h.extend(c1.to_be_bytes());
         h
+    }
+
+    /// 在 `wal` 末尾追加第 `pgno` 页的一帧：`page` 是加密后的页，帧头写着代次 `salt`；
+    /// `commit` 不为 0 时这一帧提交事务，值是提交后数据库的页数。
+    /// 帧的校验和接着 `wal` 中最后一个校验和（最后一帧的，还没有帧时是头的）累加。
+    pub fn push_wal_frame(
+        wal: &mut Vec<u8>,
+        pgno: u32,
+        commit: u32,
+        salt: (u32, u32),
+        page: &[u8],
+    ) {
+        // 头的校验和是它的最后 8 字节；帧头有 24 字节，校验和也是它的最后 8 字节，帧头之后是一页
+        let at = if wal.len() == 32 {
+            24
+        } else {
+            wal.len() - PAGE_SIZE - 8
+        };
+        let (s0, s1) = (be32(&wal[at..at + 4]), be32(&wal[at + 4..at + 8]));
+        let mut fh = Vec::new();
+        for v in [pgno, commit, salt.0, salt.1] {
+            fh.extend(v.to_be_bytes());
+        }
+        let (s0, s1) = wal_checksum(&fh[..8], true, s0, s1);
+        let (s0, s1) = wal_checksum(page, true, s0, s1);
+        fh.extend(s0.to_be_bytes());
+        fh.extend(s1.to_be_bytes());
+        wal.extend(fh);
+        wal.extend_from_slice(page);
     }
 
     /// 只含一个已提交事务的 WAL，这个事务把明文映像 `base` 变成 `newer`：每个不同的页或新页各一帧。`base`
@@ -732,10 +756,6 @@ pub mod testutil {
         salt: (u32, u32),
     ) -> Vec<u8> {
         let mut wal = encrypted_wal_header(salt);
-        let mut sum = (
-            u32::from_be_bytes([wal[24], wal[25], wal[26], wal[27]]),
-            u32::from_be_bytes([wal[28], wal[29], wal[30], wal[31]]),
-        );
         let pages = (newer.len() / PAGE_SIZE) as u32;
         let changed: Vec<u32> = (1..=pages)
             .filter(|&pgno| {
@@ -746,17 +766,9 @@ pub mod testutil {
         for (i, &pgno) in changed.iter().enumerate() {
             let at = (pgno as usize - 1) * PAGE_SIZE;
             let page = encrypt_page(cipher, pgno, &newer[at..at + PAGE_SIZE], [0x55; 16]);
-            let mut fh = Vec::new();
-            fh.extend(pgno.to_be_bytes());
             // 最后一帧提交事务，并给出数据库的页数
-            fh.extend((if i + 1 == changed.len() { pages } else { 0 }).to_be_bytes());
-            fh.extend(salt.0.to_be_bytes());
-            fh.extend(salt.1.to_be_bytes());
-            sum = wal_checksum_be(&page, wal_checksum_be(&fh[..8], sum));
-            fh.extend(sum.0.to_be_bytes());
-            fh.extend(sum.1.to_be_bytes());
-            wal.extend(fh);
-            wal.extend(page);
+            let commit = if i + 1 == changed.len() { pages } else { 0 };
+            push_wal_frame(&mut wal, pgno, commit, salt, &page);
         }
         wal
     }
@@ -950,40 +962,6 @@ mod tests {
         }
     }
 
-    fn wal_header(salt1: u32, salt2: u32) -> Vec<u8> {
-        let mut h = Vec::new();
-        for v in [0x377f0683u32, 3007000, PAGE_SIZE as u32, 0, salt1, salt2] {
-            h.extend(v.to_be_bytes());
-        }
-        let (c0, c1) = wal_checksum(&h, true, 0, 0);
-        h.extend(c0.to_be_bytes());
-        h.extend(c1.to_be_bytes());
-        h
-    }
-
-    /// 追加一个带有已加密的 `page` 的 WAL 帧，返回累积的校验和。
-    fn push_frame(
-        wal: &mut Vec<u8>,
-        sum: (u32, u32),
-        pgno: u32,
-        commit: u32,
-        salts: (u32, u32),
-        page: &[u8],
-    ) -> (u32, u32) {
-        let mut fh = Vec::new();
-        fh.extend(pgno.to_be_bytes());
-        fh.extend(commit.to_be_bytes());
-        fh.extend(salts.0.to_be_bytes());
-        fh.extend(salts.1.to_be_bytes());
-        let s = wal_checksum(&fh[..8], true, sum.0, sum.1);
-        let s = wal_checksum(page, true, s.0, s.1);
-        fh.extend(s.0.to_be_bytes());
-        fh.extend(s.1.to_be_bytes());
-        wal.extend(fh);
-        wal.extend(page);
-        s
-    }
-
     #[test]
     fn wal_committed_frames_override_main_and_uncommitted_tail_is_ignored() {
         let cipher = PageCipher::derive(&KEY, &SALT);
@@ -997,31 +975,18 @@ mod tests {
         let newest = plain_db(&["never-committed"]);
 
         let salts = (0xdead_beef, 0x0102_0304);
-        let mut wal = wal_header(salts.0, salts.1);
-        let mut sum = (be32(&wal[24..28]), be32(&wal[28..32]));
+        let mut wal = encrypted_wal_header(salts);
         let db_pages = (old.len() / PAGE_SIZE) as u32;
         for pgno in 1..=db_pages {
             let pg = &newer[(pgno as usize - 1) * PAGE_SIZE..pgno as usize * PAGE_SIZE];
             let commit = if pgno == db_pages { db_pages } else { 0 };
-            sum = push_frame(
-                &mut wal,
-                sum,
-                pgno,
-                commit,
-                salts,
-                &encrypt_page(&cipher, pgno, pg, [0x55; 16]),
-            );
+            let page = encrypt_page(&cipher, pgno, pg, [0x55; 16]);
+            push_wal_frame(&mut wal, pgno, commit, salts, &page);
         }
         // 之后一个从未提交的事务（commit == 0）：不能采用。
         let pg = &newest[..PAGE_SIZE];
-        push_frame(
-            &mut wal,
-            sum,
-            1,
-            0,
-            salts,
-            &encrypt_page(&cipher, 1, pg, [0x66; 16]),
-        );
+        let page = encrypt_page(&cipher, 1, pg, [0x66; 16]);
+        push_wal_frame(&mut wal, 1, 0, salts, &page);
 
         assert_eq!(
             rows_of(decrypt_database(&enc_main, None, &derived).unwrap()),
@@ -1039,15 +1004,12 @@ mod tests {
         let plain = plain_db(&["kept"]);
         let enc = encrypt_db(&plain, &cipher);
         let derived = verify_key(&enc, &KEY).unwrap();
-        let salts = (1u32, 2u32);
-        let mut wal = wal_header(salts.0, salts.1);
-        let sum = (be32(&wal[24..28]), be32(&wal[28..32]));
+        let mut wal = encrypted_wal_header((1, 2));
         let other = plain_db(&["stale"]);
         let pg = &other[..PAGE_SIZE];
         // 用另一对盐写入的帧（WAL 重置之前遗留的）。
-        push_frame(
+        push_wal_frame(
             &mut wal,
-            sum,
             1,
             1,
             (9, 9),
