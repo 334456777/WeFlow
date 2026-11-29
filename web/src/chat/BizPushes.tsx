@@ -1,4 +1,5 @@
-// 公众号的推送（#203）：不用聊天气泡，而是 `biz messages` 读到的文章卡片列表，最新的在最上面；点卡片打开文章。
+// 公众号的推送（#203）：不用聊天气泡，而是 `biz messages` 读到的推送列表，最新的在最上面。
+// 图文推送显示为文章卡片，点卡片打开文章；纯文字推送（#1326）显示原文。
 // 微信电脑版可能没有在本机保存某个公众号的任何推送（#113），这时显示说明。
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';

@@ -123,14 +123,21 @@ describe('BizPushes (#203)', () => {
     expect(screen.getByRole<HTMLButtonElement>('button', { name: '加载更早的推送' }).disabled).toBe(false);
   });
 
-  it('shows a plain text push as its text, without a link', async () => {
+  it('shows a plain text push as its text, without an article card or a link (#1326)', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => json({ success: true, data: { messages: [
       push(1, { text: '降温了，出门记得加一件外套。', title: '', description: '', url: '', cover: '' }),
+      push(2),
     ] } })));
     render(<BizPushes session={session} />);
     expect(await screen.findByText('降温了，出门记得加一件外套。')).toBeTruthy();
-    expect(document.querySelector('.biz-text')?.textContent).toBe('降温了，出门记得加一件外套。');
-    expect(screen.queryByRole('link')).toBeNull();
+    const cards = document.querySelectorAll('.biz-push');
+    // 纯文字推送只显示原文：没有文章卡片（不出现「无标题」），也没有链接
+    expect(cards[0].querySelector('.biz-text')?.textContent).toBe('降温了，出门记得加一件外套。');
+    expect(cards[0].querySelector('.biz-lead, a')).toBeNull();
+    expect(screen.queryByText('无标题')).toBeNull();
+    // 同一页的图文推送仍是文章卡片
+    expect(cards[1].querySelector('.biz-text')).toBeNull();
+    expect(screen.getByRole('link', { name: '标题 2' }).getAttribute('href')).toBe('https://mp.example/2');
   });
 
   it('shows an article whose address is not a web page without a link (#818)', async () => {

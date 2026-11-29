@@ -185,7 +185,8 @@ fn without_section(xml: &str, tag: &str) -> String {
     }
 }
 
-/// 公众号的消息 `messages` 中的推送，每条是头条文章和随它发送的其他文章；没有内容的消息跳过。
+/// 公众号的消息 `messages` 中的推送：图文推送是头条文章和随它发送的其他文章，纯文字推送是它的原文；
+/// 没有内容的消息跳过。
 pub fn parse_biz_messages(messages: &[MsgRow]) -> Vec<BizMessage> {
     let mut result = Vec::new();
     for msg in messages {
@@ -193,7 +194,7 @@ pub fn parse_biz_messages(messages: &[MsgRow]) -> Vec<BizMessage> {
         if content.is_empty() {
             continue;
         }
-        // a push that is no article: WeChat keeps its text as it is, with no XML around it
+        // 纯文字推送：微信保存的是原文，外面没有 XML
         if !content.trim_start().starts_with('<') {
             result.push(BizMessage {
                 local_id: Some(msg.local_id),

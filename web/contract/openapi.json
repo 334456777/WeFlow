@@ -7946,7 +7946,7 @@
           },
           "text": {
             "type": "string",
-            "description": "The push's text when it is not an article (a plain text message); empty for an article."
+            "description": "纯文字推送（消息的内容不是 XML）的原文，去掉首尾的空白，这时文章的各项都为空；图文推送为空。"
           },
           "title": {
             "type": "string",
@@ -7982,7 +7982,7 @@
           "cover",
           "contentList"
         ],
-        "description": "公众号的一次推送：头条文章和随它一起发出的其他文章。"
+        "description": "公众号的一次推送：图文推送是头条文章和随它一起发出的其他文章，纯文字推送是它的原文。"
       },
       "BizArticle": {
         "type": "object",

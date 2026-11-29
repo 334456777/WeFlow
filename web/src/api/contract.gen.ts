@@ -1429,13 +1429,13 @@ export interface BizMessages {
   messages: BizMessage[];
 }
 
-/** 公众号的一次推送：头条文章和随它一起发出的其他文章。 */
+/** 公众号的一次推送：图文推送是头条文章和随它一起发出的其他文章，纯文字推送是它的原文。 */
 export interface BizMessage {
   /** 消息的本地 ID，只在所在分片中唯一。 */
   localId: number | null;
   /** 发出的时间；消息行中没有时为 `null`。 */
   createTime: number | null;
-  /** The push's text when it is not an article (a plain text message); empty for an article. */
+  /** 纯文字推送（消息的内容不是 XML）的原文，去掉首尾的空白，这时文章的各项都为空；图文推送为空。 */
   text: string;
   /** 头条文章的标题；推送中没有时为空。 */
   title: string;

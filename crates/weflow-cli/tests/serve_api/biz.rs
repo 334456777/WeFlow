@@ -75,17 +75,17 @@ fn official_accounts_and_their_pushes_as_the_webui_reads_them() {
 fn plain_text_pushes_carry_their_text() {
     use weflow_native::fixture::{MsgSpec, T0};
     let root = temp_root("biz-text");
+    let article =
+        "<msg><appmsg><title>Daily</title><url>https://mp.example/daily</url></appmsg></msg>";
     let home = account_home_with(&root, |f| {
         f.message_shard(
             0,
             &[(
                 "gh_news",
-                vec![MsgSpec::text(
-                    1,
-                    "gh_news",
-                    T0,
-                    "  A notice from the account  ",
-                )],
+                vec![
+                    MsgSpec::text(1, "gh_news", T0, article).of_type(49),
+                    MsgSpec::text(2, "gh_news", T0 + 60, "  A notice from the account  "),
+                ],
             )],
         );
     });
@@ -97,6 +97,7 @@ fn plain_text_pushes_carry_their_text() {
         "",
     );
     assert_eq!(r.status, 200, "{}", r.body);
+    // 与契约一致（#430）
     let fits = misfits(
         &contract(),
         &json!({ "$ref": "#/components/schemas/BizMessages" }),
@@ -104,10 +105,16 @@ fn plain_text_pushes_carry_their_text() {
     );
     assert!(fits.is_empty(), "{fits:#?}");
     let pushes = r.json()["data"]["messages"].as_array().unwrap().clone();
-    assert_eq!(pushes.len(), 1);
+    assert_eq!(pushes.len(), 2);
+    // 纯文字推送的原文去掉首尾的空白，没有文章
     assert_eq!(pushes[0]["text"], "A notice from the account");
     assert_eq!(pushes[0]["title"], "");
+    assert_eq!(pushes[0]["url"], "");
     assert_eq!(pushes[0]["contentList"], json!([]));
+    // 图文推送的 `text` 为空
+    assert_eq!(pushes[1]["text"], "");
+    assert_eq!(pushes[1]["title"], "Daily");
+    assert_eq!(pushes[1]["url"], "https://mp.example/daily");
 }
 
 #[test]
