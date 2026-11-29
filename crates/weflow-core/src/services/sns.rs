@@ -1808,3 +1808,41 @@ impl ServiceHub {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use proptest::prelude::*;
+
+    use super::*;
+
+    /// 把 `url_encode` 的结果解码回字节；有不是 `%XX` 的转义时为 `None`。
+    fn percent_decode(text: &str) -> Option<Vec<u8>> {
+        let bytes = text.as_bytes();
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i] == b'%' {
+                let hex = std::str::from_utf8(bytes.get(i + 1..i + 3)?).ok()?;
+                out.push(u8::from_str_radix(hex, 16).ok()?);
+                i += 3;
+            } else {
+                out.push(bytes[i]);
+                i += 1;
+            }
+        }
+        Some(out)
+    }
+
+    proptest! {
+        #![proptest_config(crate::property_cases(256))]
+
+        /// 代理地址中的参数（媒体的地址和密钥）只含不保留的字符和 `%XX`，解码后就是原来的字节，
+        /// 所以 `&`、`=`、`#` 和非 ASCII 的文字都不会改变路由读到的参数。
+        #[test]
+        fn any_text_encodes_to_safe_characters_that_decode_back(text in "\\PC{0,40}") {
+            let encoded = url_encode(&text);
+            prop_assert!(encoded.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.~%".contains(&b)), "{}", encoded);
+            prop_assert_eq!(percent_decode(&encoded), Some(text.into_bytes()));
+        }
+    }
+}

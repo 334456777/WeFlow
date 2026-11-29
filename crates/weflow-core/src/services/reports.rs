@@ -1520,6 +1520,76 @@ mod tests {
         assert!(!sent_by_me("", "john", "john"));
     }
 
+    /// 本地时间 `y-m-d h:mm`。
+    fn at(y: i32, m: u32, d: u32, h: u32, min: u32) -> chrono::DateTime<Local> {
+        Local
+            .with_ymd_and_hms(y, m, d, h, min, 0)
+            .earliest()
+            .unwrap()
+    }
+
+    /// 连续聊天的天数按本地的日子数：同一天的几条消息算一天，隔了一天就重新开始，最长的一段记下第一天和最后一天。
+    #[test]
+    fn a_streak_counts_local_days_in_a_row() {
+        let mut streak = DayStreak::default();
+        for t in [
+            at(2023, 3, 1, 23, 50),
+            at(2023, 3, 2, 0, 10),
+            at(2023, 3, 2, 12, 0),
+            at(2023, 3, 3, 8, 0),
+            at(2023, 3, 6, 9, 0),
+            at(2023, 3, 7, 9, 0),
+        ] {
+            streak.see(t);
+        }
+        assert_eq!(streak.longest, 3);
+        assert_eq!(streak.longest_start.map(ymd).as_deref(), Some("2023-03-01"));
+        assert_eq!(streak.longest_end.map(ymd).as_deref(), Some("2023-03-03"));
+        assert_eq!(
+            day_index(at(2023, 3, 2, 0, 10)),
+            day_index(at(2023, 3, 2, 23, 59))
+        );
+        assert_eq!(
+            day_index(at(2023, 3, 3, 0, 0)) - day_index(at(2023, 3, 2, 23, 59)),
+            1
+        );
+    }
+
+    /// 从表的时间范围得出的年份只取 2010 年到今年之间的；只知道一端时按那一端算。
+    #[test]
+    fn years_from_a_time_range_are_those_between_2010_and_now() {
+        let years = |first: i64, last: i64| {
+            let mut set = HashSet::new();
+            ServiceHub::add_years_from_range(&mut set, first, last);
+            let mut v: Vec<i32> = set.into_iter().collect();
+            v.sort_unstable();
+            v
+        };
+        let ts = |y: i32| at(y, 6, 1, 12, 0).timestamp();
+        assert_eq!(years(ts(2020), ts(2022)), [2020, 2021, 2022]);
+        assert_eq!(years(ts(2005), ts(2011)), [2010, 2011]);
+        assert_eq!(years(0, ts(2019)), [2019]);
+        assert_eq!(years(ts(2019), 0), [2019]);
+        assert_eq!(years(0, 0), Vec::<i32>::new());
+        let current = Local::now().year();
+        assert_eq!(years(ts(current), ts(current) + 400 * 86_400), [current]);
+    }
+
+    /// 读取层回答中的数可以是数字或数字的文字；本地时间的时刻不存在时为 0。
+    #[test]
+    fn numbers_and_local_times_of_the_native_answers() {
+        assert!((fnum(&json!(1.5)) - 1.5).abs() < f64::EPSILON);
+        assert!((fnum(&json!(" 2.25 ")) - 2.25).abs() < f64::EPSILON);
+        assert!(fnum(&json!("x")).abs() < f64::EPSILON);
+        assert!(fnum(&Value::Null).abs() < f64::EPSILON);
+        assert_eq!(
+            local_ts(2023, 3, 1, 8, 0, 0),
+            at(2023, 3, 1, 8, 0).timestamp()
+        );
+        assert_eq!(local_ts(2023, 2, 30, 0, 0, 0), 0);
+        assert_eq!(local_ts(2023, 1, 1, 24, 0, 0), 0);
+    }
+
     #[test]
     fn a_report_names_an_app_message_as_the_chat_window_does() {
         let row = |local_type: i64, content: &str| MsgRow {

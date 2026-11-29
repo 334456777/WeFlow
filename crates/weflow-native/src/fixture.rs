@@ -158,7 +158,8 @@ pub struct RoomSpec<'a> {
     pub username: &'a str,
     /// 群主的 wxid。
     pub owner: &'a str,
-    /// 每个成员的（用户名，群昵称；没有群昵称时为 ""）。
+    /// 每个成员的（用户名，群昵称；没有群昵称时为 ""）。用户名也可以写成成员的联系人行中的 `encrypt_username`：
+    /// `chatroom_member` 仍指向那一行，`ext_buffer` 中的群昵称则以 `encrypt_username` 为键。
     pub members: &'a [(&'a str, &'a str)],
 }
 
@@ -269,7 +270,8 @@ pub struct SnsPostSpec<'a> {
 }
 
 impl SnsPostSpec<'_> {
-    fn xml(&self) -> String {
+    /// 这条动态在 `SnsTimeLine.content` 中的 XML，`<username>` 为 [`user`](Self::user)。
+    pub fn xml(&self) -> String {
         let media: String = (1..=self.media)
             .map(|i| {
                 format!(
@@ -571,6 +573,16 @@ impl Fixture {
     pub fn sns_db(&self, posts: &[SnsPostSpec<'_>]) {
         let rows: Vec<(i64, &str, String)> =
             posts.iter().map(|p| (p.tid, p.user, p.xml())).collect();
+        self.sns_db_rows(&rows);
+    }
+
+    /// 写入 `SnsTimeLine` 为这些 `(tid, user_name, content)` 行的 `sns/sns.db`：`user_name` 列可以为空，
+    /// 这时发布者只写在 `content` 的 `<username>` 里（`content` 可以用 [`SnsPostSpec::xml`] 生成）。
+    pub fn sns_db_rows(&self, rows: &[(i64, &str, String)]) {
+        let rows: Vec<(i64, String, String)> = rows
+            .iter()
+            .map(|(tid, user, xml)| (*tid, (*user).to_string(), xml.clone()))
+            .collect();
         self.write(
             "sns/sns.db",
             plain_db_with(move |c: &Connection| {
@@ -777,6 +789,11 @@ impl Fixture {
             .collect();
         let ids: std::collections::HashMap<&str, i64> =
             contacts.iter().map(|(id, c)| (c.username, *id)).collect();
+        let by_encrypted: std::collections::HashMap<&str, i64> = contacts
+            .iter()
+            .filter(|(_, c)| !c.encrypt_username.is_empty())
+            .map(|(id, c)| (c.encrypt_username, *id))
+            .collect();
         /// 各项依次是群的行号、用户名、群主、成员（用户名，群昵称）和成员的行号。
         type RoomRow<'a> = (i64, &'a str, &'a str, &'a [(&'a str, &'a str)], Vec<i64>);
         let rooms: Vec<RoomRow<'_>> = rooms
@@ -790,6 +807,7 @@ impl Fixture {
                     .iter()
                     .map(|(m, _)| {
                         *ids.get(m)
+                            .or_else(|| by_encrypted.get(m))
                             .unwrap_or_else(|| panic!("member {m} needs a contact row"))
                     })
                     .collect();
