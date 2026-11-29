@@ -355,6 +355,7 @@ mod tests {
             DbKeyError::NotReady(_)
         ));
         assert_eq!(kind("HOOK_TIMEOUT"), DbKeyError::Timeout);
+        assert_eq!(kind("HOOK_TIMEOUT:no_breakpoint_hit"), DbKeyError::Timeout);
         assert_eq!(kind("interrupted by user"), DbKeyError::Interrupted);
         for other in [
             "patch_breakpoint_failed:ptrace_word:-1",
@@ -363,6 +364,81 @@ mod tests {
         ] {
             assert_eq!(kind(other), DbKeyError::Other(other.to_string()));
         }
+        for denied in [
+            "ptrace_attach_failed:Operation not permitted (os error 1)",
+            "ERROR:ATTACH_FAILED:task_for_pid(5): (os/kern) failure",
+        ] {
+            assert_eq!(kind(denied), DbKeyError::AccessDenied(denied.to_string()));
+        }
+        assert_eq!(
+            kind("CANNOT_GET_EXEC_PATH: pid 42"),
+            DbKeyError::NotReady("CANNOT_GET_EXEC_PATH: pid 42".into())
+        );
+    }
+
+    /// Intel Mac 上 DTrace 的报错（`macos_key_helper::dtrace` 的 `classify_failure`）被判断成的种类，
+    /// 以及给用户看的文字：权限不足是没有权限，探针与这个微信不匹配是不支持（再试也一样），
+    /// DTrace 启动不了或退出是其他失败。
+    #[test]
+    fn the_dtrace_failures_are_told_apart() {
+        let kind = |m: &str| macos_db_key_error(m.to_string());
+        let privileges =
+            "dtrace_privileges:dtrace: failed to initialize dtrace: DTrace requires additional privileges";
+        assert_eq!(
+            kind(privileges),
+            DbKeyError::AccessDenied(privileges.to_string())
+        );
+        assert_eq!(
+            kind(privileges).to_string(),
+            format!("access denied: cannot open the WeChat process: {privileges}")
+        );
+        let probe = "dtrace_probe:dtrace: invalid probe specifier pid$target::CCKeyDerivationPBKDF:entry: probe description pid42::CCKeyDerivationPBKDF:entry does not match any probes";
+        assert_eq!(kind(probe), DbKeyError::Unsupported(probe.to_string()));
+        assert_eq!(kind(probe).to_string(), probe);
+        for other in [
+            "dtrace_start_failed:No such file or directory (os error 2)",
+            "dtrace_exited:exit status: 1",
+            "dtrace_wait_failed:Interrupted system call (os error 4)",
+        ] {
+            assert_eq!(kind(other), DbKeyError::Other(other.to_string()));
+        }
+    }
+
+    /// 经公开的入口在不是微信的进程上取钥（Apple Silicon）：已经退出的进程和普通用户运行时其他程序的进程取不到
+    /// task 端口，判断为没有权限；本进程取得到，但其中没有微信的模块，判断为不支持。都在挂钩之前失败，
+    /// 不报告「已挂钩」。
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[test]
+    fn a_process_that_is_gone_or_is_not_wechat_gives_no_key_on_apple_silicon() {
+        use crate::macos_key_helper::test_processes::{gone_pid, running_as_root, Sleeper};
+
+        let wxkey = WxKey::new().unwrap();
+        assert!(wxkey.is_available());
+        let mut statuses = Vec::new();
+        let mut get = |pid: u32| {
+            wxkey.get_db_key_with_tick(
+                pid,
+                std::time::Duration::from_secs(1),
+                &mut |message, level| statuses.push((message.to_string(), level)),
+                &mut |_| {},
+            )
+        };
+        let denied = Err(DbKeyError::AccessDenied(
+            "attach:task_for_pid(5): (os/kern) failure".into(),
+        ));
+        assert_eq!(get(gone_pid()), denied);
+        if !running_as_root() {
+            let sleeper = Sleeper::spawn();
+            assert_eq!(get(sleeper.pid()), denied);
+        }
+        assert_eq!(
+            get(std::process::id()),
+            Err(DbKeyError::Unsupported(
+                "No suitable module found: neither wechat.dylib nor a WeChat binary over 100MB"
+                    .into()
+            ))
+        );
+        assert!(statuses.is_empty(), "{statuses:?}");
     }
 
     /// Linux 取钥代码（`linux_key_helper::platform`）的每一种报错被判断成的种类，以及给用户看的文字。

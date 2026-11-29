@@ -134,6 +134,89 @@ pub(super) fn executable_path(pid: u32) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fixture::TestDir;
+    use crate::macos_key_helper::test_processes::{gone_pid, Sleeper};
+    use std::os::unix::fs::MetadataExt;
+    use std::path::{Path, PathBuf};
+
+    /// 列出的微信进程：`/bin/sleep` 的副本放在微信可能在的各处运行，只看本测试启动的这些。
+    /// 应用包里的主程序排在最前，其后是别处名为 `WeChat`、`微信` 的进程，按进程 ID 从大到小；
+    /// AppEx、helper 和插件（其中也有名为 `WeChat` 的）以及其他程序都不列出。整个列表（开着真的微信时也在其中）
+    /// 同样是主程序在前、同一组里进程 ID 从大到小。
+    #[test]
+    fn the_wechat_processes_are_listed_main_first_without_helpers() {
+        let dir = TestDir::new("weflow-wechat-processes");
+        let contents = dir.join("WeChat.app/Contents");
+        let main = contents.join("MacOS/WeChat");
+        let loose = dir.join("bin/WeChat");
+        let chinese = dir.join("bin/微信");
+        let listed_ones = [
+            Sleeper::copied_to(&main),
+            Sleeper::copied_to(&loose),
+            Sleeper::copied_to(&chinese),
+        ];
+        let left_out = [
+            contents.join("MacOS/WeChatAppEx.app/Contents/MacOS/WeChatAppEx"),
+            contents.join("Frameworks/WeChat Helper.app/Contents/MacOS/WeChat Helper"),
+            contents.join("Frameworks/WeChatHelper.app/Contents/MacOS/WeChat"),
+            contents.join("PlugIns/WeChat"),
+            dir.join("bin/sleep"),
+        ]
+        .map(|path| Sleeper::copied_to(&path));
+        let ours: Vec<u32> = listed_ones
+            .iter()
+            .chain(&left_out)
+            .map(Sleeper::pid)
+            .collect();
+
+        let listed = wechat_processes();
+        let real = |path: &str| std::fs::canonicalize(path).unwrap();
+        let found: Vec<(u32, String, PathBuf, bool)> = listed
+            .iter()
+            .filter(|process| ours.contains(&process.pid))
+            .map(|process| {
+                let path = real(&process.path);
+                (process.pid, process.name.clone(), path, process.main)
+            })
+            .collect();
+        let entry = |sleeper: &Sleeper, name: &str, path: &Path, main: bool| {
+            let path = std::fs::canonicalize(path).unwrap();
+            (sleeper.pid(), name.to_string(), path, main)
+        };
+        let mut others = vec![
+            entry(&listed_ones[1], "WeChat", &loose, false),
+            entry(&listed_ones[2], "微信", &chinese, false),
+        ];
+        others.sort_by_key(|other| std::cmp::Reverse(other.0));
+        let mut wanted = vec![entry(&listed_ones[0], "WeChat", &main, true)];
+        wanted.extend(others);
+        assert_eq!(found, wanted);
+        assert!(
+            listed
+                .windows(2)
+                .all(|pair| (pair[0].main, pair[0].pid) > (pair[1].main, pair[1].pid)),
+            "{listed:?}"
+        );
+    }
+
+    /// 可执行文件的路径：本进程的是这个测试程序；已经退出的进程没有路径，报错写明 pid。
+    #[test]
+    fn a_process_that_is_gone_has_no_executable_path() {
+        let identity = |path: &Path| {
+            let meta = std::fs::metadata(path).unwrap();
+            (meta.dev(), meta.ino())
+        };
+        let me = executable_path(std::process::id()).unwrap();
+        assert_eq!(
+            identity(Path::new(&me)),
+            identity(&std::env::current_exe().unwrap())
+        );
+        let gone = gone_pid();
+        assert_eq!(
+            executable_path(gone),
+            Err(format!("CANNOT_GET_EXEC_PATH: pid {gone}"))
+        );
+    }
 
     #[test]
     fn recognizes_the_main_binary_but_not_helpers() {

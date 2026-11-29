@@ -1079,4 +1079,66 @@ mod tests {
     fn formats_the_key_as_lowercase_hex() {
         assert_eq!(hex(&[0xab, 0x01, 0xff]), "ab01ff");
     }
+
+    /// 普通用户也能取得本进程自己的 task 端口：经它读得到自己的内存，C 字符串读到 NUL 为止；
+    /// 读没有映射的第 0 页时，报错写明 Mach 的错误码和说明。
+    #[test]
+    fn the_test_process_reads_its_own_memory_through_its_task_port() {
+        let task = task_port(std::process::id()).unwrap();
+        let bytes = b"read through the task port\0and not this".to_vec();
+        let address = bytes.as_ptr() as u64;
+        assert_eq!(read_memory(task, address, bytes.len()).unwrap(), bytes);
+        assert_eq!(
+            read_cstring(task, address, bytes.len()).unwrap(),
+            "read through the task port"
+        );
+        assert_eq!(
+            read_memory(task, 0, 16).unwrap_err(),
+            "mach_vm_read_overwrite(1): (os/kern) invalid address"
+        );
+        deallocate_task(task);
+    }
+
+    /// 从 dyld 的映像列表（`TASK_DYLD_INFO`）读出的模块正是 dyld 自己报告的映像，路径和基址都相同；
+    /// 由 Mach-O 的段算出的测试程序的大小覆盖它的代码和数据。其中没有微信的模块，选不出要扫描的模块。
+    #[test]
+    fn the_modules_are_the_images_dyld_reports() {
+        static DATA: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let task = task_port(std::process::id()).unwrap();
+        let modules = list_modules(task).unwrap();
+        deallocate_task(task);
+        let mut listed: Vec<(String, u64)> = modules
+            .iter()
+            .map(|module| (module.path.clone(), module.base))
+            .collect();
+        // SAFETY: 没有参数，返回已加载的映像数。
+        let count = unsafe { mach2::dyld::_dyld_image_count() };
+        let mut reported: Vec<(String, u64)> = (0..count)
+            .map(|index| {
+                // SAFETY: `index` 小于映像数；dyld 返回这个映像的头和以 NUL 结尾的路径，映像卸载之前一直有效，
+                // 路径在这里立即复制。
+                unsafe {
+                    let name = CStr::from_ptr(mach2::dyld::_dyld_get_image_name(index));
+                    let header = mach2::dyld::_dyld_get_image_header(index);
+                    (name.to_string_lossy().into_owned(), header as u64)
+                }
+            })
+            .collect();
+        listed.sort();
+        reported.sort();
+        assert_eq!(listed, reported);
+
+        // SAFETY: 第 0 个映像是主程序，即这个测试程序。
+        let base = unsafe { mach2::dyld::_dyld_get_image_header(0) } as u64;
+        let me = modules.iter().find(|module| module.base == base).unwrap();
+        let code = the_modules_are_the_images_dyld_reports as *const () as u64;
+        let data = (&raw const DATA) as u64;
+        for address in [code, data] {
+            assert!(
+                (me.base..me.base + me.size).contains(&address),
+                "{address:#x} is outside {me:x?}"
+            );
+        }
+        assert_eq!(module::select(&modules), module::Choice::None);
+    }
 }
