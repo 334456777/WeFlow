@@ -16,6 +16,7 @@ use crate::contract::{
 };
 use crate::export_msg::names::{build_trusted_group_nicknames, resolve_group_nickname};
 use crate::export_msg::{csv_text_cell, write_csv};
+use crate::message::kind::is_system_type;
 use crate::message::transfer::is_same_wxid;
 use crate::message::xml::rx;
 use weflow_native::msg::Order;
@@ -182,7 +183,7 @@ fn simple_type_name(local_type: i64) -> String {
         47 => "表情".into(),
         48 => "位置".into(),
         50 => "通话".into(),
-        10000 => "系统".into(),
+        t if is_system_type(t) => "系统".into(),
         other => format!("类型 {other}"),
     }
 }
@@ -1505,4 +1506,16 @@ impl ServiceHub {
 /// 按 JSON 指针（JSON Pointer）的规则转义路径中的一段。
 fn escape_pointer(s: &str) -> String {
     s.replace('~', "~0").replace('/', "~1")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::simple_type_name;
+
+    #[test]
+    fn system_notices_keep_the_same_member_type_name() {
+        assert_eq!(simple_type_name(10000), "系统");
+        assert_eq!(simple_type_name(10002), "系统");
+        assert_eq!(simple_type_name(1), "文本");
+    }
 }
