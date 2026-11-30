@@ -138,8 +138,8 @@ fn wechat_is_listed_and_reading_it_needs_sudo() {
     );
 }
 
-/// 已经退出并被回收的进程，与刚退出的微信一样：`key image-mem --pid` 和 Apple Silicon 上的 `key db --pid`
-/// 说明微信已经不在运行，不提示用 `sudo` 运行，以 root 运行时也一样（#1466）。
+/// 已经退出并被回收的进程，与刚退出的微信一样：`key image-mem --pid` 和 `key db --pid`（Apple Silicon 上取 task 端口，
+/// Intel 上启动 DTrace）说明微信已经不在运行，不提示用 `sudo` 运行，以 root 运行时也一样（#1466、#1488）。
 #[test]
 fn a_process_that_is_gone_is_not_running() {
     let (_root, hub) = common::mock_hub("key-macos-gone");
@@ -158,14 +158,13 @@ fn a_process_that_is_gone_is_not_running() {
     );
     let hooked = hub.key_db(Some(pid), 5).unwrap_err();
     assert_eq!(
-        (hooked.code.as_str(), hooked.exit_code),
-        ("native_error", 4)
+        (
+            hooked.code.as_str(),
+            hooked.exit_code,
+            hooked.message.as_str()
+        ),
+        ("native_error", 4, gone.as_str())
     );
-    // Intel 上普通用户运行时，DTrace 不论进程在不在都报告权限不足，
-    // `key db --pid` 对已经退出的进程也提示用 sudo 运行，与 #1466 的规则不符：报错的文字只在 Apple Silicon 上检查
-    if cfg!(target_arch = "aarch64") {
-        assert_eq!(hooked.message, gone);
-    }
 }
 
 /// Apple Silicon 上挂钩之前先在微信的代码里找接收密钥的位置：这个测试进程能附加，但其中没有微信的模块，

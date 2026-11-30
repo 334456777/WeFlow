@@ -31,7 +31,7 @@ impl DTraceHook {
     ///
     /// DTrace 启动失败或无法查询它的状态时返回 `dtrace_start_failed:…`、`dtrace_wait_failed:…`。
     /// DTrace 很快退出时按原因返回：权限不足为 `dtrace_privileges:…`，探针与这个微信不匹配为 `dtrace_probe:…`，
-    /// 其他为 `dtrace_exited:…`。
+    /// 其他为 `dtrace_exited:…`；进程 `pid` 已经不存在时，不论哪种原因都在前面加上 `no_such_process:`。
     pub fn start(pid: u32) -> Result<Self, String> {
         let mut child = Command::new(DTRACE)
             .arg("-q")
@@ -57,7 +57,11 @@ impl DTraceHook {
             .try_wait()
             .map_err(|error| format!("dtrace_wait_failed:{error}"))?
         {
-            return Err(hook.failure(status));
+            let failure = hook.failure(status);
+            return Err(super::attach::attach_error(
+                failure,
+                super::attach::process_exists(pid),
+            ));
         }
         Ok(hook)
     }
@@ -286,5 +290,20 @@ mod tests {
             wait("exec /bin/sleep 60", Duration::from_millis(300)),
             Err("HOOK_TIMEOUT:no_breakpoint_hit".to_string())
         );
+    }
+
+    /// 已经退出的进程上 DTrace 启动失败时，不论原因（普通用户运行时是权限不足）都说明进程不存在（#1488）；
+    /// 还在运行的进程上失败时不这样说明。
+    #[test]
+    fn a_process_that_is_gone_is_told_apart_from_missing_privileges() {
+        use crate::macos_key_helper::attach::is_no_such_process;
+        use crate::macos_key_helper::test_processes::{gone_pid, Sleeper};
+
+        let gone = DTraceHook::start(gone_pid()).expect_err("没有这个进程");
+        assert!(is_no_such_process(&gone), "{gone}");
+        let sleeper = Sleeper::spawn();
+        if let Err(error) = DTraceHook::start(sleeper.pid()) {
+            assert!(!is_no_such_process(&error), "{error}");
+        }
     }
 }

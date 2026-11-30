@@ -1,13 +1,15 @@
-//! 取不到进程的 task 端口时，分辨进程已经退出和没有权限（#1466）。
+//! 附加不到进程时，分辨进程已经退出和没有权限（#1466、#1488）。
 //!
-//! `task_for_pid` 对这两种情况都返回 `KERN_FAILURE`，所以失败后再用 `kill(pid, 0)` 看进程还在不在：
+//! Apple Silicon 上 `task_for_pid` 对这两种情况都返回 `KERN_FAILURE`；Intel 上普通用户运行的 DTrace
+//! 在找进程之前就因权限不足退出。所以失败后再用 `kill(pid, 0)` 看进程还在不在：
 //! 进程不在时报错带上 [`NO_SUCH_PROCESS`]，调用方据此说明微信已经不在运行，而不是提示用 `sudo` 运行。
 
-/// 进程不存在时，取 task 端口的报错以这个前缀开头。
+/// 进程不存在时，附加的报错以这个前缀开头。
 pub(crate) const NO_SUCH_PROCESS: &str = "no_such_process:";
 
-/// `task_for_pid` 失败的报错 `detail`：进程不存在（`exists` 为 false）时在前面加上 [`NO_SUCH_PROCESS`]。
-pub(super) fn task_port_error(detail: String, exists: bool) -> String {
+/// 附加失败（`task_for_pid` 或 DTrace）的报错 `detail`：进程不存在（`exists` 为 false）时在前面加上
+/// [`NO_SUCH_PROCESS`]。
+pub(super) fn attach_error(detail: String, exists: bool) -> String {
     if exists {
         detail
     } else {
@@ -46,12 +48,12 @@ mod tests {
     #[test]
     fn only_a_missing_process_is_marked() {
         let detail = "task_for_pid(5): (os/kern) failure";
-        let gone = task_port_error(detail.to_string(), false);
+        let gone = attach_error(detail.to_string(), false);
         assert_eq!(gone, "no_such_process:task_for_pid(5): (os/kern) failure");
         assert!(is_no_such_process(&gone));
         assert!(is_no_such_process(&format!("attach:{gone}")));
         assert!(is_no_such_process(&format!("ERROR:ATTACH_FAILED:{gone}")));
-        let denied = task_port_error(detail.to_string(), true);
+        let denied = attach_error(detail.to_string(), true);
         assert_eq!(denied, detail);
         assert!(!is_no_such_process(&denied));
         assert!(!is_no_such_process(&format!("attach:{denied}")));
