@@ -95,7 +95,7 @@ pub(super) fn task_port(pid: u32) -> Result<task_t, String> {
     // SAFETY: `this_task()` 是本进程的 task 端口，`task` 是接收新端口权限的存活局部变量。
     let kr = unsafe { libc::task_for_pid(this_task(), pid as libc::pid_t, &raw mut task) };
     if kr != KERN_SUCCESS {
-        return Err(attach::task_port_error(
+        return Err(attach::attach_error(
             format!("task_for_pid({kr}): {}", mach_error(kr)),
             attach::process_exists(pid),
         ));
