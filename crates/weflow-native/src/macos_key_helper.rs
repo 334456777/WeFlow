@@ -16,12 +16,16 @@ pub(crate) mod attach;
 mod dtrace;
 #[cfg(target_os = "macos")]
 mod image_mem;
+#[cfg(target_os = "macos")]
+mod interrupt;
 mod locator;
 mod module;
 #[cfg(target_os = "macos")]
 mod platform;
 #[cfg(target_os = "macos")]
 mod process;
+#[cfg(target_os = "macos")]
+mod task;
 #[cfg(test)]
 #[cfg(target_os = "macos")]
 pub(crate) mod test_processes;
@@ -31,6 +35,8 @@ pub use dtrace::DTraceHook;
 #[cfg(target_os = "macos")]
 pub use image_mem::scan_image_key;
 #[cfg(target_os = "macos")]
-pub use platform::{interrupt, Hook};
+pub use interrupt::interrupt;
+#[cfg(target_os = "macos")]
+pub use platform::Hook;
 #[cfg(target_os = "macos")]
 pub use process::{wechat_processes, WeChatProcess};

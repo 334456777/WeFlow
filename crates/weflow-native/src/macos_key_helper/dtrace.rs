@@ -80,7 +80,7 @@ impl DTraceHook {
         let started = Instant::now();
         let mut last_tick = u64::MAX;
         loop {
-            if super::platform::interrupted() {
+            if super::interrupt::interrupted() {
                 self.kill();
                 return Err("interrupted by user".into());
             }

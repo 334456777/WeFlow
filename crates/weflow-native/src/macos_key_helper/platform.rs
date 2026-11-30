@@ -6,9 +6,7 @@
 //! x86_64 的 `key db` 不走这条路径：强化运行时会结束修改其他进程线程状态或代码的进程，所以 x86_64 上由
 //! `dtrace.rs` 从微信对 `CCKeyDerivationPBKDF` 的调用中读出密钥。这里的断点代码供 ARM64 使用。
 
-use std::ffi::CStr;
 use std::slice;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use mach2::kern_return::KERN_SUCCESS;
@@ -23,23 +21,15 @@ use mach2::structs::x86_thread_state64_t;
 use mach2::task::task_info;
 use mach2::task_info::{task_dyld_info, TASK_DYLD_INFO, TASK_DYLD_INFO_COUNT};
 use mach2::thread_act::{thread_get_state, thread_set_state};
-use mach2::vm::{mach_vm_protect, mach_vm_read_overwrite, mach_vm_region, mach_vm_write};
+use mach2::vm::{mach_vm_protect, mach_vm_region, mach_vm_write};
 use mach2::vm_region::{vm_region_basic_info_64, VM_REGION_BASIC_INFO_64};
-use mach2::vm_types::{integer_t, mach_vm_address_t, mach_vm_size_t, vm_offset_t};
+use mach2::vm_types::{integer_t, mach_vm_size_t, vm_offset_t};
 
-use super::attach;
+use super::interrupt::interrupted;
 use super::locator;
 use super::module;
 use super::process;
-
-extern "C" {
-    static mach_task_self_: mach_port_t;
-}
-
-pub(super) fn this_task() -> mach_port_t {
-    // SAFETY: `mach_task_self_` 是本进程的 task 端口，由 libSystem 在 `main` 之前初始化。
-    unsafe { mach_task_self_ }
-}
+use super::task::{deallocate_task, mach_error, read_memory, task_port, this_task};
 
 const KEY_LENGTH: u64 = 32;
 const KEY_LENGTH_USIZE: usize = 32;
@@ -59,76 +49,6 @@ const ARM_THREAD_STATE64_COUNT: mach_msg_type_number_t = 68;
 const X86_THREAD_STATE64: integer_t = 4;
 #[cfg(target_arch = "x86_64")]
 const X86_THREAD_STATE64_COUNT: mach_msg_type_number_t = 42;
-
-static INTERRUPTED: AtomicBool = AtomicBool::new(false);
-
-/// 从另一个线程结束正在进行的捕获，效果与 Ctrl+C 相同。
-pub fn interrupt() {
-    INTERRUPTED.store(true, Ordering::Release);
-}
-
-pub(super) fn interrupted() -> bool {
-    INTERRUPTED.load(Ordering::Acquire)
-}
-
-fn mach_error(kr: i32) -> String {
-    if kr == KERN_SUCCESS {
-        return String::new();
-    }
-    // SAFETY: `mach_error_string` 返回 libSystem 拥有的、以 NUL 结尾的字符串或空指针；返回后立即复制。
-    let text = unsafe { libc::mach_error_string(kr) };
-    if text.is_null() {
-        format!("kr={kr}")
-    } else {
-        // SAFETY: 指针指向上面返回的、有效的以 NUL 结尾的字符串。
-        unsafe { CStr::from_ptr(text) }
-            .to_string_lossy()
-            .into_owned()
-    }
-}
-
-/// 进程 `pid` 的 task 端口。
-///
-/// 失败时返回 `task_for_pid` 的错误码和说明；进程已经不存在时前面加上 [`attach::NO_SUCH_PROCESS`]。
-pub(super) fn task_port(pid: u32) -> Result<task_t, String> {
-    let mut task = 0;
-    // SAFETY: `this_task()` 是本进程的 task 端口，`task` 是接收新端口权限的存活局部变量。
-    let kr = unsafe { libc::task_for_pid(this_task(), pid as libc::pid_t, &raw mut task) };
-    if kr != KERN_SUCCESS {
-        return Err(attach::attach_error(
-            format!("task_for_pid({kr}): {}", mach_error(kr)),
-            attach::process_exists(pid),
-        ));
-    }
-    Ok(task)
-}
-
-pub(super) fn deallocate_task(task: task_t) {
-    // SAFETY: `task` 是从 `task_for_pid` 或 `mach_task_self` 得到的发送权限，只释放一次。
-    let _ = unsafe { mach_port_deallocate(this_task(), task) };
-}
-
-pub(super) fn read_memory(task: task_t, address: u64, size: usize) -> Result<Vec<u8>, String> {
-    let mut buffer = vec![0u8; size];
-    let mut read = 0u64;
-    // SAFETY: `buffer` 有 `size` 个可写字节，`read` 是存活的局部变量；`mach_vm_read_overwrite` 最多写入 `size` 字节。
-    let kr = unsafe {
-        mach_vm_read_overwrite(
-            task,
-            address,
-            size as mach_vm_size_t,
-            buffer.as_mut_ptr() as mach_vm_address_t,
-            &raw mut read,
-        )
-    };
-    if kr != KERN_SUCCESS {
-        return Err(format!("mach_vm_read_overwrite({kr}): {}", mach_error(kr)));
-    }
-    if read != size as u64 {
-        buffer.truncate(usize::try_from(read).unwrap_or(buffer.len()));
-    }
-    Ok(buffer)
-}
 
 /// 从 `address` 读一个以 NUL 结尾的字符串，最多 `max` 字节。
 ///
@@ -1063,6 +983,7 @@ fn module_size(task: task_t, base: u64) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::ffi::CStr;
 
     #[test]
     fn accepts_only_a_non_null_pointer_to_32_bytes() {
