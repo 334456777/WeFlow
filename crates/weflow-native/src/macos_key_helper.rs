@@ -6,34 +6,39 @@
 //! ARM64 上，`Hook` 扫描微信的代码找到接收数据库密钥的调用，用 `ptrace` 附加到微信并让它停在那里；
 //! x86_64 上用 DTrace 从微信对 CommonCrypto 的 `CCKeyDerivationPBKDF` 的调用中读出密钥，不让微信停下。
 //! `scan_image_key` 用于图片密钥的内存扫描，`wechat_processes` 列出正在运行的微信。
-//! `cli` 保留辅助程序自己的命令行、JSON 输出和退出码，供测试使用。
 //!
 //! 桌面版的可执行文件用 Mach 异常端口捕获断点，这里的 ARM64 实现则由 `ptrace` 报告断点：进程只在读取密钥时停下，
 //! 判断命中的是否为接收数据库密钥的调用，用的是与桌面版相同的寄存器规则。
 //! x86_64 上用 DTrace，是因为强化运行时会拒绝修改线程状态和改写代码。
 
 pub(crate) mod attach;
-mod cli;
 #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
 mod dtrace;
 #[cfg(target_os = "macos")]
 mod image_mem;
-mod locator;
-mod module;
 #[cfg(target_os = "macos")]
+mod interrupt;
+#[cfg(any(test, all(target_os = "macos", target_arch = "aarch64")))]
+mod locator;
+#[cfg(any(test, all(target_os = "macos", target_arch = "aarch64")))]
+mod module;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod platform;
 #[cfg(target_os = "macos")]
 mod process;
+#[cfg(target_os = "macos")]
+mod task;
 #[cfg(test)]
 #[cfg(target_os = "macos")]
 pub(crate) mod test_processes;
 
-pub use cli::run_helper;
 #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
 pub use dtrace::DTraceHook;
 #[cfg(target_os = "macos")]
 pub use image_mem::scan_image_key;
 #[cfg(target_os = "macos")]
-pub use platform::{interrupt, Hook};
+pub use interrupt::interrupt;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub use platform::Hook;
 #[cfg(target_os = "macos")]
 pub use process::{wechat_processes, WeChatProcess};

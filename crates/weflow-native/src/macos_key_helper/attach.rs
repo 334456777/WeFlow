@@ -17,7 +17,7 @@ pub(super) fn attach_error(detail: String, exists: bool) -> String {
     }
 }
 
-/// 报错 `message` 是否说明进程不存在；前面可以有 `attach:`、`ERROR:ATTACH_FAILED:` 等其他前缀。
+/// 报错 `message` 是否说明进程不存在；前面可以有 `attach:` 等其他前缀。
 pub(crate) fn is_no_such_process(message: &str) -> bool {
     message.contains(NO_SUCH_PROCESS)
 }
@@ -52,7 +52,6 @@ mod tests {
         assert_eq!(gone, "no_such_process:task_for_pid(5): (os/kern) failure");
         assert!(is_no_such_process(&gone));
         assert!(is_no_such_process(&format!("attach:{gone}")));
-        assert!(is_no_such_process(&format!("ERROR:ATTACH_FAILED:{gone}")));
         let denied = attach_error(detail.to_string(), true);
         assert_eq!(denied, detail);
         assert!(!is_no_such_process(&denied));
