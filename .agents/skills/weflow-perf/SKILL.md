@@ -26,6 +26,7 @@ serve_bench 每次都同时测合成账号和真实账号：合成账号检查�
 - 旧提交用 `git worktree add --detach target/<目录>/old-src <提交>` 建在被忽略的目录里。
 - 每个版本用单独的 `CARGO_TARGET_DIR`，用完删除。两个工作副本共用 target 时，cargo 会把另一份源码编出的产物当成最新的直接复用：对比显示没有差异，或者报「方法不存在」，`--version` 也可能停在旧提交。`touch` 源文件、新建 worktree 都不保险。
 - 复制二进制之前核对编译的退出码：`| tail`、`| grep | head` 会吞掉它（加 `set -o pipefail`），否则编译失败后会把上一个版本的二进制当成「旧版」。复制后确认两个文件确实不同。
+- 计时前先核对每条被测命令确实成功：`--json` 输出的 `success` 为 `true`、退出码为 0。参数写错时（如空的会话 ID）测到的是报错的耗时。
 - 用同一个（新版的）`serve_bench` 加 `--weflow` 分别测两个二进制，按「旧、新、旧」跑三轮，以两轮旧版之间的差距作为噪声。
 - 跨版本对比时不带 `--compare`：旧版没有的 `/api/` 路由返回 404（约 0.4 ms），新版真正计算后被判为变慢并以 1 退出，退出前也不写表格和 `--save` 文件。两边都 `--save` 后自己比较；这类路由拿旧版的子进程路由和新版的 `/api/` 比较。
 - hyperfine 的 `-N` 按 POSIX 规则拆分命令行，Windows 的反斜杠路径会被吃掉：传正斜杠路径（Python 里 `as_posix()` 加 `shlex.join`）。用 `-n` 命名后，JSON 的结构是 `name`、`summary.time_wall_clock.median` 和 `measurements`。
@@ -40,7 +41,7 @@ serve_bench 每次都同时测合成账号和真实账号：合成账号检查�
 - 标准库的 `str::contains` 对短串已有 SIMD 的快速路径，比每次新建查找器的 `memchr::memmem` 快；`str::find`、`rfind` 逐字节搜索，换成 memmem 有效。
 - `perf report --children` 的 self 列对内联函数不可信：动手改之前，用 `perf script -F ip,sym` 按叶子帧计数，或用 `--no-inline` 的调用链复核。
 - `perf script -F srcline` 只给文件名，不带目录，按「最近的 weflow 函数名 @ 行号」汇总才分得清。
-- Windows 上在 WSL 里测，见 [weflow-cross-platform](../weflow-cross-platform/SKILL.md#windows-上用-wsl)。
+- Windows 上在 WSL 里测，见 [weflow-cross-platform](../weflow-cross-platform/SKILL.md#windows-上用-wsl)。在 WSL 里跑 `perf record` 时，`-o` 的数据文件放在 WSL 自己的磁盘上：写到 `/mnt/<盘>` 下会以 255 退出，没有任何提示。
 
 ## Windows 上的 ETW 剖析
 
@@ -87,4 +88,5 @@ Linux perf 看不到 Windows 特有的内核开销，例如同步句柄上的文
 - 装 runner 或换机器：在管理员终端里运行 `.github/bench/setup-runner.ps1 -Token <令牌> -BenchDir <目录> -Protect <目录>`。令牌用 `gh api -X POST repos/334456777/WeFlow/actions/runners/registration-token -q .token` 取，一小时内有效。runner 的账户不是管理员，读不到用户目录和 `-Protect` 给出的目录；重新运行脚本会更新目录并重新注册。
 - 校准基准账号的 profile：以配置了真实账号的用户（不是 runner 的账户）运行 `.github/bench/calibrate.ps1`，`-Register` 把它设成每六周一次的计划任务，改时间也要重新 `-Register`。读的配置默认是 `weflow` 自己读的那份（跟随 `config set config_path` 选定的文件），计划任务记下的是注册时找到的路径，换了配置文件后也要重新 `-Register`。它只输出是否更换、变化的项数和 profile 的哈希；profile 只存在本机，不提交。profile 换了以后，夜间运行会先在新环境里测各主版本最高的正式版、上一个环境之后的正式版和 PR，改写这些正式版的发布说明、在 PR 下另发评论，见 Wiki [测试与基准#更换 profile 后的补测](https://github.com/334456777/WeFlow/wiki/测试与基准#更换-profile-后的补测)。
 - 夜间运行的计划任务：在 runner 所在的电脑上，以 `gh` 已登录的用户（不是 runner 的账户，不用管理员终端）运行 `.github/bench/night.ps1 -Register`，每天日本时间 23:25 发起夜间运行，只在该用户已登录时运行，错过的夜晚不补发。`bench.yml` 没有定时运行，这个计划任务是夜间队列唯一的入口。每次的结果（包括中断它的错误）追加到 `%LOCALAPPDATA%\weflow-bench\night.log`；没有发起时先看这里。任务计划程序里的「上次运行结果」只说明 `pwsh` 有没有启动：`conhost --headless` 不论脚本怎样退出都交回 0。换机器或者 `gh` 换了位置要重新 `-Register`。从分支试跑时，手动运行 `gh workflow run bench.yml --ref <分支> -f commits=`：分支上的夜间运行不碰队列，可以看 `queue` job 是否把它当成夜间运行。见 Wiki [测试与基准#夜间队列](https://github.com/334456777/WeFlow/wiki/测试与基准#夜间队列)。
+- `calibrate.ps1 -Register` 和 `night.ps1 -Register` 都在主工作副本里运行：计划任务记下的是注册时脚本的路径，在 `.claude/worktrees/` 下注册的话，worktree 删掉后任务就找不到脚本。`calibrate.ps1` 的任务以 S4U 注册，停用、启用和直接改触发器都要管理员权限；重新注册后，六周的周期从注册后的第一个周五重新算。
 - 优化合并后，把试过但没采用的做法评论到对应的 issue，见 [weflow-issues](../weflow-issues/SKILL.md#写正文和评论)。
