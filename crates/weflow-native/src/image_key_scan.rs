@@ -111,10 +111,7 @@ pub(crate) fn find_key(
     ciphertexts: &[Block],
     accept: &mut dyn FnMut(&Block) -> bool,
 ) -> Option<Block> {
-    for window in memory.windows(16) {
-        let Ok(key) = <&Block>::try_from(window) else {
-            continue;
-        };
+    for key in memory.array_windows::<16>() {
         let cipher = aes::Aes128::new(key.into());
         let candidate = ciphertexts.iter().any(|ciphertext| {
             let mut block = Array::from(*ciphertext);
