@@ -51,6 +51,7 @@ CI 在三个平台上的分工见 Wiki [发布与 CI#工作流](https://github.c
 - Windows 侧的 cargo 配置了 `rustc-wrapper`（如 sccache）时，WSL 里的 cargo 会沿目录向上读到 `/mnt/c/Users/<用户>/.cargo/config.toml`，报找不到那个 `.exe`：在 WSL 的命令前加 `RUSTC_WRAPPER=`。
 - 经 `wsl.exe` 传含 `|`、多层引号或 `$()` 的命令会被截断或提前展开：写成脚本文件，再 `wsl.exe bash <脚本>`。从 Git Bash 调用时加 `MSYS_NO_PATHCONV=1`，否则 `/tmp/...` 这类参数会被改写成 Windows 路径。写在 `bash -lc '…'` 里的 `pkill -f` 会匹配并杀掉这个 bash 自己。
 - 对 `//wsl.localhost/...` 下的仓库运行 git 会报 dubious ownership，在 WSL 里面运行。
+- Windows 上建的 worktree 在 WSL 里用不了 git：它的 `.git` 文件写的是 Windows 路径（`gitdir: C:/…`），WSL 里的 git 报 not a git repository。要调用 git 的检查（如 `make docs-check` 里用 `git ls-files` 列出注释的几项）在 Windows 上运行，WSL 里只做编译和不依赖 git 的测试。
 - 在 WSL 里测网页：把 `git ls-files -co --exclude-standard web` 列出的文件打包，解压到 WSL 的磁盘上再 `bun install --frozen-lockfile`，不在 `/mnt/c` 上安装依赖。
 
 ## 接手只在一个平台上编译过的分支
