@@ -1043,18 +1043,6 @@ fn module_size(task: task_t, base: u64) -> Option<u64> {
     (highest > lowest).then_some(highest - lowest)
 }
 
-/// 微信进程 `pid` 中数据库密钥 sink 的地址，写成 16 位小写十六进制，与桌面版的辅助程序给出的地址相同。
-///
-/// # Errors
-///
-/// `task_for_pid` 失败或者找不到 sink 时返回错误。
-pub fn get_db_key_target(pid: u32) -> Result<String, String> {
-    let task = task_port(pid)?;
-    let result = locate(pid, task).map(|target| format!("{target:016x}"));
-    deallocate_task(task);
-    result
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

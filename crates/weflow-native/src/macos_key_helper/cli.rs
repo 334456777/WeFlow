@@ -114,11 +114,6 @@ pub(super) fn parse(args: &[String]) -> Result<(u32, u64), Outcome> {
 
 /// 按命令行 `args`（`<pid> [timeout_ms]`）运行辅助程序，返回它输出的 JSON 和退出码。
 pub fn run_helper(args: &[String]) -> (String, i32) {
-    run_helper_at(args)
-}
-
-/// 与 [`run_helper`] 的结果相同，供脚本化的测试调用；`platform` 只在 macOS 上可用。
-pub fn run_helper_at(args: &[String]) -> (String, i32) {
     match parse(args) {
         Ok((pid, timeout_ms)) => {
             let _ = (pid, timeout_ms);
@@ -286,13 +281,13 @@ mod tests {
 
     #[test]
     fn keeps_the_helpers_usage_and_exit_codes() {
-        assert_eq!(run_helper_at(&args(&["helper"])), (USAGE.to_string(), 1));
+        assert_eq!(run_helper(&args(&["helper"])), (USAGE.to_string(), 1));
         assert_eq!(
-            run_helper_at(&args(&["helper", "0"])),
+            run_helper(&args(&["helper", "0"])),
             (INVALID_PID.to_string(), 1)
         );
         assert_eq!(
-            run_helper_at(&args(&["helper", "-3"])),
+            run_helper(&args(&["helper", "-3"])),
             (INVALID_PID.to_string(), 1)
         );
     }
