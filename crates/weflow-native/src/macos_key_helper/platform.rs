@@ -3,8 +3,8 @@
 //! 桌面版的辅助程序设置 Mach 异常端口来接收断点；这里用同样的扫描、断点和寄存器规则，但由 `ptrace` 报告断点：
 //! 微信只在读取密钥的几条指令期间停下，然后继续运行。每一条退出路径都会恢复被改写的指令并解除附加。
 //!
-//! x86_64 的 `key db` 不走这条路径：强化运行时会结束修改其他进程线程状态或代码的进程，所以 x86_64 上由
-//! `dtrace.rs` 从微信对 `CCKeyDerivationPBKDF` 的调用中读出密钥。这里的断点代码供 ARM64 使用。
+//! 只在 ARM64 上编译。x86_64 的 `key db` 不走这条路径：强化运行时会结束修改其他进程线程状态或代码的进程，
+//! 所以 x86_64 上由 `dtrace.rs` 从微信对 `CCKeyDerivationPBKDF` 的调用中读出密钥。
 
 use std::slice;
 use std::time::{Duration, Instant};
@@ -14,10 +14,7 @@ use mach2::mach_port::mach_port_deallocate;
 use mach2::mach_types::{task_t, thread_act_array_t, thread_t};
 use mach2::message::mach_msg_type_number_t;
 use mach2::port::mach_port_t;
-#[cfg(target_arch = "aarch64")]
 use mach2::structs::arm_thread_state64_t;
-#[cfg(target_arch = "x86_64")]
-use mach2::structs::x86_thread_state64_t;
 use mach2::task::task_info;
 use mach2::task_info::{task_dyld_info, TASK_DYLD_INFO, TASK_DYLD_INFO_COUNT};
 use mach2::thread_act::{thread_get_state, thread_set_state};
@@ -33,22 +30,13 @@ use super::task::{deallocate_task, mach_error, read_memory, task_port, this_task
 
 const KEY_LENGTH: u64 = 32;
 const KEY_LENGTH_USIZE: usize = 32;
-#[cfg(target_arch = "aarch64")]
 const BREAKPOINT: u32 = 0xd420_0000;
-#[cfg(target_arch = "x86_64")]
-const BREAKPOINT: u32 = 0xcc;
 const CHUNK: u64 = 0x10_0000;
 const MAX_REGION: u64 = 0x2000_0000;
 const ATTACH_TIMEOUT: Duration = Duration::from_secs(5);
 const POLL: Duration = Duration::from_millis(10);
-#[cfg(target_arch = "aarch64")]
 const ARM_THREAD_STATE64: integer_t = 6;
-#[cfg(target_arch = "aarch64")]
 const ARM_THREAD_STATE64_COUNT: mach_msg_type_number_t = 68;
-#[cfg(target_arch = "x86_64")]
-const X86_THREAD_STATE64: integer_t = 4;
-#[cfg(target_arch = "x86_64")]
-const X86_THREAD_STATE64_COUNT: mach_msg_type_number_t = 42;
 
 /// 从 `address` 读一个以 NUL 结尾的字符串，最多 `max` 字节。
 ///
@@ -202,7 +190,7 @@ fn deallocate_threads(threads: &[thread_t]) {
     }
 }
 
-/// 两种架构分别用来传递密钥指针和长度的值。
+/// 命中断点时 `x1`、`x2` 传递的密钥指针和长度，以及写进调试日志的 `x0` 到 `x4`。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct KeyArguments {
     pub pointer: u64,
@@ -210,7 +198,6 @@ pub(super) struct KeyArguments {
     pub registers: [u64; 5],
 }
 
-#[cfg(target_arch = "aarch64")]
 fn key_arguments(state: &arm_thread_state64_t) -> KeyArguments {
     KeyArguments {
         pointer: state.__x[1],
@@ -225,17 +212,14 @@ fn key_arguments(state: &arm_thread_state64_t) -> KeyArguments {
     }
 }
 
-#[cfg(target_arch = "aarch64")]
 fn instruction_pointer(state: &arm_thread_state64_t) -> u64 {
     state.__pc
 }
 
-#[cfg(target_arch = "aarch64")]
 fn set_instruction_pointer(state: &mut arm_thread_state64_t, value: u64) {
     state.__pc = value;
 }
 
-#[cfg(target_arch = "aarch64")]
 fn read_state(thread: thread_t) -> Result<arm_thread_state64_t, String> {
     let mut state = arm_thread_state64_t::default();
     let mut count = ARM_THREAD_STATE64_COUNT;
@@ -253,7 +237,6 @@ fn read_state(thread: thread_t) -> Result<arm_thread_state64_t, String> {
         .ok_or_else(|| format!("thread_get_state({kr}): {}", mach_error(kr)))
 }
 
-#[cfg(target_arch = "aarch64")]
 fn write_state(thread: thread_t, state: &arm_thread_state64_t) -> Result<(), String> {
     // SAFETY: `state` 是 flavor 所指的完整结构体。
     let kr = unsafe {
@@ -269,80 +252,14 @@ fn write_state(thread: thread_t, state: &arm_thread_state64_t) -> Result<(), Str
         .ok_or_else(|| format!("thread_set_state({kr}): {}", mach_error(kr)))
 }
 
-#[cfg(target_arch = "x86_64")]
-fn key_arguments(state: &x86_thread_state64_t) -> KeyArguments {
-    KeyArguments {
-        pointer: state.__rsi,
-        length: state.__rdx,
-        registers: [
-            state.__rdi,
-            state.__rsi,
-            state.__rdx,
-            state.__rcx,
-            state.__rax,
-        ],
-    }
-}
-
-#[cfg(target_arch = "x86_64")]
-fn instruction_pointer(state: &x86_thread_state64_t) -> u64 {
-    state.__rip
-}
-
-#[cfg(target_arch = "x86_64")]
-fn set_instruction_pointer(state: &mut x86_thread_state64_t, value: u64) {
-    state.__rip = value;
-}
-
-#[cfg(target_arch = "x86_64")]
-fn read_state(thread: thread_t) -> Result<x86_thread_state64_t, String> {
-    let mut state = x86_thread_state64_t::default();
-    let mut count = X86_THREAD_STATE64_COUNT;
-    // SAFETY: `state` 是 `count` 个字的可写内存，flavor 指明了它接收的结构体。
-    let kr = unsafe {
-        thread_get_state(
-            thread,
-            X86_THREAD_STATE64,
-            (&raw mut state).cast::<u32>(),
-            &raw mut count,
-        )
-    };
-    (kr == KERN_SUCCESS)
-        .then_some(state)
-        .ok_or_else(|| format!("thread_get_state({kr}): {}", mach_error(kr)))
-}
-
-#[cfg(target_arch = "x86_64")]
-fn write_state(thread: thread_t, state: &x86_thread_state64_t) -> Result<(), String> {
-    // SAFETY: `state` 是 flavor 所指的完整结构体。
-    let kr = unsafe {
-        thread_set_state(
-            thread,
-            X86_THREAD_STATE64,
-            std::ptr::from_ref(state).cast::<u32>().cast_mut(),
-            X86_THREAD_STATE64_COUNT,
-        )
-    };
-    (kr == KERN_SUCCESS)
-        .then_some(())
-        .ok_or_else(|| format!("thread_set_state({kr}): {}", mach_error(kr)))
-}
-
-#[cfg(target_arch = "aarch64")]
 fn is_breakpoint_pc(pc: u64, target: u64) -> bool {
     pc & 0xffff_ffff_ffff == target || pc & 0xffff_ffff_ffff == target.wrapping_add(4)
-}
-
-#[cfg(target_arch = "x86_64")]
-fn is_breakpoint_pc(pc: u64, target: u64) -> bool {
-    pc & 0xffff_ffff_ffff == target.wrapping_add(1)
 }
 
 fn key_pointer(arguments: &KeyArguments) -> Option<u64> {
     (arguments.pointer != 0 && arguments.length == KEY_LENGTH).then_some(arguments.pointer)
 }
 
-#[cfg(target_arch = "aarch64")]
 fn log_hit(arguments: &KeyArguments) {
     tracing::debug!(
         "breakpoint hit! x0=0x{:x} x1=0x{:x} x2=0x{:x} x3=0x{:x} x4=0x{:x}",
@@ -351,17 +268,6 @@ fn log_hit(arguments: &KeyArguments) {
         arguments.registers[2],
         arguments.registers[3],
         arguments.registers[4]
-    );
-}
-
-#[cfg(target_arch = "x86_64")]
-fn log_hit(arguments: &KeyArguments) {
-    tracing::debug!(
-        "breakpoint hit! rdi=0x{:x} rsi=0x{:x} rdx=0x{:x} rcx=0x{:x}",
-        arguments.registers[0],
-        arguments.registers[1],
-        arguments.registers[2],
-        arguments.registers[3]
     );
 }
 

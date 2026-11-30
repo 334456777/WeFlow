@@ -38,11 +38,13 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage
 [target.'cfg(all(target_os = "linux", target_arch = "x86_64"))'.dependencies]
 libc = "0.2"
 
-# `macos_key_helper` 用 `task_for_pid` 附加到微信进程，经 Mach 读取它的内存；
-# 各个步骤记录为调试事件（`RUST_LOG=debug`）
+# `macos_key_helper` 用 `task_for_pid` 附加到微信进程，经 Mach 读取它的内存
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = "0.2"
 mach2 = "0.5"
+
+# Apple Silicon 上取数据库密钥的各个步骤记录为调试事件（`RUST_LOG=debug`）
+[target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dependencies]
 tracing.workspace = true
 
 [dev-dependencies]

@@ -18,9 +18,11 @@ mod dtrace;
 mod image_mem;
 #[cfg(target_os = "macos")]
 mod interrupt;
+#[cfg(any(test, all(target_os = "macos", target_arch = "aarch64")))]
 mod locator;
+#[cfg(any(test, all(target_os = "macos", target_arch = "aarch64")))]
 mod module;
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod platform;
 #[cfg(target_os = "macos")]
 mod process;
@@ -36,7 +38,7 @@ pub use dtrace::DTraceHook;
 pub use image_mem::scan_image_key;
 #[cfg(target_os = "macos")]
 pub use interrupt::interrupt;
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub use platform::Hook;
 #[cfg(target_os = "macos")]
 pub use process::{wechat_processes, WeChatProcess};
