@@ -243,4 +243,48 @@ mod tests {
         );
         assert!(classify_failure(status(1), "something else").starts_with("dtrace_exited:"));
     }
+
+    /// `wait` 在 DTrace 退出后读它的输出：有密钥的一行时得到密钥，没有时按 stderr 说明原因；
+    /// 到了时限还没退出时结束它，报告超时。这里用 `sh` 扮演 DTrace，不需要 root。
+    #[test]
+    fn waits_for_dtrace_to_exit_or_time_out() {
+        let wait = |script: &str, timeout: Duration| {
+            let mut child = Command::new("/bin/sh")
+                .args(["-c", script])
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .expect("start sh");
+            let mut hook = DTraceHook {
+                stdout: child.stdout.take(),
+                stderr: child.stderr.take(),
+                child,
+            };
+            let result = hook.wait(timeout, &mut |_| {});
+            // 返回时 DTrace 已经结束：超时的时候由 `wait` 结束它
+            assert!(hook.child.try_wait().expect("check sh").is_some());
+            result
+        };
+        let long = Duration::from_secs(10);
+        let key = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
+        assert_eq!(
+            wait(&format!("echo noise; echo {KEY_PREFIX}{key}"), long),
+            Ok(key.to_string())
+        );
+        assert_eq!(
+            wait(
+                "echo 'dtrace: failed to initialize dtrace: DTrace requires additional privileges' >&2; exit 1",
+                long
+            ),
+            Err("dtrace_privileges:dtrace: failed to initialize dtrace: DTrace requires additional privileges".to_string())
+        );
+        assert_eq!(
+            wait("echo noise", long),
+            Err("dtrace_exited:exit status: 0".to_string())
+        );
+        assert_eq!(
+            wait("exec /bin/sleep 60", Duration::from_millis(300)),
+            Err("HOOK_TIMEOUT:no_breakpoint_hit".to_string())
+        );
+    }
 }
