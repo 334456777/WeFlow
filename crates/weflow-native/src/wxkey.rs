@@ -379,6 +379,9 @@ mod tests {
             kind("CANNOT_GET_EXEC_PATH: pid 42"),
             DbKeyError::NotReady("CANNOT_GET_EXEC_PATH: pid 42".into())
         );
+        // 找 sink 的途中微信退出（`attach::locate_error`，#1497）
+        let left = "no_such_process:CANNOT_GET_EXEC_PATH: pid 42";
+        assert_eq!(kind(left), DbKeyError::NoSuchProcess(left.to_string()));
     }
 
     /// Intel Mac 上 DTrace 的报错（`macos_key_helper::dtrace` 的 `classify_failure`）被判断成的种类，
