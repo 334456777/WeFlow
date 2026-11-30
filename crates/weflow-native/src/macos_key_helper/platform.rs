@@ -130,13 +130,30 @@ pub(super) fn read_memory(task: task_t, address: u64, size: usize) -> Result<Vec
     Ok(buffer)
 }
 
+/// 从 `address` 读一个以 NUL 结尾的字符串，最多 `max` 字节。
+///
+/// 每次只读到这一页的末尾，读到 NUL 就停：字符串后面的页可能没有映射（如主程序的路径放在栈的末端，#1493），
+/// 一次读满 `max` 字节会因跨进未映射的页而整个失败。
 fn read_cstring(task: task_t, address: u64, max: usize) -> Result<String, String> {
-    let bytes = read_memory(task, address, max)?;
-    let end = bytes
-        .iter()
-        .position(|byte| *byte == 0)
-        .unwrap_or(bytes.len());
-    Ok(String::from_utf8_lossy(&bytes[..end]).into_owned())
+    let page = page_size();
+    let mut bytes = Vec::new();
+    let mut at = address;
+    while bytes.len() < max {
+        let to_page_end = usize::try_from(page - at % page).unwrap_or(max);
+        let length = to_page_end.min(max - bytes.len());
+        let chunk = read_memory(task, at, length)?;
+        if let Some(end) = chunk.iter().position(|byte| *byte == 0) {
+            bytes.extend_from_slice(&chunk[..end]);
+            break;
+        }
+        let short = chunk.len() < length;
+        bytes.extend_from_slice(&chunk);
+        if short {
+            break;
+        }
+        at += length as u64;
+    }
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 fn write_memory(task: task_t, address: u64, bytes: &[u8]) -> Result<(), String> {
@@ -1107,7 +1124,45 @@ mod tests {
         deallocate_task(task);
     }
 
-    /// 从 dyld 的映像列表（`TASK_DYLD_INFO`）读出的模块正是 dyld 自己报告的映像，路径和基址都相同；
+    /// 字符串在一页的末尾、下一页没有映射时，C 字符串照样读到 NUL 为止，不因 `max` 跨进下一页而失败（#1493）；
+    /// 没有 NUL 而读到未映射的页时报错。
+    #[test]
+    fn a_string_at_the_end_of_a_mapping_is_read() {
+        let page = usize::try_from(page_size()).unwrap();
+        // SAFETY: 申请两页新的匿名内存，不碰已有的映射；失败时返回 `MAP_FAILED`，下面检查。
+        let base = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                page * 2,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_PRIVATE | libc::MAP_ANON,
+                -1,
+                0,
+            )
+        };
+        assert_ne!(base, libc::MAP_FAILED);
+        // SAFETY: 第二页属于上面的映射，取消后只留下第一页。
+        let unmapped = unsafe { libc::munmap(base.cast::<u8>().add(page).cast(), page) };
+        assert_eq!(unmapped, 0);
+        let text = b"/path/of/the/main/program\0";
+        // SAFETY: 第一页可写，`text` 正好放在它的末尾。
+        let first = unsafe { slice::from_raw_parts_mut(base.cast::<u8>(), page) };
+        first[page - text.len()..].copy_from_slice(text);
+        let at = base as u64 + (page - text.len()) as u64;
+        let task = task_port(std::process::id()).unwrap();
+        assert_eq!(
+            read_cstring(task, at, 4096).unwrap(),
+            "/path/of/the/main/program"
+        );
+        first[page - 1] = b'x';
+        assert!(read_cstring(task, at, 4096).is_err());
+        deallocate_task(task);
+        // SAFETY: 取消剩下的第一页，之后不再用 `first`。
+        assert_eq!(unsafe { libc::munmap(base, page) }, 0);
+    }
+
+    /// 从 dyld 的映像列表（`TASK_DYLD_INFO`）读出的模块正是 dyld 自己报告的映像（包括主程序，#1493），
+    /// 路径（解析符号链接后）和基址都相同；
     /// 由 Mach-O 的段算出的测试程序的大小覆盖它的代码和数据。其中没有微信的模块，选不出要扫描的模块。
     #[test]
     fn the_modules_are_the_images_dyld_reports() {
@@ -1115,9 +1170,14 @@ mod tests {
         let task = task_port(std::process::id()).unwrap();
         let modules = list_modules(task).unwrap();
         deallocate_task(task);
+        // 主程序的路径，映像列表里是启动时的写法，dyld 报告的是解析过符号链接的（如 `/tmp` 与 `/private/tmp`）
+        let resolved = |path: &str| {
+            std::fs::canonicalize(path)
+                .map_or_else(|_| path.to_string(), |p| p.display().to_string())
+        };
         let mut listed: Vec<(String, u64)> = modules
             .iter()
-            .map(|module| (module.path.clone(), module.base))
+            .map(|module| (resolved(&module.path), module.base))
             .collect();
         // SAFETY: 没有参数，返回已加载的映像数。
         let count = unsafe { mach2::dyld::_dyld_image_count() };
@@ -1128,7 +1188,7 @@ mod tests {
                 unsafe {
                     let name = CStr::from_ptr(mach2::dyld::_dyld_get_image_name(index));
                     let header = mach2::dyld::_dyld_get_image_header(index);
-                    (name.to_string_lossy().into_owned(), header as u64)
+                    (resolved(&name.to_string_lossy()), header as u64)
                 }
             })
             .collect();
