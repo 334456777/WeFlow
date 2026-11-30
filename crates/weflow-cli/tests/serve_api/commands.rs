@@ -571,7 +571,7 @@ fn key_db_ends_by_itself_when_its_stdin_ends() {
 fn v2_thumbnail(plain: &[u8], code: u64, identity: &str, xor_len: usize) -> Vec<u8> {
     use aes::cipher::{Array, BlockCipherEncrypt, KeyInit};
     let (xor, aes) = weflow_core::keys::derive_image_keys(code, identity);
-    let cipher = aes::Aes128::new_from_slice(aes.as_bytes()).unwrap();
+    let cipher = aes::Aes128::new(&aes.into());
     let mut out = vec![7, 8, 0x56, 0x32, 8, 7];
     out.extend_from_slice(&16i32.to_le_bytes());
     out.extend_from_slice(&i32::try_from(xor_len).unwrap().to_le_bytes());
@@ -605,6 +605,7 @@ fn image_keys_come_from_the_kvcomm_codes_and_can_go_to_the_profile() {
         .next()
         .unwrap();
     let (xor, aes) = weflow_core::keys::derive_image_keys(123, &identity);
+    let aes = String::from_utf8(aes.to_vec()).unwrap();
     let mut jpeg = Vec::new();
     let pixels: Vec<u8> = (0..32 * 32 * 3).map(|n| (n * 17 % 256) as u8).collect();
     jpeg_encoder::Encoder::new(&mut jpeg, 90)

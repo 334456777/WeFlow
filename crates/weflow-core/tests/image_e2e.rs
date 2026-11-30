@@ -1548,33 +1548,18 @@ async fn voices_of_one_local_id_in_two_message_databases_get_their_own_files() {
 /// 地址会重定向的表情从重定向的终点下载；从内容看不出格式时，按终点地址的文件名确定格式。
 #[tokio::test]
 async fn a_redirected_sticker_takes_its_extension_from_the_final_address() {
-    use std::io::{Read, Write};
     use weflow_native::fixture::{MsgSpec, SessionSpec, T0};
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let addr = listener.local_addr().unwrap();
-    std::thread::spawn(move || {
-        for stream in listener.incoming() {
-            let Ok(mut stream) = stream else { continue };
-            let mut request = Vec::new();
-            let mut buf = [0u8; 1024];
-            while !request.windows(4).any(|w| w == b"\r\n\r\n") {
-                match stream.read(&mut buf) {
-                    Ok(0) | Err(_) => break,
-                    Ok(n) => request.extend_from_slice(&buf[..n]),
-                }
-            }
-            let response: &[u8] = if request.starts_with(b"GET /sticker ") {
-                b"HTTP/1.1 302 Found\r\nLocation: /cdn/real.png\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-            } else if request.starts_with(b"GET /cdn/real.png ") {
-                b"HTTP/1.1 200 OK\r\nContent-Length: 12\r\nConnection: close\r\n\r\nnot an image"
-            } else {
-                b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-            };
-            let _ = stream.write_all(response);
-        }
-    });
+    let (base, _log) = common::http::serve(vec![
+        (
+            "/sticker",
+            "302 Found",
+            vec![("Location", "/cdn/real.png")],
+            Vec::new(),
+        ),
+        ("/cdn/real.png", "200 OK", vec![], b"not an image".to_vec()),
+    ]);
     let md5 = md5_hex("redirected sticker");
-    let sticker = format!("<msg><emoji md5=\"{md5}\" cdnurl=\"http://{addr}/sticker\"/></msg>");
+    let sticker = format!("<msg><emoji md5=\"{md5}\" cdnurl=\"{base}/sticker\"/></msg>");
     let (root, hub, _fixture) = common::custom_hub("sticker-redirect", |f| {
         f.session_db(&[SessionSpec {
             username: "wxid_bob",
@@ -1610,49 +1595,26 @@ async fn a_redirected_sticker_takes_its_extension_from_the_final_address() {
 /// 下载过的表情下次从缓存复制；服务器拒绝或回答为空的表情算作缺少。
 #[tokio::test]
 async fn exported_stickers_are_named_by_what_they_hold_and_downloaded_once() {
-    use std::io::{Read, Write};
-    use std::sync::atomic::{AtomicUsize, Ordering};
     use weflow_native::fixture::{MsgSpec, SessionSpec, T0};
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let addr = listener.local_addr().unwrap();
-    let asked = std::sync::Arc::new(AtomicUsize::new(0));
-    let counter = asked.clone();
-    std::thread::spawn(move || {
-        for stream in listener.incoming() {
-            let Ok(mut stream) = stream else { continue };
-            let mut request = Vec::new();
-            let mut buf = [0u8; 1024];
-            while !request.windows(4).any(|w| w == b"\r\n\r\n") {
-                match stream.read(&mut buf) {
-                    Ok(0) | Err(_) => break,
-                    Ok(n) => request.extend_from_slice(&buf[..n]),
-                }
-            }
-            counter.fetch_add(1, Ordering::Relaxed);
-            let body: &[u8] = if request.starts_with(b"GET /png ") {
-                b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR"
-            } else if request.starts_with(b"GET /gif ") {
-                b"GIF89a\x01\0\x01\0\x80\0\0\0"
-            } else {
-                b""
-            };
-            let status = match body {
-                b"" if request.starts_with(b"GET /empty ") => "200 OK",
-                b"" => "404 Not Found",
-                _ => "200 OK",
-            };
-            let head = format!(
-                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                body.len()
-            );
-            let _ = stream.write_all(head.as_bytes());
-            let _ = stream.write_all(body);
-        }
-    });
+    let (base, log) = common::http::serve(vec![
+        (
+            "/png",
+            "200 OK",
+            vec![],
+            b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec(),
+        ),
+        (
+            "/gif",
+            "200 OK",
+            vec![],
+            b"GIF89a\x01\0\x01\0\x80\0\0\0".to_vec(),
+        ),
+        ("/empty", "200 OK", vec![], Vec::new()),
+    ]);
     let [png, missing, empty] = ["sticker png", "sticker missing", "sticker empty"].map(md5_hex);
     let sticker = |md5: Option<&str>, path: &str| {
         let md5 = md5.map(|m| format!(" md5=\"{m}\"")).unwrap_or_default();
-        format!("<msg><emoji{md5} cdnurl=\"http://{addr}/{path}\"/></msg>")
+        format!("<msg><emoji{md5} cdnurl=\"{base}/{path}\"/></msg>")
     };
     let (root, hub, _fixture) = common::custom_hub("sticker-kinds", |f| {
         f.session_db(&[SessionSpec {
@@ -1705,7 +1667,7 @@ async fn exported_stickers_are_named_by_what_they_hold_and_downloaded_once() {
     assert_eq!(names[0], want);
     assert_eq!(names[1], names[0]);
     assert_eq!(
-        asked.load(Ordering::Relaxed),
+        common::http::requests(&log, "/"),
         6,
         "the second export downloads only what it could not get the first time"
     );
@@ -1714,32 +1676,11 @@ async fn exported_stickers_are_named_by_what_they_hold_and_downloaded_once() {
 /// `chat emoji` 统计下载失败的表情（#923）：服务器拒绝的表情计入 `failed`，不在 `files` 中。
 #[tokio::test]
 async fn chat_emoji_counts_the_stickers_it_could_not_download() {
-    use std::io::{Read, Write};
     use weflow_native::fixture::{MsgSpec, SessionSpec, T0};
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let addr = listener.local_addr().unwrap();
-    std::thread::spawn(move || {
-        for stream in listener.incoming() {
-            let Ok(mut stream) = stream else { continue };
-            let mut request = Vec::new();
-            let mut buf = [0u8; 1024];
-            while !request.windows(4).any(|w| w == b"\r\n\r\n") {
-                match stream.read(&mut buf) {
-                    Ok(0) | Err(_) => break,
-                    Ok(n) => request.extend_from_slice(&buf[..n]),
-                }
-            }
-            let response: &[u8] = if request.starts_with(b"GET /ok ") {
-                b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\nGIF89a"
-            } else {
-                b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-            };
-            let _ = stream.write_all(response);
-        }
-    });
+    let (base, _log) = common::http::serve(vec![("/ok", "200 OK", vec![], b"GIF89a".to_vec())]);
     let [ok, missing] = ["sticker ok", "sticker missing"].map(md5_hex);
     let sticker = |md5: &str, path: &str| {
-        format!("<msg><emoji md5=\"{md5}\" cdnurl=\"http://{addr}/{path}\"/></msg>")
+        format!("<msg><emoji md5=\"{md5}\" cdnurl=\"{base}/{path}\"/></msg>")
     };
     let (root, hub, _fixture) = common::custom_hub("chat-emoji-failed", |f| {
         f.session_db(&[SessionSpec {
@@ -2153,32 +2094,11 @@ async fn file_messages_copy_their_files() {
 /// 两者都没有的保留页面上的首字母。
 #[tokio::test]
 async fn html_pages_carry_the_avatars() {
-    use std::io::{Read, Write};
     use weflow_native::fixture::{ContactSpec, MsgSpec, SessionSpec, T0};
     let (local, remote) = (jpeg(200, 1), jpeg(300, 2));
     // 联系人表中的头像地址指向这个服务器，它对每个请求都回答 `remote`
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = format!("http://{}/avatar.jpg", listener.local_addr().unwrap());
-    let served = remote.clone();
-    std::thread::spawn(move || {
-        for stream in listener.incoming() {
-            let Ok(mut stream) = stream else { continue };
-            let mut request = Vec::new();
-            let mut buf = [0u8; 1024];
-            while !request.windows(4).any(|w| w == b"\r\n\r\n") {
-                match stream.read(&mut buf) {
-                    Ok(0) | Err(_) => break,
-                    Ok(n) => request.extend_from_slice(&buf[..n]),
-                }
-            }
-            let head = format!(
-                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                served.len()
-            );
-            let _ = stream.write_all(head.as_bytes());
-            let _ = stream.write_all(&served);
-        }
-    });
+    let (base, _log) = common::http::serve(vec![("/", "200 OK", vec![], remote.clone())]);
+    let address = format!("{base}/avatar.jpg");
     let (root, hub, fixture) = common::custom_hub_with(
         "avatars",
         |f| {

@@ -18,28 +18,23 @@ pub fn clean_wxid(wxid: &str) -> String {
     }
 }
 
-/// code 对应的图片密钥：xor = code & 0xFF，aes = md5(code + [`clean_wxid`]) 的前 16 个十六进制字符。
-pub fn derive_image_keys(code: u64, wxid: &str) -> (u8, String) {
+/// code 对应的图片密钥：xor = code & 0xFF；aes 是 md5(code + [`clean_wxid`]) 的前 16 个十六进制字符的 ASCII 码，
+/// `key image` 输出的就是这 16 个字符。
+pub fn derive_image_keys(code: u64, wxid: &str) -> (u8, [u8; 16]) {
     use md5::{Digest, Md5};
-    let hash: String = Md5::digest(format!("{code}{}", clean_wxid(wxid)).as_bytes())
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
-    ((code & 0xff) as u8, hash[..16].to_string())
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let digest = Md5::digest(format!("{code}{}", clean_wxid(wxid)).as_bytes());
+    let nibbles = digest.iter().flat_map(|byte| [byte >> 4, byte & 0x0f]);
+    let mut aes = [0; 16];
+    for (slot, nibble) in aes.iter_mut().zip(nibbles) {
+        *slot = HEX[usize::from(nibble)];
+    }
+    ((code & 0xff) as u8, aes)
 }
 
 /// AES 密钥是否正确：用它解密样本的首块，要能得到图片头（也接受以 `RIFF` 或 `wxgf` 开头的块）。
-pub fn verify_derived_aes_key(aes_key: &str, ciphertext: &[u8]) -> bool {
-    if !aes_key.is_ascii() {
-        return false;
-    }
-    let (Some(key), Ok(ciphertext)) = (
-        aes_key.as_bytes().first_chunk::<16>(),
-        <&[u8; 16]>::try_from(ciphertext),
-    ) else {
-        return false;
-    };
-    let cipher = aes::Aes128::new(key.into());
+pub fn verify_derived_aes_key(aes_key: &[u8; 16], ciphertext: &[u8; 16]) -> bool {
+    let cipher = aes::Aes128::new(aes_key.into());
     let mut block = Array::from(*ciphertext);
     cipher.decrypt_block(&mut block);
     let d = block.as_slice();
@@ -202,26 +197,17 @@ mod tests {
     fn derivation_and_verification_round_trip() {
         let (xor, aes) = derive_image_keys(0x1234_5a5a, "wxid_abc_e50d");
         assert_eq!(xor, 0x5a);
-        assert_eq!(aes.len(), 16);
-        assert_eq!(
-            (xor, aes.clone()),
-            derive_image_keys(0x1234_5a5a, "wxid_abc")
-        );
-        let cipher = aes::Aes128::new_from_slice(aes.as_bytes()).unwrap();
+        // md5("305420890wxid_abc") 的前 16 个十六进制字符
+        assert_eq!(&aes, b"136bd18f23438799");
+        assert_eq!((xor, aes), derive_image_keys(0x1234_5a5a, "wxid_abc"));
+        let cipher = aes::Aes128::new(&aes.into());
         let mut block = Array::from([
             0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12,
         ]);
         cipher.encrypt_block(&mut block);
-        assert!(verify_derived_aes_key(&aes, block.as_slice()));
-        assert!(!verify_derived_aes_key(
-            "0123456789abcdef",
-            block.as_slice()
-        ));
-        assert!(!verify_derived_aes_key("short", block.as_slice()));
-        assert!(!verify_derived_aes_key(
-            "密钥密钥密钥密钥",
-            block.as_slice()
-        ));
+        let block: [u8; 16] = block.into();
+        assert!(verify_derived_aes_key(&aes, &block));
+        assert!(!verify_derived_aes_key(b"0123456789abcdef", &block));
     }
 
     /// 扫描按种类数出遇到的样本：V2 格式、长度相符的缩略图，其他格式的，被截断或长度不符的，读不了的；

@@ -144,7 +144,7 @@ pub fn account_identities(account: &Path, configured_wxid: Option<&str>) -> BTre
 
 /// 用 `aes` 和 `xor` 完整解密 `path` 处的样本：能解码成 JPEG，且 JPEG 的结束标记落在 XOR 尾段中，
 /// 才能证实推导出的 XOR 密钥。只检查文件头，或者样本没有 XOR 尾段，都无法验证整组密钥。
-fn verify_pair(path: &Path, aes: &str, xor: u8) -> bool {
+fn verify_pair(path: &Path, aes: &[u8; 16], xor: u8) -> bool {
     use std::io::Read;
     let Ok(file) = std::fs::File::open(path) else {
         return false;
@@ -155,20 +155,18 @@ fn verify_pair(path: &Path, aes: &str, xor: u8) -> bool {
         .read_to_end(&mut data)
         .is_err()
         || data.len() as u64 > MAX_SAMPLE_BYTES
-        || data.len() < 31
     {
         return false;
     }
-    let Some(&[.., x0, x1, x2, x3]) = data.first_chunk::<14>() else {
+    // 15 字节的文件头和 AES 部分的第一个块；文件头偏移 10 处是 XOR 尾段的大小
+    let Some(header) = data.first_chunk::<31>() else {
         return false;
     };
-    if crate::decrypt::detect_dat_version(&data) != 2 || i32::from_le_bytes([x0, x1, x2, x3]) < 2 {
+    let xor_len = i32::from_le_bytes([header[10], header[11], header[12], header[13]]);
+    if crate::decrypt::detect_dat_version(&data) != 2 || xor_len < 2 {
         return false;
     }
-    let Some(key) = crate::decrypt::parse_aes_key(aes) else {
-        return false;
-    };
-    let Ok(decoded) = crate::decrypt::decrypt_dat(&data, xor, Some(&key)) else {
+    let Ok(decoded) = crate::decrypt::decrypt_dat(&data, xor, Some(aes)) else {
         return false;
     };
     if decoded.ext != ".jpg" || !decoded.data.ends_with(&[0xff, 0xd9]) {
@@ -233,7 +231,7 @@ pub fn acquire_image_keys(
         ));
     }
     // 以推导出的密钥组合为键，而不是 code 与 wxid 的组合或枚举的顺序
-    let mut matches = BTreeMap::<(u8, String), (bool, BTreeSet<CandidateSource>)>::new();
+    let mut matches = BTreeMap::<(u8, [u8; 16]), (bool, BTreeSet<CandidateSource>)>::new();
     for identity in identities {
         for candidate in &collection.candidates {
             let (xor, aes) = derive_image_keys(candidate.code.into(), &identity);
@@ -274,7 +272,7 @@ pub fn acquire_image_keys(
     };
     Ok(crate::contract::ImageKeys {
         image_xor_key: Some(xor),
-        image_aes_key: Some(aes),
+        image_aes_key: Some(aes.into_iter().map(char::from).collect()),
         verified,
         verification: if verified {
             "jpeg_decode_and_xor_tail"
@@ -406,10 +404,9 @@ pub fn check_memory_key(
         .iter()
         .filter(|sample| weflow_native::image_key_scan::decrypts_to_image(key, &sample.cipher))
         .collect();
-    let hex = weflow_native::image_key_scan::hex(key);
     if let Some(xor) = matched.iter().find_map(|sample| {
         let xor = sample.tail_xor?;
-        verify_pair(&sample.path, &hex, xor).then_some(xor)
+        verify_pair(&sample.path, key, xor).then_some(xor)
     }) {
         return Some(MemoryKeyCheck::DecodedWithXor(xor));
     }
