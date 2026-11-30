@@ -250,8 +250,8 @@ pub struct SnsMediaFetched {
     pub content_type: String,
     /// 文件的字节数，有密钥时为解密后的大小。
     pub bytes: usize,
-    /// WeFlow 缓存它的位置；没有缓存时为 `null`。
-    pub cache_path: Option<PathBuf>,
+    /// WeFlow 缓存它的位置。
+    pub cache_path: PathBuf,
 }
 
 /// 微信的媒体服务器对 `sns debug-resource` 请求资源前几个字节的回答。

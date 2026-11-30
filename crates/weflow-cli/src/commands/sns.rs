@@ -189,7 +189,7 @@ pub(crate) async fn handle_sns(command: SnsCommand, hub: &ServiceHub) -> AppResu
                 out: out.map(|path| path.to_string_lossy().into_owned()),
                 content_type: fetched.content_type,
                 bytes,
-                cache_path: Some(fetched.cache_path),
+                cache_path: fetched.cache_path,
             }))
         }
         SnsSubcommand::DownloadEmoji {
