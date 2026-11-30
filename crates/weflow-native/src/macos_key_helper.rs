@@ -12,6 +12,7 @@
 //! 判断命中的是否为接收数据库密钥的调用，用的是与桌面版相同的寄存器规则。
 //! x86_64 上用 DTrace，是因为强化运行时会拒绝修改线程状态和改写代码。
 
+pub(crate) mod attach;
 mod cli;
 #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
 mod dtrace;

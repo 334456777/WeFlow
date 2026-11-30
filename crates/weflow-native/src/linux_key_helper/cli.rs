@@ -74,7 +74,9 @@ pub fn run_helper(args: &[String]) -> (String, i32) {
             };
             match image_mem(pid, &[ciphertext], &mut |_| true) {
                 Ok(Some(key)) => (success_key(&image_key_scan::hex(&key)), 0),
-                Ok(None) | Err(MemoryScanError::Failed(_)) => (failure("ERROR:NOT_FOUND"), 0),
+                Ok(None) | Err(MemoryScanError::Failed(_) | MemoryScanError::NoSuchProcess(_)) => {
+                    (failure("ERROR:NOT_FOUND"), 0)
+                }
                 Err(MemoryScanError::PermissionDenied(_)) => {
                     (failure("ERROR:PERMISSION_DENIED"), 0)
                 }
