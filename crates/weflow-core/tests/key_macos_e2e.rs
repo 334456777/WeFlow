@@ -1,10 +1,10 @@
 //! macOS 上不依赖微信的取钥：`/bin/sleep` 的副本放在微信所在的位置运行，扮演微信，检查 `key processes` 列出的进程，
 //! 以及 `key image-mem`、`key db` 读不了微信时的提示。
 //!
-//! 普通用户的 `task_for_pid` 只能取得本进程自己的 task 端口，取其他进程的总是失败，所以不需要真实的微信，
-//! 也不以 root 运行。扮演微信的进程只在一个测试里启动，依次检查：同时运行的其他测试启动的进程会让
-//! `key image-mem` 选中别的进程。`key_e2e.rs` 会设上中断 `key db` 的标记，它对整个进程有效，
-//! 所以这些检查放在单独的测试程序里。
+//! 普通用户的 `task_for_pid` 只能取得本进程自己的 task 端口，取其他进程的总是失败，Intel 上 `key db` 用的 DTrace
+//! 也只有 root 能运行，所以不需要真实的微信，也不以 root 运行。扮演微信的进程只在一个测试里启动，依次检查：
+//! 同时运行的其他测试启动的进程会让 `key image-mem` 选中别的进程。`key_e2e.rs` 会设上中断 `key db` 的标记，
+//! 它对整个进程有效，所以这些检查放在单独的测试程序里。
 #![cfg(target_os = "macos")]
 #![expect(clippy::unwrap_used, reason = "测试辅助函数用 panic 让测试失败")]
 
@@ -51,9 +51,8 @@ fn running_as_root() -> bool {
 
 /// 没有微信时，`key image-mem` 和 `key db` 不带 `--pid` 都说明找不到微信、要怎么办。
 /// 有微信时：`key processes` 列出应用包里的主程序（排在最前）和别处名为 `WeChat` 的进程，不列出 helper 和其他程序；
-/// `key image-mem` 不带 `--pid` 时读最新的主程序。普通用户运行时取不到它的 task 端口，`key image-mem` 和
-/// Apple Silicon 上的 `key db --pid` 都提示用 `sudo` 运行，写明进程 ID 和原因。已经开着的微信也会被列出，
-/// 只检查这个测试启动的进程。
+/// `key image-mem` 不带 `--pid` 时读最新的主程序。普通用户运行时，`key image-mem` 和 `key db --pid` 都读不了它，
+/// 提示用 `sudo` 运行，写明进程 ID 和原因。已经开着的微信也会被列出，只检查这个测试启动的进程。
 #[test]
 fn wechat_is_listed_and_reading_it_needs_sudo() {
     let (root, hub) = common::mock_hub("key-macos");
@@ -118,21 +117,25 @@ fn wechat_is_listed_and_reading_it_needs_sudo() {
         )
     );
 
-    // Intel 上 `key db` 用 DTrace 读密钥，不经过 `task_for_pid`，这里只检查 Apple Silicon
-    if cfg!(target_arch = "aarch64") {
-        let hooked = hub.key_db(Some(main.pid()), 5).unwrap_err();
-        assert_eq!(
-            (hooked.code.as_str(), hooked.exit_code),
-            ("native_error", 4)
-        );
-        assert_eq!(
-            hooked.message,
-            format!(
-                "permission denied: cannot attach to WeChat, pid {}\nRun weflow with sudo, and check that macOS lets it debug other processes: System Integrity Protection and code signing decide it.\nReason: attach:task_for_pid(5): (os/kern) failure",
-                main.pid()
-            )
-        );
-    }
+    // 原因随架构不同：Apple Silicon 上附加微信时取不到它的 task 端口，
+    // Intel 上 `key db` 用 DTrace 读密钥，普通用户运行时 DTrace 报告权限不足
+    let reason = if cfg!(target_arch = "aarch64") {
+        "attach:task_for_pid(5): (os/kern) failure"
+    } else {
+        "dtrace_privileges:dtrace: failed to initialize dtrace: DTrace requires additional privileges"
+    };
+    let hooked = hub.key_db(Some(main.pid()), 5).unwrap_err();
+    assert_eq!(
+        (hooked.code.as_str(), hooked.exit_code),
+        ("native_error", 4)
+    );
+    assert_eq!(
+        hooked.message,
+        format!(
+            "permission denied: cannot attach to WeChat, pid {}\nRun weflow with sudo, and check that macOS lets it debug other processes: System Integrity Protection and code signing decide it.\nReason: {reason}",
+            main.pid()
+        )
+    );
 }
 
 /// 已经退出并被回收的进程，与刚退出的微信一样：`key image-mem --pid` 和 Apple Silicon 上的 `key db --pid`
@@ -153,17 +156,15 @@ fn a_process_that_is_gone_is_not_running() {
         (read.code.as_str(), read.exit_code, read.message.as_str()),
         ("native_error", 4, gone.as_str())
     );
-    // Intel 上 `key db` 用 DTrace 读密钥，不经过 `task_for_pid`
+    let hooked = hub.key_db(Some(pid), 5).unwrap_err();
+    assert_eq!(
+        (hooked.code.as_str(), hooked.exit_code),
+        ("native_error", 4)
+    );
+    // Intel 上普通用户运行时，DTrace 不论进程在不在都报告权限不足，
+    // `key db --pid` 对已经退出的进程也提示用 sudo 运行，与 #1466 的规则不符：报错的文字只在 Apple Silicon 上检查
     if cfg!(target_arch = "aarch64") {
-        let hooked = hub.key_db(Some(pid), 5).unwrap_err();
-        assert_eq!(
-            (
-                hooked.code.as_str(),
-                hooked.exit_code,
-                hooked.message.as_str()
-            ),
-            ("native_error", 4, gone.as_str())
-        );
+        assert_eq!(hooked.message, gone);
     }
 }
 
