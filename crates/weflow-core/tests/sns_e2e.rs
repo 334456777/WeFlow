@@ -3,97 +3,14 @@
 
 mod common;
 
-use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::Path;
-use std::sync::Arc;
 
 use serde_json::{json, Value};
 use weflow_core::isaac64;
 use weflow_core::services::{Freshness, SnsExportOptions, SnsProxyResult, SnsTimelineQuery};
 
-/// （路径，额外的回答头，正文）
-type Route = (&'static str, Vec<(&'static str, &'static str)>, Vec<u8>);
-
-/// 极简的 HTTP 服务器：按路径前缀回答对应的回答头和正文，一直运行到进程退出；返回它的基础地址。
-fn serve(routes: Vec<Route>) -> String {
-    let routes = routes
-        .into_iter()
-        .map(|(path, headers, body)| (path, "200 OK", headers, body))
-        .collect();
-    serve_logged(routes).0
-}
-
-/// （路径，回答的状态，额外的回答头，正文）
-type StatusRoute = (
-    &'static str,
-    &'static str,
-    Vec<(&'static str, &'static str)>,
-    Vec<u8>,
-);
-
-/// 服务器收到的每个请求的路径，按收到的顺序。
-type RequestLog = Arc<std::sync::Mutex<Vec<String>>>;
-
-/// 同 [`serve`]，每个路由另写回答的状态（如 `404 Not Found`）；另返回服务器收到的请求。
-fn serve_logged(routes: Vec<StatusRoute>) -> (String, RequestLog) {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let addr = listener.local_addr().unwrap();
-    let routes = Arc::new(routes);
-    let log = Arc::new(std::sync::Mutex::new(Vec::new()));
-    let seen = log.clone();
-    std::thread::spawn(move || {
-        for stream in listener.incoming() {
-            let Ok(mut stream) = stream else { continue };
-            let routes = routes.clone();
-            let seen = seen.clone();
-            std::thread::spawn(move || {
-                let mut buf = [0u8; 4096];
-                let mut req = Vec::new();
-                while !req.windows(4).any(|w| w == b"\r\n\r\n") {
-                    match stream.read(&mut buf) {
-                        Ok(0) | Err(_) => return,
-                        Ok(n) => req.extend_from_slice(&buf[..n]),
-                    }
-                }
-                let line = String::from_utf8_lossy(&req)
-                    .lines()
-                    .next()
-                    .unwrap_or("")
-                    .to_string();
-                let path = line.split_whitespace().nth(1).unwrap_or("/").to_string();
-                seen.lock().unwrap().push(path.clone());
-                match routes.iter().find(|(p, _, _, _)| path.starts_with(p)) {
-                    Some((_, status, headers, body)) => {
-                        let mut head = format!(
-                            "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n",
-                            body.len()
-                        );
-                        for (k, v) in headers {
-                            head.push_str(&format!("{k}: {v}\r\n"));
-                        }
-                        head.push_str("\r\n");
-                        let _ = stream.write_all(head.as_bytes());
-                        let _ = stream.write_all(body);
-                    }
-                    None => {
-                        let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
-                    }
-                }
-            });
-        }
-    });
-    (format!("http://{addr}"), log)
-}
-
-/// 服务器到目前为止收到的、路径以 `prefix` 开头的请求数。
-fn requests(log: &std::sync::Mutex<Vec<String>>, prefix: &str) -> usize {
-    log.lock()
-        .unwrap()
-        .iter()
-        .filter(|p| p.starts_with(prefix))
-        .count()
-}
+use common::http::{requests, serve};
 
 fn fake_jpeg() -> Vec<u8> {
     let mut v = vec![0xff, 0xd8, 0xff, 0xe0];
@@ -190,7 +107,7 @@ fn moments_whose_rows_name_no_poster_are_counted_from_the_timeline() {
 fn a_cover_on_the_video_server_is_kept_as_a_picture() {
     let (_root, hub) = common::mock_hub("sns-video-cover");
     let cover = fake_jpeg();
-    let (base, log) = serve_logged(vec![(
+    let (base, log) = serve(vec![(
         "/snsvideodownload/cover",
         "200 OK",
         vec![("Content-Type", "image/jpeg")],
@@ -217,7 +134,7 @@ fn a_cover_on_the_video_server_is_kept_as_a_picture() {
 fn media_fetches_heal_a_bad_cache_and_tell_a_deleted_medium_from_a_failure() {
     let (_root, hub) = common::mock_hub("sns-fetch-errors");
     let plain = fake_jpeg();
-    let (base, log) = serve_logged(vec![
+    let (base, log) = serve(vec![
         ("/img", "200 OK", vec![], plain.clone()),
         ("/gone", "410 Gone", vec![], Vec::new()),
         (
@@ -266,7 +183,7 @@ fn media_fetches_heal_a_bad_cache_and_tell_a_deleted_medium_from_a_failure() {
 #[test]
 fn pictures_a_page_showed_are_kept_in_memory_up_to_a_limit() {
     let (_root, hub) = common::mock_hub("sns-proxy-memory");
-    let (base, log) = serve_logged(vec![("/p", "200 OK", vec![], fake_jpeg())]);
+    let (base, log) = serve(vec![("/p", "200 OK", vec![], fake_jpeg())]);
     let rt = tokio::runtime::Runtime::new().unwrap();
     let url = |i: usize| format!("{base}/p{i:03}");
     let shown = |i: usize| match rt.block_on(hub.sns_proxy_image(&url(i), None)).unwrap() {
@@ -305,19 +222,22 @@ fn image_and_video_media_are_decrypted_and_cached() {
     let mut video_plain = vec![0, 0, 0, 0x18];
     video_plain.extend_from_slice(b"ftypmp42");
     video_plain.extend((0..400u32).map(|i| (i % 200) as u8));
-    let base = serve(vec![
+    let (base, _log) = serve(vec![
         (
             "/img",
+            "200 OK",
             vec![("x-enc", "1"), ("Content-Type", "image/jpeg")],
             encrypt(plain.clone(), "123456", None),
         ),
         (
             "/plain",
+            "200 OK",
             vec![("Content-Type", "image/jpeg")],
             plain.clone(),
         ),
         (
             "/snsvideodownload/clip",
+            "200 OK",
             vec![],
             encrypt(video_plain.clone(), "99", Some(131072)),
         ),
@@ -376,7 +296,7 @@ fn image_and_video_media_are_decrypted_and_cached() {
 #[test]
 fn media_the_timeline_cannot_fetch_point_at_the_route_of_sns_media() {
     let (_root, hub) = common::mock_hub("sns-with-media");
-    let base = serve(vec![]);
+    let (base, _log) = serve(vec![]);
     let mut posts = hub
         .sns_timeline_query(&SnsTimelineQuery {
             limit: 1,
@@ -418,7 +338,7 @@ fn timeline_media_and_live_photos_become_data_urls_when_they_can_be_fetched() {
     use base64::Engine as _;
     let (_root, hub) = common::mock_hub("sns-with-live-media");
     let plain = fake_jpeg();
-    let (base, _log) = serve_logged(vec![
+    let (base, _log) = serve(vec![
         ("/pic", "200 OK", vec![], encrypt(plain.clone(), "77", None)),
         ("/live-thumb", "200 OK", vec![], plain.clone()),
     ]);
@@ -482,7 +402,7 @@ fn emoji_download_decrypts_with_aes_key() {
     enc.extend_from_slice(&nonce);
     enc.extend_from_slice(tag);
     let hex: String = key.iter().map(|b| format!("{b:02x}")).collect();
-    let base = serve(vec![("/emoji.enc", vec![], enc)]);
+    let (base, _log) = serve(vec![("/emoji.enc", "200 OK", vec![], enc)]);
     let rt = tokio::runtime::Runtime::new().unwrap();
     let out = rt
         .block_on(hub.sns_download_emoji("", Some(&format!("{base}/emoji.enc")), Some(&hex)))
@@ -526,7 +446,7 @@ fn emojis_are_cached_by_address_and_saved_as_what_they_hold() {
     gif.extend(std::iter::repeat_n(7u8, 48));
     let (sealed, hex) = sealed_emoji(&gif);
     let (odd, _) = sealed_emoji(b"bytes that are no picture at all");
-    let (base, log) = serve_logged(vec![
+    let (base, log) = serve(vec![
         ("/plain.enc", "200 OK", vec![], png.clone()),
         ("/sealed", "200 OK", vec![], sealed),
         ("/odd", "200 OK", vec![], odd),
@@ -1011,7 +931,7 @@ fn export_refuses_a_format_it_does_not_write_before_writing_anything() {
 fn export_format_is_read_in_any_case_and_html_in_any_case_gets_its_avatars() {
     let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
     png.extend((0..300u32).map(|i| (i % 251) as u8));
-    let base = serve(vec![("/avatar", vec![], png)]);
+    let (base, _log) = serve(vec![("/avatar", "200 OK", vec![], png)]);
     let avatar = format!("{base}/avatar");
     let contacts = [weflow_native::fixture::ContactSpec {
         avatar: &avatar,
@@ -1074,11 +994,11 @@ fn export_saves_each_medium_under_the_extension_of_what_it_holds() {
     let mut video = vec![0, 0, 0, 0x18];
     video.extend_from_slice(b"ftypmp42");
     video.extend((0..400u32).map(|i| (i % 200) as u8));
-    let base = serve(vec![
-        ("/pic", vec![], png),
-        ("/anim", vec![], gif),
-        ("/photo", vec![], jpeg),
-        ("/snsvideodownload/clip", vec![], video),
+    let (base, _log) = serve(vec![
+        ("/pic", "200 OK", vec![], png),
+        ("/anim", "200 OK", vec![], gif),
+        ("/photo", "200 OK", vec![], jpeg),
+        ("/snsvideodownload/clip", "200 OK", vec![], video),
     ]);
     // 动态里媒体的地址会改成 https，大写的协议名保持原样：这里用大写，请求才能到本地的 http 服务器
     let base = base.replacen("http", "HTTP", 1);
@@ -1143,7 +1063,7 @@ fn live_photos_are_saved_beside_their_pictures_and_missing_media_left_out() {
     let mut video = vec![0, 0, 0, 0x18];
     video.extend_from_slice(b"ftypmp42");
     video.extend((0..400u32).map(|i| (i % 200) as u8));
-    let (base, _log) = serve_logged(vec![
+    let (base, _log) = serve(vec![
         ("/pic", "200 OK", vec![], fake_jpeg()),
         ("/snsvideodownload/live", "200 OK", vec![], video.clone()),
     ]);
@@ -1188,7 +1108,7 @@ fn live_photos_are_saved_beside_their_pictures_and_missing_media_left_out() {
 fn an_html_export_reuses_the_avatars_saved_beside_it() {
     let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
     png.extend((0..300u32).map(|i| (i % 251) as u8));
-    let (base, log) = serve_logged(vec![("/avatar", "200 OK", vec![], png)]);
+    let (base, log) = serve(vec![("/avatar", "200 OK", vec![], png)]);
     let (good, gone) = (format!("{base}/avatar"), format!("{base}/no-avatar"));
     let contacts = [
         weflow_native::fixture::ContactSpec {
@@ -1288,7 +1208,7 @@ fn a_downloaded_image_is_decrypted_with_the_image_keys() {
         p.image_xor_key = Some(0x37);
     });
     let jpeg = fake_jpeg();
-    let (base, _log) = serve_logged(vec![
+    let (base, _log) = serve(vec![
         ("/dat", "200 OK", vec![], v1_dat(&jpeg, 0x37)),
         ("/plain", "200 OK", vec![], jpeg.clone()),
     ]);
@@ -1339,8 +1259,9 @@ fn a_downloaded_image_is_decrypted_with_the_image_keys() {
 #[test]
 fn debug_resource_reports_status_and_decryption_headers() {
     let (_root, hub) = common::mock_hub("sns-debug");
-    let base = serve(vec![(
+    let (base, _log) = serve(vec![(
         "/res",
+        "200 OK",
         vec![
             ("x-enc", "1"),
             ("x-time", "123"),

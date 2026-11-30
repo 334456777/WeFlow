@@ -1,6 +1,9 @@
 //! 用假模型服务（weflow-fake-model）测试模型接口的客户端：两种格式各发出什么、收回什么，
 //! 以及接口文档描述的每种失败怎样重试和报告。
 #![expect(clippy::unwrap_used, reason = "测试辅助函数用 panic 让测试失败")]
+
+mod common;
+
 use std::time::Duration;
 
 use serde_json::Value;
@@ -290,43 +293,13 @@ async fn a_service_without_a_model_list_says_so() {
 
 /// 在本机起一个总是回答 `status` 和 `body`（JSON）的服务，返回它的基础地址：代替假模型服务回答不了的情形。
 fn answering(status: &'static str, body: &'static str) -> String {
-    use std::io::{Read, Write};
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let base = format!("http://{}/v1", listener.local_addr().unwrap());
-    std::thread::spawn(move || {
-        for stream in listener.incoming() {
-            let Ok(mut stream) = stream else { continue };
-            // 读完请求再回答，客户端发着请求体时连接不会被重置
-            let mut request = Vec::new();
-            let mut buf = [0u8; 4096];
-            let complete = |r: &[u8]| {
-                let Some(end) = r.windows(4).position(|w| w == b"\r\n\r\n") else {
-                    return false;
-                };
-                let head = String::from_utf8_lossy(&r[..end]).to_ascii_lowercase();
-                let length = head
-                    .lines()
-                    .find_map(|l| l.strip_prefix("content-length:"))
-                    .and_then(|v| v.trim().parse::<usize>().ok())
-                    .unwrap_or(0);
-                r.len() >= end + 4 + length
-            };
-            while !complete(&request) {
-                match stream.read(&mut buf) {
-                    Ok(0) | Err(_) => break,
-                    Ok(n) => request.extend_from_slice(&buf[..n]),
-                }
-            }
-            let _ = stream.write_all(
-                format!(
-                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                )
-                .as_bytes(),
-            );
-        }
-    });
-    base
+    let (base, _log) = common::http::serve(vec![(
+        "/",
+        status,
+        vec![("Content-Type", "application/json")],
+        body.into(),
+    )]);
+    format!("{base}/v1")
 }
 
 /// 每种失败都说明该检查什么：402、403、413 各有提示；回答不是这种格式的、回答为空的、地址无效的、

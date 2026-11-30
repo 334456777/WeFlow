@@ -1,10 +1,13 @@
-//! 端到端测试的辅助代码：连到合成账号的 `ServiceHub`，账号由真正加密的数据库组成（`weflow_native::fixture`）。
+//! 端到端测试的辅助代码：连到合成账号的 `ServiceHub`，账号由真正加密的数据库组成（`weflow_native::fixture`）；
+//! 测试要下载的地址指向 [`http`] 中的本机 HTTP 服务。
 //!
 //! # Panics
 //!
 //! 辅助函数建不了目录、写不出合成账号或配置时 panic，让调用它的测试失败。
 #![allow(dead_code, reason = "每个测试 crate 只用到其中几个辅助函数，各不相同")]
 #![expect(clippy::unwrap_used, reason = "测试辅助函数用 panic 让测试失败")]
+
+pub mod http;
 
 use std::path::Path;
 
