@@ -14,7 +14,7 @@ CI 在三个平台上的分工见 Wiki [发布与 CI#工作流](https://github.c
 - 改了公开函数的签名或返回类型时，先 `grep -rln '#!\[cfg(' crates` 找出只在部分平台编译的文件，再在对应的平台上运行 `cargo clippy -p weflow-core -p weflow-cli --all-targets -- -D warnings`。
 - 依赖 `cfg!(windows)`、路径分隔符或符号链接的测试：`\` 在 Unix 上是普通的文件名字符，在 Windows 上通过的测试在 Linux 和 macOS 上可能失败。推送前在另一个平台上运行受影响的测试（如 `cargo test -p weflow-core --lib backup`）。
 - 只给某个平台的测试用的 `use` 写进那个测试函数里，不放在文件顶部，否则另一个平台会报未使用的 import。
-- macOS 专属的代码在 Windows 上能做类型检查和 clippy，见下面的[「Windows 上检查 macOS 的代码」](#windows-上检查-macos-的代码)；它的测试只在 CI 的 macOS 上运行。CI 的 macOS 是 ARM64：只在 Intel Mac 编译的代码（`cfg(all(target_os = "macos", target_arch = "x86_64"))`，如 `macos_key_helper/dtrace.rs`）CI 既不编译也不运行，改它时对 `x86_64-apple-darwin` 做这项检查。
+- macOS 专属的代码在 Windows 上能做类型检查和 clippy，见下面的[「Windows 上检查 macOS 的代码」](#windows-上检查-macos-的代码)；它的测试只在 CI 的 macOS 上运行：`make ci (macos-15)` 是 Apple Silicon，`make ci (macos-15-intel)` 是 Intel。只在一种架构上编译的代码（如只在 Intel Mac 编译的 `macos_key_helper/dtrace.rs`，`cfg(all(target_os = "macos", target_arch = "x86_64"))`）只由对应的任务编译和测试，改它时对相应的目标做这项检查。
 - 开启新的 lint 时，`cargo clippy --fix` 只改本机编译到的代码：先 `grep -rln 'target_os = "macos"' crates` 找出 macOS 专属的文件和片段，按新规则改完，再对两个 macOS 的目标跑一次 clippy，否则 macOS 的 CI 才报出来。
 - 参数只在某个平台或架构的分支里用到时，其他平台会报未使用的参数：用 `#[cfg_attr(not(<条件>), expect(unused_variables, reason = "..."))]`，参照 `services/key.rs` 的 `scan_image_memory`。
 
@@ -42,7 +42,7 @@ CI 在三个平台上的分工见 Wiki [发布与 CI#工作流](https://github.c
    - `cc.bat` 在参数里遇到 `-o <文件>` 时建一个空文件；`ar.bat` 把第二个参数（`ar cq <库> …`、`ar s <库>` 里的库）写成只有 `!<arch>` 头的空归档。构建脚本在 Windows 上要能直接运行替身，所以写成批处理，路径用 `cygpath -w` 转成 Windows 的写法。
    - 不用设 `SDKROOT` 和 `MACOSX_DEPLOYMENT_TARGET`：对 macOS 的目标，`cc` 只在编译器是 Xcode 的 clang 时运行 `xcrun` 找 SDK，没有设部署目标时取默认值，替身也不看这些参数。
    - `CARGO_TARGET_DIR` 用一个只做这项检查的目录，不与平时的构建共用：空的 C 库留在这个目录里，给出 `--target` 后构建脚本也按另一套参数编译。
-3. 能查出：只在 macOS 编译的 Rust 代码的编译错误、未使用的 import 和参数、rustc 和 clippy 的 lint（与 CI 一样 `-D warnings`）；`x86_64-apple-darwin` 那次还检查只在 Intel Mac 编译、CI 不编译的代码。查不出：链接、C 代码和运行时的行为。这项检查只做类型检查和 lint，不链接、不运行，测试的结果仍以 CI 的 `make ci (macos-15)` 为准，只在 Intel Mac 编译的测试 CI 也不运行。
+3. 能查出：只在 macOS 编译的 Rust 代码的编译错误、未使用的 import 和参数、rustc 和 clippy 的 lint（与 CI 一样 `-D warnings`），两个目标分别覆盖只在 Apple Silicon 和只在 Intel Mac 编译的代码。查不出：链接、C 代码和运行时的行为。这项检查只做类型检查和 lint，不链接、不运行，测试的结果以 CI 的 `make ci (macos-15)` 和 `make ci (macos-15-intel)` 为准。
 
 ## Windows 上用 WSL
 

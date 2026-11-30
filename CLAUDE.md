@@ -9,7 +9,7 @@ Linux、macOS、Windows 都可以开发。命令里的 `VAR=1 命令` 是 POSIX 
 - 构建与检查：`make help` 列出全部目标，各目标的作用见[开发指南-构建命令](https://github.com/334456777/WeFlow/wiki/开发指南#构建命令)
   - `make build`、`make test`（`cargo test --workspace`）、`make fmt`、`make rustdoc`（rustdoc 的警告视为错误）
   - `make lint` 即 `cargo clippy --workspace --all-targets -- -D warnings`；`cargo check` 不报 clippy 的警告
-  - `make ci` 依次跑 fmt-check、lint、rustdoc、test，与 CI 在 Linux、macOS 上跑的相同；CI 在 Windows 上另做 release 构建、`cargo doc` 和 `cargo test --workspace`（见[发布与 CI-工作流](https://github.com/334456777/WeFlow/wiki/发布与-CI#工作流)）
+  - `make ci` 依次跑 fmt-check、lint、rustdoc、test，与 CI 在 Linux 和 macOS（Apple Silicon、Intel）上跑的相同；CI 在 Windows 上另做 release 构建、`cargo doc` 和 `cargo test --workspace`（见[发布与 CI-工作流](https://github.com/334456777/WeFlow/wiki/发布与-CI#工作流)）
 - 单个测试：
   - 端到端测试：`cargo test -p weflow-core --test chat_e2e <测试名>`
   - 命令 API 的服务测试：`cargo test -p weflow-cli --test serve_api <测试名>`
