@@ -8,7 +8,7 @@ import { getProfiles, savedKey, type Profile } from '../api/setup';
 export interface ProfilesState {
   /** 读到之前和读取失败时为 null。 */
   profiles: Profile[] | null;
-  /** 服务端没能给出档案：读取失败，或者回答的不是列表。 */
+  /** 服务端没能给出档案：读取失败，或者回答的不是列表。重新读取期间为 false。 */
   failed: boolean;
   reload(): void;
 }
@@ -36,6 +36,8 @@ export function useProfiles(enabled: boolean, scope: number, jobs: readonly Job[
   }, [jobs, reload]);
   useEffect(() => {
     if (!enabled) { setProfiles(null); setFailed(false); return; }
+    // 读取期间不算失败：读不到之后重试时，设置页显示骨架屏，看得出正在重新读取
+    setFailed(false);
     const controller = new AbortController();
     getProfiles(controller.signal).then(found => {
       setProfiles(Array.isArray(found) ? found : null);

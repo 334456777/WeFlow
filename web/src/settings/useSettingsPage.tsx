@@ -3,6 +3,7 @@
 // 网页版本，以及命令行自带的工具和命令控制台（#217）。
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ReactNode, RefObject } from 'react';
+import { ArrowClockwise } from '@phosphor-icons/react';
 import { WEB } from '../api/backend';
 import { backendLabel } from '../shell/Connection';
 import type { Page, Shell } from '../shell/page';
@@ -85,6 +86,7 @@ export function useSettingsPage(shell: Shell, prefs: Preferences, { profiles: { 
             : profiles ? <Accounts profiles={profiles} onChanged={reload} onSetup={onSetup} />
               // `config profiles` 失败，或者回答的不是档案列表
               : failed ? <SettingsGroup><SettingRow name={t('读不到账号配置')}>
+                <button className="secondary-button" type="button" onClick={reload}><ArrowClockwise size={14} />{t('重试')}</button>
                 <button className="secondary-button" type="button" onClick={onSetup}>{t('配置向导')}</button></SettingRow></SettingsGroup>
                 : <SettingsGroup title={t('配置档案')}><AccountsSkeleton /></SettingsGroup>}
         </SettingsSection>;
