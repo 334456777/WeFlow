@@ -35,13 +35,7 @@ const V1_KEY: &[u8; 16] = b"cfcd208495d565ef";
 /// 用由 `code` 和 `identity` 推导出的密钥加密的 V2 缩略图。
 fn encrypt(plain: &[u8], code: u32, identity: &str, xor_len: usize) -> Vec<u8> {
     let (xor, aes) = derive_image_keys(code.into(), identity);
-    seal(
-        V2_MAGIC,
-        aes.as_bytes().first_chunk().unwrap(),
-        xor,
-        plain,
-        xor_len,
-    )
+    seal(V2_MAGIC, &aes, xor, plain, xor_len)
 }
 
 /// 按 `.dat` 的布局加密 `plain`：文件头 `magic`，用 `key` 加密的第一个块和填充块，原样的中段，
@@ -70,8 +64,7 @@ fn sample(dir: &Path, name: &str, code: u32, wxid: &str, xor_len: usize) {
 
 /// `key image-mem` 在内存中找到的图片 AES 密钥的原始字节，即派生出的密钥的 ASCII 字符。
 fn memory_key(code: u32, wxid: &str) -> [u8; 16] {
-    let (_, aes) = derive_image_keys(code.into(), wxid);
-    *aes.as_bytes().first_chunk().unwrap()
+    derive_image_keys(code.into(), wxid).1
 }
 
 /// 不带 `--ciphertext` 的 `key image-mem`：用最新几张缩略图的首块搜索内存，只有一张缩略图能用这个密钥和尾段给出的
@@ -255,12 +248,13 @@ fn service_acquires_and_decodes_without_native_helpers_or_saved_image_keys() {
     );
     let result = serde_json::to_value(hub.key_image(None, &dirs, 1000).unwrap()).unwrap();
     let (xor, aes) = derive_image_keys(123, "wxid_me");
-    assert_eq!(result["image_aes_key"], aes);
+    assert_eq!(result["image_aes_key"], std::str::from_utf8(&aes).unwrap());
     assert_eq!(result["image_xor_key"], xor);
     assert_eq!(result["sources"].as_array().unwrap().len(), 2);
     assert_eq!(result["verified"], true);
     let encoded = fs::read(account.join("msg/attach/current_t.dat")).unwrap();
-    let key = weflow_core::decrypt::parse_aes_key(&aes).unwrap();
+    let key =
+        weflow_core::decrypt::parse_aes_key(result["image_aes_key"].as_str().unwrap()).unwrap();
     let decoded = weflow_core::decrypt::decrypt_dat(&encoded, xor, Some(&key)).unwrap();
     assert_eq!(decoded.data, jpeg());
     assert!(jpeg_decoder::Decoder::new(decoded.data.as_slice())
@@ -384,7 +378,7 @@ fn fully_verified_pair_outranks_an_aes_header_only_match() {
         serde_json::to_value(acquire_image_keys(&[dir], &account, Some("wxid_me"), 100).unwrap())
             .unwrap();
     let (xor, aes) = derive_image_keys(123, "wxid_me");
-    assert_eq!(result["image_aes_key"], aes);
+    assert_eq!(result["image_aes_key"], std::str::from_utf8(&aes).unwrap());
     assert_eq!(result["image_xor_key"], xor);
     assert_eq!(result["verified"], true);
 }
