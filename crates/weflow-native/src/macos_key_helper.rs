@@ -28,12 +28,12 @@ mod process;
 #[cfg(target_os = "macos")]
 pub(crate) mod test_processes;
 
-pub use cli::{run_helper, run_helper_at};
+pub use cli::run_helper;
 #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
 pub use dtrace::DTraceHook;
 #[cfg(target_os = "macos")]
 pub use image_mem::scan_image_key;
 #[cfg(target_os = "macos")]
-pub use platform::{get_db_key_target, interrupt, Hook};
+pub use platform::{interrupt, Hook};
 #[cfg(target_os = "macos")]
 pub use process::{wechat_processes, WeChatProcess};

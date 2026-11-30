@@ -13,10 +13,10 @@ const SINK_WINDOW: usize = 0x20;
 const MOV_X3_X2: u32 = 0xaa02_03e3;
 const MOV_X2_X1: u32 = 0xaa01_03e2;
 
-fn word(bytes: &[u8], index: usize) -> Option<u32> {
-    Some(u32::from_le_bytes(
-        bytes.get(index * 4..index * 4 + 4)?.try_into().ok()?,
-    ))
+/// `bytes` 开头的 `N` 条指令；不足 `N` 条（`N × 4` 字节）时为 `None`。
+fn words<const N: usize>(bytes: &[u8]) -> Option<[u32; N]> {
+    let (chunks, _) = bytes.as_chunks::<4>();
+    Some(chunks.first_chunk::<N>()?.map(u32::from_le_bytes))
 }
 
 fn register(value: u32) -> u32 {
@@ -29,15 +29,7 @@ fn is_cbz(word: u32) -> bool {
 }
 
 /// 候选和 sink 共同的开头四条：`ADRP`、`LDR`、64 位的 `CBZ`、`BR`，用同一个寄存器。
-fn guarded_jump(bytes: &[u8]) -> bool {
-    let (Some(adrp), Some(ldr), Some(cbz), Some(br)) = (
-        word(bytes, 0),
-        word(bytes, 1),
-        word(bytes, 2),
-        word(bytes, 3),
-    ) else {
-        return false;
-    };
+fn guarded_jump([adrp, ldr, cbz, br]: [u32; 4]) -> bool {
     let key = register(adrp);
     adrp & 0x9f00_0000 == 0x9000_0000
         && ldr & 0xffc0_0000 == 0xf940_0000
@@ -53,26 +45,27 @@ fn guarded_jump(bytes: &[u8]) -> bool {
 /// 候选处要求的六条指令（与桌面版相同）：`ADRP`、`LDR`、`CBZ`、`BR`、`mov x3, x2`、`mov x2, x1`，
 /// 前四条用同一个寄存器，且从候选开始的 `0x80` 字节内有一条无条件的 `B`。
 pub(super) fn initial_shape(bytes: &[u8]) -> bool {
-    bytes.len() >= WINDOW
-        && guarded_jump(bytes)
-        && word(bytes, 4) == Some(MOV_X3_X2)
-        && word(bytes, 5) == Some(MOV_X2_X1)
-        && has_unconditional_branch(bytes)
+    let Some(window @ [adrp, ldr, cbz, br, mov_x3, mov_x2, ..]) = words::<{ WINDOW / 4 }>(bytes)
+    else {
+        return false;
+    };
+    guarded_jump([adrp, ldr, cbz, br])
+        && mov_x3 == MOV_X3_X2
+        && mov_x2 == MOV_X2_X1
+        && has_unconditional_branch(&window)
 }
 
-fn has_unconditional_branch(bytes: &[u8]) -> bool {
-    (0..WINDOW / 4)
-        .any(|index| word(bytes, index).is_some_and(|word| word & 0xfc00_0000 == 0x1400_0000))
+fn has_unconditional_branch(window: &[u32]) -> bool {
+    window.iter().any(|word| word & 0xfc00_0000 == 0x1400_0000)
 }
 
 /// 数据库 sink 的形态：与候选相同的 `ADRP`、`LDR`、`CBZ`、`BR`，接着是 `cbz x0`、`cbz x2`、`cbz w3`，
 /// 共读 `0x20` 字节。
 pub(super) fn strict_sink(bytes: &[u8]) -> bool {
-    let (Some(x0), Some(x2), Some(w3)) = (word(bytes, 4), word(bytes, 5), word(bytes, 6)) else {
+    let Some([adrp, ldr, cbz, br, x0, x2, w3, _]) = words::<{ SINK_WINDOW / 4 }>(bytes) else {
         return false;
     };
-    bytes.len() >= SINK_WINDOW
-        && guarded_jump(bytes)
+    guarded_jump([adrp, ldr, cbz, br])
         && [x0, x2, w3].into_iter().all(is_cbz)
         && x0 & 0x8000_001f == 0x8000_0000
         && x2 & 0x8000_001f == 0x8000_0002
@@ -83,8 +76,11 @@ pub(super) fn strict_sink(bytes: &[u8]) -> bool {
 ///
 /// 目标以这条指令自己的地址为基准：候选地址加上它在窗口里的偏移，再加 `imm26 × 4`。
 pub(super) fn branch_targets(bytes: &[u8], address: u64) -> Vec<u64> {
-    (0..WINDOW / 4)
-        .map_while(|index| word(bytes, index))
+    let (chunks, _) = bytes.as_chunks::<4>();
+    chunks
+        .iter()
+        .take(WINDOW / 4)
+        .map(|chunk| u32::from_le_bytes(*chunk))
         .zip((0u64..).step_by(4))
         .filter(|(word, _)| word & 0x7c00_0000 == 0x1400_0000)
         .map(|(word, offset)| {
@@ -238,6 +234,7 @@ mod tests {
         let mut broken = initial();
         broken[16] = 0;
         assert!(!initial_shape(&broken));
+        assert!(!initial_shape(&initial()[..WINDOW - 4]), "short read");
     }
 
     #[test]
