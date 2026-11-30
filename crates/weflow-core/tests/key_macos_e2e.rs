@@ -132,6 +132,40 @@ fn wechat_is_listed_and_reading_it_needs_sudo() {
                 main.pid()
             )
         );
+    } else {
+        probe_dtrace("listed", main.pid(), || hub.key_db(Some(main.pid()), 5));
+    }
+}
+
+/// 临时：在 Intel 的 CI 上打印 `key db` 和 DTrace 的实际输出，写断言之前看一次。直接写 stderr，不被测试框架截获。
+fn probe_dtrace<R: std::fmt::Debug>(label: &str, pid: u32, key_db: impl FnOnce() -> R) {
+    use std::io::Write as _;
+    let say = |line: String| {
+        let _ = writeln!(std::io::stderr(), "DTRACE-PROBE[{label}] {line}");
+    };
+    let started = std::time::Instant::now();
+    let result = key_db();
+    say(format!(
+        "pid={pid} root={} elapsed={:?} result={result:?}",
+        running_as_root(),
+        started.elapsed()
+    ));
+    for _ in 0..5 {
+        let started = std::time::Instant::now();
+        let out = Command::new("/usr/sbin/dtrace")
+            .args(["-q", "-p", &pid.to_string(), "-n", "BEGIN { exit(0); }"])
+            .output();
+        say(format!("raw elapsed={:?} {out:?}", started.elapsed()));
+    }
+    for (program, args) in [
+        ("/usr/bin/id", &["-u"][..]),
+        ("/usr/bin/csrutil", &["status"][..]),
+        ("/usr/bin/sw_vers", &[][..]),
+        ("/usr/bin/uname", &["-m"][..]),
+        ("/bin/ls", &["-l", "/dev/dtrace", "/usr/sbin/dtrace"][..]),
+    ] {
+        let out = Command::new(program).args(args).output();
+        say(format!("{program} {args:?}: {out:?}"));
     }
 }
 
@@ -164,6 +198,8 @@ fn a_process_that_is_gone_is_not_running() {
             ),
             ("native_error", 4, gone.as_str())
         );
+    } else {
+        probe_dtrace("gone", pid, || hub.key_db(Some(pid), 5));
     }
 }
 
