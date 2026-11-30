@@ -25,10 +25,30 @@ fn jpeg() -> Vec<u8> {
     output
 }
 
+/// V2 `.dat` 的文件头。
+const V2_MAGIC: [u8; 6] = [7, 8, 0x56, 0x32, 8, 7];
+/// V1 `.dat` 的文件头。
+const V1_MAGIC: [u8; 6] = [7, 8, 0x56, 0x31, 8, 7];
+/// V1 `.dat` 固定的 AES 密钥。
+const V1_KEY: &[u8; 16] = b"cfcd208495d565ef";
+
+/// 用由 `code` 和 `identity` 推导出的密钥加密的 V2 缩略图。
 fn encrypt(plain: &[u8], code: u32, identity: &str, xor_len: usize) -> Vec<u8> {
     let (xor, aes) = derive_image_keys(code.into(), identity);
-    let cipher = aes::Aes128::new_from_slice(aes.as_bytes()).unwrap();
-    let mut output = vec![7, 8, 0x56, 0x32, 8, 7];
+    seal(
+        V2_MAGIC,
+        aes.as_bytes().first_chunk().unwrap(),
+        xor,
+        plain,
+        xor_len,
+    )
+}
+
+/// 按 `.dat` 的布局加密 `plain`：文件头 `magic`，用 `key` 加密的第一个块和填充块，原样的中段，
+/// 最后 `xor_len` 个字节与 `xor` 异或。
+fn seal(magic: [u8; 6], key: &[u8; 16], xor: u8, plain: &[u8], xor_len: usize) -> Vec<u8> {
+    let cipher = aes::Aes128::new(key.into());
+    let mut output = magic.to_vec();
     output.extend_from_slice(&16i32.to_le_bytes());
     output.extend_from_slice(&i32::try_from(xor_len).unwrap().to_le_bytes());
     output.push(1);
@@ -92,6 +112,32 @@ fn memory_scan_takes_a_key_only_once_the_samples_confirm_it() {
         check_memory_key(&memory_samples(&bare).unwrap(), &key),
         Some(MemoryKeyCheck::FirstBlocks(2))
     );
+}
+
+/// 核对时重新从磁盘读样本，而找到样本之后它可能已被换掉（`key image-mem` 在两者之间要搜索整个微信进程的内存）：
+/// 换成 V1 文件、未加密的 JPEG 或没有 XOR 尾段的 V2 文件后，即使能得出同一张 JPEG，也不算用尾段确认了密钥。
+#[test]
+fn a_sample_swapped_after_the_scan_does_not_confirm_the_key() {
+    let root = common::temp_dir("image-memory-swapped");
+    sample(&root, "1_t.dat", 123, "wxid_me", 64);
+    let (xor, _) = derive_image_keys(123, "wxid_me");
+    let key = memory_key(123, "wxid_me");
+    let samples = memory_samples(&root).unwrap();
+    assert_eq!(
+        check_memory_key(&samples, &key),
+        Some(MemoryKeyCheck::DecodedWithXor(xor))
+    );
+    for (kind, swapped) in [
+        ("V1", seal(V1_MAGIC, V1_KEY, xor, &jpeg(), 64)),
+        ("unencrypted JPEG", jpeg()),
+        (
+            "V2 without an XOR tail",
+            encrypt(&jpeg(), 123, "wxid_me", 0),
+        ),
+    ] {
+        fs::write(&samples[0].path, swapped).unwrap();
+        assert_eq!(check_memory_key(&samples, &key), None, "{kind}");
+    }
 }
 
 #[test]
