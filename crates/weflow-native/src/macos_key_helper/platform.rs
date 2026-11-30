@@ -22,6 +22,7 @@ use mach2::vm::{mach_vm_protect, mach_vm_region, mach_vm_write};
 use mach2::vm_region::{vm_region_basic_info_64, VM_REGION_BASIC_INFO_64};
 use mach2::vm_types::{integer_t, mach_vm_size_t, vm_offset_t};
 
+use super::attach;
 use super::interrupt::interrupted;
 use super::locator;
 use super::module;
@@ -306,7 +307,8 @@ impl Hook {
     /// # Errors
     ///
     /// `task_for_pid` 失败时返回 `attach:…`（进程已经不存在时为 `attach:no_such_process:…`），找不到 sink 时返回
-    /// `scan:…`；
+    /// `scan:…`；找 sink 的途中进程退出时返回 `no_such_process:…`，读不到可执行文件的路径时返回
+    /// `CANNOT_GET_EXEC_PATH:…`；
     /// 附加、读取原指令或写入断点失败时返回对应的报错，如 `ptrace_attach_failed:…`、`attach_wait_timeout`、
     /// `patch_breakpoint_failed:…`。
     pub fn start(pid: u32, timeout: Duration) -> Result<Self, String> {
@@ -319,11 +321,7 @@ impl Hook {
             Ok(target) => target,
             Err(error) => {
                 deallocate_task(task);
-                return Err(if error.starts_with("scan:") {
-                    error
-                } else {
-                    format!("scan:{error}")
-                });
+                return Err(attach::locate_error(error, attach::process_exists(pid)));
             }
         };
         tracing::debug!("SearchForHookAddress OK: target=0x{target:x} msg=");
