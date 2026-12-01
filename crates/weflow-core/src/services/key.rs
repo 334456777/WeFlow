@@ -16,8 +16,8 @@ impl ServiceHub {
     ///
     /// # Errors
     ///
-    /// 平台不支持、没有权限挂钩微信、超时、找不到取密钥的位置或挂钩失败时返回 `native_error`；
-    /// 被中断时返回 `user_interrupt`；macOS 上找不到微信进程时返回 `runtime_error`。
+    /// 平台不支持、要挂钩的进程不存在（macOS）、没有权限挂钩微信、超时、找不到取密钥的位置或挂钩失败时返回
+    /// `native_error`；被中断时返回 `user_interrupt`；macOS 上找不到微信进程时返回 `runtime_error`。
     pub fn key_db(
         &self,
         pid_override: Option<u32>,
@@ -154,6 +154,9 @@ impl ServiceHub {
                     };
                     return failed(&mut waiting, WaitEnd::Failed, AppError::native(hint));
                 }
+                Err(DbKeyError::NoSuchProcess(_)) => {
+                    return failed(&mut waiting, WaitEnd::Failed, no_such_process(pid));
+                }
                 Err(DbKeyError::Timeout) => {
                     return failed(&mut waiting, WaitEnd::TimedOut, timeout_error());
                 }
@@ -253,8 +256,9 @@ impl ServiceHub {
     /// # Errors
     ///
     /// `ciphertext` 不是 32 个十六进制字符时返回用法错误；没有 `ciphertext` 时，账号没有配置好返回配置错误，
-    /// 没有缩略图返回 `image_key_no_template`；平台不支持或系统不让 weflow 读微信的内存时返回 `native_error`，
-    /// 找不到微信进程时返回 `runtime_error`。
+    /// 没有缩略图返回 `image_key_no_template`；
+    /// 平台不支持、`pid` 的进程不存在或系统不让 weflow 读微信的内存时返回 `native_error`，找不到微信进程时返回
+    /// `runtime_error`。
     pub fn key_image_mem(
         &self,
         pid: Option<u32>,
@@ -342,6 +346,13 @@ fn unsupported_wechat(detail: &str) -> String {
     )
 }
 
+/// 要读的进程 `pid` 不存在（macOS 上微信已经退出，#1466）时的报错：与没有权限分开，不提示用 `sudo` 运行。
+fn no_such_process(pid: u32) -> AppError {
+    AppError::native(format!(
+        "WeChat is not running: there is no process with pid {pid}\nOpen WeChat, then run the command again; `weflow key processes` lists WeChat's processes."
+    ))
+}
+
 /// macOS 的挂钩失败（`detail`）之后怎么办（#806）。
 ///
 /// `last` 为 false 时返回 `None`，再试一次，因为断点或线程状态可能恰好在不合适的时刻被拒绝；否则返回结束时的错误。
@@ -397,6 +408,7 @@ fn scan_image_memory(
             MemoryScanError::PermissionDenied(detail) => AppError::native(format!(
                 "permission denied: cannot read WeChat's memory, pid {pid}\nRun weflow as root, or allow ptrace through /proc/sys/kernel/yama/ptrace_scope.\nReason: {detail}"
             )),
+            MemoryScanError::NoSuchProcess(_) => no_such_process(pid),
             MemoryScanError::Failed(detail) => AppError::native(format!(
                 "cannot read WeChat's memory, pid {pid}: {detail}"
             )),

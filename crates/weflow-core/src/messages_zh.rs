@@ -147,6 +147,7 @@ const CATALOG: &[(&str, &str)] = &[
     ("no WeChat account directory found in {}", "在 {} 中没有找到微信账号目录"),
     ("WeChat process not found\nStart WeChat first, or pass --pid; `weflow key processes` lists WeChat's processes.", "未找到微信进程\n请先启动微信，或传入 --pid；`weflow key processes` 列出微信的进程。"),
     ("WeChat process not found\nStart WeChat and log in, or pass --pid.", "未找到微信进程\n请先启动微信并登录，或传入 --pid。"),
+    ("WeChat is not running: there is no process with pid {}\nOpen WeChat, then run the command again; `weflow key processes` lists WeChat's processes.", "微信没有在运行：没有 pid 为 {} 的进程\n请打开微信后重新运行命令；`weflow key processes` 列出微信的进程。"),
     ("permission denied: cannot attach to WeChat, pid {}\nRun weflow with sudo, and check that macOS lets it debug other processes: System Integrity Protection and code signing decide it.\nReason: {}", "无法附加到微信进程，pid {0}\n请用 sudo 运行 weflow，并检查 macOS 是否允许它调试其他进程：这由系统完整性保护和代码签名决定。\n原因：{1}"),
     ("cannot find where WeChat takes its database key\nMake sure WeChat has fully started and is in front; otherwise this WeChat version is not supported yet. WeChat 4.1.7 and 4.1.8.100 are known to work.\nReason: {}", "找不到微信使用数据库密钥的位置\n请确认微信已完全启动并在前台；否则是这个微信版本尚未适配。已知微信 4.1.7 和 4.1.8.100 可用。\n原因：{}"),
     ("WeChat quit while the command waited for the key\nReopen WeChat, then run the command again.", "等待密钥时微信已退出\n请重新打开微信，再运行命令。"),

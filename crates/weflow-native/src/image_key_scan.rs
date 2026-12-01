@@ -19,6 +19,8 @@ const PNG_START: Block = *b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR";
 pub enum MemoryScanError {
     /// 系统不允许本进程读取微信的内存（没有 root 权限、`ptrace_scope` 的限制、`task_for_pid` 失败）。
     PermissionDenied(String),
+    /// 进程不存在，例如微信已经退出（macOS）。
+    NoSuchProcess(String),
     /// 因其他原因读不了进程的内存映射。
     Failed(String),
 }
@@ -29,6 +31,7 @@ impl std::fmt::Display for MemoryScanError {
             Self::PermissionDenied(detail) => {
                 write!(f, "permission denied reading WeChat's memory: {detail}")
             }
+            Self::NoSuchProcess(detail) => write!(f, "no such process: {detail}"),
             Self::Failed(detail) => write!(f, "cannot read WeChat's memory: {detail}"),
         }
     }
@@ -108,10 +111,7 @@ pub(crate) fn find_key(
     ciphertexts: &[Block],
     accept: &mut dyn FnMut(&Block) -> bool,
 ) -> Option<Block> {
-    for window in memory.windows(16) {
-        let Ok(key) = <&Block>::try_from(window) else {
-            continue;
-        };
+    for key in memory.array_windows::<16>() {
         let cipher = aes::Aes128::new(key.into());
         let candidate = ciphertexts.iter().any(|ciphertext| {
             let mut block = Array::from(*ciphertext);

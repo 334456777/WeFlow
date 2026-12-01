@@ -25,10 +25,24 @@ fn jpeg() -> Vec<u8> {
     output
 }
 
+/// V2 `.dat` 的文件头。
+const V2_MAGIC: [u8; 6] = [7, 8, 0x56, 0x32, 8, 7];
+/// V1 `.dat` 的文件头。
+const V1_MAGIC: [u8; 6] = [7, 8, 0x56, 0x31, 8, 7];
+/// V1 `.dat` 固定的 AES 密钥。
+const V1_KEY: &[u8; 16] = b"cfcd208495d565ef";
+
+/// 用由 `code` 和 `identity` 推导出的密钥加密的 V2 缩略图。
 fn encrypt(plain: &[u8], code: u32, identity: &str, xor_len: usize) -> Vec<u8> {
     let (xor, aes) = derive_image_keys(code.into(), identity);
-    let cipher = aes::Aes128::new_from_slice(aes.as_bytes()).unwrap();
-    let mut output = vec![7, 8, 0x56, 0x32, 8, 7];
+    seal(V2_MAGIC, &aes, xor, plain, xor_len)
+}
+
+/// 按 `.dat` 的布局加密 `plain`：文件头 `magic`，用 `key` 加密的第一个块和填充块，原样的中段，
+/// 最后 `xor_len` 个字节与 `xor` 异或。
+fn seal(magic: [u8; 6], key: &[u8; 16], xor: u8, plain: &[u8], xor_len: usize) -> Vec<u8> {
+    let cipher = aes::Aes128::new(key.into());
+    let mut output = magic.to_vec();
     output.extend_from_slice(&16i32.to_le_bytes());
     output.extend_from_slice(&i32::try_from(xor_len).unwrap().to_le_bytes());
     output.push(1);
@@ -50,8 +64,7 @@ fn sample(dir: &Path, name: &str, code: u32, wxid: &str, xor_len: usize) {
 
 /// `key image-mem` 在内存中找到的图片 AES 密钥的原始字节，即派生出的密钥的 ASCII 字符。
 fn memory_key(code: u32, wxid: &str) -> [u8; 16] {
-    let (_, aes) = derive_image_keys(code.into(), wxid);
-    *aes.as_bytes().first_chunk().unwrap()
+    derive_image_keys(code.into(), wxid).1
 }
 
 /// 不带 `--ciphertext` 的 `key image-mem`：用最新几张缩略图的首块搜索内存，只有一张缩略图能用这个密钥和尾段给出的
@@ -92,6 +105,32 @@ fn memory_scan_takes_a_key_only_once_the_samples_confirm_it() {
         check_memory_key(&memory_samples(&bare).unwrap(), &key),
         Some(MemoryKeyCheck::FirstBlocks(2))
     );
+}
+
+/// 核对时重新从磁盘读样本，而找到样本之后它可能已被换掉（`key image-mem` 在两者之间要搜索整个微信进程的内存）：
+/// 换成 V1 文件、未加密的 JPEG 或没有 XOR 尾段的 V2 文件后，即使能得出同一张 JPEG，也不算用尾段确认了密钥。
+#[test]
+fn a_sample_swapped_after_the_scan_does_not_confirm_the_key() {
+    let root = common::temp_dir("image-memory-swapped");
+    sample(&root, "1_t.dat", 123, "wxid_me", 64);
+    let (xor, _) = derive_image_keys(123, "wxid_me");
+    let key = memory_key(123, "wxid_me");
+    let samples = memory_samples(&root).unwrap();
+    assert_eq!(
+        check_memory_key(&samples, &key),
+        Some(MemoryKeyCheck::DecodedWithXor(xor))
+    );
+    for (kind, swapped) in [
+        ("V1", seal(V1_MAGIC, V1_KEY, xor, &jpeg(), 64)),
+        ("unencrypted JPEG", jpeg()),
+        (
+            "V2 without an XOR tail",
+            encrypt(&jpeg(), 123, "wxid_me", 0),
+        ),
+    ] {
+        fs::write(&samples[0].path, swapped).unwrap();
+        assert_eq!(check_memory_key(&samples, &key), None, "{kind}");
+    }
 }
 
 #[test]
@@ -209,12 +248,13 @@ fn service_acquires_and_decodes_without_native_helpers_or_saved_image_keys() {
     );
     let result = serde_json::to_value(hub.key_image(None, &dirs, 1000).unwrap()).unwrap();
     let (xor, aes) = derive_image_keys(123, "wxid_me");
-    assert_eq!(result["image_aes_key"], aes);
+    assert_eq!(result["image_aes_key"], std::str::from_utf8(&aes).unwrap());
     assert_eq!(result["image_xor_key"], xor);
     assert_eq!(result["sources"].as_array().unwrap().len(), 2);
     assert_eq!(result["verified"], true);
     let encoded = fs::read(account.join("msg/attach/current_t.dat")).unwrap();
-    let key = weflow_core::decrypt::parse_aes_key(&aes).unwrap();
+    let key =
+        weflow_core::decrypt::parse_aes_key(result["image_aes_key"].as_str().unwrap()).unwrap();
     let decoded = weflow_core::decrypt::decrypt_dat(&encoded, xor, Some(&key)).unwrap();
     assert_eq!(decoded.data, jpeg());
     assert!(jpeg_decoder::Decoder::new(decoded.data.as_slice())
@@ -338,7 +378,7 @@ fn fully_verified_pair_outranks_an_aes_header_only_match() {
         serde_json::to_value(acquire_image_keys(&[dir], &account, Some("wxid_me"), 100).unwrap())
             .unwrap();
     let (xor, aes) = derive_image_keys(123, "wxid_me");
-    assert_eq!(result["image_aes_key"], aes);
+    assert_eq!(result["image_aes_key"], std::str::from_utf8(&aes).unwrap());
     assert_eq!(result["image_xor_key"], xor);
     assert_eq!(result["verified"], true);
 }

@@ -9975,11 +9975,8 @@
             "description": "文件的字节数，有密钥时为解密后的大小。"
           },
           "cachePath": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "WeFlow 缓存它的位置；没有缓存时为 `null`。"
+            "type": "string",
+            "description": "WeFlow 缓存它的位置。"
           }
         },
         "required": [

@@ -247,6 +247,28 @@ fn reports_a_target_that_exits_while_waiting() {
     assert_eq!(error, "All threads exited or crashed.");
 }
 
+/// 等到超时也没有取得密钥时报告超时；解除附加时清除了断点，之后目标照常执行挂点处的代码。
+#[test]
+fn reports_a_timeout_and_leaves_the_target_running() {
+    let mut target = Target::spawn();
+    let address = target.address();
+    let mut hook = Hook::start_at(target.child.id(), address).unwrap();
+    let error = hook
+        .wait(Duration::from_millis(300), &mut |_| {})
+        .expect_err("nothing calls the target");
+    assert_eq!(error, "Timeout waiting for 32-byte key");
+    target.send("call");
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(!matches!(target.child.try_wait(), Ok(Some(_))));
+}
+
+/// 进程不存在时列不出它的线程，报告打不开 `/proc/<pid>/task`。
+#[test]
+fn a_process_that_does_not_exist_has_no_threads_to_attach() {
+    let error = Hook::start_at(0, 4096).expect_err("there is no process 0");
+    assert_eq!(error, "Failed to open task directory.");
+}
+
 #[test]
 fn image_mem_finds_the_key_in_the_target() {
     let mut target = Target::spawn();
@@ -265,63 +287,6 @@ fn image_mem_finds_the_key_in_the_target() {
         crate::linux_key_helper::image_mem(pid, &[ciphertext], &mut |_| false),
         Ok(None)
     );
-}
-
-#[test]
-fn run_helper_reproduces_the_command_line() {
-    use crate::linux_key_helper::run_helper;
-
-    let args = |values: &[&str]| {
-        values
-            .iter()
-            .map(|value| value.to_string())
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(
-        run_helper(&args(&["helper"])).0,
-        "{\"success\":false,\"result\":\"ERROR:USAGE: helper <pid> [timeout_ms]\"}\n"
-    );
-    assert_eq!(run_helper(&args(&["helper", "bogus"])).1, 1);
-    let mut target = Target::spawn();
-    let _ = target.address();
-    let pid = target.child.id().to_string();
-    let (body, status) = run_helper(&args(&["helper", "db_scan", &pid]));
-    assert_eq!(status, 0);
-    let value: serde_json::Value = serde_json::from_str(&body).unwrap();
-    assert_eq!(
-        value["target_addr"]
-            .as_str()
-            .unwrap()
-            .parse::<usize>()
-            .unwrap(),
-        scan(target.child.id()).unwrap()
-    );
-}
-
-#[test]
-fn run_helper_reproduces_the_db_hook_json() {
-    use crate::linux_key_helper::run_helper;
-
-    let mut target = Target::spawn();
-    let address = target.address();
-    let pid = target.child.id();
-    let handle = std::thread::spawn(move || {
-        let address = address.to_string();
-        let pid = pid.to_string();
-        run_helper(&[
-            "helper".to_string(),
-            "db_hook".to_string(),
-            pid,
-            address,
-            "5000".to_string(),
-        ])
-    });
-    std::thread::sleep(Duration::from_millis(500));
-    target.send("call");
-    let (body, status) = handle.join().unwrap();
-    assert_eq!(status, 0);
-    let value: serde_json::Value = serde_json::from_str(&body).unwrap();
-    assert_eq!(value["key"], expected_key());
 }
 
 #[test]

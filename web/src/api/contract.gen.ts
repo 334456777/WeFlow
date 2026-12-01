@@ -2210,8 +2210,8 @@ export interface SnsMediaFetched {
   contentType: string;
   /** 文件的字节数，有密钥时为解密后的大小。 */
   bytes: number;
-  /** WeFlow 缓存它的位置；没有缓存时为 `null`。 */
-  cachePath: string | null;
+  /** WeFlow 缓存它的位置。 */
+  cachePath: string;
 }
 
 /** 微信的媒体服务器对 `sns debug-resource` 请求资源前几个字节的回答。 */

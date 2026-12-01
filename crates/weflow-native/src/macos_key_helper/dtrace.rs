@@ -31,7 +31,7 @@ impl DTraceHook {
     ///
     /// DTrace 启动失败或无法查询它的状态时返回 `dtrace_start_failed:…`、`dtrace_wait_failed:…`。
     /// DTrace 很快退出时按原因返回：权限不足为 `dtrace_privileges:…`，探针与这个微信不匹配为 `dtrace_probe:…`，
-    /// 其他为 `dtrace_exited:…`。
+    /// 其他为 `dtrace_exited:…`；进程 `pid` 已经不存在时，不论哪种原因都在前面加上 `no_such_process:`。
     pub fn start(pid: u32) -> Result<Self, String> {
         let mut child = Command::new(DTRACE)
             .arg("-q")
@@ -57,7 +57,11 @@ impl DTraceHook {
             .try_wait()
             .map_err(|error| format!("dtrace_wait_failed:{error}"))?
         {
-            return Err(hook.failure(status));
+            let failure = hook.failure(status);
+            return Err(super::attach::attach_error(
+                failure,
+                super::attach::process_exists(pid),
+            ));
         }
         Ok(hook)
     }
@@ -76,7 +80,7 @@ impl DTraceHook {
         let started = Instant::now();
         let mut last_tick = u64::MAX;
         loop {
-            if super::platform::interrupted() {
+            if super::interrupt::interrupted() {
                 self.kill();
                 return Err("interrupted by user".into());
             }
@@ -242,5 +246,64 @@ mod tests {
             classify_failure(status(1), "dtrace: no probes matched").starts_with("dtrace_probe:")
         );
         assert!(classify_failure(status(1), "something else").starts_with("dtrace_exited:"));
+    }
+
+    /// `wait` 在 DTrace 退出后读它的输出：有密钥的一行时得到密钥，没有时按 stderr 说明原因；
+    /// 到了时限还没退出时结束它，报告超时。这里用 `sh` 扮演 DTrace，不需要 root。
+    #[test]
+    fn waits_for_dtrace_to_exit_or_time_out() {
+        let wait = |script: &str, timeout: Duration| {
+            let mut child = Command::new("/bin/sh")
+                .args(["-c", script])
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .expect("start sh");
+            let mut hook = DTraceHook {
+                stdout: child.stdout.take(),
+                stderr: child.stderr.take(),
+                child,
+            };
+            let result = hook.wait(timeout, &mut |_| {});
+            // 返回时 DTrace 已经结束：超时的时候由 `wait` 结束它
+            assert!(hook.child.try_wait().expect("check sh").is_some());
+            result
+        };
+        let long = Duration::from_secs(10);
+        let key = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
+        assert_eq!(
+            wait(&format!("echo noise; echo {KEY_PREFIX}{key}"), long),
+            Ok(key.to_string())
+        );
+        assert_eq!(
+            wait(
+                "echo 'dtrace: failed to initialize dtrace: DTrace requires additional privileges' >&2; exit 1",
+                long
+            ),
+            Err("dtrace_privileges:dtrace: failed to initialize dtrace: DTrace requires additional privileges".to_string())
+        );
+        assert_eq!(
+            wait("echo noise", long),
+            Err("dtrace_exited:exit status: 0".to_string())
+        );
+        assert_eq!(
+            wait("exec /bin/sleep 60", Duration::from_millis(300)),
+            Err("HOOK_TIMEOUT:no_breakpoint_hit".to_string())
+        );
+    }
+
+    /// 已经退出的进程上 DTrace 启动失败时，不论原因（普通用户运行时是权限不足）都说明进程不存在（#1488）；
+    /// 还在运行的进程上失败时不这样说明。
+    #[test]
+    fn a_process_that_is_gone_is_told_apart_from_missing_privileges() {
+        use crate::macos_key_helper::attach::is_no_such_process;
+        use crate::macos_key_helper::test_processes::{gone_pid, Sleeper};
+
+        let gone = DTraceHook::start(gone_pid()).expect_err("没有这个进程");
+        assert!(is_no_such_process(&gone), "{gone}");
+        let sleeper = Sleeper::spawn();
+        if let Err(error) = DTraceHook::start(sleeper.pid()) {
+            assert!(!is_no_such_process(&error), "{error}");
+        }
     }
 }
