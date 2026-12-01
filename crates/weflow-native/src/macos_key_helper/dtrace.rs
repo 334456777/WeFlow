@@ -306,4 +306,114 @@ mod tests {
             assert!(!is_no_such_process(&error), "{error}");
         }
     }
+
+    // CommonCrypto 的 PBKDF2（`<CommonCrypto/CommonKeyDerivation.h>`），由 libSystem 导出；
+    // 微信派生数据库密钥时调用的就是它。
+    extern "C" {
+        fn CCKeyDerivationPBKDF(
+            algorithm: u32,
+            password: *const u8,
+            password_len: usize,
+            salt: *const u8,
+            salt_len: usize,
+            prf: u32,
+            rounds: u32,
+            derived_key: *mut u8,
+            derived_key_len: usize,
+        ) -> i32;
+    }
+
+    /// `kCCPBKDF2`
+    const PBKDF2: u32 = 2;
+    /// `kCCPRFHmacAlgSHA512`：SQLCipher 4 的 KDF 用的伪随机函数
+    const HMAC_SHA512: u32 = 5;
+    /// 替身进程当作原始密钥派生的口令，DTrace 应当读到的就是它
+    const RAW_KEY: [u8; KEY_LEN] = *b"WeFlow DTrace test raw key 32 B!";
+
+    /// 用 `password` 调用一次 `CCKeyDerivationPBKDF`，迭代 `rounds` 轮。
+    fn derive(password: &[u8], rounds: u32) {
+        let salt = [0x5a_u8; 16];
+        let mut derived = [0_u8; KEY_LEN];
+        // SAFETY: 口令、盐和输出的指针与长度都取自上面的切片和数组，输出的数组可写。
+        let status = unsafe {
+            CCKeyDerivationPBKDF(
+                PBKDF2,
+                password.as_ptr(),
+                password.len(),
+                salt.as_ptr(),
+                salt.len(),
+                HMAC_SHA512,
+                rounds,
+                derived.as_mut_ptr(),
+                derived.len(),
+            )
+        };
+        assert_eq!(status, 0, "CCKeyDerivationPBKDF 失败");
+    }
+
+    // 代替微信的进程：反复按微信的方式调用 `CCKeyDerivationPBKDF`。每一轮先做两次探针应当跳过的调用，即 2 轮的
+    // HMAC 密钥派生和口令不是 32 字节的派生，再做一次对原始密钥的派生。
+    // 由下面读取密钥的测试启动，平常运行测试时不会执行它。
+    #[test]
+    #[ignore = "代替微信调用 CCKeyDerivationPBKDF 的进程，由读取密钥的测试启动"]
+    fn pbkdf_caller() {
+        use std::io::Write;
+
+        println!("CALLER");
+        std::io::stdout().flush().unwrap();
+        // 启动它的测试中途失败时，也只运行两分钟
+        let until = Instant::now() + Duration::from_secs(120);
+        while Instant::now() < until {
+            derive(&[0x11; KEY_LEN], 2);
+            derive(&[0x22; 16], crate::sqlcipher::KDF_ITER);
+            derive(&RAW_KEY, crate::sqlcipher::KDF_ITER);
+            thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    /// 替身进程，丢弃时结束它。
+    struct Caller(Child);
+
+    impl Drop for Caller {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    /// DTrace 从真实的 `CCKeyDerivationPBKDF` 调用里读出原始密钥，跳过 HMAC 密钥和长度不对的口令（#1489）。
+    /// 要以 root 在关闭了 SIP 的 Intel Mac 上运行：CI 的 macos-15-intel 任务用 sudo 只运行这一个测试。
+    #[test]
+    #[ignore = "要以 root 运行，并且 SIP 是关闭的"]
+    fn reads_the_raw_key_from_a_real_pbkdf_call() {
+        use std::io::{BufRead, BufReader};
+
+        assert!(
+            crate::macos_key_helper::test_processes::running_as_root(),
+            "要以 root 运行"
+        );
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "macos_key_helper::dtrace::tests::pbkdf_caller",
+                "--ignored",
+                "--nocapture",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let stdout = child.stdout.take().unwrap();
+        let caller = Caller(child);
+        // 等替身进程开始调用之前的那一行，再让 DTrace 附加到它
+        let mut lines = BufReader::new(stdout).lines();
+        assert!(
+            lines.any(|line| line.unwrap().starts_with("CALLER")),
+            "替身进程没有启动"
+        );
+        let mut hook = DTraceHook::start(caller.0.id()).unwrap();
+        let key = hook.wait(Duration::from_secs(60), &mut |_| {}).unwrap();
+        let expected: String = RAW_KEY.iter().map(|byte| format!("{byte:02x}")).collect();
+        assert_eq!(key, expected);
+    }
 }
