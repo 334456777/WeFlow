@@ -11,6 +11,7 @@ use anyhow::{Context, Result};
 
 use crate::locale;
 use crate::message::emoji::format_emoji_semantic_text;
+use crate::message::kind::is_system_type;
 use crate::message::link::{format_link_card_export_text, LinkStyle};
 use crate::message::quote::{build_quoted_reply_text, is_text_quote_message_in, QuotedDisplay};
 use crate::message::system::extract_readable_system_message_text;
@@ -428,7 +429,10 @@ impl Exporter<'_, '_> {
             43 => "[视频]".into(),
             _ => String::new(),
         });
-        if wrap_system && matches!(msg.local_type, 10000 | 266_287_972_401) && !text.is_empty() {
+        if wrap_system
+            && (is_system_type(msg.local_type) || msg.local_type == 266_287_972_401)
+            && !text.is_empty()
+        {
             return format!("[{}: {text}]", chrome("系统", "System"));
         }
         text
@@ -822,6 +826,8 @@ mod tests {
             row(6, 1700000005, 244813135921, &format!("wxid_bob:\n<msg><appmsg><title>好看</title><type>57</type><refermsg><type>3</type><content>wxid_me:\n{quote_inner}</content><displayname>Me Nick</displayname><svrid>1</svrid></refermsg></appmsg></msg>"), Some("wxid_bob")),
             // 文字里的 "4:1" 不是发送者前缀
             row(7, 1700000006, 1, "4:1", Some("wxid_bob")),
+            // 10002 撤回提示与 10000 一样包上系统前缀（#1430 后续）
+            row(8, 1700000007, 10002, r#""Carol" 撤回了一条消息"#, None),
         ];
         let msgs = collect_rows(
             rows,
@@ -860,6 +866,12 @@ mod tests {
         assert_eq!(t[4], "[表情]");
         assert_eq!(t[5], "好看[引用 Me Nick：[图片]]");
         assert_eq!(t[6], "4:1");
+        assert!(
+            t[7] == "[系统: \"Carol\" 撤回了一条消息]"
+                || t[7] == "[System: \"Carol\" 撤回了一条消息]",
+            "{}",
+            t[7]
+        );
     }
 
     /// 各格式共用同一种文字：SQL 和 Excel 的行、导出器的 TXT 与 JSON 一致；ChatLab 把链接写成 Markdown，
