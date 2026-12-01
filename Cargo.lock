@@ -3256,7 +3256,7 @@ dependencies = [
 
 [[package]]
 name = "weflow-cli"
-version = "7.0.0"
+version = "8.0.0"
 dependencies = [
  "aes 0.9.3",
  "anyhow",
@@ -3292,7 +3292,7 @@ dependencies = [
 
 [[package]]
 name = "weflow-core"
-version = "7.0.0"
+version = "8.0.0"
 dependencies = [
  "aes 0.9.3",
  "aes-gcm",
@@ -3345,14 +3345,14 @@ dependencies = [
 
 [[package]]
 name = "weflow-fake-model"
-version = "7.0.0"
+version = "8.0.0"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "weflow-native"
-version = "7.0.0"
+version = "8.0.0"
 dependencies = [
  "aes 0.9.3",
  "anyhow",
@@ -3379,7 +3379,7 @@ dependencies = [
 
 [[package]]
 name = "weflow-silk"
-version = "7.0.0"
+version = "8.0.0"
 dependencies = [
  "cc",
 ]
