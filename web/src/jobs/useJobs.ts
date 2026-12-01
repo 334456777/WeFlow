@@ -35,6 +35,11 @@ let stream: EventSource | null = null;
 let reading: Promise<void> | null = null;
 /** 读取列表期间又要求重读：读到的列表可能早于这次要求，读完后再读一次。 */
 let again = false;
+/**
+ * `useJobs` 从空列表开始的次数，换了服务端或账号时加一。读取记下开始时的次数，
+ * 读完时次数变了，读到的就属于上一个服务端或账号，不写进列表（#1503）。
+ */
+let resets = 0;
 
 function readLabels(): Record<string, string> {
   try { return JSON.parse(sessionStorage.getItem(LABELS_KEY) ?? '{}') as Record<string, string>; } catch { return {}; }
@@ -61,10 +66,15 @@ function merge(job: Job) {
 /** 已经结束、还要另外读出结果的作业：这个标签页启动的，以及失败的（显示原因）。列表和 `finished` 事件里都没有结果。 */
 const wantsResult = (job: Job) => isFinished(job.status) && !job.result && (Boolean(state.labels[job.id]) || job.status === 'failed');
 
-/** 重读列表，然后跟踪正在运行的作业，还有作业没结束时继续定期重读；同时调用时共用同一次读取。 */
+/**
+ * 重读列表，然后跟踪正在运行的作业，还有作业没结束时继续定期重读；同时调用时共用同一次读取，
+ * 换了服务端或账号以后另起一次。
+ */
 export function refreshJobs(): Promise<void> {
   if (reading) return reading;
+  const begun = resets;
   reading = (async () => {
+    let read: Partial<JobsState>;
     try {
       const listed = await listJobs();
       const known = new Map(state.jobs.map(j => [j.id, j]));
@@ -73,12 +83,14 @@ export function refreshJobs(): Promise<void> {
         const job = { ...listedJob, result: known.get(listedJob.id)?.result };
         return wantsResult(job) ? getJob(job.id).then(found => (isJob(found) ? found : job), () => job) : job;
       }));
-      set({ jobs: jobs.reverse(), error: undefined });
+      read = { jobs: jobs.reverse(), error: undefined };
     } catch (problem) {
-      set({ error: apiReason(problem, t('读取任务列表失败')) });
-    } finally {
-      reading = null;
+      read = { error: apiReason(problem, t('读取任务列表失败')) };
     }
+    // 读取期间换了服务端或账号：读到的作业或错误属于上一个服务端或账号，新的列表由另起的读取填上
+    if (begun !== resets) return;
+    reading = null;
+    set(read);
     if (again) {
       again = false;
       void refreshJobs();
@@ -169,6 +181,9 @@ export function useJobs(enabled: boolean, scope: number): JobsState {
   useEffect(() => {
     if (!enabled) return;
     users += 1;
+    // 从空列表开始：之前开始的读取可能读的是上一个服务端或账号，`refreshJobs` 不沿用它，它读到的也不写进列表
+    resets += 1;
+    reading = null;
     set({ jobs: [], error: undefined });
     const off = onPresence(here => { if (here) void refreshJobs(); else follow(); });
     void refreshJobs();
