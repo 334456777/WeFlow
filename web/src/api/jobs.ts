@@ -26,6 +26,9 @@ export type Job = Omit<Contract.Job, 'progress' | 'result'> & {
   result?: { success?: boolean; data?: Record<string, unknown>; error?: { code?: string; message?: string } } | null;
 };
 
+/** `GET /jobs/events` 的 `progress` 事件（#1351）：运行中的作业的 ID 和它最后一个进度事件。 */
+export type JobProgressEvent = Omit<Contract.JobProgressEvent, 'progress'> & { progress: JobProgress | null };
+
 /** 作业是否已经结束：成功、失败或已取消。 */
 export const isFinished = (status: JobStatus) => status === 'succeeded' || status === 'failed' || status === 'cancelled';
 
@@ -73,6 +76,9 @@ export const jobFileUrl = (id: string) => mediaAddress('jobs/' + encodeURICompon
 
 /** 作业的服务器发送事件的地址；`EventSource` 不能带请求头，所以 token 放在地址里。 */
 export const jobEventsUrl = (id: string) => apiUrl('jobs/' + encodeURIComponent(id) + '/events', { access_token: token() });
+
+/** 所有作业的进度和结束的服务器发送事件（`GET /jobs/events`，#1351）的地址，token 同样放在地址里。 */
+export const jobsEventsUrl = () => apiUrl('jobs/events', { access_token: token() });
 
 /** 作业命令行里不是选项的词，去掉 `weflow`：先是 `export`、`messages`，然后是参数的值。 */
 const wordsOf = (command: readonly string[]) => command.slice(1).filter(word => !word.startsWith('-'));

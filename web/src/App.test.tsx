@@ -353,6 +353,9 @@ describe('App', () => {
         jobs = jobs.map(j => (j.id === id ? { ...j, status: 'cancelled' } : j));
         return json({ success: true, data: jobs.find(j => j.id === id) });
       }
+      // `GET /jobs/<id>`：成功的作业带着结果
+      const one = jobs.find(j => url === '/jobs/' + j.id);
+      if (one) return json({ success: true, data: { ...one, result: one.status === 'succeeded' ? { success: true, data: { out: '/srv/林沐.html' } } : null } });
       return json({ success: true, data: [] });
     }));
     render(<App />);
@@ -385,9 +388,9 @@ describe('App', () => {
     expect(JSON.parse(String(started[0].init?.body))).toEqual({ 'session-id': 'wxid_a', format: ['txt'] });
     expect(screen.getByRole('button', { name: '正在导出' }).getAttribute('aria-disabled')).toBe('true');
     expect(side().hasAttribute('inert')).toBe(false);
-    // 进度来自作业的事件，任务中心里也显示
-    const events = opened.find(source => source.url.startsWith('/jobs/j1/events'))!;
-    act(() => { events.emit('progress', { type: 'progress', message: '正在导出消息', current: 5, total: 10, percent: 50 }); });
+    // 进度来自所有作业共用的事件流（#1351），任务中心里也显示
+    const jobEvents = () => opened.find(source => source.url.startsWith('/jobs/events') && !source.closed)!;
+    act(() => { jobEvents().emit('progress', { id: 'j1', progress: { type: 'progress', message: '正在导出消息', current: 5, total: 10, percent: 50 } }); });
     expect(screen.getByRole('progressbar', { name: '导出 林沐 · TXT的进度' }).getAttribute('aria-valuenow')).toBe('50');
 
     fireEvent.click(screen.getByRole('button', { name: '取消导出' }));
@@ -397,9 +400,9 @@ describe('App', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '开始导出' }));
     await act(async () => {});
-    const done = job('j2', 'succeeded', { file: { name: '林沐.html', size: 2048 }, result: { success: true, data: { out: '/srv/林沐.html' } } });
+    const done = job('j2', 'succeeded', { file: { name: '林沐.html', size: 2048 } });
     jobs = jobs.map(j => (j.id === 'j2' ? done : j));
-    await act(async () => { opened.find(source => source.url.startsWith('/jobs/j2/events'))!.emit('result', done); });
+    await act(async () => { jobEvents().emit('finished', done); });
     const links = screen.getAllByRole('link', { name: '下载文件' });
     expect(links).toHaveLength(2);
     expect(links[0].getAttribute('href')).toBe('/jobs/j2/file');
