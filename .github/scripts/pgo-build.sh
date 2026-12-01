@@ -101,5 +101,5 @@ run biz pay-records --limit 0
 "$PROFDATA" merge -o "$WORK/weflow.profdata" "$RAW"
 cargo build --release -p weflow-cli --bin weflow --target "$TARGET" \
   --config "$(rustflag "-Cprofile-use=$(abs "$WORK")/weflow.profdata")"
-# 保留 target/pgo-gen：rust-cache 会保存它，下一次运行的插桩构建只需编译 workspace 里的 crate
+# 保留 target/pgo-gen：在本地再次运行时，插桩构建只需编译 workspace 里的 crate
 rm -rf "$WORK"

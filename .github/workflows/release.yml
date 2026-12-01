@@ -8,6 +8,8 @@ name: Release
 # 作业按顺序运行：prepare（把 tag 解析成提交）、licenses（每个发布包附带的第三方许可，
 # .github/scripts/third-party-licenses.sh）、build（每个目标平台的 PGO 发布版二进制，.github/scripts/pgo-build.sh）、
 # test（在每个目标平台上运行全部测试，并运行一次打包的二进制、与 tag 核对）、release（所有构建和测试都通过后才运行）。
+# build 和 test 不恢复 Actions 缓存，每次从头编译（#1506）：在 main 上运行的工作流都能往缓存里存东西，
+# 恢复的话，存进去的编译产物会进入发布的二进制。
 # v1.2.3 作为正式版发布；带字母的 tag（v1.2.3-beta.1、v1.2.3-rc1 等）是预发布版。
 # 测试 tag（test.<名称>，推送的或者交给手动运行的）同样运行 prepare、licenses、build 和 test，但不发布任何东西：
 # 没有 release、没有 tag、不做基准测试。它的发布包作为 artifact 留在这次运行上。
@@ -164,13 +166,6 @@ jobs:
           rustup target add ${{ matrix.target }}
           rustc --version
 
-      # 发版的编译和测试有意复用 main 保存的编译缓存，以免每次从头编译，因此放过 zizmor 的 cache-poisoning
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with: # zizmor: ignore[cache-poisoning]
-          key: ${{ matrix.target }}
-          # tag 的缓存只对这个 tag 可见，还会挤掉 main 的缓存（配额 10 GB）：只有在 main 上手动运行时才保存
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-
       # PGO（#500）：先在合成账号上训练插桩的构建，再用得到的 profile 构建
       - name: Build
         shell: bash
@@ -287,12 +282,6 @@ jobs:
           rustup show active-toolchain || rustup toolchain install
           rustup target add ${{ matrix.target }}
           rustc --version
-
-      # 与 build 作业相同，放过 zizmor 的 cache-poisoning
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with: # zizmor: ignore[cache-poisoning]
-          key: ${{ matrix.target }}-test
-          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Check formatting
         if: matrix.name == 'linux-x64'
