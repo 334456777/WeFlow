@@ -20,7 +20,6 @@ on:
 
 permissions:
   contents: read
-  packages: write
 
 concurrency:
   group: web-release-${{ inputs.version || github.ref_name }}
@@ -33,6 +32,9 @@ jobs:
   publish:
     name: Build and publish
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write   # 把 WebUI 推送到 GHCR
     steps:
       - uses: actions/checkout@v7
         with:
