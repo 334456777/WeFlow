@@ -62,6 +62,8 @@ jobs:
       bench_base: ${{ steps.bench.outputs.bench_base }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - id: tag
         name: Resolve the tag
@@ -90,12 +92,13 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ needs.prepare.outputs.sha }}
+          persist-credentials: false
 
       - name: Install Rust (version from rust-toolchain.toml)
         shell: bash
         run: rustup show active-toolchain || rustup toolchain install
 
-      - uses: taiki-e/install-action@v2
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: cargo-about@0.9.3
 
@@ -147,6 +150,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ needs.prepare.outputs.sha }}
+          persist-credentials: false
 
       # build.rs 从 `git describe` 取版本号；手动运行可能要发布一个还不存在的 tag。
       - name: Tag the checkout
@@ -160,8 +164,9 @@ jobs:
           rustup target add ${{ matrix.target }}
           rustc --version
 
-      - uses: Swatinem/rust-cache@v2
-        with:
+      # 发版的编译和测试有意复用 main 保存的编译缓存，以免每次从头编译，因此放过 zizmor 的 cache-poisoning
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with: # zizmor: ignore[cache-poisoning]
           key: ${{ matrix.target }}
           # tag 的缓存只对这个 tag 可见，还会挤掉 main 的缓存（配额 10 GB）：只有在 main 上手动运行时才保存
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -251,6 +256,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ needs.prepare.outputs.sha }}
+          persist-credentials: false
 
       # 用这个工作流所在提交的检查脚本：要发布的提交可能比脚本旧（已有的 tag）
       - uses: actions/checkout@v7
@@ -259,6 +265,7 @@ jobs:
           path: workflow
           sparse-checkout: .github/scripts
           sparse-checkout-cone-mode: false
+          persist-credentials: false
 
       - uses: actions/download-artifact@v8
         with:
@@ -281,8 +288,9 @@ jobs:
           rustup target add ${{ matrix.target }}
           rustc --version
 
-      - uses: Swatinem/rust-cache@v2
-        with:
+      # 与 build 作业相同，放过 zizmor 的 cache-poisoning
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with: # zizmor: ignore[cache-poisoning]
           key: ${{ matrix.target }}-test
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
@@ -320,6 +328,7 @@ jobs:
         with:
           ref: ${{ needs.prepare.outputs.sha }}
           fetch-depth: 0    # 更新日志要读上一个版本以来的历史
+          persist-credentials: true   # 创建附注 tag 时用检出时留下的令牌推送
 
       # 二进制从 tag 取版本号；Cargo.toml 的版本只出现在没有 git 的构建里（「Source code」压缩包），
       # 因此它过时只给出警告，不中止发版。
@@ -424,7 +433,8 @@ jobs:
       contents: write       # 把队列和结果推到 gh-pages 分支，并修改发布说明
       issues: read          # bench.yml 要列出带 bench 标签的 PR（夜间运行和补测）
       pull-requests: write  # bench.yml 的 publish 在测过的带 bench 标签的 PR 下评论
-    uses: ./.github/workflows/bench.yml
+    # `./` 调用的就是这个工作流所在提交里的 bench.yml；actionlint 还不认识 zizmor 建议的 `$/` 写法，因此放过它
+    uses: ./.github/workflows/bench.yml # zizmor: ignore[self-repository]
     with:
       commits: ${{ needs.prepare.outputs.bench_base }},${{ needs.prepare.outputs.tag }}
       release_tag: ${{ needs.prepare.outputs.tag }}

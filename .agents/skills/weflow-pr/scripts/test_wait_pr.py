@@ -16,39 +16,8 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 SCRIPT = HERE / "wait-pr.sh"
 REQUIRED = ["CI passed", "Docs check passed", "WebUI passed"]
-# 第 i 步的回答在 `view-<i>.json`、`checks-<i>.json` 里，`fail-<i>` 存在时这一步查 PR 的状态失败
-FAKE_GH = r"""#!/usr/bin/env bash
-dir=$FAKE_GH
-expr= prev=
-for a in "$@"; do
-  if [ "$prev" = -q ] || [ "$prev" = --jq ]; then expr=$a; fi
-  prev=$a
-done
-echo "$*" >> "$dir/calls"
-step=0
-[ -e "$dir/step" ] && read -r step < "$dir/step"
-read -r last < "$dir/last"
-case "$1 $2" in
-  "pr view")
-    if [[ " $* " == *" --json baseRefName "* ]]; then
-      answer='{"baseRefName":"main"}'
-    else
-      echo $((step + 1)) > "$dir/step"
-      i=$((step < last ? step : last))
-      [ -e "$dir/fail-$i" ] && exit 1
-      read -r answer < "$dir/view-$i.json"
-    fi ;;
-  "pr checks")
-    i=$((step - 1 < last ? step - 1 : last))
-    read -r answer < "$dir/checks-$i.json" ;;
-  "api repos/owner/repo/rules/branches/main")
-    read -r answer < "$dir/rules.json" ;;
-  *)
-    echo "fake gh does not know $*" >&2
-    exit 2 ;;
-esac
-printf '%s' "$answer" | jq -r -c "$expr"
-"""
+# 假的 `gh` 单独放在 fake-gh.sh 里，CI 用 shellcheck 检查它
+FAKE_GH = HERE / "fake-gh.sh"
 
 
 @unittest.skipUnless(os.name == "posix" and shutil.which("bash") and shutil.which("jq"), "要 bash、jq 和带 #! 的假命令")
@@ -59,7 +28,7 @@ class WaitPr(unittest.TestCase):
         self.root = Path(scratch.name).resolve()
         bin_dir = self.root / "bin"
         bin_dir.mkdir()
-        self.command(bin_dir / "gh", FAKE_GH)
+        self.command(bin_dir / "gh", FAKE_GH.read_text(encoding="utf-8"))
         self.command(bin_dir / "sleep", f'#!/bin/sh\necho "$*" >> "{self.root / "slept"}"\n')
         self.env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "FAKE_GH": str(self.root)}
         # 目标分支的规则：同一个检查可以出现在几条规则里

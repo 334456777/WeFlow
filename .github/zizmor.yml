@@ -1,0 +1,9 @@
+# zizmor 的配置（#1404），由 .github/scripts/workflow-lint.sh 运行 zizmor 时读取。
+# 只在个别地方放过的审计写在那一行的 `# zizmor: ignore[<审计>]` 里，原因写在旁边的注释里。
+rules:
+  unpinned-uses:
+    config:
+      policies:
+        # GitHub 自己的 action（actions/*）由运行工作流的平台维护，沿用大版本的 tag，补丁版本随 tag 更新；
+        # 其他 action 按默认的 hash-pin 固定到提交，行尾注释写对应的版本
+        actions/*: ref-pin

@@ -1,0 +1,5 @@
+# actionlint 的配置（#1404），由 .github/scripts/workflow-lint.sh 运行 actionlint 时读取
+self-hosted-runner:
+  # bench.yml 的 measure 作业在仓库所有者的基准 runner 上运行，见那个工作流开头的注释
+  labels:
+    - weflow-bench

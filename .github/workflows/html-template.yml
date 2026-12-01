@@ -18,7 +18,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: html-template-${{ github.ref }}
@@ -28,11 +28,16 @@ jobs:
   build:
     name: build and commit the template
     runs-on: ubuntu-latest
+    permissions:
+      contents: write   # 把生成的副本推送到分支
     steps:
+      # 最后一步用检出时留下的令牌推送副本
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: true
 
       # 用 WebUI 的 Bun 版本（web/package.json 的 packageManager）
-      - uses: oven-sh/setup-bun@v2
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version-file: web/package.json
 
