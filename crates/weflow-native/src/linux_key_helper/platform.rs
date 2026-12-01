@@ -178,13 +178,13 @@ fn attach(tid: libc::pid_t, target: usize) -> io::Result<()> {
 }
 
 #[derive(Debug)]
-pub(super) enum ScanError {
+enum ScanError {
     ExecutablePath,
     Scan(&'static str),
     BaseAddress,
 }
 
-pub(super) fn scan(pid: u32) -> Result<usize, ScanError> {
+fn scan(pid: u32) -> Result<usize, ScanError> {
     let executable = process::executable_path(pid).map_err(|_| ScanError::ExecutablePath)?;
     if executable.as_os_str().is_empty() {
         return Err(ScanError::ExecutablePath);
@@ -218,7 +218,7 @@ pub struct Hook {
 }
 
 impl Hook {
-    /// 读取微信的 ELF 映像，找到挂点，附加到每个线程。返回的错误是辅助程序的报错文字。
+    /// 读取微信的 ELF 映像，找到挂点，附加到每个线程。
     ///
     /// # Errors
     ///
@@ -239,7 +239,7 @@ impl Hook {
         Self::start_at(pid, target)
     }
 
-    pub(super) fn start_at(pid: u32, target: usize) -> Result<Self, String> {
+    fn start_at(pid: u32, target: usize) -> Result<Self, String> {
         let ids =
             process::thread_ids(pid).map_err(|_| "Failed to open task directory.".to_string())?;
         if ids.is_empty() {
@@ -287,7 +287,7 @@ impl Hook {
         Ok(hook)
     }
 
-    /// 等待密钥，每秒用剩余的整秒数调用一次 `on_tick`。失败时返回辅助程序的报错文字。
+    /// 等待密钥，每秒用剩余的整秒数调用一次 `on_tick`。
     ///
     /// # Errors
     ///

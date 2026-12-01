@@ -127,6 +127,7 @@ pub fn wechat_processes() -> Vec<WeChatProcess> {
 }
 
 /// 应用包中可执行文件的路径，用来找 `Info.plist`。
+#[cfg(target_arch = "aarch64")]
 pub(super) fn executable_path(pid: u32) -> Result<String, String> {
     path_of(pid as libc::pid_t).ok_or_else(|| format!("CANNOT_GET_EXEC_PATH: pid {pid}"))
 }
@@ -135,8 +136,7 @@ pub(super) fn executable_path(pid: u32) -> Result<String, String> {
 mod tests {
     use super::*;
     use crate::fixture::TestDir;
-    use crate::macos_key_helper::test_processes::{gone_pid, Sleeper};
-    use std::os::unix::fs::MetadataExt;
+    use crate::macos_key_helper::test_processes::Sleeper;
     use std::path::{Path, PathBuf};
 
     /// 列出的微信进程：`/bin/sleep` 的副本放在微信可能在的各处运行，只看本测试启动的这些。
@@ -200,8 +200,12 @@ mod tests {
     }
 
     /// 可执行文件的路径：本进程的是这个测试程序；已经退出的进程没有路径，报错写明 pid。
+    #[cfg(target_arch = "aarch64")]
     #[test]
     fn a_process_that_is_gone_has_no_executable_path() {
+        use crate::macos_key_helper::test_processes::gone_pid;
+        use std::os::unix::fs::MetadataExt;
+
         let identity = |path: &Path| {
             let meta = std::fs::metadata(path).unwrap();
             (meta.dev(), meta.ino())

@@ -8,7 +8,7 @@ use mach2::vm_region::{vm_region_basic_info_64, VM_REGION_BASIC_INFO_64};
 use mach2::vm_types::{integer_t, mach_vm_size_t};
 
 use super::attach;
-use super::platform::{deallocate_task, read_memory, task_port, this_task};
+use super::task::{deallocate_task, read_memory, task_port, this_task};
 use crate::image_key_scan::{find_key, Block, MemoryScanError, READ_OVERLAP};
 
 const CHUNK: usize = 4 * 1024 * 1024;

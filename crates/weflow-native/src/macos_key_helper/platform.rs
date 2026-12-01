@@ -3,12 +3,10 @@
 //! 桌面版的辅助程序设置 Mach 异常端口来接收断点；这里用同样的扫描、断点和寄存器规则，但由 `ptrace` 报告断点：
 //! 微信只在读取密钥的几条指令期间停下，然后继续运行。每一条退出路径都会恢复被改写的指令并解除附加。
 //!
-//! x86_64 的 `key db` 不走这条路径：强化运行时会结束修改其他进程线程状态或代码的进程，所以 x86_64 上由
-//! `dtrace.rs` 从微信对 `CCKeyDerivationPBKDF` 的调用中读出密钥。这里的断点代码供 ARM64 使用。
+//! 只在 ARM64 上编译。x86_64 的 `key db` 不走这条路径：强化运行时会结束修改其他进程线程状态或代码的进程，
+//! 所以 x86_64 上由 `dtrace.rs` 从微信对 `CCKeyDerivationPBKDF` 的调用中读出密钥。
 
-use std::ffi::CStr;
 use std::slice;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use mach2::kern_return::KERN_SUCCESS;
@@ -16,127 +14,55 @@ use mach2::mach_port::mach_port_deallocate;
 use mach2::mach_types::{task_t, thread_act_array_t, thread_t};
 use mach2::message::mach_msg_type_number_t;
 use mach2::port::mach_port_t;
-#[cfg(target_arch = "aarch64")]
 use mach2::structs::arm_thread_state64_t;
-#[cfg(target_arch = "x86_64")]
-use mach2::structs::x86_thread_state64_t;
 use mach2::task::task_info;
 use mach2::task_info::{task_dyld_info, TASK_DYLD_INFO, TASK_DYLD_INFO_COUNT};
 use mach2::thread_act::{thread_get_state, thread_set_state};
-use mach2::vm::{mach_vm_protect, mach_vm_read_overwrite, mach_vm_region, mach_vm_write};
+use mach2::vm::{mach_vm_protect, mach_vm_region, mach_vm_write};
 use mach2::vm_region::{vm_region_basic_info_64, VM_REGION_BASIC_INFO_64};
-use mach2::vm_types::{integer_t, mach_vm_address_t, mach_vm_size_t, vm_offset_t};
+use mach2::vm_types::{integer_t, mach_vm_size_t, vm_offset_t};
 
 use super::attach;
+use super::interrupt::interrupted;
 use super::locator;
 use super::module;
 use super::process;
-
-extern "C" {
-    static mach_task_self_: mach_port_t;
-}
-
-pub(super) fn this_task() -> mach_port_t {
-    // SAFETY: `mach_task_self_` 是本进程的 task 端口，由 libSystem 在 `main` 之前初始化。
-    unsafe { mach_task_self_ }
-}
+use super::task::{deallocate_task, mach_error, read_memory, task_port, this_task};
 
 const KEY_LENGTH: u64 = 32;
 const KEY_LENGTH_USIZE: usize = 32;
-#[cfg(target_arch = "aarch64")]
 const BREAKPOINT: u32 = 0xd420_0000;
-#[cfg(target_arch = "x86_64")]
-const BREAKPOINT: u32 = 0xcc;
 const CHUNK: u64 = 0x10_0000;
 const MAX_REGION: u64 = 0x2000_0000;
 const ATTACH_TIMEOUT: Duration = Duration::from_secs(5);
 const POLL: Duration = Duration::from_millis(10);
-#[cfg(target_arch = "aarch64")]
 const ARM_THREAD_STATE64: integer_t = 6;
-#[cfg(target_arch = "aarch64")]
 const ARM_THREAD_STATE64_COUNT: mach_msg_type_number_t = 68;
-#[cfg(target_arch = "x86_64")]
-const X86_THREAD_STATE64: integer_t = 4;
-#[cfg(target_arch = "x86_64")]
-const X86_THREAD_STATE64_COUNT: mach_msg_type_number_t = 42;
 
-static INTERRUPTED: AtomicBool = AtomicBool::new(false);
-
-/// 从另一个线程结束正在进行的捕获，效果与 Ctrl+C 相同。
-pub fn interrupt() {
-    INTERRUPTED.store(true, Ordering::Release);
-}
-
-pub(super) fn interrupted() -> bool {
-    INTERRUPTED.load(Ordering::Acquire)
-}
-
-fn mach_error(kr: i32) -> String {
-    if kr == KERN_SUCCESS {
-        return String::new();
-    }
-    // SAFETY: `mach_error_string` 返回 libSystem 拥有的、以 NUL 结尾的字符串或空指针；返回后立即复制。
-    let text = unsafe { libc::mach_error_string(kr) };
-    if text.is_null() {
-        format!("kr={kr}")
-    } else {
-        // SAFETY: 指针指向上面返回的、有效的以 NUL 结尾的字符串。
-        unsafe { CStr::from_ptr(text) }
-            .to_string_lossy()
-            .into_owned()
-    }
-}
-
-/// 进程 `pid` 的 task 端口。
+/// 从 `address` 读一个以 NUL 结尾的字符串，最多 `max` 字节。
 ///
-/// 失败时返回 `task_for_pid` 的错误码和说明；进程已经不存在时前面加上 [`attach::NO_SUCH_PROCESS`]。
-pub(super) fn task_port(pid: u32) -> Result<task_t, String> {
-    let mut task = 0;
-    // SAFETY: `this_task()` 是本进程的 task 端口，`task` 是接收新端口权限的存活局部变量。
-    let kr = unsafe { libc::task_for_pid(this_task(), pid as libc::pid_t, &raw mut task) };
-    if kr != KERN_SUCCESS {
-        return Err(attach::task_port_error(
-            format!("task_for_pid({kr}): {}", mach_error(kr)),
-            attach::process_exists(pid),
-        ));
-    }
-    Ok(task)
-}
-
-pub(super) fn deallocate_task(task: task_t) {
-    // SAFETY: `task` 是从 `task_for_pid` 或 `mach_task_self` 得到的发送权限，只释放一次。
-    let _ = unsafe { mach_port_deallocate(this_task(), task) };
-}
-
-pub(super) fn read_memory(task: task_t, address: u64, size: usize) -> Result<Vec<u8>, String> {
-    let mut buffer = vec![0u8; size];
-    let mut read = 0u64;
-    // SAFETY: `buffer` 有 `size` 个可写字节，`read` 是存活的局部变量；`mach_vm_read_overwrite` 最多写入 `size` 字节。
-    let kr = unsafe {
-        mach_vm_read_overwrite(
-            task,
-            address,
-            size as mach_vm_size_t,
-            buffer.as_mut_ptr() as mach_vm_address_t,
-            &raw mut read,
-        )
-    };
-    if kr != KERN_SUCCESS {
-        return Err(format!("mach_vm_read_overwrite({kr}): {}", mach_error(kr)));
-    }
-    if read != size as u64 {
-        buffer.truncate(usize::try_from(read).unwrap_or(buffer.len()));
-    }
-    Ok(buffer)
-}
-
+/// 每次只读到这一页的末尾，读到 NUL 就停：字符串后面的页可能没有映射（如主程序的路径放在栈的末端，#1493），
+/// 一次读满 `max` 字节会因跨进未映射的页而整个失败。
 fn read_cstring(task: task_t, address: u64, max: usize) -> Result<String, String> {
-    let bytes = read_memory(task, address, max)?;
-    let end = bytes
-        .iter()
-        .position(|byte| *byte == 0)
-        .unwrap_or(bytes.len());
-    Ok(String::from_utf8_lossy(&bytes[..end]).into_owned())
+    let page = page_size();
+    let mut bytes = Vec::new();
+    let mut at = address;
+    while bytes.len() < max {
+        let to_page_end = usize::try_from(page - at % page).unwrap_or(max);
+        let length = to_page_end.min(max - bytes.len());
+        let chunk = read_memory(task, at, length)?;
+        if let Some(end) = chunk.iter().position(|byte| *byte == 0) {
+            bytes.extend_from_slice(&chunk[..end]);
+            break;
+        }
+        let short = chunk.len() < length;
+        bytes.extend_from_slice(&chunk);
+        if short {
+            break;
+        }
+        at += length as u64;
+    }
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 fn write_memory(task: task_t, address: u64, bytes: &[u8]) -> Result<(), String> {
@@ -265,7 +191,7 @@ fn deallocate_threads(threads: &[thread_t]) {
     }
 }
 
-/// 两种架构分别用来传递密钥指针和长度的值。
+/// 命中断点时 `x1`、`x2` 传递的密钥指针和长度，以及写进调试日志的 `x0` 到 `x4`。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct KeyArguments {
     pub pointer: u64,
@@ -273,7 +199,6 @@ pub(super) struct KeyArguments {
     pub registers: [u64; 5],
 }
 
-#[cfg(target_arch = "aarch64")]
 fn key_arguments(state: &arm_thread_state64_t) -> KeyArguments {
     KeyArguments {
         pointer: state.__x[1],
@@ -288,17 +213,14 @@ fn key_arguments(state: &arm_thread_state64_t) -> KeyArguments {
     }
 }
 
-#[cfg(target_arch = "aarch64")]
 fn instruction_pointer(state: &arm_thread_state64_t) -> u64 {
     state.__pc
 }
 
-#[cfg(target_arch = "aarch64")]
 fn set_instruction_pointer(state: &mut arm_thread_state64_t, value: u64) {
     state.__pc = value;
 }
 
-#[cfg(target_arch = "aarch64")]
 fn read_state(thread: thread_t) -> Result<arm_thread_state64_t, String> {
     let mut state = arm_thread_state64_t::default();
     let mut count = ARM_THREAD_STATE64_COUNT;
@@ -316,7 +238,6 @@ fn read_state(thread: thread_t) -> Result<arm_thread_state64_t, String> {
         .ok_or_else(|| format!("thread_get_state({kr}): {}", mach_error(kr)))
 }
 
-#[cfg(target_arch = "aarch64")]
 fn write_state(thread: thread_t, state: &arm_thread_state64_t) -> Result<(), String> {
     // SAFETY: `state` 是 flavor 所指的完整结构体。
     let kr = unsafe {
@@ -332,80 +253,14 @@ fn write_state(thread: thread_t, state: &arm_thread_state64_t) -> Result<(), Str
         .ok_or_else(|| format!("thread_set_state({kr}): {}", mach_error(kr)))
 }
 
-#[cfg(target_arch = "x86_64")]
-fn key_arguments(state: &x86_thread_state64_t) -> KeyArguments {
-    KeyArguments {
-        pointer: state.__rsi,
-        length: state.__rdx,
-        registers: [
-            state.__rdi,
-            state.__rsi,
-            state.__rdx,
-            state.__rcx,
-            state.__rax,
-        ],
-    }
-}
-
-#[cfg(target_arch = "x86_64")]
-fn instruction_pointer(state: &x86_thread_state64_t) -> u64 {
-    state.__rip
-}
-
-#[cfg(target_arch = "x86_64")]
-fn set_instruction_pointer(state: &mut x86_thread_state64_t, value: u64) {
-    state.__rip = value;
-}
-
-#[cfg(target_arch = "x86_64")]
-fn read_state(thread: thread_t) -> Result<x86_thread_state64_t, String> {
-    let mut state = x86_thread_state64_t::default();
-    let mut count = X86_THREAD_STATE64_COUNT;
-    // SAFETY: `state` 是 `count` 个字的可写内存，flavor 指明了它接收的结构体。
-    let kr = unsafe {
-        thread_get_state(
-            thread,
-            X86_THREAD_STATE64,
-            (&raw mut state).cast::<u32>(),
-            &raw mut count,
-        )
-    };
-    (kr == KERN_SUCCESS)
-        .then_some(state)
-        .ok_or_else(|| format!("thread_get_state({kr}): {}", mach_error(kr)))
-}
-
-#[cfg(target_arch = "x86_64")]
-fn write_state(thread: thread_t, state: &x86_thread_state64_t) -> Result<(), String> {
-    // SAFETY: `state` 是 flavor 所指的完整结构体。
-    let kr = unsafe {
-        thread_set_state(
-            thread,
-            X86_THREAD_STATE64,
-            std::ptr::from_ref(state).cast::<u32>().cast_mut(),
-            X86_THREAD_STATE64_COUNT,
-        )
-    };
-    (kr == KERN_SUCCESS)
-        .then_some(())
-        .ok_or_else(|| format!("thread_set_state({kr}): {}", mach_error(kr)))
-}
-
-#[cfg(target_arch = "aarch64")]
 fn is_breakpoint_pc(pc: u64, target: u64) -> bool {
     pc & 0xffff_ffff_ffff == target || pc & 0xffff_ffff_ffff == target.wrapping_add(4)
-}
-
-#[cfg(target_arch = "x86_64")]
-fn is_breakpoint_pc(pc: u64, target: u64) -> bool {
-    pc & 0xffff_ffff_ffff == target.wrapping_add(1)
 }
 
 fn key_pointer(arguments: &KeyArguments) -> Option<u64> {
     (arguments.pointer != 0 && arguments.length == KEY_LENGTH).then_some(arguments.pointer)
 }
 
-#[cfg(target_arch = "aarch64")]
 fn log_hit(arguments: &KeyArguments) {
     tracing::debug!(
         "breakpoint hit! x0=0x{:x} x1=0x{:x} x2=0x{:x} x3=0x{:x} x4=0x{:x}",
@@ -414,17 +269,6 @@ fn log_hit(arguments: &KeyArguments) {
         arguments.registers[2],
         arguments.registers[3],
         arguments.registers[4]
-    );
-}
-
-#[cfg(target_arch = "x86_64")]
-fn log_hit(arguments: &KeyArguments) {
-    tracing::debug!(
-        "breakpoint hit! rdi=0x{:x} rsi=0x{:x} rdx=0x{:x} rcx=0x{:x}",
-        arguments.registers[0],
-        arguments.registers[1],
-        arguments.registers[2],
-        arguments.registers[3]
     );
 }
 
@@ -463,7 +307,8 @@ impl Hook {
     /// # Errors
     ///
     /// `task_for_pid` 失败时返回 `attach:…`（进程已经不存在时为 `attach:no_such_process:…`），找不到 sink 时返回
-    /// `scan:…`；
+    /// `scan:…`；找 sink 的途中进程退出时返回 `no_such_process:…`，读不到可执行文件的路径时返回
+    /// `CANNOT_GET_EXEC_PATH:…`；
     /// 附加、读取原指令或写入断点失败时返回对应的报错，如 `ptrace_attach_failed:…`、`attach_wait_timeout`、
     /// `patch_breakpoint_failed:…`。
     pub fn start(pid: u32, timeout: Duration) -> Result<Self, String> {
@@ -476,11 +321,7 @@ impl Hook {
             Ok(target) => target,
             Err(error) => {
                 deallocate_task(task);
-                return Err(if error.starts_with("scan:") {
-                    error
-                } else {
-                    format!("scan:{error}")
-                });
+                return Err(attach::locate_error(error, attach::process_exists(pid)));
             }
         };
         tracing::debug!("SearchForHookAddress OK: target=0x{target:x} msg=");
@@ -1043,21 +884,10 @@ fn module_size(task: task_t, base: u64) -> Option<u64> {
     (highest > lowest).then_some(highest - lowest)
 }
 
-/// 微信进程 `pid` 中数据库密钥 sink 的地址，写成 16 位小写十六进制，与桌面版的辅助程序给出的地址相同。
-///
-/// # Errors
-///
-/// `task_for_pid` 失败或者找不到 sink 时返回错误。
-pub fn get_db_key_target(pid: u32) -> Result<String, String> {
-    let task = task_port(pid)?;
-    let result = locate(pid, task).map(|target| format!("{target:016x}"));
-    deallocate_task(task);
-    result
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::ffi::CStr;
 
     #[test]
     fn accepts_only_a_non_null_pointer_to_32_bytes() {
@@ -1107,7 +937,45 @@ mod tests {
         deallocate_task(task);
     }
 
-    /// 从 dyld 的映像列表（`TASK_DYLD_INFO`）读出的模块正是 dyld 自己报告的映像，路径和基址都相同；
+    /// 字符串在一页的末尾、下一页没有映射时，C 字符串照样读到 NUL 为止，不因 `max` 跨进下一页而失败（#1493）；
+    /// 没有 NUL 而读到未映射的页时报错。
+    #[test]
+    fn a_string_at_the_end_of_a_mapping_is_read() {
+        let page = usize::try_from(page_size()).unwrap();
+        // SAFETY: 申请两页新的匿名内存，不碰已有的映射；失败时返回 `MAP_FAILED`，下面检查。
+        let base = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                page * 2,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_PRIVATE | libc::MAP_ANON,
+                -1,
+                0,
+            )
+        };
+        assert_ne!(base, libc::MAP_FAILED);
+        // SAFETY: 第二页属于上面的映射，取消后只留下第一页。
+        let unmapped = unsafe { libc::munmap(base.cast::<u8>().add(page).cast(), page) };
+        assert_eq!(unmapped, 0);
+        let text = b"/path/of/the/main/program\0";
+        // SAFETY: 第一页可写，`text` 正好放在它的末尾。
+        let first = unsafe { slice::from_raw_parts_mut(base.cast::<u8>(), page) };
+        first[page - text.len()..].copy_from_slice(text);
+        let at = base as u64 + (page - text.len()) as u64;
+        let task = task_port(std::process::id()).unwrap();
+        assert_eq!(
+            read_cstring(task, at, 4096).unwrap(),
+            "/path/of/the/main/program"
+        );
+        first[page - 1] = b'x';
+        assert!(read_cstring(task, at, 4096).is_err());
+        deallocate_task(task);
+        // SAFETY: 取消剩下的第一页，之后不再用 `first`。
+        assert_eq!(unsafe { libc::munmap(base, page) }, 0);
+    }
+
+    /// 从 dyld 的映像列表（`TASK_DYLD_INFO`）读出的模块正是 dyld 自己报告的映像（包括主程序，#1493），
+    /// 路径（解析符号链接后）和基址都相同；
     /// 由 Mach-O 的段算出的测试程序的大小覆盖它的代码和数据。其中没有微信的模块，选不出要扫描的模块。
     #[test]
     fn the_modules_are_the_images_dyld_reports() {
@@ -1115,9 +983,14 @@ mod tests {
         let task = task_port(std::process::id()).unwrap();
         let modules = list_modules(task).unwrap();
         deallocate_task(task);
+        // 主程序的路径，映像列表里是启动时的写法，dyld 报告的是解析过符号链接的（如 `/tmp` 与 `/private/tmp`）
+        let resolved = |path: &str| {
+            std::fs::canonicalize(path)
+                .map_or_else(|_| path.to_string(), |p| p.display().to_string())
+        };
         let mut listed: Vec<(String, u64)> = modules
             .iter()
-            .map(|module| (module.path.clone(), module.base))
+            .map(|module| (resolved(&module.path), module.base))
             .collect();
         // SAFETY: 没有参数，返回已加载的映像数。
         let count = unsafe { mach2::dyld::_dyld_image_count() };
@@ -1128,7 +1001,7 @@ mod tests {
                 unsafe {
                     let name = CStr::from_ptr(mach2::dyld::_dyld_get_image_name(index));
                     let header = mach2::dyld::_dyld_get_image_header(index);
-                    (name.to_string_lossy().into_owned(), header as u64)
+                    (resolved(&name.to_string_lossy()), header as u64)
                 }
             })
             .collect();

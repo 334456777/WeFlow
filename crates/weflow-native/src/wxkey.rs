@@ -289,10 +289,7 @@ fn macos_db_key_error(message: String) -> DbKeyError {
         DbKeyError::Unsupported(message)
     } else if message.starts_with("dtrace_start_failed") {
         DbKeyError::Other(message)
-    } else if message.contains("task_for_pid")
-        || message.contains("ptrace_attach_failed")
-        || message.contains("ATTACH_FAILED")
-    {
+    } else if message.contains("task_for_pid") || message.contains("ptrace_attach_failed") {
         DbKeyError::AccessDenied(message)
     } else if message.contains("CANNOT_GET_EXEC_PATH") || message.contains("attach_wait_timeout") {
         DbKeyError::NotReady(message)
@@ -369,27 +366,22 @@ mod tests {
         ] {
             assert_eq!(kind(other), DbKeyError::Other(other.to_string()));
         }
-        for denied in [
-            "ptrace_attach_failed:Operation not permitted (os error 1)",
-            "ERROR:ATTACH_FAILED:task_for_pid(5): (os/kern) failure",
-        ] {
-            assert_eq!(kind(denied), DbKeyError::AccessDenied(denied.to_string()));
-        }
+        let denied = "ptrace_attach_failed:Operation not permitted (os error 1)";
+        assert_eq!(kind(denied), DbKeyError::AccessDenied(denied.to_string()));
         // 已经退出的进程同样取不到 task 端口，但不是没有权限（#1466）
-        for gone in [
-            "attach:no_such_process:task_for_pid(5): (os/kern) failure",
-            "ERROR:ATTACH_FAILED:no_such_process:task_for_pid(5): (os/kern) failure",
-        ] {
-            assert_eq!(kind(gone), DbKeyError::NoSuchProcess(gone.to_string()));
-        }
+        let gone = "attach:no_such_process:task_for_pid(5): (os/kern) failure";
+        assert_eq!(kind(gone), DbKeyError::NoSuchProcess(gone.to_string()));
         assert_eq!(
-            kind("attach:no_such_process:task_for_pid(5): (os/kern) failure").to_string(),
+            kind(gone).to_string(),
             "no such process: attach:no_such_process:task_for_pid(5): (os/kern) failure"
         );
         assert_eq!(
             kind("CANNOT_GET_EXEC_PATH: pid 42"),
             DbKeyError::NotReady("CANNOT_GET_EXEC_PATH: pid 42".into())
         );
+        // 找 sink 的途中微信退出（`attach::locate_error`，#1497）
+        let left = "no_such_process:CANNOT_GET_EXEC_PATH: pid 42";
+        assert_eq!(kind(left), DbKeyError::NoSuchProcess(left.to_string()));
     }
 
     /// Intel Mac 上 DTrace 的报错（`macos_key_helper::dtrace` 的 `classify_failure`）被判断成的种类，
