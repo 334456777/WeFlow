@@ -66,7 +66,9 @@ trap 'rm -rf "$tmp"' EXIT
 fetch() {
   local repo=$1 tag=$2 asset=$3 sha=$4 dir=$5
   if [ -d "$dir" ]; then return; fi
-  curl -sSfL --retry 3 -o "$tmp/$asset" "https://github.com/$repo/releases/download/$tag/$asset"
+  # 只加 --retry 时，curl 只重试超时和 HTTP 408、429、500、502、503、504 等暂时性错误。
+  # GitHub 的下载偶尔回答别的状态码（如 618，#1509），因此任何错误都重试；重试下载的文件同样核对 SHA-256。
+  curl -sSfL --retry 3 --retry-all-errors -o "$tmp/$asset" "https://github.com/$repo/releases/download/$tag/$asset"
   if command -v sha256sum > /dev/null; then
     echo "$sha  $tmp/$asset" | sha256sum -c --quiet
   else
