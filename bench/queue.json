@@ -1,6 +1,26 @@
 {
  "format": 1,
- "requests": [],
+ "requests": [
+  {
+   "id": "46682987531-1",
+   "asked_at": "2026-12-01T16:33:30+00:00",
+   "run": "https://github.com/334456777/WeFlow/actions/runs/46682987531",
+   "commits": "v7.0.0=f292b7cf0cf15c29d4bee91bfbf38e00e67c67ec,v8.0.0=1d47a23fea958f77f9c965af5adbbbf756735726",
+   "pair": [
+    "v7.0.0=f292b7cf0cf15c29d4bee91bfbf38e00e67c67ec",
+    "v8.0.0=1d47a23fea958f77f9c965af5adbbbf756735726"
+   ],
+   "runs": "5",
+   "seed": "1",
+   "group_messages": "200000",
+   "conversations": "300",
+   "load_seconds": "90",
+   "only": "",
+   "force": false,
+   "release_tag": "v8.0.0",
+   "pr": null
+  }
+ ],
  "labeled": [
   424,
   503,
@@ -65,5 +85,5 @@
   1232,
   1240
  ],
- "taken": "2026-11-23"
+ "taken": "2026-12-01"
 }
