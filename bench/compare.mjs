@@ -1,21 +1,21 @@
-// The comparison of two benchmark results (#601, #602): the `result.json` of two commits measured by
-// `.github/scripts/bench.py` in the same environment. Used by the viewer on GitHub Pages (index.html, in the browser)
-// and by cli.mjs (Node, for the release notes), so it has no dependency and touches no DOM.
+// 比较两份基准结果（#601、#602）：`.github/scripts/bench.py` 在同一环境中测量两个提交得到的 `result.json`。
+// GitHub Pages 上的查看页（index.html，在浏览器里）和 cli.mjs（Node，生成发布说明）都用它，因此它没有依赖，
+// 也不碰 DOM。
 //
-// The report is for people, so it is in Chinese like the repository's PRs and issues; command and route names, units
-// and the field names of result.json stay as they are. It is built as blocks: {h, level, text}, {p, text},
-// {ul, items}, {table, header, rows}, then written as HTML. Text may hold `code` and **bold**.
+// 报告是给人看的，因此与仓库的 PR 和 issue 一样用中文；命令和路由的名称、单位以及 result.json 的字段名保持原样。
+// 报告先拼成若干块：`{h: 级别, text}`、`{p: 文字}`、`{ul: [各项]}`、`{table: [表头], rows}`，再写成 HTML。
+// 文字里可以有 `code` 和 **粗体**。
 
-export const MIB = 1024 * 1024;
-export const SIDES = ['base', 'head'];
+const MIB = 1024 * 1024;
+const SIDES = ['base', 'head'];
 
 const CPU_NOTE = '进程及其子进程的合计（Job Object）。Windows 的 CPU 时间精度为 15.6 ms，对耗时约 1 秒的命令而言，数十毫秒的差异属于噪声。';
 const IO_NOTE = '逻辑 I/O，含命中系统文件缓存的部分；Windows 不按进程统计实际磁盘 I/O。';
 const ALLOC_NOTE = '由带 `alloc-stats` feature 编译的二进制另行运行一次测得（#513），不计时；不含该 feature 的版本此项为空。';
-// [key, label, unit, scale, note]
+// `[键, 标签, 单位, 换算的倍数, 说明]`
 const METRICS = [
   ['wall_ms', '耗时', 'ms', 1, '自启动至退出。括号内为最快与最慢的一次。'],
-  ['first_batch_ms', '第一批结果', 'ms', 1, '自启动至第一个进度事件（`--progress`）。不输出进度的命令无此项。'],
+  ['first_batch_ms', '第一批结果', 'ms', 1, '自启动至第一个已有进度的进度事件（`--progress`，总数大于 1 且已完成的数大于 0）。不输出进度的命令无此项。'],
   ['user_ms', '用户态 CPU', 'ms', 1, CPU_NOTE],
   ['kernel_ms', '内核态 CPU', 'ms', 1, CPU_NOTE],
   ['peak_working_set', '峰值工作集', 'MiB', MIB, '主进程物理内存占用的峰值。'],
@@ -29,15 +29,14 @@ const METRICS = [
   ['allocated_bytes', '累计分配', 'MiB', MIB, '各次分配大小之和，重新分配仅计增长部分。' + ALLOC_NOTE],
   ['peak_live_bytes', '峰值存活堆', 'MiB', MIB, '同一时刻尚未释放的分配之和的最大值。' + ALLOC_NOTE],
 ];
-// below these differences (in the metric's own unit) a ratio is not marked: the timer's resolution, the noise of a
-// run, or a few MiB of a working set
+// 差值（按指标自己的单位）低于这些值时不标注比值：计时器的精度、一次运行的噪声，或者工作集的几 MiB
 const NOISE = {
   wall_ms: 20, first_batch_ms: 20, user_ms: 50, kernel_ms: 50, peak_working_set: 5 * MIB, peak_job_commit: 5 * MIB,
   peak_threads: 1, read_bytes: MIB, write_bytes: MIB, allocated_bytes: MIB, peak_live_bytes: 5 * MIB,
 };
 const NOISE_MS = 5;
-// an anchor that moved more than this between the two runs makes their comparison doubtful
-export const DRIFT_LIMIT = 0.05;
+// 两次测量之间锚点的变化超过这个比例时，两者的比较不可靠
+const DRIFT_LIMIT = 0.05;
 const RATIO = 'head / base';
 const LOAD_ROUTES = {
   'messages-any-page': '`/api/chat/messages`，大群任意一页',
@@ -49,7 +48,7 @@ const LOAD_ROUTES = {
 };
 
 const isNum = v => typeof v === 'number' && Number.isFinite(v);
-export const ratio = (h, b) => (isNum(h) && isNum(b) && b ? h / b : null);
+const ratio = (h, b) => (isNum(h) && isNum(b) && b ? h / b : null);
 const diff = (h, b) => (isNum(h) && isNum(b) ? h - b : null);
 const median = xs => {
   const s = xs.filter(isNum).sort((a, b) => a - b);
@@ -58,7 +57,11 @@ const median = xs => {
   return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
 };
 
-export function fmt(v, scale = 1, unit = '') {
+/**
+ * 按 `scale` 换算后带上单位写出：不换算的整数原样写出（带千分位）；
+ * 其余的值换算后绝对值小于 10，或者经过换算且小于 100 时保留一位小数，否则取整；不是数时为 `-`。
+ */
+function fmt(v, scale = 1, unit = '') {
   if (!isNum(v)) return '-';
   if (Number.isInteger(v) && scale === 1) return `${v.toLocaleString('en-US')} ${unit}`.trim();
   const x = v / scale;
@@ -67,8 +70,8 @@ export function fmt(v, scale = 1, unit = '') {
   return `${text} ${unit}`.trim();
 }
 
-/** ▲ or ▼ when `r` is past 10 %, unless the difference is within `noise`. */
-export function mark(r, d = null, noise = 0) {
+/** 比值 `r` 偏离超过 10% 时为 ▲ 或 ▼；差值 `d` 在 `noise` 以内时不标。 */
+function mark(r, d = null, noise = 0) {
   if (r === null || (d !== null && Math.abs(d) <= noise)) return '';
   return r > 1.1 ? '▲' : r < 0.9 ? '▼' : '';
 }
@@ -79,7 +82,7 @@ function fmtRatio(r, d = null, noise = 0) {
   return `${r.toFixed(2)}×${m ? ' ' + m : ''}`;
 }
 
-/** Why the two results cannot be compared, or null when they can. */
+/** 两份结果不能比较的原因；可以比较时为 null。 */
 export function incomparable(base, head) {
   if (!base || !head) return '缺少结果';
   if (base.format !== 1 || head.format !== 1) return '无法识别的结果格式';
@@ -87,12 +90,12 @@ export function incomparable(base, head) {
   return null;
 }
 
-// ---- the anchor ----
+// ---- 锚点 ----
 
 const anchorCommand = (r, name) => r.anchor?.commands?.[name] ?? null;
 
-/** How much the anchor's median wall time of a command moved from the base run to the head run (null: unknown). */
-export function commandDrift(base, head, name) {
+/** 一条命令的锚点耗时中位数从 base 测量时到 head 测量时变化的比例；不知道时为 null。 */
+function commandDrift(base, head, name) {
   const a = anchorCommand(base, name), b = anchorCommand(head, name);
   if (!a || !b || a.failed_runs || b.failed_runs) return null;
   return ratio(b.median?.wall_ms, a.median?.wall_ms);
@@ -118,30 +121,31 @@ function driftRows(base, head) {
   return rows;
 }
 
-/** The median drift of the commands' wall times, the overall word on the two runs. */
-export function overallDrift(base, head) {
+/** 各命令耗时漂移的中位数，作为对两次测量的总体判断。 */
+function overallDrift(base, head) {
   return median(Object.keys(base.commands ?? {}).map(n => commandDrift(base, head, n)));
 }
 
-// ---- the report ----
+// ---- 报告 ----
 
 function sideLine(r, side) {
   const commit = (r.commit ?? '').slice(0, 10);
-  // a name that holds the commit (branch@sha) says it already
+  // 名称里已经含有提交（branch@sha）时不再另写
   const named = !r.ref || commit.startsWith(r.ref) ? `\`${commit || r.ref}\``
     : r.ref.includes(commit) ? `\`${r.ref}\`` : `\`${r.ref}\`（\`${commit}\`）`;
-  // the name tells the version; the one the binary reports came from a Cargo.toml a release candidate's tag left behind
+  // 版本以名称为准：候选版的 tag 上 Cargo.toml 还是之前的版本号，二进制报告的也是它
   const at = r.measured_at ? `${r.measured_at.slice(0, 16).replace('T', ' ')} UTC` : '-';
   return `${side}：${named}，测于 ${at}`;
 }
 
-/** The other processes' CPU while a result was measured, median / p95. */
+/** 测量期间其他进程占用的 CPU：中位数 / p95。 */
 function quietText(q) {
   return q && q.samples ? `${q.p50_pct}% / ${q.p95_pct}%` : '无记录';
 }
 
 const commandNames = (base, head) => Object.keys(base.commands ?? {}).filter(n => n in (head.commands ?? {}));
 
+/** 成功的几次运行的耗时范围 `[最快, 最慢]`；没有成功的运行时为 null。 */
 function spans(e) {
   const walls = (e?.runs ?? []).filter(r => r.exit_code === 0).map(r => r.wall_ms);
   return walls.length ? [Math.min(...walls), Math.max(...walls)] : null;
@@ -223,7 +227,7 @@ export function reportBlocks(base, head) {
         const sb = eb.unsupported ? null : spans(eb), sh = eh.unsupported ? null : spans(eh);
         if (sb) cells[0] += `（${fmt(sb[0])}–${fmt(sb[1])}）`;
         if (sh) cells[1] += `（${fmt(sh[0])}–${fmt(sh[1])}）`;
-        // a ratio past 10 % whose ranges overlap is likely a command with two run times, not a change
+        // 比值偏离超过 10%、两侧的取值范围却重叠时，多半是有两种耗时的命令，而不是变化
         if (/[▲▼]$/.test(ratioCell) && overlap(sb, sh)) ratioCell += '，取值范围重叠';
         const d = commandDrift(base, head, n), r = ratio(h, b);
         const corrected = d && r !== null ? r / d : null;
@@ -254,7 +258,7 @@ function loadBlocks(base, head) {
     p: `每次测量启动一个 \`weflow serve\`，以 ${lh.workers} 个并发连续请求 ${lh.seconds} 秒，请求混合消息分页、会话列表、全局搜索、日期统计与联系人。`
       + '内存按时间分为四段，各取中位数；仅当第 2 段（缓存已预热）至第 4 段持续上升时，方表明内存不稳定。',
   });
-  // [label, pick, noise]; a null noise: no ratio, as for a growth or an error count near zero
+  // `[标签, 取值的函数, 噪声]`；噪声为 null 时不算比值，用于增长量、接近 0 的错误数这类值
   const rows = [
     ['每秒请求数', d => d.requests_per_s, 0],
     ['错误数', d => d.errors, null],
@@ -289,7 +293,7 @@ function loadBlocks(base, head) {
   return out;
 }
 
-/** serve_bench notes the answers that were not 200 as `status {404: 5}`. */
+/** serve_bench 在 note 里把不是 200 的回答记成 `status {404: 5}`，返回其中的 `{404: 5}`；没有时为 null。 */
 function status(row) {
   const note = row?.note ?? '';
   const part = note.split(';').map(s => s.trim()).find(s => s.startsWith('status {'));
@@ -320,7 +324,7 @@ function serveBenchBlocks(base, head) {
   return out;
 }
 
-/** A few lines for the release notes (#516): what changed past the noise and the drift, the rest in the report. */
+/** 发布说明里的几行（#516）：超出噪声和漂移的变化，其余的看报告。 */
 export function highlights(base, head) {
   const out = [];
   out.push(`二进制体积：${fmt(base.binary_bytes, MIB, 'MiB')} → ${fmt(head.binary_bytes, MIB, 'MiB')}（${ratio(head.binary_bytes, base.binary_bytes).toFixed(2)}×）`);
@@ -334,7 +338,7 @@ export function highlights(base, head) {
     if (f.length && f.length === names.length) out.push(`${side} 的命令全部运行失败，详见报告`);
     else if (f.length) out.push(`${side} 存在运行失败的命令：` + f.map(n => `\`${n}\``).join('，'));
   }
-  // a failed run ends early: only the commands that ran through on both sides are compared
+  // 失败的运行会提前结束：只比较两侧都完整运行过的命令
   for (const [side, r] of [['base', base], ['head', head]]) {
     const missing = names.filter(n => r.commands[n].unsupported);
     if (missing.length) out.push(`${side} 有 ${missing.length} 条命令标为「还没有」（不作比较）：` + missing.map(n => `\`${n}\``).join('，'));
@@ -350,7 +354,7 @@ export function highlights(base, head) {
       const r = ratio(mh, mb);
       const corrected = r === null ? null : r / (d ?? 1);
       if (!mark(corrected, diff(mh, mb), NOISE.wall_ms)) continue;
-      if (overlap(spans(base.commands[n]), spans(head.commands[n]))) continue; // a command with two run times
+      if (overlap(spans(base.commands[n]), spans(head.commands[n]))) continue; // 有两种耗时的命令
       changed.push(`\`${n}\` ${fmt(mb)} → ${fmt(mh)} ms（${corrected.toFixed(2)}×${d !== null ? '，已按锚点校正' : ''}）`);
     }
     const rest = names.length - changed.length - drifted.length;
@@ -386,11 +390,11 @@ export function highlights(base, head) {
   return out;
 }
 
-// ---- writing it out ----
+// ---- 写成 HTML ----
 
 const escape = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
-/** `code` and **bold** of a report text, the rest escaped. */
+/** 把报告文字里的 `code` 和 **粗体** 写成 HTML，其余部分转义。 */
 export function inlineHtml(text) {
   const code = escape(text).split('`').map((p, i) => (i % 2 ? `<code>${p}</code>` : p)).join('');
   return code.split('**').map((p, i) => (i % 2 ? `<strong>${p}</strong>` : p)).join('');
@@ -409,7 +413,7 @@ export function toHtml(blocks) {
 
 export const CURVES_NOTE = '主进程的工作集，每 20 ms 采样一次（持续负载为每 0.5 s 一次），每条曲线最多保留 300 个点（每段取峰值）。命令取耗时居中的一次运行。';
 
-/** [title, [[side, [[seconds, MiB]]]]] of each chart: each command's median run, then the sustained load. */
+/** 每张图的 `[标题, [[一侧, [[秒, MiB]]]]]`：先是每条命令耗时居中的一次运行，最后是持续负载。 */
 export function memorySeries(base, head) {
   const charts = [];
   for (const n of commandNames(base, head)) {
@@ -419,14 +423,14 @@ export function memorySeries(base, head) {
   return charts;
 }
 
-/** A step of 1, 2 or 5 times a power of ten that cuts `span` into about `ticks` parts. */
+/** 把 `span` 分成大约 `ticks` 段的步长：10 的幂乘以 1、2 或 5。 */
 function niceStep(span, ticks = 4) {
   const raw = span / ticks;
   const power = 10 ** Math.floor(Math.log10(raw));
   return [1, 2, 5, 10].map(m => m * power).find(s => s >= raw);
 }
 
-/** Working set over time, a line per side, from 0 on both axes; the lines take the classes `base` and `head`. */
+/** 工作集随时间变化的曲线，每侧一条，两个坐标轴都从 0 开始；曲线的 class 是 `base` 和 `head`。 */
 export function svgCurves(series, width = 720, height = 200) {
   const points = series.flatMap(([, s]) => s);
   if (!points.length) return '<p>无采样数据。</p>';
