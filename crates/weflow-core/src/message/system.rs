@@ -60,7 +60,8 @@ pub(super) fn extract_revoker_info(content: &str) -> RevokeInfo {
 /// 测试中与 [`MsgXml::readable_system_once`](super::xml::MsgXml::readable_system_once) 对照的参考实现。
 #[cfg(test)]
 pub(super) fn is_readable_system_message(local_type: i64, content: &str) -> bool {
-    local_type == 10000 || has_sysmsg(&super::xml::normalize_app_message_cow(content))
+    super::kind::is_system_type(local_type)
+        || has_sysmsg(&super::xml::normalize_app_message_cow(content))
 }
 
 /// 规范化后的内容在发送者前缀之后是否有 `<sysmsg>` 的开始标签。
@@ -425,6 +426,7 @@ mod tests {
             "\"Alice\"邀请\"Bob、Carol\"加入了群聊"
         );
         assert!(is_readable_system_message(10000, "x"));
+        assert!(is_readable_system_message(10002, "x"));
         let rv = extract_revoker_info("你撤回了一条消息");
         assert!(rv.is_revoke && rv.is_self_revoke);
     }

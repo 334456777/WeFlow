@@ -2776,6 +2776,14 @@ export interface JobFile {
   size: number | null;
 }
 
+/** `GET /jobs/events` 的 `progress` 事件的数据（#1351）：运行中的作业和它的进度。 */
+export interface JobProgressEvent {
+  /** 作业的 ID。 */
+  id: string;
+  /** 作业最后一个 `progress` 事件；还没有时为 `null`。 */
+  progress: unknown;
+}
+
 /**
  * 出了什么错（失败的回答中的 `error`）：`code` 是失败的种类，`message` 是给人看的说明，
  * `details` 是某些错误码附带的信息。

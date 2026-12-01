@@ -1,10 +1,12 @@
 // `weflow serve` 的作业（#211），所有页面共用：`GET /jobs` 的列表、从事件流读到的正在运行的作业的进度，
-// 以及这个标签页启动各个作业时给的名称。服务端默认一次只运行一个任务（`--max-tasks` 为 1），所以最多只开一个事件流；
-// 有作业在排队时反复重读列表，从中看到排队的作业开始运行。页面放开长连接时（#799，见 presence.ts）
-// 既不跟踪也不重读；重新可见后重读列表，重新跟踪正在运行的作业。
+// 以及这个标签页启动各个作业时给的名称。有作业在运行时只开一个事件流 `GET /jobs/events`（#1351），
+// 它带来所有作业的进度，按作业的 ID 合并；作业结束时它发来 `finished`，据此立刻重读列表。
+// 不给每个作业各开一个事件流：浏览器对一个服务端的连接数有限（见 presence.ts），而 `--max-tasks` 可以设得很大。
+// 有作业在排队时反复重读列表，从中看到排队的作业开始运行。
+// 页面放开长连接时（#799，见 presence.ts）既不跟踪也不重读；重新可见后重读列表，重新跟踪正在运行的作业。
 import { useEffect, useSyncExternalStore } from 'react';
 import { ApiError, apiReason, sampling, type Params } from '../api/client';
-import { dropJob, getJob, isFinished, jobEventsUrl, listJobs, startJob, type Job } from '../api/jobs';
+import { dropJob, getJob, isFinished, jobsEventsUrl, listJobs, startJob, type Job, type JobProgressEvent } from '../api/jobs';
 import { onPresence, present } from '../api/presence';
 import { t } from '../i18n';
 
@@ -29,8 +31,10 @@ let state: JobsState = { jobs: [], labels: readLabels() };
 const listeners = new Set<() => void>();
 let users = 0;
 let timer: ReturnType<typeof setTimeout> | undefined;
-let stream: { id: string; source: EventSource } | null = null;
+let stream: EventSource | null = null;
 let reading: Promise<void> | null = null;
+/** 读取列表期间又要求重读：读到的列表可能早于这次要求，读完后再读一次。 */
+let again = false;
 
 function readLabels(): Record<string, string> {
   try { return JSON.parse(sessionStorage.getItem(LABELS_KEY) ?? '{}') as Record<string, string>; } catch { return {}; }
@@ -54,57 +58,80 @@ function merge(job: Job) {
   set({ jobs: old ? state.jobs.map(j => (j.id === job.id ? merged : j)) : [merged, ...state.jobs] });
 }
 
+/** 已经结束、还要另外读出结果的作业：这个标签页启动的，以及失败的（显示原因）。列表和 `finished` 事件里都没有结果。 */
+const wantsResult = (job: Job) => isFinished(job.status) && !job.result && (Boolean(state.labels[job.id]) || job.status === 'failed');
+
 /** 重读列表，然后跟踪正在运行的作业，还有作业没结束时继续定期重读；同时调用时共用同一次读取。 */
 export function refreshJobs(): Promise<void> {
   if (reading) return reading;
   reading = (async () => {
     try {
       const listed = await listJobs();
-      const jobs = (Array.isArray(listed) ? listed : []).filter(isJob);
       const known = new Map(state.jobs.map(j => [j.id, j]));
-      set({ jobs: [...jobs].reverse().map(job => ({ ...job, result: known.get(job.id)?.result })), error: undefined });
-      // 列表里没有结果：另外读取这个标签页启动的作业的结果，以及失败的作业的原因
-      const missing = state.jobs.filter(j => isFinished(j.status) && !j.result && (state.labels[j.id] || j.status === 'failed'));
-      await Promise.all(missing.map(j => getJob(j.id).then(merge, () => {})));
+      // 要结果的作业先读出结果，与结束的状态一起换上：看到作业结束的地方（如配置向导）当即就要说明结果
+      const jobs = await Promise.all((Array.isArray(listed) ? listed : []).filter(isJob).map(listedJob => {
+        const job = { ...listedJob, result: known.get(listedJob.id)?.result };
+        return wantsResult(job) ? getJob(job.id).then(found => (isJob(found) ? found : job), () => job) : job;
+      }));
+      set({ jobs: jobs.reverse(), error: undefined });
     } catch (problem) {
       set({ error: apiReason(problem, t('读取任务列表失败')) });
     } finally {
       reading = null;
     }
-    follow();
+    if (again) {
+      again = false;
+      void refreshJobs();
+    } else follow();
   })();
   return reading;
 }
 
-/** 跟踪正在运行的作业；`soon` 表示刚启动了作业，很快就重读列表。没有页面在用或页面放开了长连接时关闭事件流。 */
+/** 重读列表；正在读时，读完后再读一次。 */
+function reread() {
+  if (reading) again = true;
+  else void refreshJobs();
+}
+
+/**
+ * 跟踪正在运行的作业；`soon` 表示刚启动了作业，很快就重读列表。没有页面在用、页面放开了长连接、没有作业在运行，
+ * 或者作业来自示例服务端（#896，不发事件）时，关闭事件流。
+ */
 function follow(soon = false) {
   clearTimeout(timer);
   if (!users || !present()) { closeStream(); return; }
-  const running = state.jobs.find(j => j.status === 'running');
   const sample = sampling();
-  if (stream && stream.id !== running?.id) closeStream();
-  if (running && !stream && !sample && typeof EventSource !== 'undefined') openStream(running.id);
+  if (sample || !state.jobs.some(j => j.status === 'running')) closeStream();
+  else if (!stream && typeof EventSource !== 'undefined') openStream();
   if (state.jobs.some(j => !isFinished(j.status))) timer = setTimeout(() => { void refreshJobs(); }, soon ? START_MS : sample ? SAMPLE_POLL_MS : POLL_MS);
 }
 
-function openStream(id: string) {
-  const source = new EventSource(jobEventsUrl(id));
-  stream = { id, source };
+function openStream() {
+  const source = new EventSource(jobsEventsUrl());
+  stream = source;
+  // 连上时先收到每个运行中的作业此刻的进度，之后是各个作业的新进度
   source.addEventListener('progress', event => {
-    const job = state.jobs.find(j => j.id === id);
-    try { if (job) merge({ ...job, status: 'running', progress: JSON.parse((event as MessageEvent).data) }); } catch { /* 不是 JSON */ }
+    try {
+      const { id, progress } = JSON.parse((event as MessageEvent).data) as JobProgressEvent;
+      const job = state.jobs.find(j => j.id === id);
+      // 列表可能比事件流先读到作业结束：结束了的作业不会回到运行中
+      if (job && !isFinished(job.status)) merge({ ...job, status: 'running', progress });
+    } catch { /* 不是 JSON */ }
   });
-  source.addEventListener('result', event => {
-    try { merge(JSON.parse((event as MessageEvent).data) as Job); } catch { /* 不是 JSON */ }
-    closeStream();
-    void refreshJobs();
+  source.addEventListener('finished', event => {
+    try {
+      const job = JSON.parse((event as MessageEvent).data) as Job;
+      // 要结果的作业由重读连同结果一起换上
+      if (!wantsResult(job)) merge(job);
+    } catch { /* 不是 JSON */ }
+    reread();
   });
-  // 事件流出错时关闭它：每隔几秒重读的列表仍会告诉作业怎样结束
-  source.onerror = () => { if (stream?.source === source) closeStream(); };
+  // 事件流出错时关闭它：每隔几秒重读的列表仍会告诉作业的进度和结束，重读后再打开
+  source.onerror = () => { if (stream === source) closeStream(); };
 }
 
 function closeStream() {
-  stream?.source.close();
+  stream?.close();
   stream = null;
 }
 

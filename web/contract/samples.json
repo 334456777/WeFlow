@@ -436,5 +436,20 @@
         }
       }
     }
+  ],
+  "JobProgressEvent": [
+    {
+      "id": "a1b2c3d4e5f60002",
+      "progress": {
+        "type": "progress",
+        "stage": "messages",
+        "current": 2,
+        "total": 3
+      }
+    },
+    {
+      "id": "a1b2c3d4e5f60006",
+      "progress": null
+    }
   ]
 }

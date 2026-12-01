@@ -7,10 +7,10 @@
 //! - 与 `/health` 一样不需要令牌（`EventSource` 不能发送请求头，而地址里的令牌会留在日志和浏览历史中），
 //!   同样经过 `Host` 检查。它不启动任何工作：没有推送引擎，只有心跳。
 //! - `/api/push/messages` 以同样的 `hello` 开始，发送同样的心跳，监听它的网页不需要第二个事件流。
-//!   `/jobs/{id}/events` 以同样的间隔发送数据为空的 `heartbeat`。
+//!   `/jobs/events` 和 `/jobs/{id}/events` 以同样的间隔发送数据为空的 `heartbeat`。
 //! - 服务被要求停止时（Ctrl+C 或 `crate::stop` 接受的其他停止请求：SIGTERM、SIGHUP、关闭控制台窗口、
-//!   Windows 注销或关机），`/health/events` 和 `/api/push/messages` 以 `event: bye` 结束（见 [`Farewell`]），
-//!   网页因此能区分已停止的服务和失去连接的服务。
+//!   Windows 注销或关机），`/health/events`、`/api/push/messages` 和 `/jobs/events` 以 `event: bye` 结束
+//!   （见 [`Farewell`]），网页因此能区分已停止的服务和失去连接的服务。
 
 use std::convert::Infallible;
 use std::path::PathBuf;

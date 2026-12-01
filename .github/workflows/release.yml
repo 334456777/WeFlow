@@ -428,11 +428,11 @@ jobs:
     needs: [prepare, release]
     if: needs.prepare.outputs.bench_base != ''
     # 至少给出 bench.yml 各作业要求的权限：被调用的工作流要求的权限比调用方给的多时，工作流文件无效，
-    # 这个工作流的每次运行一开始就失败，不论输入是什么
+    # 这个工作流的每次运行一开始就失败，不论输入是什么（#1504）。`.github/scripts/tests` 核对两边一致
     permissions:
       contents: write       # 把队列和结果推到 gh-pages 分支，并修改发布说明
       issues: read          # bench.yml 要列出带 bench 标签的 PR（夜间运行和补测）
-      pull-requests: read
+      pull-requests: write  # bench.yml 的 publish 在测过的带 bench 标签的 PR 下评论
     # `./` 调用的就是这个工作流所在提交里的 bench.yml；actionlint 还不认识 zizmor 建议的 `$/` 写法，因此放过它
     uses: ./.github/workflows/bench.yml # zizmor: ignore[self-repository]
     with:

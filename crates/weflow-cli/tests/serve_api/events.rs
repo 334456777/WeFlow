@@ -3,9 +3,12 @@
 use std::io::{Read, Write};
 use std::net::TcpStream;
 
+use serde_json::{json, Value};
 use weflow_native::fixture::Fixture;
 
-use super::common::{account, start, start_env, temp_root, Server, TOKEN};
+use super::common::{
+    account, account_home, contract, misfits, start, start_env, temp_root, Server, TOKEN,
+};
 use super::stop;
 
 /// 等一个应当出现的事件的最长秒数。条件成立就不再等，所以给得宽：插桩的构建在负载高时也来得及。
@@ -150,6 +153,107 @@ fn job_events_beat_while_the_job_is_quiet() {
         200
     );
     drop(registry);
+}
+
+/// `text`（分块传输的原始回答，块的长度各占一行）中心跳以外的事件：（名称，数据）。
+fn events_in(text: &str) -> Vec<(String, Value)> {
+    let mut found = Vec::new();
+    let mut name = None;
+    for line in text.lines() {
+        if let Some(event) = line.strip_prefix("event: ") {
+            name = Some(event.to_string());
+        } else if let Some(data) = line.strip_prefix("data: ") {
+            match name.take() {
+                Some(event) if event != "heartbeat" => {
+                    found.push((event, serde_json::from_str(data).unwrap()));
+                }
+                _ => {}
+            }
+        }
+    }
+    found
+}
+
+/// `GET /jobs/events` 汇总所有作业的进度（#1351）：`--max-tasks 2` 时两个作业可以同时运行，
+/// 两者的进度和结束都从这一个事件流收到，数据符合契约，事件不带 id；服务停止时它以 `bye` 结束。
+#[test]
+fn one_stream_follows_every_job() {
+    let root = temp_root("jobs-events");
+    let home = account_home(&root);
+    let mut server = start_env(
+        &home,
+        &["--api-token", TOKEN, "--max-tasks", "2"],
+        &[("WEFLOW_SSE_HEARTBEAT_MS", "200")],
+    );
+    let auth = format!("Bearer {TOKEN}");
+    assert_eq!(server.request("GET", "/jobs/events", &[], "").status, 401);
+    let r = server.call("POST", "/jobs/events", "");
+    assert_eq!((r.status, r.headers["allow"].as_str()), (405, "GET"));
+
+    // 收到心跳时已经订阅，之后才启动作业
+    let mut events = EventStream::open_at(&server, "/jobs/events", &[("Authorization", &auth)]);
+    assert!(events.wait_for("event: heartbeat", WAIT), "{}", events.text);
+    assert!(events.text.starts_with("HTTP/1.1 200"), "{}", events.text);
+    let ids: Vec<String> = (0..2)
+        .map(|n| {
+            let body = json!({ "out": root.join(format!("backup-{n}.zip")) }).to_string();
+            let r = server.request(
+                "POST",
+                "/backup/create",
+                &[("Authorization", &auth), ("Prefer", "respond-async")],
+                &body,
+            );
+            assert_eq!(r.status, 202, "{}", r.body);
+            r.json()["data"]["id"].as_str().unwrap().to_string()
+        })
+        .collect();
+    for id in &ids {
+        let finished = format!("event: finished\ndata: {{\"id\":\"{id}\"");
+        assert!(events.wait_for(&finished, WAIT), "{}", events.text);
+    }
+
+    let seen = events_in(&events.text);
+    let contract = contract();
+    for (name, data) in &seen {
+        let schema = match name.as_str() {
+            "progress" => "JobProgressEvent",
+            "finished" => "Job",
+            other => panic!("an event named {other}: {}", events.text),
+        };
+        let schema = json!({ "$ref": format!("#/components/schemas/{schema}") });
+        assert_eq!(
+            misfits(&contract, &schema, data),
+            Vec::<String>::new(),
+            "{name}: {data}"
+        );
+    }
+    for id in &ids {
+        let of = |name: &str| {
+            seen.iter()
+                .enumerate()
+                .filter(|(_, (n, d))| n == name && d["id"] == id.as_str())
+                .map(|(i, (_, d))| (i, d))
+                .collect::<Vec<_>>()
+        };
+        let (progress, finished) = (of("progress"), of("finished"));
+        assert!(!progress.is_empty(), "{id}: {}", events.text);
+        // 结束只发一次，在这个作业的进度之后，不带结果
+        let [(end, job)] = finished[..] else {
+            panic!("{id}: {}", events.text)
+        };
+        assert!(progress.iter().all(|(i, _)| *i < end), "{}", events.text);
+        assert_eq!(job["status"], "succeeded", "{job}");
+        assert!(job.get("result").is_none(), "{job}");
+    }
+    assert!(
+        !events.text.lines().any(|line| line.starts_with("id:")),
+        "{}",
+        events.text
+    );
+
+    // 服务被要求结束（stdin 关闭，见 `stop`）时以 `bye` 结束
+    drop(server.child.stdin.take());
+    assert!(events.wait_for("event: bye", WAIT), "{}", events.text);
 }
 
 /// Ctrl+C，以及 `systemctl stop` 和关闭终端时发出的信号，以同样的方式停止服务（#810）：
