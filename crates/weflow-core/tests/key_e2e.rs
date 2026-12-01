@@ -55,10 +55,23 @@ fn the_image_key_memory_scan_checks_its_input_before_it_reads_memory() {
 
 /// `key db` 等到超时就结束并说明怎么办；给了进程 ID 时不必等微信重新启动。Linux 上系统不让附加到其他进程时，
 /// 在等待之前就说明 `ptrace_scope` 的限制。从别的线程中断时以 `user_interrupt` 结束。
+/// Linux 和 Windows 上只有 x64 能取数据库密钥，其他架构不等待，直接说明（#1507）。
 #[test]
 fn key_db_ends_on_its_timeout_or_when_interrupted() {
     let (_root, hub) = common::mock_hub("key-db");
     let me = std::process::id();
+    if cfg!(any(target_os = "linux", windows)) && !cfg!(target_arch = "x86_64") {
+        for err in [hub.key_db(Some(me), 0), hub.key_db(None, 60)].map(Result::unwrap_err) {
+            assert_eq!(err.code, "native_error", "{}", err.message);
+            assert!(
+                err.message
+                    .ends_with("database-key extraction requires x64"),
+                "{}",
+                err.message
+            );
+        }
+        return;
+    }
     let ended = |err: &weflow_core::AppError| {
         assert_eq!(err.code, "native_error", "{}", err.message);
         let timed_out = err
