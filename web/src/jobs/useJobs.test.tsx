@@ -62,12 +62,14 @@ function serve(server: Server) {
 
 let shown: JobsState;
 
-function Jobs() {
-  shown = useJobs(true, 0);
+function Jobs({ scope = 0 }: { scope?: number }) {
+  shown = useJobs(true, scope);
   return null;
 }
 
 const find = (id: string) => shown.jobs.find(j => j.id === 'useJobs-' + id);
+/** 列表里作业的 ID，去掉前面的 `useJobs-`。 */
+const ids = () => shown.jobs.map(j => j.id.slice('useJobs-'.length));
 
 describe('useJobs', () => {
   it('follows the jobs running at once on one stream, by their ids, and reads the list again when one ends (#1351)', async () => {
@@ -136,5 +138,58 @@ describe('useJobs', () => {
     await act(async () => { server.release(); });
     expect([find('d')?.status, find('d')?.result?.error?.message]).toEqual(['failed', '磁盘空间不足']);
     expect(open()).toEqual([]);
+  });
+
+  it('reads the list again when the server or account changes mid-read, and drops the late answer (#1503)', async () => {
+    // 上一个服务端只有已结束的作业：不会定期重读，它的列表混进来就一直显示
+    let jobs = [job('e', 'succeeded')];
+    let holding = true;
+    const server = serve({ jobs: () => jobs, hold: url => holding && url === '/jobs' });
+    const { rerender } = render(<Jobs scope={0} />);
+    await act(async () => {});
+    jobs = [job('f', 'succeeded')];
+    holding = false;
+    rerender(<Jobs scope={1} />);
+    await act(async () => {});
+    expect(server.asked.filter(request => request === 'GET /jobs')).toHaveLength(2);
+    expect(ids()).toEqual(['f']);
+    await act(async () => { server.release(); });
+    expect(ids()).toEqual(['f']);
+  });
+
+  it('drops the result it was reading for the last server or account (#1503)', async () => {
+    // 失败的作业要读出结果，与结束的状态一起换上：结果还没读到时换了服务端
+    let jobs = [job('g', 'failed')];
+    let holding = true;
+    const server = serve({
+      jobs: () => jobs,
+      results: { 'useJobs-g': { success: false, error: { code: 'runtime_error', message: '磁盘空间不足' } } },
+      hold: url => holding && url === '/jobs/useJobs-g',
+    });
+    const { rerender } = render(<Jobs scope={0} />);
+    await act(async () => {});
+    expect(server.asked).toContain('GET /jobs/useJobs-g');
+    jobs = [job('h', 'succeeded')];
+    holding = false;
+    rerender(<Jobs scope={1} />);
+    await act(async () => {});
+    expect(ids()).toEqual(['h']);
+    await act(async () => { server.release(); });
+    expect(ids()).toEqual(['h']);
+  });
+
+  it('closes the event stream of the last server or account, so its late events cannot reach the new list (#1503)', async () => {
+    let jobs = [job('i', 'running')];
+    serve({ jobs: () => jobs });
+    const { rerender } = render(<Jobs scope={0} />);
+    await act(async () => {});
+    expect(open()).toEqual(['/jobs/events']);
+    jobs = [job('j', 'running')];
+    rerender(<Jobs scope={1} />);
+    await act(async () => {});
+    // 关闭后的 EventSource 不派发事件，上一个服务端迟到的进度和结束改不了新的列表
+    expect(opened[0].closed).toBe(true);
+    expect(open()).toEqual(['/jobs/events']);
+    expect(ids()).toEqual(['j']);
   });
 });
