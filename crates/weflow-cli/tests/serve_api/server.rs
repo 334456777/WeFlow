@@ -149,7 +149,12 @@ fn the_api_describes_itself() {
     let health = server.request("GET", "/health", &[], "").json();
     assert_eq!(en["info"]["x-weflow-api-version"], health["apiVersion"]);
     assert_eq!(en["info"]["version"], health["version"]);
-    for path in ["/chat/sessions", "/backup/create", "/jobs/{id}/events"] {
+    for path in [
+        "/chat/sessions",
+        "/backup/create",
+        "/jobs/events",
+        "/jobs/{id}/events",
+    ] {
         assert!(en["paths"][path].is_object(), "{path} is missing");
     }
     assert!(en["paths"]["/serve"].is_null());

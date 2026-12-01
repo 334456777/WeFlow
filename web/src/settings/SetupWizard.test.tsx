@@ -107,7 +107,7 @@ describe('SetupWizard', () => {
     const started = calls.find(c => c.url.startsWith('/key/db'))!;
     expect([started.url, started.prefer, started.body]).toEqual(['/key/db', 'respond-async', { save: true }]);
 
-    // 向这个作业每个打开着的事件流发送事件
+    // 向配置向导为这个作业开的事件流发送事件
     const emit = (type: string, data: unknown) => { for (const source of opened.filter(s => s.url.startsWith('/jobs/k1/events') && !s.closed)) source.emit(type, data); };
     act(() => { emit('key_phase', { type: 'key_phase', phase: 'quit_wechat', pids: [42] }); });
     const doing = () => document.querySelector('.setup-running p')?.textContent;
@@ -115,19 +115,23 @@ describe('SetupWizard', () => {
     act(() => { emit('key_phase', { type: 'key_phase', phase: 'login', pid: 43 }); });
     expect(doing()).toContain('请在微信的登录窗口点击「进入微信」');
 
-    // 进入往返缓存时，页面不保持作业的事件流（#799）；重新显示时重新打开，作业再次发来之前，仍显示用户要做的事
-    const streams = () => opened.filter(s => s.url.startsWith('/jobs/k1/events') && !s.closed).length;
-    expect(streams()).toBe(2);
+    // 配置向导和任务中心各开一个事件流。进入往返缓存时，页面不保持它们（#799）；重新显示时重新打开，
+    // 作业再次发来之前，仍显示用户要做的事
+    const streams = () => opened.filter(s => s.url.startsWith('/jobs/') && !s.closed).map(s => s.url.split('?')[0]).sort();
+    expect(streams()).toEqual(['/jobs/events', '/jobs/k1/events']);
     act(() => { window.dispatchEvent(Object.assign(new Event('pagehide'), { persisted: true })); });
-    expect(streams()).toBe(0);
+    expect(streams()).toEqual([]);
     await act(async () => { window.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: true })); });
-    expect(streams()).toBe(2);
+    expect(streams()).toEqual(['/jobs/events', '/jobs/k1/events']);
     expect(doing()).toContain('请在微信的登录窗口点击「进入微信」');
 
-    // 事件流告知作业结束；重新读取档案的是 useProfiles，不是这一步
+    // 事件流告知作业结束，任务中心连同结果读出它；重新读取档案的是 useProfiles，不是这一步
     jobs = [job('succeeded')];
     const done = { ...job('succeeded'), result: { success: true, data: { pid: 43, saved: ['decrypt_key'] } } };
-    await act(async () => { emit('result', done); });
+    await act(async () => {
+      emit('result', done);
+      for (const source of opened.filter(s => s.url.startsWith('/jobs/events') && !s.closed)) source.emit('finished', job('succeeded'));
+    });
     expect(screen.getByRole('status').textContent).toContain('已获取数据库密钥');
     expect(screen.getByRole('button', { name: '获取数据库密钥' })).toBeTruthy();
   });
@@ -293,7 +297,10 @@ describe('SetupDialog', () => {
       keyed = true;
       jobs = [job('succeeded')];
       const done = { ...job('succeeded'), result: { success: true, data: { saved: ['decrypt_key'] } } };
-      await act(async () => { for (const source of opened.filter(s => s.url.startsWith('/jobs/' + id + '/events') && !s.closed)) source.emit('result', done); });
+      await act(async () => {
+        for (const source of opened.filter(s => s.url.startsWith('/jobs/' + id + '/events') && !s.closed)) source.emit('result', done);
+        for (const source of opened.filter(s => s.url.startsWith('/jobs/events') && !s.closed)) source.emit('finished', job('succeeded'));
+      });
     };
     return { calls, finish, started: () => calls.filter(c => c.method === 'POST' && c.url.startsWith('/key/db')).length };
   }

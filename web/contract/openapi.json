@@ -11445,6 +11445,23 @@
         ],
         "description": "作业写出的文件。"
       },
+      "JobProgressEvent": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "作业的 ID。"
+          },
+          "progress": {
+            "description": "作业最后一个 `progress` 事件；还没有时为 `null`。"
+          }
+        },
+        "required": [
+          "id",
+          "progress"
+        ],
+        "description": "`GET /jobs/events` 的 `progress` 事件的数据（#1351）：运行中的作业和它的进度。"
+      },
       "Error": {
         "type": "object",
         "properties": {
