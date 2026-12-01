@@ -40,18 +40,12 @@ jobs:
         with:
           persist-credentials: false
 
-      # 与 web.yml 一样，全部用 Bun。发版时每次下载 Bun，不用 Actions 缓存里的副本（zizmor 的 cache-poisoning）
+      # 与 web.yml 一样，全部用 Bun。发版时 Bun 和依赖的包都重新下载，不恢复 Actions 缓存（#1506）：
+      # 在 main 上运行的工作流都能往缓存里存东西，恢复的话，存进去的内容会进入发布的包。
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version-file: web/package.json
           no-cache: true
-
-      # web.yml 缓存的包（只恢复，不保存）
-      - uses: actions/cache/restore@v4
-        with:
-          path: ~/.bun/install/cache
-          key: bun-packages-${{ runner.os }}-${{ hashFiles('web/bun.lock') }}
-          restore-keys: bun-packages-${{ runner.os }}-
 
       - name: Check the version
         id: meta
