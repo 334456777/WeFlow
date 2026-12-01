@@ -91,6 +91,8 @@ jobs:
         os: [ubuntu-latest, macos-15, macos-15-intel]
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Install Rust (version from rust-toolchain.toml)
         run: |
@@ -100,7 +102,7 @@ jobs:
       # 只有 main 保存缓存：缓存配额是 10 GB，每个 PR 的合并 ref 都会各存一份缓存，挤掉 main 要读的缓存。
       # 失败的运行也保存，clippy 或测试失败后重试时不必全部重新编译。
       # rust-cache 的 key 自带 runner 的系统和架构（如 `Darwin-arm64`、`Darwin-x64`），矩阵里的平台各用各的缓存。
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
           cache-on-failure: true
@@ -121,6 +123,8 @@ jobs:
             target: x86_64-pc-windows-msvc
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Install Rust (version from rust-toolchain.toml)
         shell: bash
@@ -131,7 +135,7 @@ jobs:
 
       # rust-cache 在完全命中后不再保存，因此缓存的 profile 变了，key 也要跟着变；
       # `release-dev-doc` 里是 release 构建、dev profile 的测试和文档的依赖。
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: ${{ matrix.target }}-release-dev-doc
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -167,6 +171,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Install Rust (version from rust-toolchain.toml)
         run: |
@@ -175,7 +181,7 @@ jobs:
 
       # 单独的缓存，docs-check.yml 里同名的作业（作业 ID 相同）共用它：`-p weflow-native` 编译依赖时的 feature 与
       # `make ci` 的 `--workspace` 不同，`ci` 作业的缓存用不上（用它时这个作业的耗时是三倍）。只有 main 保存。
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 

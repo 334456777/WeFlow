@@ -13,8 +13,11 @@ name: Claude
 # 现在用的值和更换服务商的方法见 Wiki「发布与 CI」页。手动运行时按编号指定 issue 或 PR，可以选 sonnet。
 #
 # fork 的 PR 上的行内评论和评审在运行时拿不到 secret，令牌也只读，因此跳过：请在 PR 的对话里提问。
+#
+# zizmor 把 issue_comment 当作危险的触发方式（dangerous-triggers），这里有意用它并放过：
+# 只为对仓库有写权限的用户启动作业，作业自己的令牌只读，检出的是默认分支而不是 PR 的代码。
 on:
-  issue_comment:
+  issue_comment: # zizmor: ignore[dangerous-triggers]
     types: [created]
   pull_request_review_comment:
     types: [created]

@@ -19,6 +19,11 @@ description: 升级 WeFlow 用到的工具和依赖（Rust 工具链、crate、B
 
 改 `rust-toolchain.toml` 的 `channel`，运行 `make ci`，把新增的 clippy 警告修掉，和工具链的改动一起提交。
 
+## GitHub Action 和检查工作流的工具
+
+- 第三方的 action 固定在提交上，行尾注释版本（写法见 [weflow-ci](../weflow-ci/SKILL.md)）。升级时 SHA 和注释一起改，新版本的 tag 指向的提交：`gh api repos/<owner>/<repo>/commits/<tag> --jq .sha`。CI 里的 zizmor 核对这个提交属于那个仓库、注释的版本与提交相符。GitHub 自己的 `actions/*` 用大版本的 tag，只在换大版本时改。
+- actionlint、zizmor 和 shellcheck 的版本写在 `.github/scripts/workflow-lint.sh` 里，升级时一起改版本和各平台发布物的 SHA-256（查法写在脚本里），再按 [weflow-ci](../weflow-ci/SKILL.md) 运行一次，修掉新版本报出的问题。
+
 ## 固定在 fork 上的依赖
 
 根 `Cargo.toml` 的 `[patch.crates-io]` 把几个依赖固定在 fork 的提交上，用途见 Wiki [发布与 CI#第三方依赖补丁](https://github.com/334456777/WeFlow/wiki/发布与-CI#第三方依赖补丁)。换回 crates.io 之前，fork 和那个提交不能删除。

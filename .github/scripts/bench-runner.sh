@@ -22,7 +22,7 @@ set -euo pipefail
 dir=$(cygpath -m "$WEFLOW_BENCH_DIR")
 export CARGO_HOME="$dir/cargo" RUSTUP_HOME="$dir/rustup" CARGO_TARGET_DIR="$dir/target"
 # 用 POSIX 路径：PATH 按冒号分割，而盘符路径（X:/...）里有冒号
-export PATH="$(cygpath -u "$CARGO_HOME/bin"):$PATH"
+PATH="$(cygpath -u "$CARGO_HOME/bin"):$PATH"
 target=x86_64-pc-windows-msvc
 tmp=$(cygpath -m "$RUNNER_TEMP")
 venv="$dir/venv-psutil-7.2.2"
@@ -36,10 +36,10 @@ case "${1:-}" in
   measure)
     git fetch -q origin gh-pages
     git show origin/gh-pages:bench/data/index.json > index.json 2>/dev/null || rm -f index.json
-    night=
+    night=()
     if [ "$MODE" = drain ]; then
       git show origin/gh-pages:bench/queue.json > requests.json 2>/dev/null || echo '{"requests": []}' > requests.json
-      night="--night --backfill"
+      night=(--night --backfill)
       mkdir -p results
       # 过了夜间才拿到 runner 的队列运行（之前 runner 被另一个运行占着）不测量，队列保持原样
       now=$(( ($(date -u +%s) + 9 * 3600) % 86400 ))  # 日本时间当天已过的秒数（日本没有夏令时）
@@ -85,7 +85,7 @@ case "${1:-}" in
     echo "::endgroup::"
 
     "$venv/Scripts/python.exe" .github/scripts/bench-commits.py --requests requests.json --bench-dir "$dir" \
-      --tools tools --index index.json --out results $night
+      --tools tools --index index.json --out results "${night[@]}"
     # 记下这次队列运行处理过的 profile（它的环境的补测已经开始或者不需要）；
     # 补测清单没能列出时不记，留给下一次运行再看
     if [ "$MODE" = drain ] && [ ! -f results/backfill-unlisted ]; then echo "$profile_sha" > "$dir/profile-seen"; fi
@@ -99,7 +99,7 @@ case "${1:-}" in
       for t in $(rustup toolchain list | cut -d' ' -f1); do
         [ "$t" = "$keep" ] && continue
         # 1.95.0 这样的 channel 对应的工具链名为 1.95.0-x86_64-pc-windows-msvc
-        if printf '%s\n' $recent | grep -qxF "${t%-x86_64-pc-windows-msvc}"; then continue; fi
+        if printf '%s\n' "$recent" | grep -qxF "${t%-x86_64-pc-windows-msvc}"; then continue; fi
         rustup toolchain uninstall "$t"
       done
     fi

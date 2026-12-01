@@ -78,6 +78,8 @@ below() {
 # PR $1，写成一行 JSON；不是 PR 或没有合并时什么也不输出
 pr_json() {
   local out
+  # 单引号里的 `$owner` 等是 GraphQL 查询的变量，由 gh 交给 GitHub，不由 shell 展开
+  # shellcheck disable=SC2016
   out="$(gh_retry "#$1" "$NOT_A_PR" api graphql -f owner="${REPO%/*}" -f name="${REPO#*/}" -F number="$1" -f query='
     query($owner: String!, $name: String!, $number: Int!) {
       repository(owner: $owner, name: $name) {
@@ -101,6 +103,8 @@ for n in $MERGES; do
   LAYERS="$(below "$n")" || exit 1
   ALL+="$n $LAYERS "
 done
+# ALL 是用空格和换行隔开的 PR 编号：有意不加引号，按空白拆开后每行一个
+# shellcheck disable=SC2086
 PRS="$(printf '%s\n' $ALL | sort -un)"
 
 PR_LINES=""

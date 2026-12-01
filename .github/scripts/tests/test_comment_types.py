@@ -120,8 +120,21 @@ class DocsCheckPaths(unittest.TestCase):
         on_push = {as_case(p) for p in push_paths("docs-check.yml")}
         docs, scripts = set(arms["docs=true"]), set(arms["scripts=true"])
         self.assertEqual(docs - on_push, set(), "PR 上检查、推送到 main 时不检查的路径")
-        # 推送时的路径里其余的只为脚本的测试而列
-        self.assertEqual(on_push - docs - scripts, set(), "推送到 main 时检查、PR 上不检查的路径")
+        # 推送时的路径里其余的只为脚本的测试和工作流的检查而列
+        self.assertEqual(on_push - docs - scripts - set(arms["workflows=true"]), set(),
+                         "推送到 main 时检查、PR 上不检查的路径")
+
+    def test_every_file_the_workflow_check_reads_starts_the_workflow_on_push(self):
+        """actionlint、zizmor 和 shellcheck 检查的文件（`workflows` 的 `case`）都在 `on.push` 的路径里。"""
+        on_push = [as_case(p) for p in push_paths("docs-check.yml")]
+        arm = case_arms("docs-check.yml")["workflows=true"]
+        listed = subprocess.run(["git", "ls-files", "-z"], cwd=ROOT, capture_output=True, text=True, check=False)
+        if listed.returncode:
+            self.skipTest(f"git ls-files 不能用：{listed.stderr.strip()}")
+        files = [f for f in listed.stdout.split("\0") if f and any(fnmatch.fnmatchcase(f, p) for p in arm)]
+        self.assertGreater(len(files), 10)
+        missed = sorted(f for f in files if not any(fnmatch.fnmatchcase(f, p) for p in on_push))
+        self.assertEqual(missed, [], "改了这些文件，推送到 main 时不检查工作流和 shell 脚本")
 
     def test_every_file_the_script_tests_cover_starts_the_workflow_on_push(self):
         on_push = [as_case(p) for p in push_paths("docs-check.yml")]

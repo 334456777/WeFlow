@@ -165,11 +165,14 @@ jobs:
         with:
           path: main
           fetch-depth: 0
+          persist-credentials: false
 
+      # Plan 用检出时留下的令牌把队列推到 gh-pages
       - uses: actions/checkout@v7
         with:
           ref: gh-pages
           path: pages
+          persist-credentials: true
 
       - id: plan
         name: Plan
@@ -220,18 +223,21 @@ jobs:
     timeout-minutes: 720
     # 这些步骤通过 cmd、按完整路径用 Git 的 bash 运行 .github/scripts/bench-runner.sh：
     # runner 在自己的 PATH 上找 `shell: bash`，而那里排在前面的是 System32 里的 WSL 启动器。
+    # 这几处 cmd 的脚本都只有一行（把 Git 加进 PATH，或者调用 Git 的 bash），因此放过 zizmor 的 misfeature：
+    # 它不分析 cmd 的脚本。
     steps:
       # runner 自己的 PATH 里没有 Git，没有 Git 时 actions/checkout 下载压缩包而不是 clone
       - name: Find Git
-        shell: cmd
+        shell: cmd # zizmor: ignore[misfeature]
         run: '>>"%GITHUB_PATH%" echo C:\Program Files\Git\cmd'
 
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Build and measure
-        shell: cmd
+        shell: cmd # zizmor: ignore[misfeature]
         env:
           MODE: ${{ needs.queue.outputs.mode }}
           REQUEST: ${{ needs.queue.outputs.request }}
@@ -265,7 +271,7 @@ jobs:
       # 清理下一次运行用不到的东西
       - name: Clean up
         if: always()
-        shell: cmd
+        shell: cmd # zizmor: ignore[misfeature]
         run: '"C:\Program Files\Git\bin\bash.exe" --noprofile --norc .github/scripts/bench-runner.sh clean'
 
   # 把运行情况写到运行的 Summary 页面（在这里写，而不是在 runner 上写：runner 的网络可能让上传失败）；
@@ -286,11 +292,14 @@ jobs:
           path: main
           sparse-checkout: .github
           sparse-checkout-cone-mode: false
+          persist-credentials: false
 
+      # 下一步用检出时留下的令牌把结果推到 gh-pages
       - uses: actions/checkout@v7
         with:
           ref: gh-pages
           path: pages
+          persist-credentials: true
 
       - uses: actions/download-artifact@v8
         with:
@@ -310,7 +319,7 @@ jobs:
               keys+=("$(python3 main/.github/scripts/bench-publish.py --pages pages --results "$dir" \
                 --viewer main/.github/bench --outputs "$dir/outputs.txt" --summary "$dir/published.md")")
             done
-            python3 main/.github/scripts/bench_queue.py done --pages pages --results results
+            python3 main/.github/scripts/bench_queue.py 'done' --pages pages --results results
             git -C pages add -A bench
             if git -C pages diff --cached --quiet; then break; fi
             git -C pages commit -q -m "bench: results of ${keys[*]:-no commit}"

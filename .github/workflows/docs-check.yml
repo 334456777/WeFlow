@@ -12,6 +12,9 @@ name: Docs check
 # 其中一项比较注释的文件类型在 list_comments.py、docs_consistency 和本工作流里是否相同，
 # docs_consistency 的那两个文件因此也在 `on.push` 的路径里。
 #
+# 改动工作流、shell 脚本或检查它们的配置时，用 actionlint、zizmor 和 shellcheck 检查（#1404）：
+# 由 `.github/scripts/workflow-lint.sh` 下载固定的版本并运行，本地也用它。这些文件都在上面 `on.push` 的路径里。
+#
 # 每个 PR 都运行这个工作流，main 的 ruleset 要求的检查 `Docs check passed` 因此总有结果：
 # `changes` 作业读取 PR 改动的文件，只运行与它们有关的作业。都无关的 PR 跳过这些作业，`Docs check passed` 照样通过。
 on:
@@ -63,7 +66,7 @@ env:
 jobs:
   # 按 PR 的文件路径（改名的文件也看旧路径）判断它改了什么：`docs` 是 `on.push` 里 `make docs-check` 检查的路径
   # （README、CLAUDE.md、skill、子智能体的定义，或者 Rust 代码和 Makefile 以外带注释的源文件），`scripts` 是脚本、
-  # 它们的测试和测试读的清单。推送和手动运行时都运行。
+  # 它们的测试和测试读的清单，`workflows` 是工作流、shell 脚本和 actionlint、zizmor 的配置。推送和手动运行时都运行。
   changes:
     name: changes
     runs-on: ubuntu-latest
@@ -72,6 +75,7 @@ jobs:
     outputs:
       docs: ${{ steps.files.outputs.docs }}
       scripts: ${{ steps.files.outputs.scripts }}
+      workflows: ${{ steps.files.outputs.workflows }}
     steps:
       - id: files
         env:
@@ -79,14 +83,14 @@ jobs:
           PR: ${{ github.event.pull_request.number }}
         run: |
           if [ -z "$PR" ]; then
-            echo "docs=true" >> "$GITHUB_OUTPUT"
-            echo "scripts=true" >> "$GITHUB_OUTPUT"
+            printf '%s=true\n' docs scripts workflows >> "$GITHUB_OUTPUT"
             exit 0
           fi
           files=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --paginate \
             --jq '.[] | .filename, (.previous_filename // empty)')
           docs=false
           scripts=false
+          workflows=false
           while read -r path; do
             case "$path" in
               README.md | README.zh-CN.md | CLAUDE.md | AGENTS.md | .agents/skills/* | .agents/agents/* | \
@@ -95,15 +99,19 @@ jobs:
               *.ts | *.tsx | *.js | *.mjs | *.css | *.html | *.svg | *.py | *.sh | *.ps1 | *.yml | *.yaml | *.toml | \
                 *.gitignore | *.gitattributes | *.npmrc) docs=true ;;
             esac
-            # 一个文件可以同时属于两者，所以另写一个 `case`
+            # 一个文件可以同时属于几项，所以每项各写一个 `case`
             case "$path" in
               .github/scripts/* | .github/bench/* | .agents/skills/*/scripts/* | .github/workflows/docs-check.yml | \
                 .github/workflows/ci.yml | crates/weflow-native/tests/docs_consistency/comments.rs | \
                 crates/weflow-native/tests/docs_consistency/comments/syntax.rs) scripts=true ;;
             esac
+            case "$path" in
+              .github/workflows/* | *.sh | .github/actionlint.yaml | .github/zizmor.yml) workflows=true ;;
+            esac
           done <<< "$files"
           echo "docs=$docs" | tee -a "$GITHUB_OUTPUT"
           echo "scripts=$scripts" | tee -a "$GITHUB_OUTPUT"
+          echo "workflows=$workflows" | tee -a "$GITHUB_OUTPUT"
 
   docs-check:
     name: make docs-check
@@ -112,6 +120,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Install Rust (version from rust-toolchain.toml)
         run: |
@@ -119,7 +129,7 @@ jobs:
           rustc --version
 
       # 用 ci.yml 的 docs-check 作业的缓存（作业 ID 相同，key 也就相同）；只有 main 保存
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
@@ -134,9 +144,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       # 与 web.yml 相同的 Bun：compare.mjs 的测试和 `web-release-check.sh version` 的测试用它
-      - uses: oven-sh/setup-bun@v2
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version-file: web/package.json
 
@@ -165,11 +177,30 @@ jobs:
         working-directory: .github/bench
         run: bun test
 
+  # actionlint 检查工作流的语法、表达式和 `run` 里的脚本，zizmor 检查工作流的安全问题，shellcheck 检查
+  # `git ls-files '*.sh'` 列出的脚本。三个工具的版本和 SHA-256 写在 workflow-lint.sh 里；
+  # 放过的规则写在 .github/actionlint.yaml、.github/zizmor.yml 和行内的注释里，每条都写明原因。
+  workflows:
+    name: actionlint, zizmor, shellcheck
+    needs: changes
+    if: needs.changes.outputs.workflows == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # 有了令牌，zizmor 另做要联网的审计，如核对固定的提交确实属于 action 的仓库
+      - name: actionlint, zizmor, shellcheck
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/scripts/workflow-lint.sh
+
   # main 的 ruleset 要求的本工作流的检查：上面每个作业都通过，或者因 PR 没有改它检查的路径而跳过。
   # 重新运行失败的作业时它也会重新运行。
   passed:
     name: Docs check passed
-    needs: [changes, docs-check, scripts]
+    needs: [changes, docs-check, scripts, workflows]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     steps:
