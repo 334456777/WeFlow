@@ -531,7 +531,14 @@ async fn route(st: &AppState, req: Request) -> Response {
                     .get("last-event-id")
                     .and_then(|v| v.to_str().ok())
                     .and_then(|v| v.trim().parse().ok());
-                job_routes::route(&st.jobs, &parts.method, &segments, last_event_id).await
+                job_routes::route(
+                    &st.jobs,
+                    &parts.method,
+                    &segments,
+                    last_event_id,
+                    &st.cfg.farewell,
+                )
+                .await
             } else {
                 command_route(st, parts, body, query, &segments)
                     .await

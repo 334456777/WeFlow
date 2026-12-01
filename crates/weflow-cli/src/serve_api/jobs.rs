@@ -2,6 +2,7 @@
 //!
 //! 作业先排队，有空位后运行，结束于成功、失败或取消；结束状态只写一次，与 `result` 事件一起写入，
 //! 之后到来的事情（迟到的进度行、第二次取消）都不会改变它。作业的事件会保存下来，供晚订阅或重连的客户端读取。
+//! 各个作业的进度和结束另外汇总到一个通道（[`Jobs::watch`]），供一个事件流跟踪所有作业（#1351）。
 //! 呈现作业的路由在 [`super::job_routes`]。作业只保存在内存中，已结束的作业保留最近的 [`KEEP_FINISHED`] 个。
 //!
 //! 作业在子进程中运行命令（见 [`run_child`]）：长时间运行的任务或导出崩溃时不会拖垮服务，
@@ -23,6 +24,9 @@ const KEEP_FINISHED: usize = 100;
 
 /// 每个作业保存的事件数，供晚订阅或重连的客户端读取。
 const KEEP_EVENTS: usize = 1000;
+
+/// 汇总各个作业的变化的通道能容纳的变化数，与每个作业自己的事件通道相同；订阅者落后更多时按作业此刻的样子补上。
+const CHANGES: usize = 256;
 
 /// 被取消的自行结束的命令（如 `key db`）有多长时间自己结束，超时后被终止。
 const CLEAN_UP: std::time::Duration = std::time::Duration::from_secs(10);
@@ -78,6 +82,16 @@ pub(super) struct JobFile {
     pub(super) size: Option<u64>,
 }
 
+/// `GET /jobs/events` 的 `progress` 事件的数据（#1351）：运行中的作业和它的进度。
+#[derive(serde::Serialize, schemars::JsonSchema)]
+#[schemars(rename = "JobProgressEvent")]
+pub(super) struct ProgressView {
+    /// 作业的 ID。
+    pub(super) id: String,
+    /// 作业最后一个 `progress` 事件；还没有时为 `null`。
+    pub(super) progress: Option<Value>,
+}
+
 /// 作业的一个事件：序号（服务器发送事件的 `id`）、名称和 JSON 数据。
 #[derive(Clone, Debug)]
 pub(super) struct Event {
@@ -90,6 +104,37 @@ impl Event {
     /// 是否是作业的最后一个事件 `result`。
     pub(super) fn is_result(&self) -> bool {
         self.name == "result"
+    }
+}
+
+/// [`Change`] 是进度还是结束。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ChangeKind {
+    /// 运行中的作业的进度。
+    Progress,
+    /// 作业结束了。
+    Finished,
+}
+
+/// 一个作业的变化，`GET /jobs/events` 把它发给客户端：运行中的作业的进度，或者结束了的作业。
+#[derive(Clone, Debug)]
+pub(super) struct Change {
+    /// 作业的 ID。
+    pub job: String,
+    /// 变化反映到作业的哪个事件（[`Event::seq`]）：同一个作业的变化按它去重。
+    pub seq: u64,
+    pub kind: ChangeKind,
+    /// 事件的数据：进度是 [`ProgressView`]，结束是不含结果的作业，与 `GET /jobs` 列出的相同。
+    pub data: String,
+}
+
+impl Change {
+    /// 服务器发送事件的事件名：`progress` 或 `finished`。
+    pub(super) fn name(&self) -> &'static str {
+        match self.kind {
+            ChangeKind::Progress => "progress",
+            ChangeKind::Finished => "finished",
+        }
     }
 }
 
@@ -117,6 +162,8 @@ pub(super) struct Job {
     created: u64,
     state: Mutex<State>,
     sender: broadcast::Sender<Event>,
+    /// 所有作业共用的变化的通道（见 [`Jobs::watch`]）。
+    changes: broadcast::Sender<Change>,
     cancel: watch::Sender<bool>,
     /// 以 `?return=file` 启动的作业，命令把文件写到哪里。
     file_out: Option<super::FileOut>,
@@ -136,7 +183,11 @@ fn now_ms() -> u64 {
 }
 
 impl Job {
-    fn new(command: Vec<String>, file_out: Option<super::FileOut>) -> Self {
+    fn new(
+        command: Vec<String>,
+        file_out: Option<super::FileOut>,
+        changes: broadcast::Sender<Change>,
+    ) -> Self {
         let (sender, _) = broadcast::channel(256);
         let (cancel, _) = watch::channel(false);
         Self {
@@ -156,6 +207,7 @@ impl Job {
                 file: None,
             }),
             sender,
+            changes,
             cancel,
             file_out,
         }
@@ -200,19 +252,56 @@ impl Job {
     }
 
     /// 在持有 `st` 的锁时记下一个事件并发给订阅者，所以订阅者看到的每个事件，要么在保存的事件中，要么是新事件。
-    fn emit(&self, st: &mut State, name: &str, data: String) {
-        let event = Event {
-            seq: st.next_seq,
-            name: name.to_string(),
-            data,
-        };
+    /// 返回事件的序号。
+    fn emit(&self, st: &mut State, name: &str, data: String) -> u64 {
+        let seq = st.next_seq;
         st.next_seq += 1;
         if st.events.len() == KEEP_EVENTS {
             st.events.pop_front();
         }
+        let event = Event {
+            seq,
+            name: name.to_string(),
+            data,
+        };
         st.events.push_back(event.clone());
         // 没有订阅者也没关系
         let _ = self.sender.send(event);
+        seq
+    }
+
+    /// 作业此刻的样子，作为反映到 `seq` 号事件的变化：结束了的是不含结果的作业，否则是它的进度。
+    fn change(&self, st: &State, seq: u64) -> Change {
+        let (kind, data) = if st.status.finished() {
+            (ChangeKind::Finished, self.json_of(st, false))
+        } else {
+            let progress = ProgressView {
+                id: self.id.clone(),
+                progress: st.progress.clone(),
+            };
+            (ChangeKind::Progress, json!(progress))
+        };
+        Change {
+            job: self.id.clone(),
+            seq,
+            kind,
+            data: data.to_string(),
+        }
+    }
+
+    /// 在持有 `st` 的锁时把作业此刻的样子发到所有作业共用的通道（见 [`Jobs::watch`]），`seq` 是刚记下的事件。
+    /// 没有订阅者时不写出变化：之后订阅的，在这把锁释放后才读到作业此刻的样子。
+    fn tell(&self, st: &State, seq: u64) {
+        if self.changes.receiver_count() > 0 {
+            let _ = self.changes.send(self.change(st, seq));
+        }
+    }
+
+    /// 运行中或已结束的作业此刻的样子，反映到它最后一个事件（见 [`Job::change`]）；排队的作业为 `None`。
+    pub(super) fn now(&self) -> Option<Change> {
+        let st = self.state.lock_or_panic();
+        // 开始运行和结束都记下了事件，所以这时至少有一个事件
+        (st.status != Status::Queued).then(|| self.change(&st, st.next_seq - 1))
     }
 
     /// 从排队变为运行；这期间被取消的作业保持取消，返回 `false`。
@@ -249,10 +338,11 @@ impl Job {
                     .filter(|t| !t.is_empty() && t.bytes().all(|b| b.is_ascii_graphic()))
                     .unwrap_or("message")
                     .to_string();
+                let seq = self.emit(&mut st, &name, value.to_string());
                 if name == "progress" {
-                    st.progress = Some(value.clone());
+                    st.progress = Some(value);
+                    self.tell(&st, seq);
                 }
-                self.emit(&mut st, &name, value.to_string());
             }
             _ => {
                 let data = json!({ "type": "stderr", "text": line }).to_string();
@@ -295,7 +385,8 @@ impl Job {
         st.http_status = Some(http_status);
         st.result = Some(result);
         let doc = self.json_of(&st, true).to_string();
-        self.emit(&mut st, "result", doc);
+        let seq = self.emit(&mut st, "result", doc);
+        self.tell(&st, seq);
         true
     }
 
@@ -335,6 +426,16 @@ impl Job {
 /// 服务的全部作业，按启动的先后排列。
 pub(super) struct Jobs {
     list: Mutex<VecDeque<Arc<Job>>>,
+    /// 各个作业的进度和结束。
+    changes: broadcast::Sender<Change>,
+}
+
+/// 订阅所有作业的变化时得到的（见 [`Jobs::watch`]）。
+pub(super) struct Watch {
+    /// 每个运行中的作业此刻的进度。
+    pub now: Vec<Change>,
+    /// 订阅之后的变化。
+    pub live: broadcast::Receiver<Change>,
 }
 
 /// [`Jobs::cancel_or_forget`] 做了什么。
@@ -350,7 +451,21 @@ impl Jobs {
     pub(super) fn new() -> Self {
         Self {
             list: Mutex::new(VecDeque::new()),
+            changes: broadcast::channel(CHANGES).0,
         }
+    }
+
+    /// 订阅所有作业的变化，并取每个运行中的作业此刻的进度。先订阅再取进度，其间的变化就不会漏掉，但两者可能重叠：
+    /// 订阅收到的变化不比取到的进度新时（[`Change::seq`] 不更大），客户端已经知道了。
+    pub(super) fn watch(&self) -> Watch {
+        let live = self.changes.subscribe();
+        let now = self
+            .all()
+            .iter()
+            .filter_map(|job| job.now())
+            .filter(|change| change.kind == ChangeKind::Progress)
+            .collect();
+        Watch { now, live }
     }
 
     pub(super) fn get(&self, id: &str) -> Option<Arc<Job>> {
@@ -393,7 +508,7 @@ impl Jobs {
         let command = std::iter::once("weflow".to_string())
             .chain(args.iter().cloned())
             .collect();
-        let job = Arc::new(Job::new(command, file_out));
+        let job = Arc::new(Job::new(command, file_out, self.changes.clone()));
         self.list.lock_or_panic().push_back(job.clone());
         let jobs = self.clone();
         let running = job.clone();
@@ -571,7 +686,21 @@ mod tests {
     use super::*;
 
     fn job() -> Job {
-        let job = Job::new(vec!["weflow".into()], None);
+        let job = Job::new(vec!["weflow".into()], None, broadcast::channel(1).0);
+        assert!(job.set_running());
+        job
+    }
+
+    /// `jobs` 里一个排队的作业，不运行命令：测试用 `set_running`、`stderr_line` 和 `finish` 推动它。
+    fn queued_in(jobs: &Jobs) -> Arc<Job> {
+        let job = Arc::new(Job::new(vec!["weflow".into()], None, jobs.changes.clone()));
+        jobs.list.lock().unwrap().push_back(job.clone());
+        job
+    }
+
+    /// 同 [`queued_in`]，作业已经开始运行。
+    fn running_in(jobs: &Jobs) -> Arc<Job> {
+        let job = queued_in(jobs);
         assert!(job.set_running());
         job
     }
@@ -695,9 +824,16 @@ mod tests {
         let job = Arc::new(job());
         jobs.list.lock().unwrap().push_back(job.clone());
         let path = ["jobs".to_string(), job.id.clone(), "events".to_string()];
-        let events = super::super::job_routes::route(&jobs, &axum::http::Method::GET, &path, None)
-            .await
-            .into_body();
+        let farewell = super::super::status::Farewell::default();
+        let events = super::super::job_routes::route(
+            &jobs,
+            &axum::http::Method::GET,
+            &path,
+            None,
+            &farewell,
+        )
+        .await
+        .into_body();
         // 读者已经订阅、还没开始读，作业写出了 600 行进度
         for n in 0..600 {
             job.stderr_line(&format!(r#"{{"type":"progress","current":{n}}}"#));
@@ -721,6 +857,142 @@ mod tests {
         assert!(
             text.contains(r#""current":599"#) && text.contains(r#""status":"succeeded""#),
             "{text}"
+        );
+    }
+
+    /// 打开着的 `GET /jobs/events`，逐个读出其中的事件。
+    struct Changes {
+        body: axum::body::Body,
+        /// 丢弃它时事件流以 `bye` 结束，所以与事件流一起保留。
+        _farewell: super::super::status::Farewell,
+    }
+
+    impl Changes {
+        async fn open(jobs: &Arc<Jobs>) -> Self {
+            let path = ["jobs".to_string(), "events".to_string()];
+            let farewell = super::super::status::Farewell::default();
+            let resp = super::super::job_routes::route(
+                jobs,
+                &axum::http::Method::GET,
+                &path,
+                None,
+                &farewell,
+            )
+            .await;
+            assert!(resp.headers()["content-type"]
+                .to_str()
+                .unwrap()
+                .starts_with("text/event-stream"));
+            Self {
+                body: resp.into_body(),
+                _farewell: farewell,
+            }
+        }
+
+        /// 下一个事件（心跳除外）的名称和数据；10 秒内没有时 panic。事件不带 id。
+        async fn next(&mut self) -> (String, Value) {
+            use axum::body::HttpBody;
+            loop {
+                let frame =
+                    std::future::poll_fn(|cx| std::pin::Pin::new(&mut self.body).poll_frame(cx));
+                let frame = tokio::time::timeout(std::time::Duration::from_secs(10), frame)
+                    .await
+                    .expect("an event within 10 s")
+                    .expect("the stream goes on")
+                    .unwrap();
+                let Ok(bytes) = frame.into_data() else {
+                    continue;
+                };
+                let text = String::from_utf8(bytes.to_vec()).unwrap();
+                let line = |key: &str| text.lines().find_map(|l| l.strip_prefix(key));
+                assert_eq!(line("id:"), None, "{text}");
+                let name = line("event: ").unwrap();
+                if name != "heartbeat" {
+                    return (
+                        name.to_string(),
+                        serde_json::from_str(line("data: ").unwrap()).unwrap(),
+                    );
+                }
+            }
+        }
+    }
+
+    fn progress_of(job: &Job, progress: Value) -> (String, Value) {
+        (
+            "progress".into(),
+            json!({ "id": job.id.as_str(), "progress": progress }),
+        )
+    }
+
+    /// `GET /jobs/events` 先发送每个运行中的作业此刻的进度，排队的和已经结束的不发；之后发送每个作业的每个进度，
+    /// 以及作业的结束（#1351）。两个作业同时运行时，两者的进度都从这一个事件流收到。
+    #[tokio::test]
+    async fn the_jobs_stream_tells_the_running_jobs_then_follows_each_job() {
+        let jobs = Arc::new(Jobs::new());
+        let done = running_in(&jobs);
+        assert!(done.finish(Status::Succeeded, Some(0), 200, succeeded(1)));
+        let first = running_in(&jobs);
+        first.stderr_line(r#"{"type":"progress","current":1,"total":4}"#);
+        first.stderr_line(r#"{"type":"progress","current":2,"total":4}"#);
+        first.stderr_line("some text");
+        let second = running_in(&jobs);
+        let waiting = queued_in(&jobs);
+
+        let mut changes = Changes::open(&jobs).await;
+        let progress = json!({ "type": "progress", "current": 2, "total": 4 });
+        assert_eq!(changes.next().await, progress_of(&first, progress));
+        // 还没有报告进度
+        assert_eq!(changes.next().await, progress_of(&second, Value::Null));
+
+        // 进度以外的事件不发
+        second.stderr_line(r#"{"type":"key_phase","phase":"login"}"#);
+        second.stderr_line(r#"{"type":"progress","current":1,"total":2}"#);
+        first.stderr_line(r#"{"type":"progress","current":3,"total":4}"#);
+        let progress = json!({ "type": "progress", "current": 1, "total": 2 });
+        assert_eq!(changes.next().await, progress_of(&second, progress));
+        let progress = json!({ "type": "progress", "current": 3, "total": 4 });
+        assert_eq!(changes.next().await, progress_of(&first, progress));
+
+        // 结束时是不含结果的作业，与 `GET /jobs` 列出的相同；排队时被取消的也一样
+        assert!(first.finish(Status::Succeeded, Some(0), 200, succeeded(2)));
+        assert_eq!(changes.next().await, ("finished".into(), first.to_json()));
+        assert!(waiting.finish(Status::Cancelled, None, 499, cancelled_result()));
+        let (name, cancelled) = changes.next().await;
+        assert_eq!(name, "finished");
+        assert_eq!(cancelled, waiting.to_json());
+        assert_eq!(cancelled["status"], "cancelled");
+    }
+
+    /// 跟不上的 `GET /jobs/events`（错过的变化比通道能容纳的还多）按各个作业此刻的样子补上：
+    /// 运行中的作业发送最新的进度，客户端知道在运行、其间结束了的作业发送结束；通道里还留着的更早的变化被跳过。
+    #[tokio::test]
+    async fn a_jobs_stream_that_falls_behind_catches_up_on_each_job() {
+        let jobs = Arc::new(Jobs::new());
+        let busy = running_in(&jobs);
+        let ending = running_in(&jobs);
+        let mut changes = Changes::open(&jobs).await;
+        assert_eq!(changes.next().await, progress_of(&busy, Value::Null));
+        assert_eq!(changes.next().await, progress_of(&ending, Value::Null));
+
+        // 读者还没读下去，一个作业写出了比通道能容纳的还多的进度，另一个作业在其间结束
+        let progress = |n: usize| json!({ "type": "progress", "current": n });
+        for n in 0..CHANGES {
+            busy.stderr_line(&progress(n).to_string());
+        }
+        assert!(ending.finish(Status::Failed, Some(1), 500, succeeded(0)));
+        for n in CHANGES..CHANGES + 10 {
+            busy.stderr_line(&progress(n).to_string());
+        }
+        assert_eq!(
+            changes.next().await,
+            progress_of(&busy, progress(CHANGES + 9))
+        );
+        assert_eq!(changes.next().await, ("finished".into(), ending.to_json()));
+        // 之后只有新的变化
+        busy.stderr_line(&progress(CHANGES + 10).to_string());
+        assert_eq!(
+            changes.next().await,
+            progress_of(&busy, progress(CHANGES + 10))
         );
     }
 

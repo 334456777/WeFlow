@@ -839,6 +839,7 @@ pub(super) fn contract(zh: bool) -> &'static Contract {
         }
         // 服务自己的路由和 Failure 引用的类型
         generator.subschema_for::<super::jobs::JobView>();
+        generator.subschema_for::<super::jobs::ProgressView>();
         generator.subschema_for::<weflow_core::error::ErrorPayload>();
         let mut schemas = generator.take_definitions(true);
         for schema in schemas.values_mut() {
@@ -1105,6 +1106,42 @@ fn fixed_paths(zh: bool, paths: &mut Map<String, Value>) {
                 "200": {
                     "description": pick(zh, "The jobs, without their results", "作业列表，不含结果"),
                     "content": json_content(success_of(json!({ "type": "array", "items": job }))),
+                },
+                "4XX": error,
+            },
+        }}),
+    );
+    paths.insert(
+        "/jobs/events".into(),
+        json!({ "get": {
+            "operationId": "jobs_all_events",
+            "tags": ["server"],
+            "summary": pick(
+                zh,
+                "The progress of every job as server-sent events",
+                "以服务器发送事件（SSE）推送所有作业的进度",
+            ),
+            "description": pick(
+                zh,
+                "First a `progress` event for each running job, with its last progress, then each new `progress` \
+                 event of any job, and `finished` when a job finishes. `progress` carries a `JobProgressEvent`; \
+                 `finished` carries the job as `GET /jobs` lists it, without its result. Events have no id: a \
+                 client that connects again gets the progress of the running jobs again, and reads `GET /jobs` for \
+                 the jobs that finished meanwhile. While it is quiet a `heartbeat`, with empty data, every 15 s; \
+                 `bye` ends the stream when the server is asked to stop.",
+                "先为每个运行中的作业发送一个 `progress` 事件，带它最后的进度，之后是任何作业的每个新进度，作业结束时发送 \
+                 `finished`。`progress` 的数据是 `JobProgressEvent`；`finished` 的数据是 `GET /jobs` 列出的作业，不含结果。\
+                 事件不带 id：重新连接的客户端会再次收到运行中作业的进度，期间结束的作业从 `GET /jobs` 读取。没有事件时每 \
+                 15 秒一次数据为空的 `heartbeat`；服务端被要求停止时，以 `bye` 结束这条流。",
+            ),
+            "responses": {
+                "200": {
+                    "description": pick(
+                        zh,
+                        "Events named `progress`, `finished`, `heartbeat` and `bye`",
+                        "事件名为 `progress`、`finished`、`heartbeat` 和 `bye`",
+                    ),
+                    "content": { "text/event-stream": { "schema": { "type": "string" } } },
                 },
                 "4XX": error,
             },
@@ -1727,7 +1764,7 @@ mod tests {
             error("busy", "too many reads at once", None),
         ];
 
-        use super::super::jobs::{JobFile, JobView, Status};
+        use super::super::jobs::{JobFile, JobView, ProgressView, Status};
         let job = |id: &str, status| JobView {
             id: id.into(),
             status,
@@ -1794,6 +1831,19 @@ mod tests {
                 ..job("a1b2c3d4e5f60005", Status::Cancelled)
             },
         ];
+        let progress = [
+            ProgressView {
+                id: "a1b2c3d4e5f60002".into(),
+                progress: Some(
+                    json!({ "type": "progress", "stage": "messages", "current": 2, "total": 3 }),
+                ),
+            },
+            // 刚开始运行，还没有报告进度
+            ProgressView {
+                id: "a1b2c3d4e5f60006".into(),
+                progress: None,
+            },
+        ];
 
         json!({
             "ParsedMessage": parsed,
@@ -1805,6 +1855,7 @@ mod tests {
             "SearchHit": hits,
             "Error": errors,
             "Job": jobs,
+            "JobProgressEvent": progress,
         })
     }
 
@@ -1933,6 +1984,13 @@ mod tests {
         });
         broken("Job", 2, &|v| v["file"]["size"] = json!(-1));
         broken("Job", 2, &|v| v["finishedAt"] = json!("1700000003000"));
+        // 网页按 ID 把进度合并进作业
+        broken("JobProgressEvent", 0, &|v| {
+            v.as_object_mut().unwrap().remove("id");
+        });
+        broken("JobProgressEvent", 1, &|v| {
+            v.as_object_mut().unwrap().remove("progress");
+        });
     }
 
     /// 网页要求的 API 版本与服务端的相同，网页的类型也来自这个版本的契约。
@@ -1967,6 +2025,7 @@ mod tests {
             "Contact",
             "ResourcePage",
             "Job",
+            "JobProgressEvent",
             "Error",
             "MessageRow",
             "SearchHit",
