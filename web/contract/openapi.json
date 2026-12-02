@@ -7660,7 +7660,7 @@
           },
           "createTimeStr": {
             "type": "string",
-            "description": "发送时间，服务端所在时区的 `YYYY-MM-DD HH:MM:SS`。"
+            "description": "发送时间，服务端所在时区的 `MM/DD HH:MM`，不含年份。"
           },
           "localType": {
             "type": "integer",
@@ -7699,7 +7699,7 @@
           },
           "createTimeStr": {
             "type": "string",
-            "description": "发送时间，服务端所在时区的 `YYYY-MM-DD HH:MM:SS`。"
+            "description": "发送时间，服务端所在时区的 `MM/DD HH:MM`，不含年份。"
           },
           "content": {
             "type": "string",

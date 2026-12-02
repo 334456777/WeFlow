@@ -18,6 +18,30 @@ fn local(y: i32, m: u32, d: u32, h: u32) -> i64 {
         .timestamp()
 }
 
+/// 契约里类型 `T` 的字段 `field` 的说明中，第一段反引号里的格式，如 `MM/DD HH:MM`。
+fn documented_format<T: schemars::JsonSchema>(field: &str) -> String {
+    let schema = schemars::schema_for!(T);
+    let description = schema
+        .get("properties")
+        .and_then(|p| p.get(field))
+        .and_then(|f| f.get("description"))
+        .and_then(serde_json::Value::as_str)
+        .unwrap();
+    description.split('`').nth(1).unwrap().to_string()
+}
+
+/// `value` 是否符合 `format`：格式里的 Y、M、D、H、S 各对应一位数字，其余字符原样对应。
+fn fits(value: &str, format: &str) -> bool {
+    value.chars().count() == format.chars().count()
+        && value.chars().zip(format.chars()).all(|(v, f)| {
+            if "YMDHS".contains(f) {
+                v.is_ascii_digit()
+            } else {
+                v == f
+            }
+        })
+}
+
 /// 会话列表中 `username` 的一行，最后一条消息在 `at`。
 fn session(username: &str, at: i64) -> SessionSpec<'_> {
     SessionSpec {
@@ -416,6 +440,15 @@ fn a_dual_report_names_both_sides_and_shows_their_first_chats_and_phrases() {
         ),
         (new_year * 1000, "01/02 10:00", true, "Pal", 47)
     );
+    // 时间的写法与契约的说明相同
+    let format = documented_format::<weflow_core::contract::DualMessage>("createTimeStr");
+    assert_eq!(
+        documented_format::<weflow_core::contract::YearFirstChat>("createTimeStr"),
+        format
+    );
+    for time in [&first.create_time_str, &year_first.create_time_str] {
+        assert!(fits(time, &format), "{time} is not {format}");
+    }
     assert_eq!(
         (
             year_first.emoji_md5.as_deref(),

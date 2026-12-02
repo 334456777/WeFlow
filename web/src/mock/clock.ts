@@ -29,6 +29,12 @@ export function dayOf(seconds: number): string {
   return date.getFullYear() + '-' + pad(date.getMonth() + 1) + '-' + pad(date.getDate());
 }
 
+/** 一个时间的本地月、日和时刻，写成 `10/12 21:05`：双人报告的 `createTimeStr` 是这个格式。 */
+export function monthDayTimeOf(seconds: number): string {
+  const date = new Date(seconds * 1000);
+  return pad(date.getMonth() + 1) + '/' + pad(date.getDate()) + ' ' + pad(date.getHours()) + ':' + pad(date.getMinutes());
+}
+
 /** 本地日期 `YYYY-MM-DD` 开始时的 Unix 秒数。 */
 export const dayStart = (day: string): number => new Date(day + 'T00:00:00').getTime() / 1000;
 /** 本地日期 `YYYY-MM-DD` 最后一秒的 Unix 秒数。 */

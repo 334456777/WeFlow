@@ -1,7 +1,7 @@
 // 示例数据的报告：把 WeFlow 6.0 这一年写成年度报告，聊天里说排第一的那位在报告里也排第一（还常常过了午夜还在聊）；
 // 以及和每位好友的双人报告，最亲近的几位各有自己的故事。
 import type { AnnualReport, DualMessage, DualReport } from '../api/contract.gen';
-import { ago, dayOf } from './clock';
+import { ago, dayOf, monthDayTimeOf } from './clock';
 import { threads } from './chats';
 import { ME, nameOf } from './people';
 import { timeline } from './moments';
@@ -68,8 +68,8 @@ export function annualReport(year: number): AnnualReport {
   };
 }
 
-const dual = (content: string, mine: boolean, at: number, friend: string): DualMessage => ({
-  content, isSentByMe: mine, senderUsername: mine ? ME : friend, createTime: at * 1000, createTimeStr: dayOf(at), localType: 1,
+const dual = (content: string, mine: boolean, at: number): DualMessage => ({
+  content, isSentByMe: mine, createTime: at * 1000, createTimeStr: monthDayTimeOf(at), localType: 1,
 });
 
 /** 和某人的故事（话题不是 WeFlow 的那几位）：怎样开始聊的、新年第一次聊了什么，以及今年的消息。 */
@@ -107,17 +107,19 @@ export function dualReport(friend: string, year: number): DualReport {
     newYear: [['新年快乐！今年把 6.0 发出来', true], ['一定 💪', false]],
     messages: 3_870, phrases: [['收到', 96], ['好', 88], ['WeFlow', 61], ['PR', 40], ['截图', 33]], mine: ['已经在改了', '记得跑一下'],
   };
-  const firsts = story.first.map(([text, mine], i) => dual(text, mine, firstAt + i * 240, friend));
-  const yearFirsts = story.newYear.map(([text, mine], i) => dual(text, mine, yearStart + i * 120, friend));
+  const firsts = story.first.map(([text, mine], i) => dual(text, mine, firstAt + i * 240));
+  const yearFirsts = story.newYear.map(([text, mine], i) => dual(text, mine, yearStart + i * 120));
   const total = story.messages;
   return {
     year, selfName: nameOf(ME), friendUsername: friend, friendName: name,
-    firstChat: firsts[0],
+    // 与服务端一样，只有第一次聊天的那一条写出发送者
+    firstChat: { ...firsts[0], senderUsername: firsts[0].isSentByMe ? ME : friend },
     firstChatMessages: firsts,
-    yearFirstChat: {
-      createTime: yearStart * 1000, createTimeStr: dayOf(yearStart), content: story.newYear[0][0], isSentByMe: story.newYear[0][1], friendName: name, localType: 1,
+    // 所有年份的报告没有「这一年」，与服务端一样为 null
+    yearFirstChat: year ? {
+      createTime: yearStart * 1000, createTimeStr: monthDayTimeOf(yearStart), content: story.newYear[0][0], isSentByMe: story.newYear[0][1], friendName: name, localType: 1,
       firstThreeMessages: yearFirsts,
-    },
+    } : null,
     stats: {
       totalMessages: Math.round(total * scale), totalWords: Math.round(total * 13.5 * scale), imageCount: Math.round(total * 0.08 * scale),
       voiceCount: Math.round(total * 0.022 * scale), emojiCount: Math.round(total * 0.053 * scale),

@@ -1321,7 +1321,7 @@ export interface DualMessage {
   senderUsername?: string;
   /** 发送时间，Unix 毫秒。 */
   createTime: number;
-  /** 发送时间，服务端所在时区的 `YYYY-MM-DD HH:MM:SS`。 */
+  /** 发送时间，服务端所在时区的 `MM/DD HH:MM`，不含年份。 */
   createTimeStr: string;
   /** 消息类型，与解析过的消息的 `localType` 相同。 */
   localType: number;
@@ -1337,7 +1337,7 @@ export interface DualMessage {
 export interface YearFirstChat {
   /** 发送时间，Unix 毫秒。 */
   createTime: number;
-  /** 发送时间，服务端所在时区的 `YYYY-MM-DD HH:MM:SS`。 */
+  /** 发送时间，服务端所在时区的 `MM/DD HH:MM`，不含年份。 */
   createTimeStr: string;
   /** 微信保存的内容：文字消息为文字，其他消息为原始内容（常为 XML）。 */
   content: string;
