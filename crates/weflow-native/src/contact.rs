@@ -81,7 +81,7 @@ fn is_member_id(id: &str) -> bool {
 ///
 /// 这段数据是类似 protobuf 的字节流，其中成员的条目形如 `0x0a <len> <username> 0x12 <len> <nickname> ...`；
 /// 与桌面版一样按这个形状扫描，不依赖（没有文档的）外层消息结构。
-fn parse_group_nicknames(buf: &[u8]) -> BTreeMap<String, String> {
+pub(crate) fn parse_group_nicknames(buf: &[u8]) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
     let mut i = 0;
     while i + 2 < buf.len() {
