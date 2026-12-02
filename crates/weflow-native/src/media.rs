@@ -250,46 +250,41 @@ fn tables_of(r: &Value, tables: &[(String, crate::msg::MsgTable)]) -> Vec<usize>
     }
 }
 
-/// 搜索在转向微信的索引之前，从最新的消息开始读一个会话的多少：每张消息表的行数，以及总共的时间。
-/// 常见的词远在此前就能凑满一页；哪里都找不到的词最多也只多花这么多。不论预算是多少，结果都相同，只是快慢不同。
+/// 搜索在转向微信的索引之前，从最新的消息开始读一个会话的多少：总共的行数，平均分给它的各张消息表。
+/// 常见的词远在此前就能凑满一页；哪里都找不到的词最多也只多花这么多。
+///
+/// 只按行数停、不看时间：同样的数据和参数每次给出同样的结果，与机器的快慢无关（#1543）。
+/// 索引里 app 消息的文字在标题之后还有一段，只出现在这段文字里的词只能在停下的位置以下搜到。
 const NEWEST_FIRST_ROWS: usize = 2000;
-#[cfg_attr(test, expect(dead_code, reason = "测试自己设定预算，不限时间"))]
-const NEWEST_FIRST_TIME: std::time::Duration = std::time::Duration::from_millis(15);
 
-/// 从最新的消息开始读（[`NEWEST_FIRST_ROWS`]）时，停止读取的行数和时刻。
+/// 从最新的消息开始读（[`NEWEST_FIRST_ROWS`]）时，一张消息表停止读取的行数。
 #[derive(Clone, Copy)]
 struct Budget {
     rows: usize,
-    until: Option<std::time::Instant>,
 }
 
 impl Budget {
-    const NONE: Budget = Budget {
-        rows: usize::MAX,
-        until: None,
-    };
+    const NONE: Budget = Budget { rows: usize::MAX };
 
-    fn newest_first() -> Self {
+    /// 会话有 `tables` 张消息表时，每张分到的行数。
+    fn newest_first(tables: usize) -> Self {
         #[cfg(test)]
-        return Budget {
-            rows: TEST_NEWEST_FIRST_ROWS.with(std::cell::Cell::get),
-            until: None,
-        };
+        let total = TEST_NEWEST_FIRST_ROWS.with(std::cell::Cell::get);
         #[cfg(not(test))]
+        let total = NEWEST_FIRST_ROWS;
         Budget {
-            rows: NEWEST_FIRST_ROWS,
-            until: Some(std::time::Instant::now() + NEWEST_FIRST_TIME),
+            rows: total / tables.max(1),
         }
     }
 
     fn spent(&self, rows: usize) -> bool {
-        rows >= self.rows || self.until.is_some_and(|u| std::time::Instant::now() >= u)
+        rows >= self.rows
     }
 }
 
 #[cfg(test)]
 thread_local! {
-    /// 这个线程上运行的测试所用的 [`NEWEST_FIRST_ROWS`]（不限时间，每次运行的结果才一致）。
+    /// 这个线程上运行的测试所用的 [`NEWEST_FIRST_ROWS`]。
     static TEST_NEWEST_FIRST_ROWS: std::cell::Cell<usize> = const { std::cell::Cell::new(NEWEST_FIRST_ROWS) };
 }
 
@@ -583,7 +578,7 @@ impl Account {
     /// 最新在前的前 `want` 个结果。来自索引的结果是 `{sort_seq, create_time, local_id, _session}`，
     /// 扫描到的结果给出所在的表（`_table`）。
     ///
-    /// 只搜一个会话时，先从最新的消息开始读，与没有索引时的搜索一样；有索引时只读到 [`Budget`] 限定的行数和时间为止，
+    /// 只搜一个会话时，先从最新的消息开始读，与没有索引时的搜索一样；有索引时只读到 [`Budget`] 限定的行数为止，
     /// 常见的词不读索引就能凑满一页。更早的消息从索引读取，索引还没收录的消息靠扫描。
     #[expect(clippy::too_many_arguments, reason = "一次搜索的各项参数，原样往下传")]
     fn search_ranked(
@@ -601,7 +596,7 @@ impl Account {
         let mut line = None;
         if index.is_none() || sessions.len() == 1 {
             let budget = if index.is_some() {
-                Budget::newest_first()
+                Budget::newest_first(tables.len())
             } else {
                 Budget::NONE
             };
@@ -1479,10 +1474,10 @@ mod tests {
                 .map(|(_, s, db, id)| (s, db, id))
                 .collect::<Vec<_>>()
         };
-        // 一个会话先从最新的消息开始读，每张表读到预算的行数为止，然后读索引：预算为 0 时全部由索引给出；
+        // 一个会话先从最新的消息开始读，群的两张表各读到预算的一半为止，然后读索引：预算为 0 时全部由索引给出；
         // 不限预算时搜索一个会话从不读索引。从消息读取时 app 消息只按标题匹配，
         // 所以索引文字中标题之后的词（`indexed`）在一个会话里只能在读取停下的位置以下找到。
-        for budget in (0..=12).chain([usize::MAX]) {
+        for budget in (0..=12).map(|rows| rows * 2).chain([usize::MAX]) {
             TEST_NEWEST_FIRST_ROWS.with(|b| b.set(budget));
             for keyword in ["apple", "pie", "indexed", "msg", "alice", "banana", "zzz"] {
                 for session in [Some(room), None] {
