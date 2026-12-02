@@ -862,8 +862,14 @@ impl Fixture {
     /// 写入由 `sql` 建表和写入行的 `contact/contact.db`：[`contact_db`](Self::contact_db) 写不出的内容，
     /// 如没有某一列的表、值为 `NULL` 的列、`stranger` 表中的行。
     pub fn contact_db_from(&self, sql: &str) {
+        self.db_from("contact/contact.db", sql);
+    }
+
+    /// 写入由 `sql` 建表和写入行的数据库 `rel`（相对于 `db_storage`，用 `/` 分隔）：其他方法写不出的内容，
+    /// 如没有某一列的会话表、消息表。
+    pub fn db_from(&self, rel: &str, sql: &str) {
         self.write(
-            "contact/contact.db",
+            rel,
             plain_db_with(|c: &Connection| c.execute_batch(sql).unwrap()),
         );
     }
