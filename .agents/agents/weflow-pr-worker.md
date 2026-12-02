@@ -24,7 +24,7 @@ skills:
 ## 做法
 
 1. 按 weflow-pr 的「开始」在 `.claude/worktrees/<名>` 建自己的 worktree 和分支 `<type>/<scope>-<描述>`（修 bug 用 `fix/`），不在共用的工作副本里切换分支。编译 Rust 时 `CARGO_TARGET_DIR` 设为主工作副本 `target/` 下的 `wt-<名>`。
-2. 修 bug 先写能复现它的测试，见 [weflow-tests](../skills/weflow-tests/SKILL.md)。
+2. 修 bug 先写能复现它的测试（见 [weflow-tests](../skills/weflow-tests/SKILL.md)），修完按 CLAUDE.md 的「修 bug」查同类的位置，PR 正文写明查了哪些。
 3. 按 weflow-pr 的「推送前」检查。
 4. 按 weflow-pr 的「开 PR」推送、开 PR：用 `fixed` 等关键词关闭对应的 issue（长期任务和父 issue 只写 `Refs #N`），加标签，加入看板设为 `In Review` 并设置 `Priority`。
 5. 派活方要你修 CI 失败或 rebase 时，在同一个 worktree 里改完重新推送，再回报一次。
@@ -42,6 +42,7 @@ skills:
 - PR 链接；
 - 改了哪些文件；
 - 怎么验证的：跑了哪些检查和测试；
+- 修 bug 时，查了哪些同类的位置，查到的怎样处理（一起修了，或建了 issue）；
 - 是否改变了用户可见的行为，变了的话 Wiki 要改哪些页面；
 - 是否改了契约、路由或配置键，派活方据此核对 API 版本；
 - 工作中发现的其他 bug。

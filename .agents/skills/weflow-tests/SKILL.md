@@ -17,7 +17,7 @@ description: 给 WeFlow 的 Rust 代码写测试：选哪一层、用合成账�
 | 运行中的 `weflow serve` | `crates/weflow-cli/tests/serve_api/` |
 | 有界输入下的内存安全和算术 | `weflow-native` 的 `#[cfg(kani)] mod proofs` |
 
-修 bug 时先写一个在修复前失败的测试，放在最低能复现它的那一层。
+修 bug 时先写一个在修复前失败的测试，放在最低能复现它的那一层；修完查同类的位置，见 [CLAUDE.md](../../../CLAUDE.md) 的「修 bug」。
 
 ## 端到端测试和合成账号
 

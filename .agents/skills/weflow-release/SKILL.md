@@ -1,6 +1,6 @@
 ---
 name: weflow-release
-description: 发布 weflow 和 WebUI 的新版本（维护者）：定版本号并问要不要跑 bench、发版 PR、推送 web-v tag、运行 release.yml、发布后检查 PGO 训练的警告、给 Wiki 打 tag，以及维护 PGO 训练清单、补发旧版本和修改发版工作流时的坑。要发版、打 tag、发布 rc 或补发旧版本，或删改 CLI 参数和 API 必填参数时使用。
+description: 发布 weflow 和 WebUI 的新版本（维护者）：定版本号并问要不要跑 bench、发版前在真实账号上对比上一版与这一版的 --json 输出、发版 PR、推送 web-v tag、运行 release.yml、发布后检查 PGO 训练的警告、给 Wiki 打 tag，以及维护 PGO 训练清单、补发旧版本和修改发版工作流时的坑。要发版、打 tag、发布 rc 或补发旧版本，或删改 CLI 参数和 API 必填参数时使用。
 ---
 
 # 发版
@@ -10,8 +10,17 @@ description: 发布 weflow 和 WebUI 的新版本（维护者）：定版本号�
 ## 先问维护者
 
 1. 看现有的 tag、发布和上次发布以来的提交：`git tag --sort=-v:refname | head`、`gh release list`（Latest 与 rc 以它为准）、`git log <上一个 tag>..origin/main --oneline`。按 SemVer 判断升哪一位：删改命令、参数、配置键等不兼容的改动升主版本号。
-2. 把版本号和理由告诉维护者，同时问这一版要不要跑 bench（`release.yml` 手动运行时的 `bench` 选项，默认不开），并附一句判断：这一版有没有明显影响性能的改动。确认后再继续。
+2. 把版本号和理由告诉维护者，同时说明下面的「发版前对比」要在真实账号上跑，问这一版要不要跑 bench（`release.yml` 手动运行时的 `bench` 选项，默认不开），并附一句判断：这一版有没有明显影响性能的改动。确认后再继续。
 3. API 版本：比较最新 `web-v*` tag 中 `web/package.json` 的 `weflow.apiVersion` 和 `origin/main` 上的 `API_VERSION`，规则见 CLAUDE.md。
+
+## 发版前对比
+
+每个碰后端的 PR 合并前单独验证过，但它们合在一起以后的行为，只有在发版前对比一次才看得到（[#1537](https://github.com/334456777/WeFlow/issues/1537)）。开出发版 PR 之前，在本机的真实账号上做：
+
+1. 编出上一个发布版（它的 tag）和这次要发布的 `origin/main` 两个二进制，各用单独的 `CARGO_TARGET_DIR`（[weflow-perf](../weflow-perf/SKILL.md#新旧二进制)）。
+2. 按 [weflow-real-account](../weflow-real-account/SKILL.md#改动前后对比) 的禁忌和隔离的配置，用 `compare_commands.py` 跑 [`release_commands.txt`](../weflow-real-account/scripts/release_commands.txt)。导出再按同一节的第 4 步逐字节比较，至少各取一个会话导出 `json` 和 `html`。
+3. 每一处不同都要对上这一版里的某个 PR（预期的改动）。对不上的当作 bug：建 issue、修好以后重新对比，再发版。
+4. 汇总写进发版 PR 的正文：比较了几条、相同和不同的条数，每处不同对应哪个 PR。只写汇总。
 
 ## 发版 PR
 

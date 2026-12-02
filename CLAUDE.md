@@ -211,6 +211,13 @@ Linux、macOS、Windows 都可以开发。命令里的 `VAR=1 命令` 是 POSIX 
   - cargo-about 跳过本仓库自己的 crate，看不到这份许可：在 [`licenses.hbs`](.github/about/licenses.hbs) 的「Code that is not a crate's own」一节加一项，在 [`third-party-licenses.sh`](.github/scripts/third-party-licenses.sh) 里把它拷成那一项链接的文件
   - 对方的许可有非商业、相同方式共享等限制，或要求声明（如 IJG）时，先告诉维护者
 
+### 修 bug
+每修一个 bug，都把它变成一道防线，同一类问题不出现第二次（[#1538](https://github.com/334456777/WeFlow/issues/1538)）：
+- 先复现：先写一个修复前失败、修复后通过的测试，放在最低能复现它的那一层（见 [weflow-tests](.agents/skills/weflow-tests/SKILL.md)），再改代码
+- 查同类：修完查两件事，查到的一起修或另建 issue，PR 正文写明查了哪些位置
+  - 同一条规则在别处是否还有一份：有就合并成一份，放在上面「结构」一节写明的那一处
+  - 同样的写法在别处是否有同样的 bug
+
 ### 修 bug 的智能体
 - 有一个专门修 bug 的智能体，按 [`.claude/loop.md`](.claude/loop.md) 循环监视标为 `bug` 的未关闭 Issue 并修复
 - 其他智能体在工作中发现 bug 时（为保持会话连贯性）可以建 Issue、加 `bug` 标签并加入看板，那块代码交给它改；能给其他会话发消息的智能体还可以直接交给它，写明原因、建议的修法和自己这边会改的文件

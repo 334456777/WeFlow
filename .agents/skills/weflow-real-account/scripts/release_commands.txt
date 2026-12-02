@@ -1,0 +1,34 @@
+# 发版前对比用的命令清单（weflow-release 的「发版前对比」），给 compare_commands.py 用。
+# 只放不写文件、不联网的读取；{group}、{friend}、{biz} 由 compare_commands.py 从账号里挑选。
+# 与 .github/scripts/pgo-build.sh 的读取保持一致：增删常用的读取命令时两处一起改。
+chat sessions
+chat contacts
+chat detail {group}
+chat messages {group} --limit 5000
+chat messages {group} --limit 5000 --parsed
+chat messages {friend} --limit 5000 --parsed
+chat search 好 --limit 500
+chat search 好 --session {group} --limit 500 --parsed
+chat dates {group}
+chat date-counts {group}
+chat images {group}
+chat voice-messages {group}
+chat resources --limit 2000
+chat export-stats {group} {friend}
+chat counts {group} {friend}
+chat statuses {group} {friend}
+analytics overall
+analytics rankings
+analytics time
+group list
+group members {group} --counts
+group ranking {group}
+group hours {group}
+group media {group}
+report annual years
+report annual generate
+report dual generate --friend {friend}
+sns timeline
+biz accounts
+biz messages {biz} --limit 0
+biz pay-records --limit 0

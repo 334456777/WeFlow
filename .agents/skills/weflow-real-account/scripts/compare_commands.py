@@ -5,6 +5,9 @@
 命令文件每行一条命令，参数按 shell 的规则拆分（如 `analytics rankings --limit 10`）；跳过空行和以 `#` 开头的行。
 每条命令都带 `--json`、以英文输出运行。每次运行都可能不同的键（生成的时间、用时）不参与比较；数值保留类型，
 `1` 和 `1.0` 算作不同。只打印行号、退出码、计数和用时，不打印回答和命令的参数，因此命令里指定了会话时，输出也可以公开。
+
+命令里可以写占位符 `{group}`、`{friend}`、`{biz}`：先用旧二进制运行 `chat sessions`，按会话的顺序取第一个群聊、
+第一个不是系统账号的好友和第一个不是微信支付的公众号代入。命令文件因此不含会话 id，可以提交；取不到时报错退出。
 """
 import json
 import os
@@ -14,6 +17,12 @@ import sys
 import time
 
 VOLATILE = {"updatedAt", "createdAt", "elapsed_ms", "diagnostics"}
+PLACEHOLDERS = ("{group}", "{friend}", "{biz}")
+# 不是好友的系统账号
+SYSTEM_ACCOUNTS = {"filehelper", "weixin", "fmessage", "floatbottle", "medianote", "newsapp", "notifymessage",
+                   "brandsessionholder", "brandservicesessionholder", "qqmail", "qmessage", "tmessage"}
+# 微信支付：没有可以读的消息（#1068）
+WECHAT_PAY = "gh_3dfda90e39d6"
 
 
 def strip(value):
@@ -23,6 +32,43 @@ def strip(value):
     if isinstance(value, list):
         return [strip(v) for v in value]
     return value
+
+
+def usernames(value):
+    """按出现的顺序列出回答里所有 `username` 键的字符串值。"""
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if key == "username" and isinstance(item, str):
+                yield item
+            else:
+                yield from usernames(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from usernames(item)
+
+
+def pick_sessions(names):
+    """各占位符取的会话：第一个群聊、第一个不是系统账号的好友、第一个不是微信支付的公众号。"""
+    picked = {}
+    for name in names:
+        if name.endswith("@chatroom"):
+            kind = "{group}"
+        elif name.startswith("gh_"):
+            kind = "{biz}" if name != WECHAT_PAY else None
+        elif "@" not in name and name not in SYSTEM_ACCOUNTS:
+            kind = "{friend}"
+        else:
+            kind = None
+        if kind:
+            picked.setdefault(kind, name)
+    return picked
+
+
+def fill(arg, picked):
+    """把参数里的占位符换成挑出的会话。"""
+    for placeholder, name in picked.items():
+        arg = arg.replace(placeholder, name)
+    return arg
 
 
 def run(binary, args, env):
@@ -46,6 +92,17 @@ def main():
     with open(commands_file, encoding="utf-8") as f:
         commands = [(n, shlex.split(line)) for n, line in enumerate(f, 1)
                     if line.strip() and not line.lstrip().startswith("#")]
+    if any(p in arg for _, args in commands for arg in args for p in PLACEHOLDERS):
+        listed = subprocess.run([old, "--json", "chat", "sessions"], env=env, capture_output=True)
+        try:
+            picked = pick_sessions(usernames(json.loads(listed.stdout)))
+        except ValueError:
+            picked = {}
+        missing = [p for p in PLACEHOLDERS if p not in picked
+                   and any(p in arg for _, args in commands for arg in args)]
+        if missing:
+            sys.exit(f"no session for {', '.join(missing)} in `chat sessions` of the old binary")
+        commands = [(n, [fill(arg, picked) for arg in args]) for n, args in commands]
     same = differ = 0
     spent = [0.0, 0.0]
     for n, args in commands:

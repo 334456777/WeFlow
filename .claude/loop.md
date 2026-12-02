@@ -34,6 +34,7 @@
 ## 修复流程
 
 - 在自己的 worktree 和分支（`fix/<scope>-<描述>`）上修，不在共用的工作副本里切换分支。
+- 按 [CLAUDE.md](../CLAUDE.md) 的「修 bug」：先写复现它的测试再修，修完查同类的位置，PR 正文写明查了哪些。
 - 每个 worktree 编译时用自己的 target 目录：`CARGO_TARGET_DIR=<主工作副本>/target/wt-<worktree 名>`。不用 `target/debug`。
 - 提交：
   - 提交信息和 PR 标题用 `type(scope):` 加中文描述；

@@ -44,6 +44,18 @@ class Strip(unittest.TestCase):
                                 json.dumps(compare_commands.strip(json.loads(b)), sort_keys=True), (a, b))
 
 
+class PickSessions(unittest.TestCase):
+    def test_the_first_session_of_each_kind_in_order(self):
+        names = ["weixin", "notifymessage", "gh_3dfda90e39d6", "a@openim", "gh_b", "x@chatroom", "f1", "y@chatroom",
+                 "f2", "gh_c"]
+        self.assertEqual(compare_commands.pick_sessions(names),
+                         {"{biz}": "gh_b", "{group}": "x@chatroom", "{friend}": "f1"})
+
+    def test_usernames_are_found_at_any_depth_in_order(self):
+        answer = {"data": [{"username": "a", "members": [{"username": "b"}]}, {"username": 3}, {"username": "c"}]}
+        self.assertEqual(list(compare_commands.usernames(answer)), ["a", "b", "c"])
+
+
 class Compare(unittest.TestCase):
     def setUp(self):
         scratch = tempfile.TemporaryDirectory()
@@ -129,6 +141,39 @@ class Compare(unittest.TestCase):
                                  "lang": "en"})
         self.assertEqual(second["args"], ["--json", "chat", "messages", "group a@chatroom", "--limit", "2"])
         self.assertEqual(len(self.calls("new")), 7)
+
+    def test_placeholders_take_sessions_from_the_old_binary_and_are_not_printed(self):
+        sessions = {"success": True, "data": [
+            {"username": "filehelper"}, {"username": "gh_3dfda90e39d6"}, {"username": "g1@chatroom"},
+            {"username": "gh_news"}, {"username": "friend_a"}, {"username": "g2@chatroom"}, {"username": "friend_b"}]}
+        answers = {
+            "chat sessions": (0, sessions),
+            "chat counts g1@chatroom friend_a": (0, {"success": True, "data": {}}),
+            "biz messages gh_news --limit 0": (0, {"success": True, "data": []}),
+            "report dual generate --friend friend_a": (0, {"success": True, "data": {}}),
+        }
+        old, new = self.binary("old", answers), self.binary("new", answers)
+        done = self.compare(old, new, "chat counts {group} {friend}\nbiz messages {biz} --limit 0\n"
+                                      "report dual generate --friend {friend}\n")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertTrue(done.stdout.startswith("3 commands: 3 identical, 0 differ; "), done.stdout)
+        for private in ("g1@chatroom", "friend_a", "gh_news"):
+            self.assertNotIn(private, done.stdout + done.stderr)
+        # 会话列表只问旧二进制一次
+        self.assertEqual([c["args"] for c in self.calls("old")][0], ["--json", "chat", "sessions"])
+        self.assertEqual(len(self.calls("old")), 4)
+        self.assertEqual(len(self.calls("new")), 3)
+
+    def test_a_placeholder_without_a_session_stops_before_running_anything(self):
+        answers = {"chat sessions": (0, {"success": True, "data": [{"username": "g1@chatroom"}]})}
+        old, new = self.binary("old", answers), self.binary("new", answers)
+        done = self.compare(old, new, "chat detail {group}\nbiz messages {biz}\n")
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("{biz}", done.stderr)
+        self.assertNotIn("{group}", done.stderr)
+        self.assertNotIn("g1@chatroom", done.stdout + done.stderr)
+        self.assertEqual(len(self.calls("old")), 1)
+        self.assertFalse((self.root / "new.json.log").exists())
 
     def test_the_same_answers_exit_0(self):
         answers = {"chat sessions": (0, {"success": True, "data": []})}
