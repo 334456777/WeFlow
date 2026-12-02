@@ -120,9 +120,11 @@ impl Account {
         mut each: impl FnMut(MsgRow),
     ) -> Result<()> {
         let is_me = |sender: &str| self.is_me(sender);
+        let observe = |anomaly| self.observe(anomaly);
         let ctx = RowContext {
             table: t,
             is_me: &is_me,
+            observe: &observe,
         };
         self.with_db(&t.db, |conn| {
             start();
@@ -135,6 +137,23 @@ impl Account {
             }
             Ok(())
         })
+    }
+
+    /// 逐行读出消息表 `t` 的全部消息，按表中存放的顺序交给 `each`，不读 `source` 和 `packed_info_data`。
+    /// 表中缺少的列（见 [`MESSAGE_COLUMNS`](crate::schema::MESSAGE_COLUMNS)）读作空，没有 `Name2Id` 时不查发送者，
+    /// 所以表结构不全的表也能读完。查询在新的快照上重读时从头开始：每次尝试之前都先运行 `start`。
+    ///
+    /// # Errors
+    ///
+    /// 所在的消息库无法打开、解密或查询。
+    pub fn each_message(
+        &self,
+        t: &MsgTable,
+        start: impl FnMut(),
+        each: impl FnMut(MsgRow),
+    ) -> Result<()> {
+        let sql = self.with_db(&t.db, |c| whole_table_sql(c, t))?;
+        self.read_rows_each(t, &sql, &[], start, each)
     }
 
     /// `session_id` 在 `since` 及之后发送、`condition`（消息表为 `m` 的 SQL 条件）保留的消息，每张表内最早的在前：
@@ -250,6 +269,40 @@ impl Account {
     }
 }
 
+/// 读出 `t` 全部行的 [`MsgRow::columns`]（[`Columns::Lite`]）的语句，表中没有的列选作 `null`，
+/// 分片中没有可用的 `Name2Id` 或表中没有 `real_sender_id` 时发送者为 `null`。
+fn whole_table_sql(conn: &rusqlite::Connection, t: &MsgTable) -> Result<String> {
+    let have = crate::schema::columns_of(conn, &t.table)?.unwrap_or_default();
+    let names = crate::schema::columns_of(conn, "Name2Id")?.unwrap_or_default();
+    let col = |name: &str| {
+        if have.contains(name) {
+            format!("m.{name}")
+        } else {
+            "null".to_string()
+        }
+    };
+    let (sender, join) = if names.contains("user_name") && have.contains("real_sender_id") {
+        (
+            "n.user_name",
+            "left join Name2Id n on n.rowid = m.real_sender_id",
+        )
+    } else {
+        ("null", "")
+    };
+    Ok(format!(
+        "select {}, {}, {}, {}, {}, {}, {}, {}, null, null, {sender} from \"{}\" m {join}",
+        col("local_id"),
+        col("server_id"),
+        col("local_type"),
+        col("sort_seq"),
+        col("create_time"),
+        col("status"),
+        col("compress_content"),
+        col("message_content"),
+        t.table
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -322,6 +375,50 @@ mod tests {
         let acct = Account::new(dir.path(), &crate::db::hex(&KEY)).unwrap();
         assert!(acct.message_tables("wxid_1").is_err());
         assert!(acct.message_tables("wxid_nobody").is_err());
+    }
+
+    /// 读一张表的全部消息时，表中缺少的列读作空，其余照常读出。
+    #[test]
+    fn a_whole_table_is_read_even_without_some_columns() {
+        use crate::fixture::{Fixture, MsgSpec, T0};
+        let root = TestDir::new("weflow-msg-each");
+        let f = Fixture::new(&root, "wxid_me_ab12");
+        let msgs = vec![
+            MsgSpec::text(1, "wxid_bob", T0, "first"),
+            MsgSpec::text(2, "wxid_me", T0 + 1, "second").compressed(),
+            MsgSpec::text(3, "", T0 + 2, "<msg/>").of_type(10000),
+        ];
+        f.message_shard(0, &[("wxid_bob", msgs.clone())]);
+        f.message_shard_lacking(1, &[("wxid_bob", msgs)], &["status", "source"]);
+        let acct = Account::new(f.db_storage(), &f.key_hex()).unwrap();
+        for t in acct.message_tables("wxid_bob").unwrap() {
+            let rows = std::cell::RefCell::new(Vec::new());
+            acct.each_message(
+                &t,
+                || rows.borrow_mut().clear(),
+                |row| rows.borrow_mut().push(row),
+            )
+            .unwrap();
+            let mut rows = rows.into_inner();
+            rows.sort_by_key(|r| r.local_id);
+            let read: Vec<(i64, &str, Option<&str>)> = rows
+                .iter()
+                .map(|r| (r.local_type, r.content.as_str(), r.sender.as_deref()))
+                .collect();
+            assert_eq!(
+                read,
+                [
+                    (1, "first", Some("wxid_bob")),
+                    (1, "second", Some("wxid_me")),
+                    (10000, "<msg/>", None),
+                ],
+                "{}",
+                shard_name(t.shard)
+            );
+            let status: Vec<Option<i64>> = rows.iter().map(|r| r.status).collect();
+            let want = if t.shard == 0 { Some(2) } else { None };
+            assert_eq!(status, [want; 3]);
+        }
     }
 
     #[test]

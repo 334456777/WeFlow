@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use rusqlite::types::ValueRef;
 use rusqlite::Row;
 
+use crate::anomaly::Anomaly;
 use crate::msg::{MsgPos, MsgTable};
 
 /// 查询读取消息行的哪些列；其余的列读出来为空。
@@ -35,6 +36,8 @@ pub(crate) struct RowContext<'a> {
     pub(crate) table: &'a MsgTable,
     /// 判断一个发送者是不是账号所有者。
     pub(crate) is_me: &'a dyn Fn(&str) -> bool,
+    /// 收到行中与预期不同的单元格（见 [`Anomaly`]）。
+    pub(crate) observe: &'a dyn Fn(Anomaly),
 }
 
 fn sort_key(sort_seq: i64, create_time: i64, local_id: i64) -> (i64, i64, i64) {
@@ -90,12 +93,13 @@ const MSG_COLUMNS_LITE: &str =
     "m.local_id, m.server_id, m.local_type, m.sort_seq, m.create_time, m.status, \
      m.compress_content, m.message_content, null, null, n.user_name";
 
-fn int_cell(v: ValueRef<'_>) -> Option<i64> {
+fn int_cell(v: ValueRef<'_>, ctx: &RowContext<'_>) -> Option<i64> {
     match v {
         ValueRef::Integer(i) => Some(i),
         ValueRef::Null => None,
         ValueRef::Real(_) | ValueRef::Text(_) | ValueRef::Blob(_) => {
             ODD_CELLS.fetch_add(1, Ordering::Relaxed);
+            (ctx.observe)(Anomaly::OddCell);
             None
         }
     }
@@ -158,9 +162,14 @@ fn inflate_with(dctx: &mut zstd::zstd_safe::DCtx<'static>, bytes: &[u8]) -> Opti
 
 /// 把字节读成文字：是 zstd 帧时先解压，再按 UTF-8 解码。不是有效的 UTF-8 时，
 /// 无效的序列少于字符数的五分之一就删掉这些序列，否则每个字节读作一个字符（Latin-1）。
-fn bytes_to_text(bytes: &[u8]) -> String {
+/// 是 zstd 帧却解压不出来时调用 `not_inflated`，按原样的字节读。
+fn bytes_to_text(bytes: &[u8], not_inflated: impl FnOnce()) -> String {
     let inflated = if bytes.starts_with(&ZSTD_MAGIC) {
-        inflate(bytes)
+        let inflated = inflate(bytes);
+        if inflated.is_none() {
+            not_inflated();
+        }
+        inflated
     } else {
         None
     };
@@ -185,10 +194,12 @@ fn bytes_to_text(bytes: &[u8]) -> String {
     }
 }
 
-fn text_cell(v: ValueRef<'_>) -> Option<String> {
+fn text_cell(v: ValueRef<'_>, ctx: &RowContext<'_>) -> Option<String> {
     match v {
         ValueRef::Null => None,
-        ValueRef::Text(t) | ValueRef::Blob(t) => Some(bytes_to_text(t)),
+        ValueRef::Text(t) | ValueRef::Blob(t) => Some(bytes_to_text(t, || {
+            (ctx.observe)(Anomaly::CompressedContent);
+        })),
         ValueRef::Integer(i) => Some(i.to_string()),
         ValueRef::Real(f) => Some(f.to_string()),
     }
@@ -217,26 +228,26 @@ impl MsgRow {
 
     /// 读出 `row` 这一行，它的列是 [`columns`](Self::columns) 给出的列表。
     pub(crate) fn read(row: &Row<'_>, ctx: &RowContext<'_>) -> rusqlite::Result<Self> {
-        let sender = text_cell(row.get_ref(10)?);
-        let content = match text_cell(row.get_ref(6)?) {
+        let sender = text_cell(row.get_ref(10)?, ctx);
+        let content = match text_cell(row.get_ref(6)?, ctx) {
             Some(c) if !c.is_empty() => c,
-            _ => text_cell(row.get_ref(7)?).unwrap_or_default(),
+            _ => text_cell(row.get_ref(7)?, ctx).unwrap_or_default(),
         };
         let packed_info = match row.get_ref(9)? {
             ValueRef::Blob(b) | ValueRef::Text(b) => Some(b.to_vec()),
             _ => None,
         };
         Ok(Self {
-            local_id: int_cell(row.get_ref(0)?).unwrap_or(0),
-            server_id: int_cell(row.get_ref(1)?),
-            local_type: int_cell(row.get_ref(2)?).unwrap_or(0),
-            sort_seq: int_cell(row.get_ref(3)?),
-            create_time: int_cell(row.get_ref(4)?),
-            status: int_cell(row.get_ref(5)?),
+            local_id: int_cell(row.get_ref(0)?, ctx).unwrap_or(0),
+            server_id: int_cell(row.get_ref(1)?, ctx),
+            local_type: int_cell(row.get_ref(2)?, ctx).unwrap_or(0),
+            sort_seq: int_cell(row.get_ref(3)?, ctx),
+            create_time: int_cell(row.get_ref(4)?, ctx),
+            status: int_cell(row.get_ref(5)?, ctx),
             is_send: (ctx.is_me)(sender.as_deref().unwrap_or("")),
             sender,
             content,
-            source: text_cell(row.get_ref(8)?),
+            source: text_cell(row.get_ref(8)?, ctx),
             packed_info,
             shard: ctx.table.shard,
         })
@@ -261,6 +272,10 @@ impl MsgRow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn bytes_to_text(bytes: &[u8]) -> String {
+        super::bytes_to_text(bytes, || ())
+    }
 
     #[test]
     fn bytes_become_text_whether_compressed_or_not() {
