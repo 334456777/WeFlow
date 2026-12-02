@@ -4,7 +4,7 @@ use serde_json::Value;
 
 use crate::chat_msg::text_message_text;
 use crate::contract::{BizArticle, BizMessage, PayRecord};
-use crate::message::xml::extract_xml_value;
+use crate::message::xml::{extract_xml_value, xml_text};
 use weflow_native::msg_row::MsgRow;
 
 /// `primary` 不为空时为它，否则为 `extract_fn` 的结果。
@@ -27,13 +27,13 @@ fn parse_biz_content_list(xml_str: &str) -> Vec<BizArticle> {
         let abs_start = search_from + start + 6;
         if let Some(end) = xml_str[abs_start..].find("</item>") {
             let item_xml = &xml_str[abs_start..abs_start + end];
-            let title = extract_xml_value(item_xml, "title");
+            let title = xml_text(item_xml, "title");
             if !title.is_empty() {
                 let cover = fallback_or_empty(&extract_xml_value(item_xml, "cover"), || {
                     extract_xml_value(item_xml, "thumburl")
                 });
-                let summary = fallback_or_empty(&extract_xml_value(item_xml, "summary"), || {
-                    extract_xml_value(item_xml, "digest")
+                let summary = fallback_or_empty(&xml_text(item_xml, "summary"), || {
+                    xml_text(item_xml, "digest")
                 });
                 items.push(BizArticle {
                     title,
@@ -55,7 +55,7 @@ fn parse_biz_content_list(xml_str: &str) -> Vec<BizArticle> {
 fn pay_method(xml: &str) -> Option<String> {
     let topline = crate::xml::tag_inner(xml, "topline")?;
     let key = crate::xml::tag_inner(topline, "key")?;
-    let word = extract_xml_value(key, "word");
+    let word = xml_text(key, "word");
     let method = word.strip_prefix("使用")?.strip_suffix("支付")?.trim();
     (!method.is_empty()).then(|| method.to_string())
 }
@@ -72,13 +72,13 @@ fn parse_pay_xml(xml_str: &str, local_id: i64, create_time: Option<i64>) -> Opti
     if xml_str.is_empty() {
         return None;
     }
-    let title = extract_xml_value(xml_str, "title");
-    let description = extract_xml_value(xml_str, "des");
+    let title = xml_text(xml_str, "title");
+    let description = xml_text(xml_str, "des");
     if title.is_empty() && description.is_empty() {
         return None;
     }
     let merchant_name = {
-        let mn = extract_xml_value(xml_str, "display_name");
+        let mn = xml_text(xml_str, "display_name");
         if mn.is_empty() {
             crate::locale::tr("WeChat Pay", "微信支付").to_string()
         } else {
@@ -185,14 +185,15 @@ pub fn parse_biz_messages(messages: &[MsgRow]) -> Vec<BizMessage> {
         }
         // 取头条文章自己的字段，而不是后面列出的其他文章中的第一篇
         let lead = without_section(content, "content_list");
-        let title = extract_xml_value(&lead, "title");
-        let des = extract_xml_value(&lead, "des");
+        let title = xml_text(&lead, "title");
+        let des = xml_text(&lead, "des");
         let url = extract_xml_value(&lead, "url");
         let cover = fallback_or_empty(&extract_xml_value(&lead, "cover"), || {
             extract_xml_value(&lead, "thumburl")
         });
-        let content_list_str = extract_xml_value(content, "content_list");
-        let content_list = parse_biz_content_list(&content_list_str);
+        // 取原文：各篇文章的字段要看到自己的 CDATA 标记
+        let content_list =
+            parse_biz_content_list(crate::xml::tag_inner(content, "content_list").unwrap_or(""));
 
         result.push(BizMessage {
             local_id: msg.local_id,
@@ -390,5 +391,52 @@ mod tests {
         assert_eq!(result.as_array().unwrap().len(), 2);
         assert_eq!(result[0]["title"], "A1");
         assert_eq!(result[1]["title"], "A2");
+    }
+
+    /// 文章和支付通知里给人读的文字解码一次实体，CDATA 里的原样（#1554）。
+    #[test]
+    fn the_texts_of_a_push_are_decoded_once() {
+        let news = [row(
+            8,
+            1_700_000_001,
+            49,
+            "<msg><appmsg><title>A &amp; B</title><des>C &amp;amp; D</des><content_list>\
+             <item><title>E &amp; F</title><summary>G &#233;</summary></item>\
+             <item><title><![CDATA[H &amp; I]]></title><digest><![CDATA[J &lt;]]></digest></item>\
+             </content_list></appmsg></msg>",
+        )];
+        let push = parse_biz_messages(&news).remove(0);
+        assert_eq!(
+            (push.title.as_str(), push.description.as_str()),
+            ("A & B", "C &amp; D")
+        );
+        let articles: Vec<(&str, &str)> = push
+            .content_list
+            .iter()
+            .map(|a| (a.title.as_str(), a.summary.as_str()))
+            .collect();
+        assert_eq!(articles, [("E & F", "G é"), ("H &amp; I", "J &lt;")]);
+
+        let record = parse_pay_xml(
+            "<msg><appmsg><title>已支付&#165;9.99</title><des>A &amp; B</des><display_name>C &amp; D</display_name>\
+             <topline><key><word>使用E &amp; F支付</word></key></topline></appmsg></msg>",
+            0,
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            (record.title.as_str(), record.status.as_deref()),
+            ("已支付¥9.99", Some("已支付"))
+        );
+        assert_eq!(
+            (record.description.as_str(), record.merchant_name.as_str()),
+            ("A & B", "C & D")
+        );
+        assert_eq!(record.method.as_deref(), Some("E & F"));
+        let cdata = "<msg><des><![CDATA[A &amp; B]]></des></msg>";
+        assert_eq!(
+            parse_pay_xml(cdata, 0, None).unwrap().description,
+            "A &amp; B"
+        );
     }
 }
