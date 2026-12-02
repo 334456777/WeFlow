@@ -127,7 +127,6 @@ pub fn wechat_processes() -> Vec<WeChatProcess> {
 }
 
 /// 应用包中可执行文件的路径，用来找 `Info.plist`。
-#[cfg(target_arch = "aarch64")]
 pub(super) fn executable_path(pid: u32) -> Result<String, String> {
     path_of(pid as libc::pid_t).ok_or_else(|| format!("CANNOT_GET_EXEC_PATH: pid {pid}"))
 }

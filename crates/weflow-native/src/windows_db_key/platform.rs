@@ -173,12 +173,18 @@ fn locate(pid: u32) -> Result<KeyLocation> {
     Ok(KeyLocation {
         address: base + offset,
         module_offset: offset,
-        version: version
-            .iter()
-            .map(u16::to_string)
-            .collect::<Vec<_>>()
-            .join("."),
+        version: dotted(version),
     })
+}
+
+/// 微信进程 `pid` 加载的 `Weixin.dll` 的版本，形如 `a.b.c.d`。进程不在、没有加载它或没有权限查看时报错。
+pub(crate) fn weixin_version(pid: u32) -> Result<String> {
+    Ok(dotted(file_version(&module(pid, "Weixin.dll")?.szExePath)?))
+}
+
+/// 写成 `a.b.c.d` 的版本。
+fn dotted(version: [u16; 4]) -> String {
+    version.map(|part| part.to_string()).join(".")
 }
 
 fn file_version(path: &[u16]) -> Result<[u16; 4]> {

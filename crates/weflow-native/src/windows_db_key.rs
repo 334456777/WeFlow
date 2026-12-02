@@ -7,4 +7,6 @@ mod locator;
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod platform;
 #[cfg(all(windows, target_arch = "x86_64"))]
+pub(crate) use platform::weixin_version;
+#[cfg(all(windows, target_arch = "x86_64"))]
 pub use platform::{interrupt, CaptureDiagnostics, Hook, KeyLocation};
