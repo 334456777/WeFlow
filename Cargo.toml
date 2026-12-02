@@ -127,7 +127,10 @@ tracing-subscriber = { version = "0.3.19", features = ["env-filter", "fmt"] }
 # 文字在终端上占的列数（东亚宽度、emoji 序列）
 unicode-width = "0.2.3"
 walkdir = "2.5.0"
-zip = "2"
+# 备份和导出只写、读 `Stored` 与 `Deflated` 两种压缩；WebUI 的包也是 deflate。默认特性带的 bzip2、lzma、
+# zstd、AES 和 `deflate` 里的 zopfli 都用不到，只开 flate2 的 deflate。`flate2` 是 zip 的可选依赖，
+# `deflate-flate2` 不会自己启用它；flate2 的后端由上面的 `flate2` 声明（默认特性）给出
+zip = { version = "2", default-features = false, features = ["deflate-flate2", "flate2"] }
 zstd = "0.14"
 
 # 加密和 SQLite 的代码在 debug 构建下比 release 慢约 30 倍，每次打开数据库都要几十秒；依赖和只读数据库层的 crate
@@ -142,6 +145,10 @@ opt-level = 2
 [profile.release]
 lto = "thin"
 codegen-units = 1
+# weflow-cli 里最大的函数是 clap 派生的命令定义和 OpenAPI 的生成；读取、解密和导出的热路径在
+# weflow-core 与 weflow-native，它们仍按速度优化，只让 weflow-cli 按体积优化
+[profile.release.package.weflow-cli]
+opt-level = "z"
 
 # heic-rs 0.1.4 加上 4:2:2 和 4:4:4 帧内解码的修复（tbraun96/heic-rs#15，#559），以及 fork 上的提速（分支
 # perf/hevc-decode-speed，#1103）：相邻块是否可用每块只算一次，CABAC 的判定不用分支，
