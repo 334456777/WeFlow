@@ -1,9 +1,14 @@
 # 发版前对比用的命令清单（weflow-release 的「发版前对比」），给 compare_commands.py 用。
-# 只放不写文件、不联网的读取；{group}、{friend}、{biz} 由 compare_commands.py 从账号里挑选。
-# 与 .github/scripts/pgo-build.sh 的读取保持一致：增删常用的读取命令时两处一起改。
+# 只放不导出文件、不联网的读取；占位符由 compare_commands.py 从账号里挑选。
+# 覆盖 web/contract/openapi.json 里 /api/ 的 GET 路由和 .github/scripts/pgo-build.sh 的读取，增删读取命令时一起改。
+# 不放的：db detect、db test、db wxid、cache list、config profiles（回答的是本机的路径和配置，不是账号的数据），
+# insight get（要见解记录的 id，隔离的账号里通常没有记录）。
 chat sessions
 chat contacts
+chat tab-counts
 chat detail {group}
+chat message {group} --local-id {message} --parsed
+chat image-info {group} {image}
 chat messages {group} --limit 5000
 chat messages {group} --limit 5000 --parsed
 chat messages {friend} --limit 5000 --parsed
@@ -20,15 +25,23 @@ chat statuses {group} {friend}
 analytics overall
 analytics rankings
 analytics time
+analytics excluded
+analytics exclude-candidates
 group list
 group members {group} --counts
+group member {group} {member}
+group member-messages {group} {member} --limit 100
 group ranking {group}
 group hours {group}
 group media {group}
 report annual years
 report annual generate
 report dual generate --friend {friend}
+insight footprint
 sns timeline
+sns users
+sns stats
+sns post-counts
 biz accounts
 biz messages {biz} --limit 0
 biz pay-records --limit 0

@@ -45,7 +45,7 @@ WEFLOW_HOME=target/real-verify/home weflow --json chat sessions
    python .agents/skills/weflow-real-account/scripts/compare_commands.py <旧二进制> <新二进制> target/real-verify/home <命令文件>
    ```
 
-   命令里写占位符 `{group}`、`{friend}`、`{biz}` 时，脚本从账号的会话列表里挑选，不用把会话 id 写进文件。发版前对比用现成的 [`scripts/release_commands.txt`](scripts/release_commands.txt)，它覆盖常用的读取；单个 PR 的验证可以只挑它碰到的那几条。
+   命令里写占位符（`{group}`、`{friend}`、`{biz}`、`{member}`、`{message}`、`{image}`）时，脚本从账号里挑选，不用把 id 写进文件。发版前对比用现成的 [`scripts/release_commands.txt`](scripts/release_commands.txt)，它覆盖常用的读取；单个 PR 的验证可以只挑它碰到的那几条。
 
 3. 预期的差异：导出文件名里的时间戳、用法提示里的程序名。
 4. 导出逐字节比较时，先抹掉导出时间：
