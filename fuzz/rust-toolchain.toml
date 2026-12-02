@@ -1,0 +1,5 @@
+# `cargo fuzz` 要用 nightly 才有的 `-Zsanitizer`：在 `fuzz/` 下运行时 rustup 读这个文件，不读根目录固定稳定版的
+# `rust-toolchain.toml`。升级时改 `channel`（用发布满 3 天的 nightly），在 Linux 上重新编译全部目标。
+[toolchain]
+channel = "nightly-2026-08-21"
+profile = "minimal"
