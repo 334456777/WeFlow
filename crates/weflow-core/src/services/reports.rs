@@ -92,13 +92,9 @@ fn parse_local_day(s: &str) -> Option<chrono::DateTime<Local>> {
         .earliest()
 }
 
-fn day_index(dt: chrono::DateTime<Local>) -> i64 {
-    // 本地午夜换算成 Unix 天数：午夜的 Unix 秒数除以 86400 后向下取整，与桌面版的天数相同
-    let midnight = Local
-        .from_local_datetime(&dt.date_naive().and_time(NaiveTime::MIN))
-        .earliest()
-        .unwrap_or(dt);
-    midnight.timestamp().div_euclid(86400)
+/// `dt` 的本地日期的序号：相邻两天差 1，不随时区偏移和夏令时变化。
+fn day_index<Tz: TimeZone>(dt: chrono::DateTime<Tz>) -> i64 {
+    i64::from(dt.date_naive().num_days_from_ce())
 }
 
 /// 一个会话中最长的连续聊天天数：按发送时间从早到晚依次看每条消息（[`DayStreak::see`]）。
@@ -390,6 +386,26 @@ mod tests {
             day_index(at(2023, 3, 3, 0, 0)) - day_index(at(2023, 3, 2, 23, 59)),
             1
         );
+    }
+
+    /// 日子的序号只看本地日期：同一天的序号相同，相邻两天的差 1。
+    /// 两个时刻的时区偏移不同时也一样，如伦敦切换夏令时的那天，偏移从 +0 变成 +1。
+    #[test]
+    fn day_indices_follow_local_dates_whatever_the_offsets() {
+        let local = |hours: i32, d: u32, h: u32, min: u32| {
+            FixedOffset::east_opt(hours * 3600)
+                .unwrap()
+                .with_ymd_and_hms(2023, 3, d, h, min, 0)
+                .unwrap()
+        };
+        for before in -12..=14 {
+            let late = day_index(local(before, 26, 23, 59));
+            for after in -12..=14 {
+                let offsets = format!("UTC{before:+} then UTC{after:+}");
+                assert_eq!(day_index(local(after, 26, 0, 0)), late, "{offsets}");
+                assert_eq!(day_index(local(after, 27, 0, 0)) - late, 1, "{offsets}");
+            }
+        }
     }
 
     /// 从表的时间范围得出的年份只取 2010 年到今年之间的；只知道一端时按那一端算。
