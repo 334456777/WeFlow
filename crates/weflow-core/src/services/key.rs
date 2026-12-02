@@ -657,6 +657,17 @@ fn wechat_pids() -> Vec<u32> {
     }
 }
 
+/// 正在运行的微信的版本，用在未识别项的报告里（#1533）；微信没有运行或读不到时为 `None`。
+/// Linux 上读不到版本（见 [`of_process`](weflow_native::wechat_version::of_process)），不去查找微信的进程。
+pub(crate) fn running_wechat_version() -> Option<String> {
+    if cfg!(target_os = "linux") {
+        return None;
+    }
+    wechat_pids()
+        .into_iter()
+        .find_map(weflow_native::wechat_version::of_process)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

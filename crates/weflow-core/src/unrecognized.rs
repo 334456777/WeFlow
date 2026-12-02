@@ -3,18 +3,20 @@
 //!
 //! 只登记形状：`local_type` 和 `<type>` 的值、XML 中出现的标签名（见 `message::shape`）、缺少的表名和列名（取自
 //! [`weflow_native::schema`] 的清单）、种类和次数。不登记 wxid、会话名、真实的表名、消息的文字和时间，所以
-//! [`Unrecognized::snapshot`] 的内容可以直接贴到公开的 issue 里。
+//! [`Unrecognized::snapshot`] 的内容可以直接贴到公开的 issue 里；[`report`](mod@report) 由它生成报告。
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Value};
 use weflow_native::anomaly::{Anomaly, AnomalyObserver};
-use weflow_native::schema::{missing_in_row, KnownTable, SchemaGap};
+use weflow_native::schema::{missing_in_row, KnownTable, SchemaGap, KNOWN_TABLES};
+
+pub mod report;
 
 use crate::contract::{UnrecognizedItem, UnrecognizedKind};
 use crate::message::kind::{unlisted_in, Unlisted};
-use crate::message::shape::xml_shape;
+use crate::message::shape::{is_shape_tag, xml_shape};
 use crate::message::xml::MsgXml;
 use crate::sync::MutexExt;
 
@@ -37,6 +39,26 @@ enum Shape {
 }
 
 impl Shape {
+    /// `item` 的形状；缺了这个种类该有的值，或者表名、列名不在 [`KNOWN_TABLES`] 里时为 `None`。
+    fn of(item: &UnrecognizedItem) -> Option<Self> {
+        let table = || {
+            let name = item.table.as_deref()?;
+            KNOWN_TABLES.iter().find(|known| known.name == name)
+        };
+        Some(match item.kind {
+            UnrecognizedKind::LocalType => Self::LocalType(item.local_type?),
+            UnrecognizedKind::AppType => Self::AppType(item.app_type?),
+            UnrecognizedKind::MessageXml => Self::MessageXml(item.local_type?),
+            UnrecognizedKind::MissingTable => Self::MissingTable(table()?.name),
+            UnrecognizedKind::MissingColumn => {
+                let (table, name) = (table()?, item.column.as_deref()?);
+                Self::MissingColumn(table.name, table.columns.iter().find(|c| **c == name)?)
+            }
+            UnrecognizedKind::CompressedContent => Self::CompressedContent,
+            UnrecognizedKind::OddCell => Self::OddCell,
+        })
+    }
+
     fn item(self, count: u64, tags: &BTreeSet<String>) -> UnrecognizedItem {
         let (kind, local_type, app_type, table, column) = match self {
             Self::LocalType(t) => (UnrecognizedKind::LocalType, Some(t), None, None, None),
@@ -191,6 +213,21 @@ impl Unrecognized {
         let mut seen = self.seen.lock_or_panic();
         for (shape, their) in theirs {
             seen.entry(shape).or_default().add(their.count, their.tags);
+        }
+    }
+
+    /// 把别的进程登记的 `items`（它的 [`snapshot`](Self::snapshot)）并入这里，不打 stderr 的那一行。
+    /// 与自己登记的一样只留下形状：不认识的表名、列名和不像标签名的标签不要。
+    pub fn take_in(&self, items: &[UnrecognizedItem]) {
+        let mut seen = self.seen.lock_or_panic();
+        for item in items {
+            let Some(shape) = Shape::of(item) else {
+                continue;
+            };
+            let tags = item.tags.iter().filter(|tag| is_shape_tag(tag));
+            seen.entry(shape)
+                .or_default()
+                .add(item.count, tags.cloned().collect());
         }
     }
 
@@ -362,6 +399,64 @@ mod tests {
         );
         assert_eq!(ours.snapshot()[0].tags, ["a", "b", "msg"]);
         assert!(theirs.is_empty());
+    }
+
+    /// 一个登记处的快照并入另一个登记处得到同样的项；不认识的表名、列名，不像标签名的标签，
+    /// 以及缺了值的项不要。
+    #[test]
+    fn a_snapshot_is_taken_in_by_shape_only() {
+        let theirs = Arc::new(Unrecognized::new(Announce::Quiet));
+        theirs.note_message(777, &MsgXml::new("<msg><a/></msg>"));
+        theirs.note_message(
+            49,
+            &MsgXml::new("<msg><appmsg><type>999</type></appmsg></msg>"),
+        );
+        theirs.note_message(3, &MsgXml::new("words"));
+        for (table, column) in [("Name2Id", None), ("Msg_*", Some("status"))] {
+            theirs.note_gap(&SchemaGap {
+                table,
+                column,
+                tables: 2,
+            });
+        }
+        let observe = Unrecognized::observer(&theirs);
+        observe(Anomaly::OddCell);
+        observe(Anomaly::CompressedContent);
+        let items = theirs.snapshot();
+        assert_eq!(items.len(), 7);
+        let ours = Unrecognized::new(Announce::Quiet);
+        ours.take_in(&items);
+        assert_eq!(ours.snapshot(), items);
+        ours.take_in(&items);
+        assert_eq!(ours.snapshot()[0].count, 2 * items[0].count);
+
+        let hostile = |kind, table: &str, column: &str| UnrecognizedItem {
+            kind,
+            local_type: None,
+            app_type: None,
+            table: Some(table.into()),
+            column: Some(column.into()),
+            tags: Vec::new(),
+            count: 1,
+        };
+        let secret = "Msg_0123456789abcdef0123456789abcdef";
+        let ours = Unrecognized::new(Announce::Quiet);
+        ours.take_in(&[
+            hostile(UnrecognizedKind::MissingTable, secret, ""),
+            hostile(UnrecognizedKind::MissingColumn, "Msg_*", "wxid_bob"),
+            hostile(UnrecognizedKind::LocalType, "", ""),
+        ]);
+        assert!(ours.is_empty());
+        ours.take_in(&[UnrecognizedItem {
+            tags: ["msg", "wxid_bob", "会话"].map(String::from).to_vec(),
+            local_type: Some(777),
+            ..hostile(UnrecognizedKind::LocalType, "", "")
+        }]);
+        let items = ours.snapshot();
+        assert_eq!(
+            (items[0].tags.as_slice(), &items[0].table),
+            (&["msg".to_string()][..], &None)
+        );
     }
 
     /// 几个线程同时登记，一次也不丢，标签名不超过上限。

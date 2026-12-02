@@ -267,6 +267,7 @@ fn api_config(
         farewell: serve_api::Farewell::default(),
         insight: command.insight.then(|| hub.clone()),
         image_auto_download: prepared.auto_download,
+        unrecognized: std::sync::Arc::clone(hub.unrecognized()),
     }
 }
 

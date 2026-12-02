@@ -35,6 +35,7 @@ use axum::Router;
 use serde_json::{json, Value};
 use tokio::sync::Semaphore;
 use weflow_core::sync::RwLockExt;
+use weflow_core::unrecognized::Unrecognized;
 
 use answer::{
     document_response, failed_in_process, field_names, in_process_document, json_line,
@@ -94,6 +95,9 @@ pub struct ApiConfig {
     /// 服务运行的原图自动下载钩子（`serve_image_auto_download`），由 `GET /image/auto-download/status` 报告；
     /// 没有运行时为 `None`。
     pub image_auto_download: Option<weflow_core::image_download::ImageAutoDownload>,
+    /// 服务遇到的未识别项：进程内的读取和见解引擎登记在这里，子进程和作业运行的命令遇到的并入这里，
+    /// 由 `GET /db/unrecognized` 回答（#1533）。
+    pub unrecognized: Arc<Unrecognized>,
 }
 
 /// 所有请求共用的服务状态。
@@ -180,8 +184,9 @@ fn router(cfg: ApiConfig) -> Router {
         Arc::new(Semaphore::new(cfg.max_media.max(1))),
         cfg.max_media,
     );
-    let hub = Arc::new(in_process::Hub::default());
+    let hub = Arc::new(in_process::Hub::new(cfg.unrecognized.clone()));
     hub.warm();
+    let jobs = Arc::new(jobs::Jobs::new(cfg.unrecognized.clone()));
     let server = status::Status::new(
         cfg.config_path.clone(),
         &status::ServerInfo {
@@ -197,7 +202,7 @@ fn router(cfg: ApiConfig) -> Router {
         .with_state(Arc::new(AppState {
             cfg,
             endpoints: Endpoints::new(),
-            jobs: Arc::new(jobs::Jobs::new()),
+            jobs,
             tasks,
             reads,
             api_reads,
@@ -744,8 +749,7 @@ async fn command_route(
     }
     // 服务进程自己持有的状态：子进程只能用它自己的状态回答，其中没有这些（#1264）
     if rules::OWN_STATE.contains(&command.as_str()) && asked.std == Std::Json && !asked.background {
-        let hook = st.cfg.image_auto_download.as_ref();
-        if let Some((doc, exit)) = own_state(&command, hook, st.cfg.insight.as_ref()) {
+        if let Some((doc, exit)) = OwnState::of(&st.cfg).answer(&command) {
             return Ok(in_process_document(&doc, exit, asked.fields.as_deref()));
         }
     }
@@ -805,6 +809,9 @@ async fn command_route(
         )
     })?;
     timing.stage("cmd", Some("child process"), ran);
+    for line in String::from_utf8_lossy(&output.stderr).lines() {
+        child::take_in_unrecognized(&st.cfg.unrecognized, line);
+    }
     Ok(timing.on(child_answer(st, &command, output, asked, file_out, folder).await))
 }
 
@@ -989,17 +996,36 @@ fn show_chosen(cfg: &ApiConfig, doc: &Value) {
     }
 }
 
-/// [`rules::OWN_STATE`] 中的命令在这个服务上的 `--json` 文档，服务运行的原图自动下载钩子是 `hook`，见解引擎是
-/// `engine`；其他命令为 `None`。
-fn own_state(
-    command: &str,
-    hook: Option<&weflow_core::image_download::ImageAutoDownload>,
-    engine: Option<&weflow_core::services::ServiceHub>,
-) -> Option<(Value, u8)> {
-    match command {
-        "image auto-download status" => Some(auto_download_status(hook)),
-        "insight today-stats" => Some(today_stats(engine)),
-        _ => None,
+/// 服务进程自己持有的状态，[`rules::OWN_STATE`] 中的命令报告它们。
+struct OwnState<'s> {
+    /// 服务运行的原图自动下载钩子。
+    hook: Option<&'s weflow_core::image_download::ImageAutoDownload>,
+    /// 服务运行的见解引擎。
+    engine: Option<&'s weflow_core::services::ServiceHub>,
+    /// 服务遇到的未识别项。
+    unrecognized: &'s Unrecognized,
+}
+
+impl<'s> OwnState<'s> {
+    fn of(cfg: &'s ApiConfig) -> Self {
+        Self {
+            hook: cfg.image_auto_download.as_ref(),
+            engine: cfg.insight.as_ref(),
+            unrecognized: &cfg.unrecognized,
+        }
+    }
+
+    /// [`rules::OWN_STATE`] 中的命令在这个服务上的 `--json` 文档；其他命令为 `None`。
+    fn answer(&self, command: &str) -> Option<(Value, u8)> {
+        match command {
+            "image auto-download status" => Some(auto_download_status(self.hook)),
+            "insight today-stats" => Some(today_stats(self.engine)),
+            "db unrecognized" => {
+                let summary = crate::unrecognized::summary_of(self.unrecognized);
+                Some(crate::reads::json_document(Ok(json!(summary))))
+            }
+            _ => None,
+        }
     }
 }
 
@@ -1029,19 +1055,25 @@ fn auto_download_status(
 mod tests {
     use super::*;
 
-    /// [`rules::OWN_STATE`] 中的每条命令都由 [`own_state`] 回答，其他命令不由它回答：漏掉的命令会在子进程中运行，
+    /// [`rules::OWN_STATE`] 中的每条命令都由 [`OwnState`] 回答，其他命令不由它回答：漏掉的命令会在子进程中运行，
     /// 而子进程没有服务的状态（#1264）。
     #[test]
     fn own_state_answers_the_commands_declared() {
+        let unrecognized = Unrecognized::default();
+        let own = OwnState {
+            hook: None,
+            engine: None,
+            unrecognized: &unrecognized,
+        };
         for command in rules::OWN_STATE {
-            let (doc, exit) = own_state(command, None, None).unwrap_or_else(|| panic!("{command}"));
+            let (doc, exit) = own.answer(command).unwrap_or_else(|| panic!("{command}"));
             assert_eq!(
                 (exit, &doc["success"]),
                 (0, &json!(true)),
                 "{command}: {doc}"
             );
         }
-        assert_eq!(own_state("insight records", None, None), None);
+        assert_eq!(own.answer("insight records"), None);
         // 没有运行见解引擎：没有次数
         assert_eq!(today_stats(None).0["data"], json!([]));
     }

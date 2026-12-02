@@ -15,6 +15,34 @@ pub struct DbCheck {
     pub messages: u64,
     /// 未识别项，按种类和值排列；都认识时为空。
     pub items: Vec<UnrecognizedItem>,
+    /// 这些未识别项的报告；没有要求（`report`）或者没有未识别项时省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub report: Option<UnrecognizedReport>,
+}
+
+/// `weflow serve` 从启动到现在遇到的未识别项（`db unrecognized`），包括它在后台运行的命令遇到的。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct UnrecognizedSummary {
+    /// 未识别项，按种类和值排列；没有时为空。
+    pub items: Vec<UnrecognizedItem>,
+    /// 这些未识别项的报告；没有未识别项时省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub report: Option<UnrecognizedReport>,
+}
+
+/// 未识别项的报告（#1533），按程序的语言写。由用户在浏览器里看过之后自己提交，WeFlow 不发送它。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct UnrecognizedReport {
+    /// issue 的标题。
+    pub title: String,
+    /// 报告的全文，Markdown。
+    pub body: String,
+    /// 在 GitHub 上新建 issue 的链接，预填了标题和正文，最长约 8 KB。
+    pub url: String,
+    /// 链接放不下报告的全文：其中的正文只有开头的部分，要由用户把全文粘贴进去。
+    pub truncated: bool,
 }
 
 /// 一种未识别项：它的形状和遇到的次数。

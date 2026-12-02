@@ -4,6 +4,7 @@
 //! 每个子命令在 `commands` 下自己的模块里定义和执行。
 
 use std::process::ExitCode;
+use std::sync::Arc;
 
 #[cfg(feature = "alloc-stats")]
 mod alloc_stats;
@@ -21,6 +22,7 @@ mod served;
 mod stop;
 mod summary;
 mod term;
+mod unrecognized;
 mod views;
 
 use cli::{Cli, Commands, LangArg};
@@ -52,6 +54,7 @@ use weflow_core::config::{AppContext, ConfigStore};
 use weflow_core::error::{AppError, AppResult};
 use weflow_core::output::success;
 use weflow_core::services::ServiceHub;
+use weflow_core::unrecognized::Unrecognized;
 
 /// 导出在一个线程上读取行，在另一个线程上释放它们；用系统的分配器（尤其是 glibc）时，
 /// 这样跨线程交接的开销比与之并行的解析还大（#14）。
@@ -134,20 +137,24 @@ async fn main() -> ExitCode {
     } else {
         views::View::of(&command)
     };
-    let outcome = run(command, progress, view.as_ref()).await;
+    let reports = reports_unrecognized(&command);
+    let registry = Arc::new(Unrecognized::default());
+    let outcome = run(command, progress, view.as_ref(), &registry).await;
     // 在 `sudo` 下运行时，把 root 写出的配置和缓存文件交还给调用者（#855）
     weflow_core::sudo_caller::hand_back();
     weflow_core::output::finish_progress();
     if json {
         let (doc, exit) = json_document(outcome.map(|answer| answer.data));
-        return answered(weflow_core::output::print(&format!("{doc}\n")), exit);
+        let code = answered(weflow_core::output::print(&format!("{doc}\n")), exit);
+        unrecognized::hint(&registry);
+        return code;
     }
     let glyphs = if ascii {
         views::Glyphs::Ascii
     } else {
         views::Glyphs::Unicode
     };
-    match outcome {
+    let code = match outcome {
         Ok(Answer { data, names }) => answered(
             print_response(&success(data), summary, view.as_ref(), &names, glyphs),
             0,
@@ -156,7 +163,21 @@ async fn main() -> ExitCode {
             print_failure(&err);
             ExitCode::from(exit_status(err.exit_code))
         }
+    };
+    if !reports {
+        unrecognized::hint(&registry);
     }
+    code
+}
+
+/// `command` 的回答里是否已经有未识别项的报告：给人看时不必再提示怎样报告。
+fn reports_unrecognized(command: &Commands) -> bool {
+    matches!(
+        command,
+        Commands::Db(DbCommand {
+            command: DbSubcommand::Check(args)
+        }) if args.report
+    )
 }
 
 /// 命令的回答，以及它的视图为其中的用户名显示的名字。
@@ -174,11 +195,12 @@ impl From<Value> for Answer {
     }
 }
 
-/// 运行 `command`；要用 `view` 显示的读取按视图的需要读取，并查出视图要显示的名字。
+/// 运行 `command`；要用 `view` 显示的读取按视图的需要读取，并查出视图要显示的名字。遇到的未识别项登记在 `registry`。
 async fn run(
     command: Commands,
     progress: weflow_core::output::ProgressMode,
     view: Option<&views::View>,
+    registry: &Arc<Unrecognized>,
 ) -> AppResult<Answer> {
     let ctx = AppContext::new(VERSION)?;
     let config =
@@ -198,7 +220,7 @@ async fn run(
 
     match read_of(command) {
         Ok(read) => {
-            let hub = ServiceHub::new(ctx, config);
+            let hub = ServiceHub::new(ctx, config).with_unrecognized(Arc::clone(registry));
             let Some(view) = view else {
                 return read.run(&hub).map(Answer::from);
             };
@@ -206,15 +228,18 @@ async fn run(
             let names = view.names(&hub, &data);
             Ok(Answer { data, names })
         }
-        Err(command) => run_command(command, ctx, config).await.map(Answer::from),
+        Err(command) => run_command(command, ctx, config, registry)
+            .await
+            .map(Answer::from),
     }
 }
 
-/// 运行不是读取的命令。
+/// 运行不是读取的命令。遇到的未识别项登记在 `registry`。
 async fn run_command(
     command: Commands,
     ctx: AppContext,
     mut config: ConfigStore,
+    registry: &Arc<Unrecognized>,
 ) -> AppResult<Value> {
     let command = match command {
         Commands::Config(command) => return handle_config(command, &ctx, &mut config),
@@ -236,7 +261,7 @@ async fn run_command(
     };
 
     let config_path = ctx.config_path.clone();
-    let hub = ServiceHub::new(ctx, config);
+    let hub = ServiceHub::new(ctx, config).with_unrecognized(Arc::clone(registry));
     match command {
         Commands::Db(command) => handle_db(&command, &hub),
         Commands::Chat(command) => handle_chat(command, &hub).await,

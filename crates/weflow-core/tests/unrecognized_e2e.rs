@@ -6,6 +6,8 @@ use serde_json::json;
 use weflow_core::contract::{UnrecognizedItem, UnrecognizedKind};
 use weflow_core::export_msg::names::DisplayPref;
 use weflow_core::services::{MessageExportRequest, ServiceHub};
+use weflow_core::unrecognized::describe;
+use weflow_core::unrecognized::report::{report_here, REPOSITORY};
 use weflow_native::fixture::{ContactSpec, Fixture, MsgSpec, RoomSpec, SessionSpec, T0};
 use weflow_native::msg::table_name_for;
 
@@ -299,7 +301,54 @@ fn nothing_registered_names_the_account_s_data() {
     let checked = hub.db_check().unwrap();
     assert_no_secrets(&json!(checked).to_string());
     for item in &checked.items {
-        assert_no_secrets(&weflow_core::unrecognized::describe(item));
+        assert_no_secrets(&describe(item));
     }
     assert_no_secrets(&format!("{:?}", hub.unrecognized()));
+}
+
+/// 报告的标题、正文和链接（#1533）里没有账号的数据，也没有账号所在的文件夹；每种未识别项都在正文里，链接只指向
+/// WeFlow 的仓库。
+#[test]
+fn the_report_names_no_account_data() {
+    let (root, hub, _fixture) = common::custom_hub("report", |f| {
+        build(f);
+        f.message_shard_lacking(1, &[(BOB, unknown_messages(1))], &["status"]);
+    });
+    let checked = hub.db_check().unwrap();
+    let report = report_here(&checked.items, "8.1.0").unwrap();
+    for item in &checked.items {
+        let row = format!("| {} | {} |", describe(item), item.count);
+        assert!(
+            report.body.contains(&row),
+            "{row} is not in {}",
+            report.body
+        );
+    }
+    assert_eq!(checked.items.len(), UNKNOWN.len() + 1);
+    assert!(report
+        .url
+        .starts_with(&format!("{REPOSITORY}/issues/new?title=")));
+    let link = decoded(&report.url).unwrap();
+    assert!(link.ends_with(&report.body), "{link}");
+    let folder = root.file_name().unwrap().to_string_lossy().into_owned();
+    let text = format!("{}\n{}\n{}\n{link}", report.title, report.body, report.url);
+    assert_no_secrets(&text);
+    assert!(!text.contains(&folder), "{folder} is in {text}");
+}
+
+/// 百分号编码的 `url` 解码之后的文字；写得不对时为 `None`。
+fn decoded(url: &str) -> Option<String> {
+    let mut bytes = Vec::new();
+    let mut rest = url.as_bytes();
+    while let Some((&byte, after)) = rest.split_first() {
+        rest = after;
+        if byte == b'%' {
+            let hex = std::str::from_utf8(after.get(..2)?).ok()?;
+            bytes.push(u8::from_str_radix(hex, 16).ok()?);
+            rest = &after[2..];
+        } else {
+            bytes.push(byte);
+        }
+    }
+    String::from_utf8(bytes).ok()
 }

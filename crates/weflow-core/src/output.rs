@@ -207,6 +207,7 @@ fn human_event(event: &Value, paint: Paint) -> String {
             &text("message"),
             paint,
         ),
+        "unrecognized_summary" => format!("{}\n", paint.paint(Role::Muted, &text("message"))),
         "webui_ready" => field(tr("Web UI:", "网页："), &text("uiUrl")),
         // 跟在以 `failed` 结尾的进行中的行后面
         "webui_unavailable" => {
