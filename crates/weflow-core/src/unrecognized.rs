@@ -8,9 +8,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
-use serde_json::{json, Value};
+use serde_json::json;
 use weflow_native::anomaly::{Anomaly, AnomalyObserver};
-use weflow_native::schema::{missing_in_row, KnownTable, SchemaGap, KNOWN_TABLES};
+use weflow_native::schema::{SchemaGap, KNOWN_TABLES};
 
 pub mod report;
 
@@ -199,14 +199,6 @@ impl Unrecognized {
         self.note(shape, gap.tables, BTreeSet::new());
     }
 
-    /// 登记 `row`（`table` 用 `select *` 读出的一行）中没有的列，见 [`missing_in_row`]。
-    pub(crate) fn note_row_columns(&self, table: &KnownTable, row: &Value) {
-        for column in missing_in_row(table, row) {
-            let shape = Shape::MissingColumn(table.name, column);
-            self.note(shape, 1, BTreeSet::new());
-        }
-    }
-
     /// 把 `other` 登记的全部项移到这里，不打 stderr 的那一行。
     pub(crate) fn absorb(&self, other: &Self) {
         let theirs = std::mem::take(&mut *other.seen.lock_or_panic());
@@ -345,7 +337,7 @@ mod tests {
 
     #[test]
     fn gaps_and_rows_without_columns_are_counted_by_table() {
-        let u = Unrecognized::new(Announce::Quiet);
+        let u = Arc::new(Unrecognized::new(Announce::Quiet));
         u.note_gap(&SchemaGap {
             table: "Msg_*",
             column: Some("status"),
@@ -356,10 +348,9 @@ mod tests {
             column: None,
             tables: 1,
         });
-        let row = json!({ "username": "wxid_bob", "type": 1, "unread_count": 0, "summary": "hi",
-                          "last_timestamp": 1, "sort_timestamp": 1 });
+        let observe = Unrecognized::observer(&u);
         for _ in 0..2 {
-            u.note_row_columns(&weflow_native::schema::SESSION_TABLE, &row);
+            observe(Anomaly::MissingColumn("SessionTable", "last_msg_type"));
         }
         let got: Vec<(UnrecognizedKind, Option<String>, Option<String>, u64)> = u
             .snapshot()

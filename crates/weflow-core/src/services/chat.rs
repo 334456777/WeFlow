@@ -427,14 +427,9 @@ impl ServiceHub {
     }
 
     fn group_session_ids(&self, wcdb: &weflow_native::wcdb::Wcdb) -> Vec<String> {
-        let sessions = wcdb.sessions().unwrap_or(Value::Null);
         let mut out: Vec<String> = Vec::new();
-        for row in sessions.as_array().into_iter().flatten() {
-            let name = row
-                .get("username")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .trim();
+        for session in wcdb.sessions().unwrap_or_default() {
+            let name = session.username.trim();
             if name.ends_with("@chatroom") && !out.iter().any(|o| o == name) {
                 out.push(name.to_string());
             }
@@ -775,16 +770,9 @@ impl ServiceHub {
         let requested = q.session_id.as_deref().map(str::trim).unwrap_or("");
         let mut sessions: Vec<(String, i64)> = Vec::new();
         if requested.is_empty() {
-            for s in wcdb
-                .sessions()
-                .map_err(AppError::from_native)?
-                .as_array()
-                .into_iter()
-                .flatten()
-            {
-                let name = s.get("username").and_then(Value::as_str).unwrap_or("");
-                if !name.is_empty() {
-                    sessions.push((name.to_string(), num(s, "sort_timestamp")));
+            for s in wcdb.sessions().map_err(AppError::from_native)? {
+                if !s.username.is_empty() {
+                    sessions.push((s.username, s.sort_timestamp.max(0)));
                 }
             }
             sessions.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
@@ -996,7 +984,12 @@ impl ServiceHub {
         let wcdb = self.open_wcdb()?;
         let ids: Vec<String> = match session_id.map(str::trim).filter(|s| !s.is_empty()) {
             Some(s) => vec![s.to_string()],
-            None => extract_session_ids(&wcdb.sessions().map_err(AppError::from_native)?),
+            None => wcdb
+                .sessions()
+                .map_err(AppError::from_native)?
+                .into_iter()
+                .map(|s| s.username)
+                .collect(),
         };
         let ids = uniq(&ids);
         let (rows, has_more) = wcdb
@@ -1073,28 +1066,25 @@ impl ServiceHub {
 }
 
 impl ServiceHub {
-    /// `SessionTable` 的行，从新到旧，保持微信保存的原样。
+    /// `SessionTable` 的行，从新到旧。
     ///
     /// # Errors
     ///
     /// 账号没有配置好时返回配置错误，读取数据库失败时返回数据库层的错误。
-    pub fn sessions(&self) -> AppResult<Value> {
+    pub fn sessions(&self) -> AppResult<Vec<weflow_native::session::Session>> {
         let wcdb = self.open_wcdb()?;
         wcdb.sessions().map_err(AppError::from_native)
     }
 
-    /// `export sessions` 写出的列表：[`Self::sessions`]，每个会话在 `username` 之后加上
-    /// `display_name`（联系人的备注，没有时依次用昵称、微信号和用户名）。
+    /// `export sessions` 写出的列表：`SessionTable` 的行，从新到旧，保持微信保存的原样，
+    /// 每个会话在 `username` 之后加上 `display_name`（联系人的备注，没有时依次用昵称、微信号和用户名）。
     ///
     /// # Errors
     ///
     /// 账号没有配置好时返回配置错误，读取数据库失败时返回数据库层的错误。
     pub fn sessions_with_names(&self) -> AppResult<Value> {
         let wcdb = self.open_wcdb()?;
-        let sessions = wcdb.sessions().map_err(AppError::from_native)?;
-        let Value::Array(rows) = sessions else {
-            return Ok(sessions);
-        };
+        let rows = wcdb.raw_sessions().map_err(AppError::from_native)?;
         let users: Vec<String> = rows
             .iter()
             .filter_map(|row| row["username"].as_str().map(str::to_string))
@@ -1352,18 +1342,6 @@ impl ServiceHub {
             visible
         })
     }
-}
-
-/// 会话表（`Wcdb::sessions`）各行中不是空白的用户名。
-fn extract_session_ids(sessions: &Value) -> Vec<String> {
-    sessions
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|row| row.get("username").and_then(Value::as_str))
-        .filter(|name| !name.trim().is_empty())
-        .map(str::to_string)
-        .collect()
 }
 
 #[cfg(test)]

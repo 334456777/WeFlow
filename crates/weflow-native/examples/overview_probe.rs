@@ -18,19 +18,13 @@ fn main() -> anyhow::Result<()> {
     acct.test_connection()?;
     println!("session.db opened in {:?}", t.elapsed());
 
-    let sessions = acct.sessions()?;
-    let rows = sessions.as_array().unwrap();
+    let rows = acct.sessions()?;
     println!("SessionTable rows: {}", rows.len());
     for r in rows.iter().take(3) {
         println!(
             "  {} ts={}",
-            r["username"]
-                .as_str()
-                .unwrap_or("")
-                .chars()
-                .take(6)
-                .collect::<String>(),
-            r["sort_timestamp"]
+            r.username.chars().take(6).collect::<String>(),
+            r.sort_timestamp
         );
     }
 

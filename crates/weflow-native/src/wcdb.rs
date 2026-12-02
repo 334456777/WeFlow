@@ -16,6 +16,7 @@ use crate::contact::{
 use crate::db::Account;
 use crate::msg::{MessageCursor, Order};
 use crate::msg_row::{Columns, MsgRow};
+use crate::session::Session;
 
 /// 账号数据库的一组，供 [`Wcdb::prefetch`] 使用。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -148,8 +149,18 @@ impl Wcdb {
     // ── 会话和消息 ──
 
     /// `SessionTable` 的各行，最新的在前（见 [`Account::sessions`]）。
-    pub fn sessions(&self) -> Result<Value> {
+    pub fn sessions(&self) -> Result<Vec<Session>> {
         self.account()?.sessions()
+    }
+
+    /// 同 [`sessions`](Self::sessions)，会话表缺的列另外交给观察者（见 [`Account::sessions_reporting_gaps`]）。
+    pub fn sessions_reporting_gaps(&self) -> Result<Vec<Session>> {
+        self.account()?.sessions_reporting_gaps()
+    }
+
+    /// `SessionTable` 的各行，最新的在前，保持微信保存的原样（见 [`Account::raw_sessions`]）。
+    pub fn raw_sessions(&self) -> Result<Vec<Value>> {
+        self.account()?.raw_sessions()
     }
 
     /// 跨各个消息库的一页会话消息，最新的在前（见 [`Account::messages`]）。

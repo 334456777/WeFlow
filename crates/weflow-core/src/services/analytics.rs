@@ -211,8 +211,7 @@ impl ServiceHub {
         cleaned_wxid: &str,
         excluded: Option<&HashSet<String>>,
     ) -> AppResult<Vec<String>> {
-        let raw = wcdb.sessions().map_err(AppError::from_native)?;
-        let rows = raw.as_array().cloned().unwrap_or_default();
+        let sessions = wcdb.sessions().map_err(AppError::from_native)?;
         let own;
         let excluded = match excluded {
             Some(e) => e,
@@ -221,14 +220,9 @@ impl ServiceHub {
                 &own
             }
         };
-        Ok(rows
-            .iter()
-            .map(|r| {
-                r.get("username")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string()
-            })
+        Ok(sessions
+            .into_iter()
+            .map(|s| s.username)
             .filter(|u| is_private_session(u, cleaned_wxid))
             .filter(|u| excluded.is_empty() || !excluded.contains(&normalize_username(u)))
             .collect())

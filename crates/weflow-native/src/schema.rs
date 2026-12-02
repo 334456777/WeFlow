@@ -2,14 +2,13 @@
 //!
 //! 微信改了表结构后，缺了列的读取要么失败，要么把这一列当作空值读出。
 //! [`Account::schema_gaps`] 按这里的清单找出缺少的表和列（`weflow db check`），
-//! [`missing_in_row`] 在 `select *` 读出的一行里找出缺少的列。
+//! `missing_columns` 在 `select *` 的结果里找出缺少的列。
 //! 结果只有清单里的名字：会话的消息表写作 `Msg_*`，不写由用户名得出的真实表名。
 
 use std::collections::{HashMap, HashSet};
 
 use anyhow::Result;
 use rusqlite::Connection;
-use serde_json::Value;
 
 use crate::db::Account;
 
@@ -242,17 +241,6 @@ impl Account {
     }
 }
 
-/// `table` 中 `row`（`select *` 读出的一行，见 [`Account::query`](crate::db::Account::query)）没有的列。
-/// `row` 不是对象或者是空对象时说明不了什么，为空。
-pub fn missing_in_row(table: &KnownTable, row: &Value) -> Vec<&'static str> {
-    match row.as_object() {
-        Some(fields) if !fields.is_empty() => {
-            missing_columns(table, fields.keys().map(String::as_str))
-        }
-        _ => Vec::new(),
-    }
-}
-
 /// `table` 中不在 `names`（查询结果的列名，不分大小写）里的列。
 pub(crate) fn missing_columns<'n>(
     table: &KnownTable,
@@ -270,7 +258,6 @@ pub(crate) fn missing_columns<'n>(
 mod tests {
     use super::*;
     use crate::fixture::{Fixture, MsgSpec, SessionSpec, TestDir, T0};
-    use serde_json::json;
 
     /// 消息表要用的列就是读消息时选出的那些列，再加上查发送者用的 `real_sender_id`。
     #[test]
@@ -331,10 +318,10 @@ mod tests {
     }
 
     #[test]
-    fn a_row_lacks_the_columns_it_has_no_field_for() {
-        let row = json!({ "username": "x", "TYPE": 1, "summary": null });
+    fn a_result_lacks_the_columns_it_has_no_name_for() {
+        let names = ["username", "TYPE", "summary"];
         assert_eq!(
-            missing_in_row(&SESSION_TABLE, &row),
+            missing_columns(&SESSION_TABLE, names.into_iter()),
             [
                 "unread_count",
                 "last_timestamp",
@@ -342,7 +329,5 @@ mod tests {
                 "last_msg_type"
             ]
         );
-        assert!(missing_in_row(&SESSION_TABLE, &json!({})).is_empty());
-        assert!(missing_in_row(&SESSION_TABLE, &json!([1])).is_empty());
     }
 }

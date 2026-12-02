@@ -602,20 +602,6 @@ impl Account {
         });
         opened.into_inner()
     }
-
-    /// `SessionTable` 的各行，最新的在前，列与微信保存的相同。
-    ///
-    /// # Errors
-    ///
-    /// `session.db` 无法读取时返回错误。
-    pub fn sessions(&self) -> Result<Value> {
-        let rows = self.query(
-            &self.session_db(),
-            "select * from SessionTable order by sort_timestamp desc",
-            &[],
-        )?;
-        Ok(Value::Array(rows))
-    }
 }
 
 #[cfg(test)]
@@ -673,7 +659,7 @@ mod tests {
         };
         f.session_db(&[session("wxid_bob")]);
         let acct = super::Account::new(f.db_storage(), &f.key_hex()).unwrap();
-        let count = || acct.sessions().unwrap().as_array().map_or(0, Vec::len);
+        let count = || acct.sessions().unwrap().len();
         assert_eq!(count(), 1);
         assert_eq!(
             count(),

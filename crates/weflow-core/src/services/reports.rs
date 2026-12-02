@@ -154,18 +154,10 @@ impl ServiceHub {
     }
 
     fn report_private_sessions(&self, wcdb: &Wcdb, cleaned: &str) -> Vec<String> {
-        let rows = wcdb
-            .sessions()
-            .ok()
-            .and_then(|v| v.as_array().cloned())
-            .unwrap_or_default();
-        rows.iter()
-            .map(|r| {
-                r.get("username")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string()
-            })
+        wcdb.sessions()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|s| s.username)
             .filter(|u| is_private_session(u, cleaned))
             .collect()
     }
