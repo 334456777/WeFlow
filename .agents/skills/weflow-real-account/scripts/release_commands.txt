@@ -7,8 +7,8 @@ chat sessions
 chat contacts
 chat tab-counts
 chat detail {group}
-chat message {group} --local-id {message} --parsed
-chat image-info {group} {image}
+chat message {group} --local-id {message} --create-time {message_time} --parsed
+chat image-info {group} {image} --create-time {image_time}
 chat messages {group} --limit 5000
 chat messages {group} --limit 5000 --parsed
 chat messages {friend} --limit 5000 --parsed
