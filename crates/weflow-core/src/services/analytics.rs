@@ -390,19 +390,7 @@ impl ServiceHub {
         if usernames.is_empty() {
             return HashMap::new();
         }
-        wcdb.contact_alias_map(usernames)
-            .ok()
-            .and_then(|v| v.as_object().cloned())
-            .map(|m| {
-                m.into_iter()
-                    .filter_map(|(k, v)| {
-                        v.as_str()
-                            .filter(|a| !a.is_empty())
-                            .map(|a| (k, a.to_string()))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default()
+        wcdb.contact_alias_map(usernames).unwrap_or_default()
     }
 
     /// 可以在统计中排除的私聊，带显示名、头像和微信号；已排除而不在会话列表里的用户名也列出。

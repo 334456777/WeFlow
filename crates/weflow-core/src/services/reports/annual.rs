@@ -425,12 +425,10 @@ impl ServiceHub {
 /// 账号自己的头像：先按配置的 wxid 找，再按裸 wxid 找。
 fn self_avatar(wcdb: &Wcdb, owner: &Owner) -> Option<String> {
     let ids = vec![owner.wxid.clone(), owner.cleaned.clone()];
-    let avatars = wcdb.avatar_urls(&ids).ok()?;
+    let mut avatars = wcdb.avatar_urls(&ids).ok()?;
     avatars
-        .get(&owner.wxid)
-        .or_else(|| avatars.get(&owner.cleaned))
-        .and_then(Value::as_str)
-        .map(str::to_string)
+        .remove(&owner.wxid)
+        .or_else(|| avatars.remove(&owner.cleaned))
 }
 
 /// 消息最多的三位好友；一样多时按会话的顺序。

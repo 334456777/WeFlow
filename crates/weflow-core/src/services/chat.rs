@@ -280,20 +280,15 @@ impl ServiceHub {
             return Ok(IndexMap::new());
         }
         let wcdb = self.open_wcdb()?;
-        let raw = wcdb.contact_status(&ids).map_err(AppError::from_native)?;
+        let known = wcdb.contact_status(&ids).map_err(AppError::from_native)?;
         Ok(ids
             .into_iter()
             .map(|id| {
-                let flag = |k: &str| {
-                    raw.get(&id)
-                        .and_then(|s| s.get(k))
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false)
-                };
+                let status = known.get(&id).copied().unwrap_or_default();
                 let status = ChatStatus {
-                    is_folded: flag("isFolded"),
-                    is_muted: flag("isMuted"),
-                    is_pinned: flag("isPinned"),
+                    is_folded: status.is_folded,
+                    is_muted: status.is_muted,
+                    is_pinned: status.is_pinned,
                 };
                 (id, status)
             })
@@ -312,38 +307,21 @@ impl ServiceHub {
             return Err(AppError::usage("session id cannot be empty"));
         }
         let wcdb = self.open_wcdb()?;
-        let contact = wcdb
-            .contact(id)
-            .ok()
-            .filter(|v| v.as_object().is_some_and(|o| !o.is_empty()));
-        let field = |key: &str| {
-            contact
-                .as_ref()
-                .and_then(|c| c.get(key))
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string)
-        };
-        let remark = field("remark");
-        let nick = field("nick_name");
-        let alias = field("alias");
-        let display = remark
-            .clone()
-            .or(nick.clone())
-            .or(alias.clone())
-            .unwrap_or_else(|| id.to_string());
+        let contact = wcdb.contact(id).ok().flatten().unwrap_or_default();
+        let display = contact.display_name().unwrap_or(id).to_string();
+        let set = |text: String| Some(text).filter(|t| !t.is_empty());
         let avatar = wcdb
             .avatar_urls(&[id])
             .ok()
-            .and_then(|m| m.get(id).and_then(Value::as_str).map(str::to_string))
+            .and_then(|mut urls| urls.remove(id))
             .filter(|u| u.starts_with("http") || u.starts_with("data:"));
         let count = wcdb.message_count(id).map(|c| c.max(0)).unwrap_or(0);
         Ok(SessionFacts {
             wxid: id.to_string(),
             display_name: display,
-            remark,
-            nick_name: nick,
-            alias,
+            remark: set(contact.remark),
+            nick_name: set(contact.nick_name),
+            alias: set(contact.alias),
             avatar_url: avatar,
             message_count: count.into(),
         })
@@ -408,36 +386,24 @@ impl ServiceHub {
     ///
     /// # Errors
     ///
-    /// 账号没有配置好时返回配置错误；读取数据库失败或回答不符合契约类型时返回数据库层的错误。
+    /// 账号没有配置好时返回配置错误，读取数据库失败时返回数据库层的错误。
     pub fn chat_tab_counts(&self) -> AppResult<TabCounts> {
-        serde_json::from_value(self.contact_type_counts()?)
-            .map_err(|err| AppError::native(format!("{err:#}")))
+        let wcdb = self.open_wcdb()?;
+        let counts = wcdb.contact_type_counts().map_err(AppError::from_native)?;
+        Ok(TabCounts {
+            private: counts.private,
+            group: counts.group,
+            official: counts.official,
+            former_friend: counts.former_friend,
+        })
     }
 
     fn friend_identities(&self, wcdb: &weflow_native::wcdb::Wcdb) -> HashSet<String> {
         let mut set = HashSet::new();
-        let contacts = wcdb.contacts().unwrap_or(Value::Null);
-        for row in contacts.as_array().into_iter().flatten() {
-            let username = row
-                .get("username")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .trim();
-            if !may_be_friend(username) {
-                continue;
-            }
-            let local_type = row
-                .get("local_type")
-                .and_then(|v| {
-                    v.as_i64()
-                        .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
-                })
-                .unwrap_or(0);
-            if local_type != 1 {
-                continue;
-            }
-            for key in identity_keys(username) {
-                set.insert(key);
+        for row in wcdb.contacts().unwrap_or_default() {
+            let username = row.contact.username.trim();
+            if may_be_friend(username) && row.contact.local_type == Some(1) {
+                set.extend(identity_keys(username));
             }
         }
         set
@@ -510,9 +476,9 @@ impl ServiceHub {
             .cloned()
             .collect();
         let member_counts = if groups.is_empty() {
-            Value::Null
+            HashMap::new()
         } else {
-            wcdb.group_member_counts(&groups).unwrap_or(Value::Null)
+            wcdb.group_member_counts(&groups).unwrap_or_default()
         };
 
         let mut private_mutual: HashMap<String, i64> = HashMap::new();
@@ -541,11 +507,11 @@ impl ServiceHub {
                 }
                 let friends = self.friend_identities(&wcdb);
                 for gid in &relation_groups {
-                    let members = wcdb.group_members(gid).unwrap_or(Value::Null);
+                    let members = wcdb.group_members(gid).unwrap_or_default();
                     let mut touched: HashSet<String> = HashSet::new();
                     let mut friend_members: HashSet<String> = HashSet::new();
-                    for m in members.as_array().into_iter().flatten() {
-                        let keys = identity_keys(m["username"].as_str().unwrap_or(""));
+                    for m in &members {
+                        let keys = identity_keys(&m.username);
                         let Some(canonical) = keys.first().cloned() else {
                             continue;
                         };
@@ -589,7 +555,7 @@ impl ServiceHub {
                 last_timestamp: positive("last_timestamp"),
                 group_my_messages: group(my),
                 group_active_speakers: group(num(row, "group_sender_count")),
-                group_member_count: group(num(&member_counts, id)),
+                group_member_count: group(member_counts.get(id).copied().unwrap_or(0)),
                 group_mutual_friends: (is_group && include_relations)
                     .then(|| group_mutual.get(id).copied().unwrap_or(0)),
                 private_mutual_groups: (!is_group && include_relations)
@@ -1061,16 +1027,7 @@ impl ServiceHub {
         use crate::export_msg::names::{build_trusted_group_nicknames, resolve_group_nickname};
         let wcdb = self.open_wcdb()?;
         let nicks = if chatroom_id.ends_with("@chatroom") {
-            let v = wcdb.group_nicknames(chatroom_id).unwrap_or(Value::Null);
-            build_trusted_group_nicknames(
-                v.as_object()
-                    .map(|o| {
-                        o.iter()
-                            .filter_map(|(k, n)| n.as_str().map(|s| (k.clone(), s.to_string())))
-                            .collect::<Vec<_>>()
-                    })
-                    .unwrap_or_default(),
-            )
+            build_trusted_group_nicknames(wcdb.group_nicknames(chatroom_id).unwrap_or_default())
         } else {
             HashMap::new()
         };
@@ -1088,18 +1045,8 @@ impl ServiceHub {
             if !g.is_empty() {
                 return g;
             }
-            match wcdb
-                .contact(username)
-                .ok()
-                .filter(|v| v.as_object().is_some_and(|o| !o.is_empty()))
-            {
-                Some(c) => ["remark", "nick_name", "alias"]
-                    .iter()
-                    .find_map(|k| c.get(*k).and_then(Value::as_str).filter(|s| !s.is_empty()))
-                    .unwrap_or(username)
-                    .to_string(),
-                None => username.to_string(),
-            }
+            let contact = wcdb.contact(username).ok().flatten().unwrap_or_default();
+            contact.display_name().unwrap_or(username).to_string()
         };
         Ok(TransferNames {
             payer_name: resolve(payer),
@@ -1135,7 +1082,7 @@ impl ServiceHub {
             .iter()
             .filter_map(|row| row["username"].as_str().map(str::to_string))
             .collect();
-        let names = wcdb.display_names(&users).ok().unwrap_or(Value::Null);
+        let names = wcdb.display_names(&users).unwrap_or_default();
         let rows = rows
             .into_iter()
             .map(|row| {
@@ -1146,8 +1093,7 @@ impl ServiceHub {
                     .get("username")
                     .and_then(Value::as_str)
                     .and_then(|user| names.get(user))
-                    .cloned()
-                    .unwrap_or(Value::Null);
+                    .map_or(Value::Null, |name| json!(name));
                 let mut named = Map::with_capacity(fields.len() + 1);
                 for (key, value) in fields {
                     let after = key == "username";
@@ -1305,7 +1251,8 @@ impl ServiceHub {
     /// 账号没有配置好时返回配置错误，读取数据库失败时返回数据库层的错误。
     pub fn contacts(&self) -> AppResult<Value> {
         let wcdb = self.open_wcdb()?;
-        wcdb.contacts().map_err(AppError::from_native)
+        let rows = wcdb.raw_contacts().map_err(AppError::from_native)?;
+        Ok(Value::Array(rows))
     }
 
     /// 一个联系人的行，不认识时为 `{}`（`chat contact`）。
@@ -1315,17 +1262,8 @@ impl ServiceHub {
     /// 账号没有配置好时返回配置错误，读取数据库失败时返回数据库层的错误。
     pub fn contact(&self, username: &str) -> AppResult<Value> {
         let wcdb = self.open_wcdb()?;
-        wcdb.contact(username).map_err(AppError::from_native)
-    }
-
-    /// `{ "private", "group", "official", "former_friend" }`：每类联系人各有多少。
-    ///
-    /// # Errors
-    ///
-    /// 账号没有配置好时返回配置错误，读取数据库失败时返回数据库层的错误。
-    pub fn contact_type_counts(&self) -> AppResult<Value> {
-        let wcdb = self.open_wcdb()?;
-        wcdb.contact_type_counts().map_err(AppError::from_native)
+        let row = wcdb.raw_contact(username).map_err(AppError::from_native)?;
+        Ok(row.unwrap_or_else(|| json!({})))
     }
 
     /// 从 `min_time` 起按时间升序读出的一批消息（游标的一次读取）。
