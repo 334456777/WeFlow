@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use chrono::{Datelike, Local, TimeZone};
 
+use crate::api::sanitize_file_name;
 use crate::message::xml::rx;
 use crate::num::count_f64;
 
@@ -161,18 +162,10 @@ fn suffix_search_order(primary: &str, prefer_hd: bool) -> Vec<&str> {
     ordered
 }
 
-/// 用作文件夹名的 `s`：文件名不允许的字符换成 `_`，去掉首尾空白；什么都不剩时为 `unknown`。
-fn sanitize_dir_name(s: &str) -> String {
-    let cleaned: String = s
-        .chars()
-        .map(|c| if "<>:\"/\\|?*".contains(c) { '_' } else { c })
-        .collect();
-    let t = cleaned.trim();
-    if t.is_empty() {
-        "unknown".into()
-    } else {
-        t.to_string()
-    }
+/// 会话在缓存中的文件夹名（见 [`sanitize_file_name`]）；没有会话或名称什么都不剩时为 `unknown`。
+fn session_folder(session_id: Option<&str>) -> String {
+    const UNKNOWN: &str = "unknown";
+    sanitize_file_name(session_id.unwrap_or(UNKNOWN), UNKNOWN)
 }
 
 /// 修改时间为 `modified` 的 `.dat` 文件的缓存文件夹：这个时间在本地时区的 `YYYY-MM`；没有时用现在的时间。
@@ -283,7 +276,7 @@ pub fn cache_output_path(
     let base = lower.strip_suffix(".dat").unwrap_or(&lower).to_string();
     let normalized = normalize_dat_base(&base);
     let suffix = cache_variant_suffix_from_dat(dat_path);
-    root.join(sanitize_dir_name(session_id.unwrap_or("unknown")))
+    root.join(session_folder(session_id))
         .join(month)
         .join(format!("{normalized}{suffix}{ext}"))
 }
@@ -339,9 +332,7 @@ impl CacheCandidates {
         let lower = file_name_lower(dat_path);
         let base = lower.strip_suffix(".dat").unwrap_or(&lower);
         let normalized = normalize_dat_base(base);
-        let current = root
-            .join(sanitize_dir_name(session_id.unwrap_or("unknown")))
-            .join(month);
+        let current = root.join(session_folder(session_id)).join(month);
         let legacy = root.join(&normalized);
         Self {
             primary: cache_variant_suffix_from_dat(dat_path),
@@ -789,6 +780,27 @@ mod tests {
         assert!(out.ends_with(&format!("{MD5}_t.png")));
     }
 
+    /// 会话的文件夹总在缓存里面、名称不以空白和点结尾；没有会话或名称什么都不剩时是 `unknown`。
+    #[test]
+    fn the_session_folder_stays_inside_the_cache() {
+        let root = Path::new("/cache/Images");
+        for (session, folder) in [
+            (Some("wxid_bob"), "wxid_bob"),
+            (Some("123@chatroom"), "123@chatroom"),
+            (Some(" wxid_bob . "), "wxid_bob"),
+            (Some(".."), "unknown"),
+            (Some(" "), "unknown"),
+            (None, "unknown"),
+        ] {
+            let dat = format!("/nonexistent/{MD5}.dat");
+            let month = root.join(folder).join("2024-05");
+            let out = cache_output_path(root, &dat, "2024-05", ".png", session);
+            assert_eq!(out, month.join(format!("{MD5}.png")), "{session:?}");
+            let candidates = CacheCandidates::new(root, &dat, "2024-05", session, true);
+            assert_eq!(candidates.folders()[0].path(), month, "{session:?}");
+        }
+    }
+
     /// 一次拼一条路径得到的候选位置，每个后缀列表都用集合去重。
     fn cache_output_candidates_each(
         root: &Path,
@@ -814,9 +826,7 @@ mod tests {
         );
         let mut seen = std::collections::HashSet::new();
         suffixes.retain(|s| seen.insert(s.clone()));
-        let current = root
-            .join(sanitize_dir_name(session_id.unwrap_or("unknown")))
-            .join(month);
+        let current = root.join(session_folder(session_id)).join(month);
         let legacy = root.join(&normalized);
         let mut out = Vec::new();
         for dir in [&current, &legacy] {
