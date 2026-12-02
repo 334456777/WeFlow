@@ -1,15 +1,22 @@
 //! `weflow serve`：命令 API 和 WebUI，带 `--insight` 时还有 AI 见解引擎，在 Windows x64 上还有原图自动下载的钩子；
 //! 以及它与 `image auto-download` 共用的白名单。
 
+mod started;
+mod token;
+mod webui;
+
 use std::path::PathBuf;
 
 use clap::Args;
 
 use crate::commands::insight::print_insight;
 
-use super::web::{open_in_browser, query_escape, serve_webui, web_backend};
+use super::web::{open_in_browser, serve_webui};
 use crate::serve_api;
 use serde_json::{json, Value};
+use started::Started;
+use token::Token;
+use webui::{page_url, shown_page, ui_at_start, WebDownload};
 use weflow_core::config::keys::{self, ListenHost};
 use weflow_core::error::{AppError, AppResult};
 use weflow_core::services::ServiceHub;
@@ -159,50 +166,6 @@ async fn bind(
     Ok((listener, bound))
 }
 
-/// 命令 API 的访问令牌。
-enum Token {
-    /// 命令行、环境变量（`--api-token`、`WEFLOW_HTTP_TOKEN`）或配置（`http_api_token`）给出的令牌。
-    Configured(String),
-    /// 没有配置令牌时，命令 API 为这次运行随机生成的令牌。
-    Generated(String),
-}
-
-impl Token {
-    /// `--api-token` 给出的令牌，没有时为配置的 `http_api_token`，都没有时随机生成一个。
-    /// 空的令牌当作没有：否则 compose 文件中没有取值的 `WEFLOW_HTTP_TOKEN: ${WEFLOW_HTTP_TOKEN}`
-    /// 会让给出空 `access_token` 的任何人通过（#808）。
-    fn of(command: &ServeCommand, hub: &ServiceHub) -> Self {
-        let given = |token: &str| {
-            Some(token.trim())
-                .filter(|t| !t.is_empty())
-                .map(str::to_string)
-        };
-        command
-            .api_token
-            .as_deref()
-            .and_then(given)
-            .or_else(|| hub.config_value("http_api_token").as_str().and_then(given))
-            .map_or_else(
-                || Self::Generated(serve_api::http::generate_token()),
-                Self::Configured,
-            )
-    }
-
-    /// 令牌本身。
-    fn as_str(&self) -> &str {
-        match self {
-            Self::Configured(token) | Self::Generated(token) => token,
-        }
-    }
-
-    /// 取出令牌本身。
-    fn into_string(self) -> String {
-        match self {
-            Self::Configured(token) | Self::Generated(token) => token,
-        }
-    }
-}
-
 /// 启动原图自动下载的钩子：Windows x64 上除非 `serve_image_auto_download` 为 false，否则启动；
 /// 其他平台上跳过，返回 `None`。挂钩失败时发出警告，仍返回它：命令 API 由它报告钩子的状态。
 fn start_auto_download(hub: &ServiceHub) -> Option<weflow_core::image_download::ImageAutoDownload> {
@@ -252,83 +215,6 @@ fn hold_files(files_root: &std::path::Path) -> Option<weflow_core::serve_files::
         .ok()
 }
 
-/// 服务启动时 `/ui/` 显示的东西：网页；没有网页、要显示的版本 `fetch` 还在下载时说明正在下载；都没有时为
-/// [`Absent`](serve_api::ui::Ui::Absent)。
-fn ui_at_start(page: Option<serve_api::ui::UiDir>, fetch: Option<&str>) -> serve_api::ui::Ui {
-    match (page, fetch) {
-        (Some(dir), _) => serve_api::ui::Ui::Page(dir),
-        (None, Some(version)) => serve_api::ui::Ui::Pending(serve_api::ui::Pending::Downloading {
-            version: version.to_string(),
-        }),
-        (None, None) => serve_api::ui::Ui::Absent,
-    }
-}
-
-/// `/ui/` 显示着网页时为 `Some`，其中是它的版本号：`weflow web` 保存的版本才有，`--ui-dir` 的文件夹没有。
-fn shown_page(ui: &std::sync::RwLock<serve_api::ui::Ui>) -> Option<Option<String>> {
-    use weflow_core::sync::RwLockExt;
-    // 只取版本号：在这里留下网页的克隆，网页被替换后它仍会占用那个版本（见 `WebStore::hold`）
-    ui.read_or_panic()
-        .page()
-        .map(|ui| ui.version().map(str::to_string))
-}
-
-/// 网页的地址，带着令牌：网页为自己的标签页保存令牌，并从地址栏中去掉它。
-/// 监听所有地址的服务，在本机仍通过 127.0.0.1 访问。
-fn page_url(bound: std::net::SocketAddr, token: &str) -> String {
-    let at = if bound.ip().is_unspecified() {
-        std::net::SocketAddr::new(std::net::Ipv4Addr::LOCALHOST.into(), bound.port())
-    } else {
-        bound
-    };
-    format!("http://{at}/ui/?token={}", query_escape(token))
-}
-
-/// 服务开始运行时的 `server_started` 事件的内容。
-struct Started<'a> {
-    /// 实际监听的地址。
-    bound: std::net::SocketAddr,
-    /// 命令 API 的访问令牌。
-    token: &'a Token,
-    /// 是否运行见解引擎（`--insight`）。
-    insight: bool,
-    /// 原图自动下载的钩子是否已经装进微信。
-    image_auto_download: bool,
-    /// 网页的地址，见 [`page_url`]。
-    page_url: &'a str,
-    /// 显示着的网页，见 [`shown_page`]。
-    shown: &'a Option<Option<String>>,
-    /// 在后台下载的网页版本。
-    downloading: Option<&'a str>,
-}
-
-impl Started<'_> {
-    /// 事件本身：令牌是随机生成的时写出令牌；显示着网页时写出它的地址，以及有版本号时的版本号。
-    fn event(&self) -> Value {
-        let mut started = json!({
-            "type": "server_started",
-            "url": format!("http://{}", self.bound),
-            "tokenConfigured": matches!(self.token, Token::Configured(_)),
-            "insight": self.insight,
-            "imageAutoDownload": self.image_auto_download
-        });
-        if let Token::Generated(generated) = self.token {
-            started["generatedToken"] = json!(generated);
-        }
-        started["ui"] = json!(self.shown.is_some());
-        if let Some(version) = self.shown {
-            started["uiUrl"] = json!(self.page_url);
-            if let Some(version) = version {
-                started["uiVersion"] = json!(version);
-            }
-        }
-        if let Some(version) = self.downloading {
-            started["uiDownloading"] = json!(version);
-        }
-        started
-    }
-}
-
 /// 监听在本机以外的地址（`bound`）时发出警告：持有令牌的人可以在这台机器上运行任何 weflow 命令。
 fn warn_beyond_this_machine(bound: std::net::SocketAddr) {
     if !bound.ip().is_loopback() {
@@ -336,99 +222,6 @@ fn warn_beyond_this_machine(bound: std::net::SocketAddr) {
             "the command API listens beyond this machine\nAnyone with the token can run any weflow command here.",
             "命令 API 监听在本机以外的地址\n持有令牌的人可以在这台机器上运行任何 weflow 命令。",
         ));
-    }
-}
-
-/// 服务运行时在后台下载的网页版本：下载完成后服务就显示它。
-struct WebDownload {
-    /// 要下载的版本。
-    version: String,
-    /// 保存下载的版本的地方。
-    store: weflow_core::webui::WebStore,
-    /// `/ui/` 显示的东西，下载完成或失败后更新。
-    ui: std::sync::Arc<std::sync::RwLock<serve_api::ui::Ui>>,
-    /// 网页的地址，见 [`page_url`]。
-    page_url: String,
-    /// 启动时已经显示着网页：下载失败时保持不变，下载完成后不再打开浏览器。
-    had_page: bool,
-    /// 下载完成后在浏览器中打开网页。
-    browse: bool,
-}
-
-impl WebDownload {
-    /// 在后台下载。终端上用一行显示正在下载，结束时写出下载的结果；下载完成后发出 `webui_ready` 事件，
-    /// 失败时发出 `webui_unavailable` 事件。
-    fn spawn(self) {
-        let downloading = weflow_core::status::begin(
-            weflow_core::locale::tr("Downloading WebUI {version}…", "正在下载网页 {version}…")
-                .replace("{version}", &self.version),
-        );
-        tokio::spawn(async move {
-            match self.install().await {
-                Ok(dir) => self.ready(dir, downloading),
-                Err(e) => self.failed(&e, downloading),
-            }
-        });
-    }
-
-    /// 下载这个版本，打开下载好的网页。
-    async fn install(&self) -> AppResult<serve_api::ui::UiDir> {
-        let quiet = |_: u64, _: u64| {};
-        let registry = weflow_core::webui::Registry::default_registry()?;
-        let meta = weflow_core::webui::install(
-            &self.store,
-            &registry,
-            &self.version,
-            web_backend(),
-            &quiet,
-        )
-        .await?;
-        serve_api::ui::UiDir::open_version(&self.store, &meta.version).ok_or_else(|| {
-            AppError::runtime(format!(
-                "cannot open WebUI {} in {}",
-                meta.version,
-                self.store.dir(&meta.version).display()
-            ))
-        })
-    }
-
-    /// 下载完成：服务改为显示下载的网页；启动时没有网页时在浏览器中打开它。
-    fn ready(self, dir: serve_api::ui::UiDir, downloading: weflow_core::status::Pending) {
-        use weflow_core::sync::RwLockExt;
-        *self.ui.write_or_panic() = serve_api::ui::Ui::Page(dir);
-        downloading.finish(
-            weflow_core::locale::tr("done", "完成"),
-            weflow_core::colour::Role::Success,
-        );
-        weflow_core::output::event(
-            json!({ "type": "webui_ready", "version": self.version, "uiUrl": self.page_url }),
-        );
-        if self.browse && !self.had_page {
-            open_in_browser(&self.page_url);
-        }
-    }
-
-    /// 下载失败：启动时没有网页时，`/ui/` 说明下载失败的原因。
-    fn failed(self, e: &AppError, downloading: weflow_core::status::Pending) {
-        use weflow_core::sync::RwLockExt;
-        downloading.finish(
-            weflow_core::locale::tr("failed", "失败"),
-            weflow_core::colour::Role::Error,
-        );
-        let error = weflow_core::locale::localize(e.message.clone());
-        {
-            // 下载期间已经显示的网页保持不变
-            let mut shown = self.ui.write_or_panic();
-            if shown.page().is_none() {
-                *shown = serve_api::ui::Ui::Pending(serve_api::ui::Pending::Failed {
-                    version: self.version.clone(),
-                    error,
-                });
-            }
-        }
-        weflow_core::output::event(json!({
-            "type": "webui_unavailable", "version": self.version, "error": e.message, "kept": self.had_page,
-        }));
     }
 }
 
