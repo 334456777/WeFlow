@@ -9,10 +9,12 @@ use serde_json::Value;
 use crate::db::Account;
 
 mod counts;
-pub(crate) mod cursor;
+mod cursor;
 mod lookup;
 mod page;
 mod tables;
+
+pub use cursor::MessageCursor;
 
 /// 消息所在的一处位置：哪个分片的哪张表，由 [`Account::message_tables`] 和 [`Account::message_tables_by_name`] 列出。
 #[derive(Clone, Debug)]

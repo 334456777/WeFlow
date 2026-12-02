@@ -19,7 +19,7 @@ use crate::export_msg::{csv_text_cell, write_csv};
 use crate::message::kind::is_system_type;
 use crate::message::transfer::is_same_wxid;
 use crate::message::xml::rx;
-use weflow_native::msg::Order;
+use weflow_native::msg::{MessageCursor, Order};
 use weflow_native::msg_row::{Columns, MsgRow};
 use weflow_native::wcdb::Databases;
 
@@ -784,15 +784,15 @@ impl ServiceHub {
 
     /// 只读 `member` 可能发的消息的游标：只读这个成员的行（以及发送者没有解析出来的行），
     /// 所以在 20 万条消息的群里扫描一个成员，工作量只是这个成员所占的那一份。
-    fn member_cursor(
+    fn member_cursor<'w>(
         &self,
-        wcdb: &weflow_native::wcdb::Wcdb,
+        wcdb: &'w weflow_native::wcdb::Wcdb,
         chatroom_id: &str,
         member: &str,
         batch: i32,
         order: Order,
         (start, end): (i64, i64),
-    ) -> AppResult<i64> {
+    ) -> AppResult<MessageCursor<'w>> {
         let norm = |v: i64| {
             if v <= 0 {
                 0
@@ -854,94 +854,84 @@ impl ServiceHub {
         let mut phrase_order: Vec<String> = Vec::new();
         let mut emoji_order: Vec<String> = Vec::new();
 
-        let result = (|| -> AppResult<()> {
-            loop {
-                let (rows, has_more) = wcdb
-                    .fetch_message_batch(cursor)
-                    .map_err(AppError::from_native)?;
-                if rows.is_empty() {
-                    break;
+        for rows in cursor.into_batches() {
+            let rows = rows.map_err(AppError::from_native)?;
+            if rows.is_empty() {
+                break;
+            }
+            for row in &rows {
+                let sender = if row.is_send {
+                    my_wxid.clone()
+                } else {
+                    self.row_sender(row, &my_wxid)
+                };
+                if sender.is_empty() {
+                    continue;
                 }
-                for row in &rows {
-                    let sender = if row.is_send {
-                        my_wxid.clone()
-                    } else {
-                        self.row_sender(row, &my_wxid)
-                    };
-                    if sender.is_empty() {
-                        continue;
-                    }
-                    let key = sender.trim().to_lowercase();
-                    let matched = *match_cache
-                        .entry(key)
-                        .or_insert_with(|| is_same_wxid(member, &sender));
-                    if !matched {
-                        continue;
-                    }
-                    let msg_type = row.local_type;
-                    let create_time = row.create_time.unwrap_or(0);
-                    // 只有写着发送者的那一行才是发送者行（#656）：账号所有者的文字中 `TODO:` 这样的第一行要保留
-                    let body = row.content.trim();
-                    let content = match rx(SENDER_LINE).captures(body) {
-                        Some(line) if line[1].trim().eq_ignore_ascii_case(sender.trim()) => {
-                            &body[line[0].len()..]
-                        }
-                        _ => body,
-                    };
-                    total += 1;
-                    if msg_type == 1 || msg_type == 244813135921 {
-                        text += 1;
-                        // 引用消息的内容是它的 appmsg 的 XML：说的话在它的标题里（#1092）
-                        let said: Cow<'_, str> = if msg_type == 1 {
-                            Cow::Borrowed(content.trim())
-                        } else {
-                            Cow::Owned(weflow_native::quote::reply_text(content))
-                        };
-                        if !said.is_empty() {
-                            if said.chars().count() <= 20 {
-                                let e = phrases.entry(said.to_string()).or_insert(0);
-                                if *e == 0 {
-                                    phrase_order.push(said.to_string());
-                                }
-                                *e += 1;
-                            }
-                            for m in rx(TEXT_EMOJI).find_iter(&said) {
-                                let e = emojis.entry(m.as_str().to_string()).or_insert(0);
-                                if *e == 0 {
-                                    emoji_order.push(m.as_str().to_string());
-                                }
-                                *e += 1;
-                            }
-                        }
-                    } else if msg_type == 3 {
-                        image += 1;
-                    } else if msg_type == 34 {
-                        voice += 1;
-                    } else if msg_type == 43 {
-                        video += 1;
-                    } else if msg_type == 47 {
-                        emoji += 1;
-                    } else {
-                        other += 1;
-                    }
-                    *type_counts.entry(msg_type).or_insert(0) += 1;
-                    if create_time > 0 {
-                        first = Some(first.map_or(create_time, |f| f.min(create_time)));
-                        last = Some(last.map_or(create_time, |l| l.max(create_time)));
-                        if let Some(d) = Local.timestamp_opt(create_time, 0).single() {
-                            hourly[d.hour() as usize] += 1;
-                            days.insert((d.year(), d.month0(), d.day()));
-                        }
-                    }
+                let key = sender.trim().to_lowercase();
+                let matched = *match_cache
+                    .entry(key)
+                    .or_insert_with(|| is_same_wxid(member, &sender));
+                if !matched {
+                    continue;
                 }
-                if !has_more {
-                    break;
+                let msg_type = row.local_type;
+                let create_time = row.create_time.unwrap_or(0);
+                // 只有写着发送者的那一行才是发送者行（#656）：账号所有者的文字中 `TODO:` 这样的第一行要保留
+                let body = row.content.trim();
+                let content = match rx(SENDER_LINE).captures(body) {
+                    Some(line) if line[1].trim().eq_ignore_ascii_case(sender.trim()) => {
+                        &body[line[0].len()..]
+                    }
+                    _ => body,
+                };
+                total += 1;
+                if msg_type == 1 || msg_type == 244813135921 {
+                    text += 1;
+                    // 引用消息的内容是它的 appmsg 的 XML：说的话在它的标题里（#1092）
+                    let said: Cow<'_, str> = if msg_type == 1 {
+                        Cow::Borrowed(content.trim())
+                    } else {
+                        Cow::Owned(weflow_native::quote::reply_text(content))
+                    };
+                    if !said.is_empty() {
+                        if said.chars().count() <= 20 {
+                            let e = phrases.entry(said.to_string()).or_insert(0);
+                            if *e == 0 {
+                                phrase_order.push(said.to_string());
+                            }
+                            *e += 1;
+                        }
+                        for m in rx(TEXT_EMOJI).find_iter(&said) {
+                            let e = emojis.entry(m.as_str().to_string()).or_insert(0);
+                            if *e == 0 {
+                                emoji_order.push(m.as_str().to_string());
+                            }
+                            *e += 1;
+                        }
+                    }
+                } else if msg_type == 3 {
+                    image += 1;
+                } else if msg_type == 34 {
+                    voice += 1;
+                } else if msg_type == 43 {
+                    video += 1;
+                } else if msg_type == 47 {
+                    emoji += 1;
+                } else {
+                    other += 1;
+                }
+                *type_counts.entry(msg_type).or_insert(0) += 1;
+                if create_time > 0 {
+                    first = Some(first.map_or(create_time, |f| f.min(create_time)));
+                    last = Some(last.map_or(create_time, |l| l.max(create_time)));
+                    if let Some(d) = Local.timestamp_opt(create_time, 0).single() {
+                        hourly[d.hour() as usize] += 1;
+                        days.insert((d.year(), d.month0(), d.day()));
+                    }
                 }
             }
-            Ok(())
-        })();
-        let _ = wcdb.close_message_cursor(cursor);
-        result?;
+        }
 
         let top =
             |counts: &HashMap<String, i64>, order: &[String], n: usize| -> Vec<(String, i64)> {
@@ -1011,32 +1001,22 @@ impl ServiceHub {
             }
             *cache.entry(key).or_insert_with(|| is_same_wxid(member, s))
         };
-        let result = (|| -> AppResult<()> {
-            loop {
-                let (rows, has_more) = wcdb
-                    .fetch_message_batch(cursor)
-                    .map_err(AppError::from_native)?;
-                if rows.is_empty() {
-                    break;
+        for rows in cursor.into_batches() {
+            let rows = rows.map_err(AppError::from_native)?;
+            if rows.is_empty() {
+                break;
+            }
+            for row in rows {
+                let sender = self.row_sender(&row, &my_wxid);
+                if !sender.is_empty() && !matches(&sender, &mut cache) {
+                    continue;
                 }
-                for row in rows {
-                    let sender = self.row_sender(&row, &my_wxid);
-                    if !sender.is_empty() && !matches(&sender, &mut cache) {
-                        continue;
-                    }
-                    let msg = chat_msg::map_msg_row(row, &table_name, &my_wxid);
-                    if matches(msg.sender_username.as_deref().unwrap_or(""), &mut cache) {
-                        out.push(msg);
-                    }
-                }
-                if !has_more {
-                    break;
+                let msg = chat_msg::map_msg_row(row, &table_name, &my_wxid);
+                if matches(msg.sender_username.as_deref().unwrap_or(""), &mut cache) {
+                    out.push(msg);
                 }
             }
-            Ok(())
-        })();
-        let _ = wcdb.close_message_cursor(cursor);
-        result?;
+        }
         Ok(out)
     }
 
@@ -1072,7 +1052,7 @@ impl ServiceHub {
         let wcdb = self.open_wcdb()?;
         let my_wxid = self.my_wxid_cleaned();
         let batch_size = crate::num::saturating_i32((limit * 4).max(240));
-        let db_cursor = self.member_cursor(
+        let mut db_cursor = self.member_cursor(
             &wcdb,
             chatroom_id,
             member,
@@ -1086,64 +1066,56 @@ impl ServiceHub {
         let mut consumed = 0usize;
         let mut cursor = cursor_in;
         let mut has_more = false;
-        let result = (|| -> AppResult<()> {
-            while matched.len() < limit {
-                let (rows, batch_more) = wcdb
-                    .fetch_message_batch(db_cursor)
-                    .map_err(AppError::from_native)?;
-                if rows.is_empty() {
-                    has_more = false;
-                    break;
-                }
-                let mut start_index = 0usize;
-                if cursor > consumed {
-                    let skip = (cursor - consumed).min(rows.len());
-                    consumed += skip;
-                    start_index = skip;
-                    if start_index >= rows.len() {
-                        if !batch_more {
-                            has_more = false;
-                            break;
-                        }
-                        continue;
-                    }
-                }
-                let batch_len = rows.len();
-                for (index, row) in rows.into_iter().enumerate().skip(start_index) {
-                    consumed += 1;
-                    let sender = self.row_sender(&row, &my_wxid);
-                    let is_match = |s: &str, cache: &mut HashMap<String, bool>| -> bool {
-                        let key = s.trim().to_lowercase();
-                        !key.is_empty()
-                            && *cache.entry(key).or_insert_with(|| is_same_wxid(member, s))
-                    };
-                    if !sender.is_empty() && !is_match(&sender, &mut cache) {
-                        continue;
-                    }
-                    let msg = chat_msg::map_msg_row(row, &table_name, &my_wxid);
-                    if !is_match(msg.sender_username.as_deref().unwrap_or(""), &mut cache) {
-                        continue;
-                    }
-                    matched.push(msg);
-                    if matched.len() >= limit {
-                        cursor = consumed;
-                        has_more = index < batch_len - 1 || batch_more;
+        while matched.len() < limit {
+            let (rows, batch_more) = db_cursor.next_batch().map_err(AppError::from_native)?;
+            if rows.is_empty() {
+                has_more = false;
+                break;
+            }
+            let mut start_index = 0usize;
+            if cursor > consumed {
+                let skip = (cursor - consumed).min(rows.len());
+                consumed += skip;
+                start_index = skip;
+                if start_index >= rows.len() {
+                    if !batch_more {
+                        has_more = false;
                         break;
                     }
+                    continue;
                 }
+            }
+            let batch_len = rows.len();
+            for (index, row) in rows.into_iter().enumerate().skip(start_index) {
+                consumed += 1;
+                let sender = self.row_sender(&row, &my_wxid);
+                let is_match = |s: &str, cache: &mut HashMap<String, bool>| -> bool {
+                    let key = s.trim().to_lowercase();
+                    !key.is_empty() && *cache.entry(key).or_insert_with(|| is_same_wxid(member, s))
+                };
+                if !sender.is_empty() && !is_match(&sender, &mut cache) {
+                    continue;
+                }
+                let msg = chat_msg::map_msg_row(row, &table_name, &my_wxid);
+                if !is_match(msg.sender_username.as_deref().unwrap_or(""), &mut cache) {
+                    continue;
+                }
+                matched.push(msg);
                 if matched.len() >= limit {
-                    break;
-                }
-                cursor = consumed;
-                if !batch_more {
-                    has_more = false;
+                    cursor = consumed;
+                    has_more = index < batch_len - 1 || batch_more;
                     break;
                 }
             }
-            Ok(())
-        })();
-        let _ = wcdb.close_message_cursor(db_cursor);
-        result?;
+            if matched.len() >= limit {
+                break;
+            }
+            cursor = consumed;
+            if !batch_more {
+                has_more = false;
+                break;
+            }
+        }
         Ok(MemberMessages {
             messages: matched,
             has_more,

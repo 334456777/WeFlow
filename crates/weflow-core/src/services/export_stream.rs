@@ -26,6 +26,7 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Condvar, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
+use weflow_native::msg::MessageCursor;
 use weflow_native::msg_row::MsgRow;
 use weflow_native::wcdb::Wcdb;
 
@@ -121,9 +122,7 @@ fn read_pages<T: Send, R>(
         .map_err(AppError::from_native)?;
     let cpus = std::thread::available_parallelism().map_or(2, |n| n.get());
     let workers = (cpus, max_workers);
-    let result = read_cursor(wcdb, cursor, req, opts, workers, with_finisher, f);
-    let _ = wcdb.close_message_cursor(cursor);
-    result
+    read_cursor(wcdb, &cursor, req, opts, workers, with_finisher, f)
 }
 
 /// 共 `pages` 页时的（一开始读取的工作线程数，最多的工作线程数）。
@@ -153,7 +152,7 @@ fn worker_counts(
 /// 按 CPU 数和工作线程上限算出工作线程数（见 [`worker_counts`]），读取已打开的 `cursor`。
 fn read_cursor<T: Send, R>(
     wcdb: &Wcdb,
-    cursor: i64,
+    cursor: &MessageCursor<'_>,
     req: &MessageExportRequest,
     opts: &CollectOptions<'_>,
     (cpus, max_workers): (usize, usize),
@@ -162,10 +161,8 @@ fn read_cursor<T: Send, R>(
 ) -> AppResult<R> {
     let started = Instant::now();
     let stale_before = wcdb.stale_reruns();
-    let (total, batch) = wcdb
-        .message_cursor_len(cursor)
-        .map_err(AppError::from_native)?;
-    let pages = total.div_ceil(batch.max(1));
+    let total = cursor.message_count().map_err(AppError::from_native)?;
+    let pages = total.div_ceil(cursor.batch_size());
     let (initial, workers) = worker_counts(
         pages,
         std::env::var(WORKERS_ENV).ok().as_deref(),
@@ -178,7 +175,6 @@ fn read_cursor<T: Send, R>(
     let captions: OnceLock<HashMap<String, String>> = OnceLock::new();
     let load_captions = || wcdb.emoticon_captions().unwrap_or_default();
     let page_source = PageSource {
-        wcdb,
         cursor,
         req,
         opts,
@@ -224,8 +220,7 @@ fn read_cursor<T: Send, R>(
 
 /// 工作线程读取、解析一页所需的东西。
 struct PageSource<'a> {
-    wcdb: &'a Wcdb,
-    cursor: i64,
+    cursor: &'a MessageCursor<'a>,
     req: &'a MessageExportRequest,
     opts: &'a CollectOptions<'a>,
     captions: &'a OnceLock<HashMap<String, String>>,
@@ -256,10 +251,7 @@ impl PageSource<'_> {
     fn read(&self, page: usize) -> AppResult<ParsedPage> {
         let t = Instant::now();
         // 类型化的行（#491）：它们的文字移进消息里
-        let rows = self
-            .wcdb
-            .fetch_message_page(self.cursor, page)
-            .map_err(AppError::from_native)?;
+        let rows = self.cursor.page(page).map_err(AppError::from_native)?;
         let fetch = t.elapsed();
         let scanned = rows.len();
         let (start, end) = (self.req.start, self.req.end);
@@ -771,7 +763,7 @@ mod tests {
             let panicked = catch_unwind(AssertUnwindSafe(|| {
                 read_cursor(
                     &wcdb,
-                    cursor,
+                    &cursor,
                     &req,
                     &opts,
                     (16, MAX_WORKERS),
@@ -852,7 +844,7 @@ mod tests {
                 )
                 .unwrap();
             let before = wcdb.stale_reruns();
-            let got = read_cursor(&wcdb, cursor, &req, &opts, (16, 2), as_is, |pages| {
+            let got = read_cursor(&wcdb, &cursor, &req, &opts, (16, 2), as_is, |pages| {
                 let mut got: Vec<(i64, String)> = Vec::new();
                 for (n, page) in pages.enumerate() {
                     if n % 3 == 0 && n < 15 {
@@ -871,7 +863,6 @@ mod tests {
                 got
             })
             .unwrap();
-            let _ = wcdb.close_message_cursor(cursor);
             assert_eq!(got.len(), 40_000, "every message once");
             assert!(
                 got.iter()
