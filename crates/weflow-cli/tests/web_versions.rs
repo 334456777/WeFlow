@@ -3,6 +3,8 @@
 //! 什么版本也没有时只运行命令 API，版本的安装、选定和清理，以及别的 weflow 留下的、用不了的版本被跳过。
 #![expect(clippy::unwrap_used, reason = "测试辅助函数用 panic 让测试失败")]
 
+#[cfg(unix)]
+mod browser;
 mod stop;
 
 use std::collections::HashMap;
@@ -207,17 +209,7 @@ impl Server {
     }
 
     fn start_with(home: &Path, registry: &str, token: &str, extra: &[&str]) -> Self {
-        // 关掉原图自动下载：否则 Windows 上的服务会去挂钩本机上正在运行的、真正的微信
-        cli(
-            home,
-            registry,
-            &["config", "set", "serve_image_auto_download", "false"],
-        );
-        let mut command = weflow(home, registry);
-        let mut child = stop::prepare(&mut command)
-            .args(["--json", "serve", "--port", "0", "--api-token", token])
-            .args(extra)
-            .stdout(Stdio::null())
+        let mut child = Self::command(home, registry, token, extra)
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
@@ -236,6 +228,36 @@ impl Server {
             events,
             started,
         }
+    }
+
+    /// 同 [`Server::start`]，服务的 stderr 是伪终端，打开浏览器的程序换成 `opener`（见 [`browser`]）。
+    #[cfg(unix)]
+    fn start_on_terminal(home: &Path, registry: &str, opener: &browser::Opener) -> Self {
+        let mut command = Self::command(home, registry, TOKEN, &[]);
+        command.envs(opener.env());
+        let (child, events) = browser::spawn_on_terminal(command);
+        let started = Self::wait_in(&events, "server_started");
+        Self {
+            child,
+            events,
+            started,
+        }
+    }
+
+    /// 在 `home` 上运行 `weflow --json serve` 的命令，令牌为 `token`，另加参数 `extra`；不要 stdout。
+    fn command(home: &Path, registry: &str, token: &str, extra: &[&str]) -> Command {
+        // 关掉原图自动下载：否则 Windows 上的服务会去挂钩本机上正在运行的、真正的微信
+        cli(
+            home,
+            registry,
+            &["config", "set", "serve_image_auto_download", "false"],
+        );
+        let mut command = weflow(home, registry);
+        stop::prepare(&mut command)
+            .args(["--json", "serve", "--port", "0", "--api-token", token])
+            .args(extra)
+            .stdout(Stdio::null());
+        command
     }
 
     fn wait_in(events: &mpsc::Receiver<Value>, kind: &str) -> Value {
@@ -382,6 +404,45 @@ fn while_the_webui_downloads_its_address_asks_again() {
         "{raw}"
     );
     assert_eq!(server.send("POST", "/ui/", "").0, 405);
+}
+
+/// 在终端上启动的 `serve` 启动时没有网页、在后台下载时，下载完成后在浏览器中打开网页；
+/// 启动时已经显示着另一个版本的，启动时打开一次，下载完成后不再打开（#146）。
+#[cfg(unix)]
+#[test]
+fn on_a_terminal_the_downloaded_webui_opens_unless_one_was_shown() {
+    use std::time::Instant;
+
+    let version = built_in();
+    let reg = registry(&["0.0.8", &version]);
+    // 等到打开过网页，再稍等：之后不会再打开
+    let opened = |opener: &browser::Opener| {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while opener.opened().is_empty() {
+            assert!(Instant::now() < deadline, "the browser was not opened");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        std::thread::sleep(Duration::from_secs(1));
+        opener.opened()
+    };
+
+    let home = temp_root("browser-downloaded");
+    let opener = browser::Opener::new(&home, home.join("opened.txt"));
+    let server = Server::start_on_terminal(&home, &reg, &opener);
+    assert_eq!(server.started["ui"], false);
+    assert_eq!(server.started["uiDownloading"], version.as_str());
+    let ready = server.wait("webui_ready");
+    assert_eq!(opened(&opener), [ready["uiUrl"].as_str().unwrap()]);
+    drop(server);
+
+    let home = temp_root("browser-shown");
+    cli(&home, &reg, &["web", "install", "0.0.8"]);
+    let opener = browser::Opener::new(&home, home.join("opened.txt"));
+    let server = Server::start_on_terminal(&home, &reg, &opener);
+    assert_eq!(server.started["uiVersion"], "0.0.8");
+    assert_eq!(server.started["uiDownloading"], version.as_str());
+    server.wait("webui_ready");
+    assert_eq!(opened(&opener), [server.started["uiUrl"].as_str().unwrap()]);
 }
 
 #[test]
