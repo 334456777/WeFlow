@@ -22,7 +22,7 @@ on:
       - "!crates/weflow-core/src/export_msg/moments.html"
       - "!crates/weflow-core/src/export_msg/colours.css"
       - "!crates/weflow-core/src/export_msg/build.mjs"
-      # 模糊测试，不属于根目录的工作区：下面的作业不编译它，由 docs_consistency 检查它的 Rust 代码的注释
+      # 模糊测试，不属于根目录的工作区：Linux 的 `make ci` 之后编译它，docs_consistency 检查它的 Rust 代码的注释
       - "fuzz/**"
       - "Cargo.toml"
       - "Cargo.lock"
@@ -111,6 +111,15 @@ jobs:
 
       - name: make ci
         run: make ci
+
+      # `fuzz/` 是单独的工作区，`make ci` 不编译它：这里只编译、不运行，用到的接口变了，或根目录的依赖变了而
+      # `fuzz/Cargo.lock` 没有同步，在这里报告（#1573）。`fuzzing` 模块只在 `cfg(fuzzing)` 下编译；
+      # 在仓库根目录运行，用根目录的稳定版而不是 `fuzz/` 的 nightly
+      - name: Check the fuzz targets
+        if: matrix.os == 'ubuntu-latest'
+        env:
+          RUSTFLAGS: --cfg fuzzing
+        run: cargo check --locked --manifest-path fuzz/Cargo.toml --all-targets
 
       # Intel Mac 上的 `key db` 用 DTrace 读密钥，要 root 和关闭的 SIP：GitHub 的 macOS runner 可以免密码使用 sudo，
       # Intel 镜像的 SIP 是关闭的。以 root 只运行读取真实调用的那个测试（#1489），测试程序用 `make ci` 编译好的那个；

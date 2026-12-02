@@ -51,7 +51,7 @@ description: 给 WeFlow 的 Rust 代码写测试：选哪一层、用合成账�
 
 [`fuzz/`](../../../fuzz/Cargo.toml) 是 cargo-fuzz 的目标，每个目标是 `fuzz_targets/` 下的一个文件，开头的 `//!` 写明输入的格式和检查的性质。
 
-- 只能在 Linux 或 macOS 上运行，Windows 上在 WSL 里运行，不在 CI 中运行。WSL 里把仓库复制到 WSL 自己的磁盘上再编译（见 [weflow-cross-platform](../weflow-cross-platform/SKILL.md#windows-上用-wsl)），命令前加 `RUSTC_WRAPPER=`。
+- 只能在 Linux 或 macOS 上运行，Windows 上在 WSL 里运行。CI 不运行它，只在 Linux 的 `make ci` 之后编译（[`ci.yml`](../../../.github/workflows/ci.yml) 的 `Check the fuzz targets`，[#1573](https://github.com/334456777/WeFlow/issues/1573)）：改了它用到的接口、或根目录的依赖变了而 `fuzz/Cargo.lock` 没有同步，在那里报告。本地的检查命令相同：`RUSTFLAGS="--cfg fuzzing" cargo check --locked --manifest-path fuzz/Cargo.toml --all-targets`，Windows 上在 WSL 里运行。WSL 里把仓库复制到 WSL 自己的磁盘上再编译（见 [weflow-cross-platform](../weflow-cross-platform/SKILL.md#windows-上用-wsl)），命令前加 `RUSTC_WRAPPER=`。
 - `fuzz/` 是单独的工作区：命令都在 `fuzz/` 下运行，rustup 才会用 `fuzz/rust-toolchain.toml` 的 nightly（在仓库根目录运行时用的是稳定版，`-Zsanitizer` 报错）。第一次运行前 `cargo install cargo-fuzz --locked`。
 - 种子语料由 `cargo run --release --example seeds` 生成，写到 `fuzz/corpus/<目标>/seed-*`：来自基准账号的生成器和测试数据，不放真实数据。语料和崩溃的输入（`fuzz/artifacts/`）不进仓库。
 
