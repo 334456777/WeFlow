@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Map, Value};
 use tokio::sync::broadcast;
+use weflow_native::msg_row::MsgRow;
 
 use crate::chat_msg::{self, ChatMessage};
 use crate::config::keys::{self, Setting};
@@ -167,15 +168,6 @@ fn extract_revoked_message_id(m: &ChatMessage) -> Option<String> {
         .into_iter()
         .map(|tag| normalize_id_token(&push_xml_value(content, tag)))
         .find(|c| !c.is_empty())
-}
-
-/// 按消息在会话中的位置比较：创建时间、`sort_seq`、本地 ID，最后是 `message_key`。
-fn compare_position(a: &ChatMessage, b: &ChatMessage) -> std::cmp::Ordering {
-    a.create_time
-        .cmp(&b.create_time)
-        .then(a.sort_seq.cmp(&b.sort_seq))
-        .then(a.local_id.cmp(&b.local_id))
-        .then_with(|| a.message_key.cmp(&b.message_key))
 }
 
 /// 推送中显示的 `m` 的文字（[`chat_msg::summary_line`]）。
@@ -467,7 +459,7 @@ impl PushEngine {
     }
 
     /// `session_id` 中在 `since` 及之后发出、符合 `condition`（对消息表 `m` 的 SQL 条件）的消息，
-    /// 每个消息表最多 `limit` 条，按位置排序。
+    /// 每个消息表最多 `limit` 条，按聊天窗口的顺序从旧到新。
     fn messages_where(
         &self,
         session_id: &str,
@@ -478,12 +470,11 @@ impl PushEngine {
         let Ok(wcdb) = self.hub.open_wcdb_pub() else {
             return Vec::new();
         };
-        let Ok(rows) = wcdb.messages_where(session_id, since, condition, limit) else {
+        let Ok(mut rows) = wcdb.messages_where(session_id, since, condition, limit) else {
             return Vec::new();
         };
-        let mut msgs = chat_msg::map_msg_rows(rows, session_id, &self.hub.my_wxid_pub());
-        msgs.sort_by(compare_position);
-        msgs
+        rows.sort_by(MsgRow::oldest_first);
+        chat_msg::map_msg_rows(rows, session_id, &self.hub.my_wxid_pub())
     }
 
     /// `since` 之后的撤回提示，每个消息表最多 [`DIRECT_REVOKE_SCAN_LIMIT`] 条。
@@ -997,7 +988,6 @@ impl PushBroker {
 mod tests {
     use super::*;
     use weflow_native::fixture::{ContactSpec, Fixture, MsgSpec, RoomSpec, SessionSpec, TestDir};
-    use weflow_native::msg_row::MsgRow;
 
     fn row(local_id: i64, create_time: i64, local_type: i64, content: &str) -> MsgRow {
         MsgRow {
@@ -2037,5 +2027,45 @@ mod tests {
         assert_eq!(session_type("a@chatroom"), "group");
         assert_eq!(session_type("gh_x"), "official");
         assert_eq!(session_type("wxid_a"), "other");
+    }
+
+    /// 按条件读到的消息按聊天窗口的顺序排：不同的消息库合在一起，没有 `sort_seq`（null 或 0）的按发送时间（#1558）。
+    #[test]
+    fn messages_read_by_a_condition_come_in_the_order_of_the_chat_window() {
+        let root = TestDir::new("weflow-push-order");
+        let text = |id: i64, at: i64| MsgSpec::text(id, PEER, at, "x");
+        let engine = engine_on(
+            &root,
+            |f| {
+                write_peer(
+                    f,
+                    "x",
+                    vec![
+                        text(1, 100).with_sort_seq(100_000),
+                        text(2, 101).with_sort_seq(101_000),
+                        text(6, 104).with_sort_seq(102_500),
+                    ],
+                    0,
+                );
+                f.message_shard(
+                    1,
+                    &[(
+                        PEER,
+                        vec![
+                            text(3, 101).without_sort_seq(),
+                            text(4, 101).with_sort_seq(0),
+                            text(5, 102).with_sort_seq(102_900),
+                        ],
+                    )],
+                );
+            },
+            |_| {},
+        );
+        let ids: Vec<i64> = engine
+            .messages_where(PEER, 0, "1", 10)
+            .iter()
+            .map(|m| m.local_id)
+            .collect();
+        assert_eq!(ids, [1, 2, 3, 4, 6, 5]);
     }
 }

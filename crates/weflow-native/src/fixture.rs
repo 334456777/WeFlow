@@ -184,6 +184,8 @@ pub struct MsgSpec {
     pub source: String,
     /// 不是微信通常的 `create_time * 1000` 时的 `sort_seq`。
     pub sort_seq: Option<i64>,
+    /// 不写 `sort_seq`（`NULL`），不论 [`sort_seq`](Self::sort_seq) 是什么。
+    pub null_sort_seq: bool,
     /// 消息的 `packed_info_data` 列（protobuf），其中有媒体文件的名字；没有时写 `NULL`。
     pub packed_info: Option<Vec<u8>>,
     /// 代替 `content` 原样写进 `message_content` 的字节，如解压不出来的 zstd 数据。
@@ -203,6 +205,7 @@ impl MsgSpec {
             compressed: false,
             source: String::new(),
             sort_seq: None,
+            null_sort_seq: false,
             packed_info: None,
             raw_content: None,
         }
@@ -215,6 +218,11 @@ impl MsgSpec {
     /// 改用这个 `sort_seq`。
     pub fn with_sort_seq(mut self, sort_seq: i64) -> Self {
         self.sort_seq = Some(sort_seq);
+        self
+    }
+    /// 不写 `sort_seq`。
+    pub fn without_sort_seq(mut self) -> Self {
+        self.null_sort_seq = true;
         self
     }
     /// 改用这个 `packed_info_data`。
@@ -953,13 +961,13 @@ impl Fixture {
                             None if m.compressed => Box::new(zstd::encode_all(m.content.as_bytes(), 1).unwrap()),
                             None => Box::new(m.content.clone()),
                         };
+                        let sort_seq = (!m.null_sort_seq).then(|| m.sort_seq.unwrap_or(m.create_time * 1000));
                         c.execute(
                             &format!(
                                 "insert into \"{table}\"(local_id, server_id, local_type, sort_seq, real_sender_id, create_time, status, message_content, source, \
                                  packed_info_data) values (?1,?2,?3,?4,?5,?6,2,?7,?8,?9)"
                             ),
-                            params![m.local_id, m.server_id, m.local_type, m.sort_seq.unwrap_or(m.create_time * 1000), sender, m.create_time, content, m.source,
-                                    m.packed_info],
+                            params![m.local_id, m.server_id, m.local_type, sort_seq, sender, m.create_time, content, m.source, m.packed_info],
                         )
                         .unwrap();
                     }

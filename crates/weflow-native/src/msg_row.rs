@@ -40,7 +40,8 @@ pub(crate) struct RowContext<'a> {
     pub(crate) observe: &'a dyn Fn(Anomaly),
 }
 
-fn sort_key(sort_seq: i64, create_time: i64, local_id: i64) -> (i64, i64, i64) {
+/// 聊天窗口中的排序键 `(sort_seq, create_time, local_id)`：没有 `sort_seq`（0）的消息按 `create_time * 1000` 排。
+pub(crate) fn sort_key(sort_seq: i64, create_time: i64, local_id: i64) -> (i64, i64, i64) {
     // 换算成毫秒会溢出的时间饱和到它所在的一端，与 SQLite 溢出成 REAL 后的排序一致
     let seq = if sort_seq == 0 {
         create_time.saturating_mul(1000)
@@ -263,6 +264,12 @@ impl MsgRow {
         )
     }
 
+    /// 两行在聊天窗口中从旧到新的先后：先比较位置的排序键（见 [`MsgPos`]），排序键相同的按分片号升序，
+    /// 与按 [`Order::OldestFirst`](crate::msg::Order::OldestFirst) 读取的游标相同。
+    pub fn oldest_first(&self, other: &Self) -> std::cmp::Ordering {
+        (self.key(), self.shard).cmp(&(other.key(), other.shard))
+    }
+
     /// 按原值取的 `(local_id, sort_seq)`，缺失时为 0：微信的搜索索引用它标识一条消息。
     pub(crate) fn index_key(&self) -> (i64, i64) {
         (self.local_id, self.sort_seq.unwrap_or(0))
@@ -348,6 +355,104 @@ mod tests {
     fn rows_without_a_sort_seq_are_placed_by_their_send_time() {
         assert_eq!(sort_key(0, 10, 3), (10_000, 10, 3));
         assert_eq!(sort_key(10_005, 10, 3), (10_005, 10, 3));
+    }
+
+    /// 没有 `sort_seq`（null 或 0）的行与有 `sort_seq` 的行按同一个键比较：
+    /// 夹在 `sort_seq` 与时间不一致的两行之间也不会成环（#1558）。
+    #[test]
+    fn a_row_without_a_sort_seq_is_compared_by_its_send_time() {
+        let row = |local_id, sort_seq, create_time| MsgRow {
+            local_id,
+            sort_seq,
+            create_time: Some(create_time),
+            ..MsgRow::default()
+        };
+        let sorted = |mut rows: Vec<MsgRow>| {
+            rows.sort_by(MsgRow::oldest_first);
+            rows.iter().map(|r| r.local_id).collect::<Vec<_>>()
+        };
+        for missing in [None, Some(0)] {
+            let sequenced = row(1, Some(1_700_000_001_001), 1_700_000_001);
+            let later = row(2, missing, 1_700_000_002);
+            let earlier = row(3, missing, 1_700_000_001);
+            assert_eq!(sorted(vec![later, sequenced, earlier]), [3, 1, 2]);
+            // 时间依次为 10、5、1，`sort_seq` 依次为 1、没有、2：没有的按 5000 排
+            let rows = [row(1, Some(1), 10), row(2, missing, 5), row(3, Some(2), 1)];
+            for order in [
+                [0, 1, 2],
+                [0, 2, 1],
+                [1, 0, 2],
+                [1, 2, 0],
+                [2, 0, 1],
+                [2, 1, 0],
+            ] {
+                let rows = order.iter().map(|&i| rows[i].clone()).collect();
+                assert_eq!(sorted(rows), [1, 3, 2], "{missing:?} {order:?}");
+            }
+        }
+    }
+
+    /// 性质测试用的一行：`sort_seq` 缺失、为 0、为负、与时间不一致，或者是毫秒的发送时间加一个计数；
+    /// 取值的范围小，让相同的键常见，另有任意的整数。
+    fn any_row() -> impl proptest::strategy::Strategy<Value = MsgRow> {
+        use proptest::prelude::*;
+        let create_time = prop_oneof![
+            4 => prop::option::of(0_i64..4),
+            1 => any::<i64>().prop_map(Some),
+        ];
+        (create_time, 0_i64..3, 0_i64..3, 0_u32..3)
+            .prop_flat_map(|(create_time, count, local_id, shard)| {
+                let sent = create_time.unwrap_or(0).saturating_mul(1000);
+                let sort_seq = prop_oneof![
+                    Just(None),
+                    Just(Some(0)),
+                    Just(Some(sent.saturating_add(count))),
+                    (-2_i64..4_002).prop_map(Some),
+                    any::<i64>().prop_map(Some),
+                ];
+                (Just(create_time), sort_seq, Just(local_id), Just(shard))
+            })
+            .prop_map(|(create_time, sort_seq, local_id, shard)| MsgRow {
+                local_id,
+                sort_seq,
+                create_time,
+                shard,
+                ..MsgRow::default()
+            })
+    }
+
+    proptest::proptest! {
+        #![proptest_config(crate::property_cases(512))]
+
+        /// 任意三行的先后是全序：反对称、传递，键不同的行与键的顺序一致，只有键和分片号都相同的行不分先后；
+        /// 缺失的 `sort_seq` 写成 0 或毫秒的发送时间，先后不变（#1558）。
+        #[test]
+        fn any_rows_are_in_one_total_order(
+            (a, b, c) in (any_row(), any_row(), any_row()),
+        ) {
+            use std::cmp::Ordering;
+            for (x, y, z) in [(&a, &b, &c), (&b, &c, &a), (&c, &a, &b), (&c, &b, &a), (&b, &a, &c), (&a, &c, &b)] {
+                let order = x.oldest_first(y);
+                proptest::prop_assert_eq!(order, y.oldest_first(x).reverse(), "{:?} {:?}", x, y);
+                if order.is_le() && y.oldest_first(z).is_le() {
+                    proptest::prop_assert!(x.oldest_first(z).is_le(), "{:?} {:?} {:?}", x, y, z);
+                }
+                if x.key() != y.key() {
+                    proptest::prop_assert_eq!(order, x.key().cmp(&y.key()), "{:?} {:?}", x, y);
+                }
+                proptest::prop_assert_eq!(
+                    order == Ordering::Equal,
+                    x.key() == y.key() && x.shard == y.shard,
+                    "{:?} {:?}", x, y
+                );
+                if x.sort_seq.unwrap_or(0) == 0 {
+                    for sort_seq in [None, Some(0), Some(x.key().0)] {
+                        let same = MsgRow { sort_seq, ..x.clone() };
+                        proptest::prop_assert_eq!(same.oldest_first(y), order, "{:?} {:?}", same, y);
+                    }
+                }
+            }
+        }
     }
 }
 

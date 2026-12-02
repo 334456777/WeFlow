@@ -4621,7 +4621,7 @@
           "sortSeq": {
             "type": "integer",
             "format": "int64",
-            "description": "消息在聊天窗口中的排序位置，通常是毫秒的发送时间加一个计数。"
+            "description": "消息在聊天窗口中的排序位置，通常是毫秒的发送时间加一个计数；微信没有保存时是毫秒的发送时间。"
           },
           "isSend": {
             "type": "integer",
@@ -6175,7 +6175,7 @@
           "sortSeq": {
             "type": "integer",
             "format": "int64",
-            "description": "消息在聊天窗口中的排序位置，通常是毫秒的发送时间加一个计数。"
+            "description": "消息在聊天窗口中的排序位置，通常是毫秒的发送时间加一个计数；微信没有保存时是毫秒的发送时间。"
           },
           "isSend": {
             "type": "integer",
