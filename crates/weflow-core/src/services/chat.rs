@@ -1350,7 +1350,7 @@ impl ServiceHub {
         min_time: i64,
         limit: i32,
     ) -> AppResult<Vec<ChatMessage>> {
-        let cursor = wcdb
+        let (rows, _) = wcdb
             .open_message_cursor(
                 session_id,
                 limit,
@@ -1359,10 +1359,8 @@ impl ServiceHub {
                 0,
                 Columns::All,
             )
+            .and_then(|mut cursor| cursor.next_batch())
             .map_err(AppError::from_native)?;
-        let fetched = wcdb.fetch_message_batch(cursor);
-        let _ = wcdb.close_message_cursor(cursor);
-        let (rows, _) = fetched.map_err(AppError::from_native)?;
         let mut msgs = chat_msg::map_msg_rows(rows, session_id, &self.my_wxid_cleaned());
         msgs.sort_by(oldest_first);
         Ok(msgs)

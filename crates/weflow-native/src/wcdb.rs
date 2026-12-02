@@ -11,7 +11,7 @@ use serde_json::Value;
 
 use crate::contact::distinct_usernames;
 use crate::db::Account;
-use crate::msg::Order;
+use crate::msg::{MessageCursor, Order};
 use crate::msg_row::{Columns, MsgRow};
 
 /// 账号数据库的一组，供 [`Wcdb::prefetch`] 使用。
@@ -258,8 +258,7 @@ impl Wcdb {
         self.account()?.message_by_server_id(session_id, svrid)
     }
 
-    /// 在会话中 `begin` 到 `end` 之间（秒；0 表示不限）的消息上打开游标，
-    /// 返回游标的 ID（见 [`Account::open_message_cursor`]）。
+    /// 在会话中 `begin` 到 `end` 之间（秒；0 表示不限）的消息上打开游标（见 [`Account::open_message_cursor`]）。
     pub fn open_message_cursor(
         &self,
         session_id: &str,
@@ -268,7 +267,7 @@ impl Wcdb {
         begin: i32,
         end: i32,
         columns: Columns,
-    ) -> Result<i64> {
+    ) -> Result<MessageCursor<'_>> {
         self.account()?
             .open_message_cursor(session_id, batch_size, order, begin, end, columns)
     }
@@ -280,7 +279,7 @@ impl Wcdb {
         batch_size: i32,
         begin: i32,
         end: i32,
-    ) -> Result<i64> {
+    ) -> Result<MessageCursor<'_>> {
         self.account()?
             .open_export_cursor(session_id, batch_size, begin, end)
     }
@@ -294,29 +293,9 @@ impl Wcdb {
         range: (i32, i32),
         columns: Columns,
         senders: crate::msg::SenderFilter<'_>,
-    ) -> Result<i64> {
+    ) -> Result<MessageCursor<'_>> {
         self.account()?
             .open_message_cursor_for_senders(session_id, batch_size, order, range, columns, senders)
-    }
-
-    /// 返回下一批行，以及是否还有剩余。
-    pub fn fetch_message_batch(&self, cursor: i64) -> Result<(Vec<MsgRow>, bool)> {
-        self.account()?.fetch_message_batch(cursor)
-    }
-
-    /// 游标的消息数和每批的大小（见 [`Account::message_cursor_len`]）。
-    pub fn message_cursor_len(&self, cursor: i64) -> Result<(usize, usize)> {
-        self.account()?.message_cursor_len(cursor)
-    }
-
-    /// 游标的第 `page` 批，不移动游标（见 [`Account::fetch_message_page`]）。
-    pub fn fetch_message_page(&self, cursor: i64, page: usize) -> Result<Vec<MsgRow>> {
-        self.account()?.fetch_message_page(cursor, page)
-    }
-
-    /// 关闭游标，释放它持有的资源（见 [`Account::close_message_cursor`]）。
-    pub fn close_message_cursor(&self, cursor: i64) -> Result<()> {
-        self.account()?.close_message_cursor(cursor)
     }
 
     /// 设置数据库为这个句柄的查询最多打开的连接数（见 [`Account::set_read_connections`]）。

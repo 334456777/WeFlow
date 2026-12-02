@@ -1,8 +1,8 @@
-//! 会话消息的游标：游标的键（从行或 `sort_seq` 索引读取）和游标的分页。
+//! 会话消息的游标（[`MessageCursor`]）：游标的键（从行或 `sort_seq` 索引读取）和游标的分页。
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{LazyLock, Mutex, MutexGuard};
 
 use anyhow::{anyhow, Context, Result};
 
@@ -38,26 +38,62 @@ fn exact_key_table(t: &MsgTable) -> bool {
         .is_ok_and(|set| set.contains(&(t.db.clone(), t.table.clone())))
 }
 
-struct MessageCursor {
+/// 会话消息的游标：打开时列出范围内的全部消息，内存中只保存它们的排序键，读某一批时才读出行。
+///
+/// 排序键归游标所有，游标离开作用域时（包括中途返回、提前跳出循环和 panic）随它释放，不需要另外关闭。
+///
+/// 依次读用 [`next_batch`](Self::next_batch) 或 [`into_batches`](Self::into_batches)；
+/// 几个线程同时读时共享游标的引用，用 [`page`](Self::page)。
+#[must_use = "a cursor reads nothing until its batches are read"]
+pub struct MessageCursor<'a> {
+    account: &'a Account,
     tables: Vec<MsgTable>,
-    keys: Vec<Key>,
+    listed: Mutex<Listed>,
+    /// 下一次 [`next_batch`](Self::next_batch) 从第几条消息读起。
     pos: usize,
     batch: usize,
     /// 游标的页读取的列。
     columns: Columns,
-    /// 每张表一项：它的键是否来自 `sort_seq` 索引（[`Account::open_export_cursor`]），还要与读到的行核对。
-    derived: Vec<bool>,
     range: (i64, i64),
     order: Order,
-    /// 从行重新读取键（[`Account::rekey`]）期间持有：几个线程的页同时发现同一张表的键不对时，
+    /// 从行重新读取键（[`rekey`](Self::rekey)）期间持有：几个线程的页同时发现同一张表的键不对时，
     /// 等待同一次扫描，而不是各自扫描整张表。
-    rekeying: Arc<Mutex<()>>,
+    rekeying: Mutex<()>,
+    /// 测试用它的弱引用判断游标是否已经释放。
+    #[cfg(test)]
+    alive: std::sync::Arc<()>,
 }
 
-#[derive(Default)]
-pub struct Cursors {
-    next: i64,
-    open: HashMap<i64, MessageCursor>,
+/// 游标列出的消息；重新读取某张表的键（[`MessageCursor::rekey`]）时改写。
+struct Listed {
+    keys: Vec<Key>,
+    /// 每张表一项：它的键是否来自 `sort_seq` 索引（[`Account::open_export_cursor`]），还要与读到的行核对。
+    derived: Vec<bool>,
+}
+
+/// 游标的一批在读取之前的样子，以及它在游标中的位置。
+struct Batch {
+    keys: Vec<Key>,
+    /// 取这批键时的 [`Listed::derived`]。
+    derived: Vec<bool>,
+    /// 这一批之后的消息从第几条开始。
+    end: usize,
+    /// 这一批之后还有没有消息。
+    more: bool,
+}
+
+/// 只显示游标的大小和位置，不显示表名和键。
+impl std::fmt::Debug for MessageCursor<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MessageCursor")
+            .field("tables", &self.tables.len())
+            .field("pos", &self.pos)
+            .field("batch", &self.batch)
+            .field("columns", &self.columns)
+            .field("range", &self.range)
+            .field("order", &self.order)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Account {
@@ -65,7 +101,7 @@ impl Account {
     ///
     /// # Errors
     ///
-    /// 某个消息库无法读取（打开、解密或查询失败），或者游标的锁已中毒。
+    /// 某个消息库无法读取（打开、解密或查询失败）。
     pub fn open_message_cursor(
         &self,
         session_id: &str,
@@ -74,7 +110,7 @@ impl Account {
         begin: i32,
         end: i32,
         columns: Columns,
-    ) -> Result<i64> {
+    ) -> Result<MessageCursor<'_>> {
         self.open_cursor(
             session_id,
             batch,
@@ -96,14 +132,14 @@ impl Account {
     ///
     /// # Errors
     ///
-    /// 某个消息库无法读取（打开、解密或查询失败），或者游标的锁已中毒。
+    /// 某个消息库无法读取（打开、解密或查询失败）。
     pub fn open_export_cursor(
         &self,
         session_id: &str,
         batch: i32,
         begin: i32,
         end: i32,
-    ) -> Result<i64> {
+    ) -> Result<MessageCursor<'_>> {
         self.open_cursor(
             session_id,
             batch,
@@ -121,7 +157,7 @@ impl Account {
     ///
     /// # Errors
     ///
-    /// 某个消息库无法读取（打开、解密或查询失败），或者游标的锁已中毒。
+    /// 某个消息库无法读取（打开、解密或查询失败）。
     pub fn open_message_cursor_for_senders(
         &self,
         session_id: &str,
@@ -130,7 +166,7 @@ impl Account {
         range: (i32, i32),
         columns: Columns,
         senders: SenderFilter<'_>,
-    ) -> Result<i64> {
+    ) -> Result<MessageCursor<'_>> {
         self.open_cursor(
             session_id,
             batch,
@@ -149,7 +185,7 @@ impl Account {
         (begin, end): (i32, i32),
         columns: Columns,
         listed: CursorKeys<'_>,
-    ) -> Result<i64> {
+    ) -> Result<MessageCursor<'_>> {
         let (senders, derive) = match listed {
             CursorKeys::All => (None, false),
             CursorKeys::Senders(s) => (Some(s), false),
@@ -197,27 +233,19 @@ impl Account {
             keys.extend(self.table_keys(t, idx, (begin, end), &who)?);
         }
         sort_keys(&mut keys, order);
-        let mut cursors = self
-            .cursors
-            .lock()
-            .map_err(|_| anyhow!("cursor lock poisoned"))?;
-        cursors.next += 1;
-        let id = cursors.next;
-        cursors.open.insert(
-            id,
-            MessageCursor {
-                tables,
-                keys,
-                pos: 0,
-                batch: usize::try_from(batch.max(1)).unwrap_or(1),
-                columns,
-                derived,
-                range: (begin, end),
-                order,
-                rekeying: Arc::default(),
-            },
-        );
-        Ok(id)
+        Ok(MessageCursor {
+            account: self,
+            tables,
+            listed: Mutex::new(Listed { keys, derived }),
+            pos: 0,
+            batch: usize::try_from(batch.max(1)).unwrap_or(1),
+            columns,
+            range: (begin, end),
+            order,
+            rekeying: Mutex::default(),
+            #[cfg(test)]
+            alive: std::sync::Arc::default(),
+        })
     }
 
     /// 从行读取 `t` 中 `create_time` 在 `(begin, end)` 范围内的键（`who` 是附加的 `where` 条件）。
@@ -290,58 +318,136 @@ impl Account {
             Ok(keys)
         })
     }
+}
+
+impl<'a> MessageCursor<'a> {
+    /// 游标的消息数。
+    ///
+    /// # Errors
+    ///
+    /// 游标的锁已中毒。
+    pub fn message_count(&self) -> Result<usize> {
+        Ok(self.listed()?.keys.len())
+    }
+
+    /// 每批的条数（至少为 1）：按游标的顺序，每批取这么多条消息。
+    pub fn batch_size(&self) -> usize {
+        self.batch
+    }
+
+    /// 下一批行，以及后面是否还有。
+    ///
+    /// # Errors
+    ///
+    /// 游标的锁已中毒，某个消息库无法读取，或者导出游标重读键后分页改变（[`KEYS_CHANGED`]）。
+    pub fn next_batch(&mut self) -> Result<(Vec<MsgRow>, bool)> {
+        let batch = self.batch_from(self.pos)?;
+        self.pos = batch.end;
+        Ok((self.read(&batch)?, batch.more))
+    }
+
+    /// 一批一批地读到后面没有了为止，即依次调用 [`next_batch`](Self::next_batch)：一条消息也没有时同样有一批，是空的；
+    /// 读某一批失败时返回错误，之后不再读。
+    ///
+    /// 迭代器拥有游标，丢弃迭代器时游标一起释放。
+    pub fn into_batches(mut self) -> impl Iterator<Item = Result<Vec<MsgRow>>> + 'a {
+        let mut more = true;
+        std::iter::from_fn(move || {
+            if !more {
+                return None;
+            }
+            let batch = self.next_batch();
+            more = matches!(batch, Ok((_, true)));
+            Some(batch.map(|(rows, _)| rows))
+        })
+    }
+
+    /// 游标的第 `page` 批（即第 `page + 1` 次调用 [`next_batch`](Self::next_batch) 返回的行），
+    /// 不移动游标：几个线程可以同时读同一个游标的不同批。超出末尾时为空。
+    ///
+    /// # Errors
+    ///
+    /// 同 [`next_batch`](Self::next_batch)。
+    pub fn page(&self, page: usize) -> Result<Vec<MsgRow>> {
+        let batch = self.batch_from(page.saturating_mul(self.batch))?;
+        self.read(&batch)
+    }
+
+    fn listed(&self) -> Result<MutexGuard<'_, Listed>> {
+        self.listed
+            .lock()
+            .map_err(|_| anyhow!("cursor lock poisoned"))
+    }
+
+    /// 从第 `start` 条消息开始的一批。
+    fn batch_from(&self, start: usize) -> Result<Batch> {
+        let listed = self.listed()?;
+        let start = start.min(listed.keys.len());
+        let end = start.saturating_add(self.batch).min(listed.keys.len());
+        Ok(Batch {
+            keys: listed.keys[start..end].to_vec(),
+            derived: listed.derived.clone(),
+            end,
+            more: end < listed.keys.len(),
+        })
+    }
+
+    /// `batch` 的行，按它的键的顺序。读到的行表明某些表的键与实际不符时重新读取这些表的键。
+    fn read(&self, batch: &Batch) -> Result<Vec<MsgRow>> {
+        let (rows, mismatched) = self.rows_for_keys(&batch.keys, &batch.derived)?;
+        if !mismatched.is_empty() {
+            self.rekey(&mismatched)?;
+        }
+        Ok(rows)
+    }
 
     /// 某一页的行表明 `fix`（表的序号）中各表从 `sort_seq` 索引得到的键与实际不符：从这些表的行重新读取键，
     /// 并记住这些表；其他表保留原来的键，仍然继续核对。重读改变了分页时返回 [`KEYS_CHANGED`]。
-    fn rekey(&self, cursor: i64, fix: &[usize]) -> Result<()> {
-        let rekeying = self.cursor_field(cursor, |c| c.rekeying.clone())?;
-        let _one_at_a_time = rekeying
+    fn rekey(&self, fix: &[usize]) -> Result<()> {
+        let _one_at_a_time = self
+            .rekeying
             .lock()
             .map_err(|_| anyhow!("rekey lock poisoned"))?;
         // 等待期间别的页已经修正过的表不再处理
-        let (tables, range, order, fix) = self.cursor_field(cursor, |c| {
-            let fix: Vec<usize> = fix.iter().copied().filter(|&idx| c.derived[idx]).collect();
-            (c.tables.clone(), c.range, c.order, fix)
-        })?;
+        let fix: Vec<usize> = {
+            let listed = self.listed()?;
+            let derived = |idx: &usize| listed.derived[*idx];
+            fix.iter().copied().filter(derived).collect()
+        };
         if fix.is_empty() {
             return Ok(());
         }
         if let Ok(mut set) = EXACT_KEY_TABLES.lock() {
             for &idx in &fix {
-                set.insert((tables[idx].db.clone(), tables[idx].table.clone()));
+                let t = &self.tables[idx];
+                set.insert((t.db.clone(), t.table.clone()));
             }
         }
         let mut exact: Vec<(usize, Vec<Key>)> = Vec::with_capacity(fix.len());
         for &idx in &fix {
-            exact.push((idx, self.table_keys(&tables[idx], idx, range, "")?));
+            let t = &self.tables[idx];
+            exact.push((idx, self.account.table_keys(t, idx, self.range, "")?));
         }
-        let mut cursors = self
-            .cursors
-            .lock()
-            .map_err(|_| anyhow!("cursor lock poisoned"))?;
-        let c = cursors
-            .open
-            .get_mut(&cursor)
-            .ok_or_else(|| anyhow!("unknown message cursor {cursor}"))?;
+        let mut listed = self.listed()?;
         // 行是从可能比游标更新的快照读出的：之后微信新加的行不加入，被删除的行保留原来的键（哪一页都读不到它），
         // 与打开游标时读取键的结果一致。所以只有索引给错的顺序才会改变分页。
         for (idx, table) in &mut exact {
-            let listed: HashMap<i64, Key> = c
+            let before: HashMap<i64, Key> = listed
                 .keys
                 .iter()
                 .filter(|k| k.3 == *idx)
                 .map(|k| (k.2, *k))
                 .collect();
-            table.retain(|k| listed.contains_key(&k.2));
+            table.retain(|k| before.contains_key(&k.2));
             let found: HashSet<i64> = table.iter().map(|k| k.2).collect();
             table.extend(
-                listed
+                before
                     .iter()
                     .filter(|(local, _)| !found.contains(local))
                     .map(|(_, k)| *k),
             );
         }
-        let mut keys: Vec<Key> = c
+        let mut keys: Vec<Key> = listed
             .keys
             .iter()
             .filter(|k| !exact.iter().any(|(idx, _)| *idx == k.3))
@@ -349,15 +455,16 @@ impl Account {
             .collect();
         for (idx, table) in exact {
             keys.extend(table);
-            c.derived[idx] = false;
+            listed.derived[idx] = false;
         }
-        sort_keys(&mut keys, order);
-        let same_pages = c.keys.len() == keys.len()
-            && c.keys
+        sort_keys(&mut keys, self.order);
+        let same_pages = listed.keys.len() == keys.len()
+            && listed
+                .keys
                 .iter()
                 .zip(&keys)
                 .all(|(a, b)| (a.2, a.3) == (b.2, b.3));
-        c.keys = keys;
+        listed.keys = keys;
         if same_pages {
             Ok(())
         } else {
@@ -365,109 +472,8 @@ impl Account {
         }
     }
 
-    /// 对打开的游标 `cursor` 调用 `read`。
-    fn cursor_field<T>(&self, cursor: i64, read: impl FnOnce(&MessageCursor) -> T) -> Result<T> {
-        let cursors = self
-            .cursors
-            .lock()
-            .map_err(|_| anyhow!("cursor lock poisoned"))?;
-        let c = cursors
-            .open
-            .get(&cursor)
-            .ok_or_else(|| anyhow!("unknown message cursor {cursor}"))?;
-        Ok(read(c))
-    }
-
-    /// 下一批行，以及后面是否还有。
-    ///
-    /// # Errors
-    ///
-    /// 游标没有打开或游标的锁已中毒，某个消息库无法读取，或者导出游标重读键后分页改变（[`KEYS_CHANGED`]）。
-    pub fn fetch_message_batch(&self, cursor: i64) -> Result<(Vec<MsgRow>, bool)> {
-        let (tables, chunk, columns, more, derived) = {
-            let mut cursors = self
-                .cursors
-                .lock()
-                .map_err(|_| anyhow!("cursor lock poisoned"))?;
-            let c = cursors
-                .open
-                .get_mut(&cursor)
-                .ok_or_else(|| anyhow!("unknown message cursor {cursor}"))?;
-            let end = (c.pos + c.batch).min(c.keys.len());
-            let chunk = c.keys[c.pos..end].to_vec();
-            c.pos = end;
-            (
-                c.tables.clone(),
-                chunk,
-                c.columns,
-                c.pos < c.keys.len(),
-                c.derived.clone(),
-            )
-        };
-        let (rows, mismatched) = self.rows_for_keys(&tables, &chunk, columns, &derived)?;
-        if !mismatched.is_empty() {
-            self.rekey(cursor, &mismatched)?;
-        }
-        Ok((rows, more))
-    }
-
-    /// 游标的消息数和每批的条数：按游标的顺序，每批取这么多条消息。
-    ///
-    /// # Errors
-    ///
-    /// 游标没有打开，或者游标的锁已中毒。
-    pub fn message_cursor_len(&self, cursor: i64) -> Result<(usize, usize)> {
-        let cursors = self
-            .cursors
-            .lock()
-            .map_err(|_| anyhow!("cursor lock poisoned"))?;
-        let c = cursors
-            .open
-            .get(&cursor)
-            .ok_or_else(|| anyhow!("unknown message cursor {cursor}"))?;
-        Ok((c.keys.len(), c.batch))
-    }
-
-    /// 游标的第 `page` 批（即第 `page + 1` 次调用 [`fetch_message_batch`](Self::fetch_message_batch) 返回的行），
-    /// 不移动游标：几个线程可以同时读同一个游标的不同批。超出末尾时为空。
-    ///
-    /// # Errors
-    ///
-    /// 同 [`fetch_message_batch`](Self::fetch_message_batch)。
-    pub fn fetch_message_page(&self, cursor: i64, page: usize) -> Result<Vec<MsgRow>> {
-        let (tables, chunk, columns, derived) = {
-            let cursors = self
-                .cursors
-                .lock()
-                .map_err(|_| anyhow!("cursor lock poisoned"))?;
-            let c = cursors
-                .open
-                .get(&cursor)
-                .ok_or_else(|| anyhow!("unknown message cursor {cursor}"))?;
-            let start = page.saturating_mul(c.batch).min(c.keys.len());
-            let end = start.saturating_add(c.batch).min(c.keys.len());
-            (
-                c.tables.clone(),
-                c.keys[start..end].to_vec(),
-                c.columns,
-                c.derived.clone(),
-            )
-        };
-        let (rows, mismatched) = self.rows_for_keys(&tables, &chunk, columns, &derived)?;
-        if !mismatched.is_empty() {
-            self.rekey(cursor, &mismatched)?;
-        }
-        Ok(rows)
-    }
-
     /// 按 `keys` 的顺序读出的行，以及键来自 `sort_seq` 索引（`derived`）、且有某一行的键与列出它时的键不同的表。
-    fn rows_for_keys(
-        &self,
-        tables: &[MsgTable],
-        keys: &[Key],
-        columns: Columns,
-        derived: &[bool],
-    ) -> Result<(Vec<MsgRow>, Vec<usize>)> {
+    fn rows_for_keys(&self, keys: &[Key], derived: &[bool]) -> Result<(Vec<MsgRow>, Vec<usize>)> {
         let listed: HashMap<(usize, i64), (i64, i64)> = keys
             .iter()
             .filter(|k| derived.get(k.3).copied().unwrap_or(false))
@@ -480,10 +486,11 @@ impl Account {
         }
         let mut fetched: HashMap<(usize, i64), MsgRow> = HashMap::new();
         for (idx, ids) in by_shard {
-            let t = &tables[idx];
+            let t = &self.tables[idx];
             let list = ids.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
-            let sql = Self::select_sql_of(t, &format!("where m.local_id in ({list})"), columns);
-            for r in self.read_rows(t, &sql, &[])? {
+            let tail = format!("where m.local_id in ({list})");
+            let sql = Account::select_sql_of(t, &tail, self.columns);
+            for r in self.account.read_rows(t, &sql, &[])? {
                 let (seq, create, local) = r.key();
                 if listed
                     .get(&(idx, local))
@@ -501,20 +508,6 @@ impl Account {
             .collect();
         Ok((rows, mismatched))
     }
-
-    /// 丢弃游标和它保存的排序键；关闭没有打开的游标时什么也不做。
-    ///
-    /// # Errors
-    ///
-    /// 游标的锁已中毒。
-    pub fn close_message_cursor(&self, cursor: i64) -> Result<()> {
-        self.cursors
-            .lock()
-            .map_err(|_| anyhow!("cursor lock poisoned"))?
-            .open
-            .remove(&cursor);
-        Ok(())
-    }
 }
 
 #[cfg(test)]
@@ -528,6 +521,7 @@ mod tests {
     use crate::msg::table_name_for;
     use crate::msg::tests::{account, keyed_account, texts, CIPHER, DAY, T0};
     use crate::sqlcipher::testutil::{encrypt_db, plain_db_with};
+    use std::sync::{Arc, Weak};
 
     /// `wxid_bob` 的消息分在 `shards` 各个分片里的账号，每次调用用自己的目录。
     fn export_world(tag: &str, shards: &[Vec<crate::fixture::MsgSpec>]) -> (TestDir, Account) {
@@ -549,16 +543,15 @@ mod tests {
         (root, acct)
     }
 
-    fn cursor_state(acct: &Account, id: i64) -> (Vec<Key>, Vec<bool>) {
-        let cursors = acct.cursors.lock().unwrap();
-        let c = &cursors.open[&id];
-        (c.keys.clone(), c.derived.clone())
+    fn cursor_state(cursor: &MessageCursor<'_>) -> (Vec<Key>, Vec<bool>) {
+        let listed = cursor.listed().unwrap();
+        (listed.keys.clone(), listed.derived.clone())
     }
 
-    fn page_ids(acct: &Account, id: i64) -> Result<Vec<i64>> {
+    fn page_ids(cursor: &MessageCursor<'_>) -> Result<Vec<i64>> {
         let mut ids = Vec::new();
         for page in 0.. {
-            let rows = acct.fetch_message_page(id, page)?;
+            let rows = cursor.page(page)?;
             if rows.is_empty() {
                 return Ok(ids);
             }
@@ -603,7 +596,7 @@ mod tests {
             .open_message_cursor("wxid_bob", 2, Order::OldestFirst, 0, 0, Columns::All)
             .unwrap();
         assert_eq!(
-            cursor_state(&acct, exact).0,
+            cursor_state(&exact).0,
             vec![
                 (-1, T0 + 3, 4, 0),
                 (T0 * 1000 + 9, T0, 1, 0),
@@ -616,7 +609,7 @@ mod tests {
         );
         let fast = acct.open_export_cursor("wxid_bob", 2, 0, 0).unwrap();
         assert_eq!(
-            cursor_state(&acct, fast).0,
+            cursor_state(&fast).0,
             vec![
                 (-1, T0 + 3, 4, 0),
                 (0, 0, 5, 0),
@@ -627,14 +620,10 @@ mod tests {
                 ((T0 + 2) * 1000, T0 + 2, 3, 0),
             ]
         );
-        assert!(acct
-            .fetch_message_page(fast, 0)
-            .unwrap_err()
-            .to_string()
-            .contains(KEYS_CHANGED));
+        assert!(fast.page(0).unwrap_err().to_string().contains(KEYS_CHANGED));
         let again = acct.open_export_cursor("wxid_bob", 2, 0, 0).unwrap();
-        assert_eq!(cursor_state(&acct, again).0, cursor_state(&acct, exact).0);
-        assert_eq!(page_ids(&acct, again).unwrap(), vec![4, 1, 2, 3, 5, 6, 7]);
+        assert_eq!(cursor_state(&again).0, cursor_state(&exact).0);
+        assert_eq!(page_ids(&again).unwrap(), vec![4, 1, 2, 3, 5, 6, 7]);
     }
 
     #[test]
@@ -650,9 +639,9 @@ mod tests {
         let cursor = acct
             .open_export_cursor("wxid_bob", 2, (T0 + 100) as i32, (T0 + 100) as i32)
             .unwrap();
-        assert_eq!(acct.message_cursor_len(cursor).unwrap().0, 1,
+        assert_eq!(cursor.message_count().unwrap(), 1,
             "the real timestamp is inside the range even though the index-derived timestamp is outside");
-        assert_eq!(page_ids(&acct, cursor).unwrap(), vec![1]);
+        assert_eq!(page_ids(&cursor).unwrap(), vec![1]);
     }
 
     #[test]
@@ -686,17 +675,14 @@ mod tests {
                 .open_message_cursor("wxid_bob", 2, Order::OldestFirst, b, e, Columns::All)
                 .unwrap();
             let fast = acct.open_export_cursor("wxid_bob", 2, b, e).unwrap();
-            let (exact_keys, _) = cursor_state(&acct, exact);
-            let (fast_keys, derived) = cursor_state(&acct, fast);
+            let (exact_keys, _) = cursor_state(&exact);
+            let (fast_keys, derived) = cursor_state(&fast);
             assert_eq!(fast_keys, exact_keys, "range {begin}..{end}");
             let expected_derived = vec![begin == 0 && end == 0; 2];
             assert_eq!(derived, expected_derived);
+            assert_eq!(page_ids(&fast).unwrap(), page_ids(&exact).unwrap());
             assert_eq!(
-                page_ids(&acct, fast).unwrap(),
-                page_ids(&acct, exact).unwrap()
-            );
-            assert_eq!(
-                cursor_state(&acct, fast).1,
+                cursor_state(&fast).1,
                 expected_derived,
                 "the rows agreed with the keys"
             );
@@ -715,15 +701,15 @@ mod tests {
                 text(3, T0 + 60),
             ]],
         );
-        let id = acct.open_export_cursor("wxid_bob", 2, 0, 0).unwrap();
+        let cursor = acct.open_export_cursor("wxid_bob", 2, 0, 0).unwrap();
         let scans = || TABLE_SCANS.with(std::cell::Cell::get);
         let before = scans();
         // 两页同时发现这张表不符合规则：第二页等待第一页的扫描
-        acct.rekey(id, &[0]).unwrap();
-        acct.rekey(id, &[0]).unwrap();
+        cursor.rekey(&[0]).unwrap();
+        cursor.rekey(&[0]).unwrap();
         assert_eq!(scans() - before, 1, "the table was read once");
-        assert_eq!(cursor_state(&acct, id).1, vec![false]);
-        assert_eq!(page_ids(&acct, id).unwrap(), vec![1, 2, 3]);
+        assert_eq!(cursor_state(&cursor).1, vec![false]);
+        assert_eq!(page_ids(&cursor).unwrap(), vec![1, 2, 3]);
     }
 
     #[test]
@@ -742,13 +728,13 @@ mod tests {
                 vec![text(11, T0 + 70), text(12, T0 + 80)],
             ],
         );
-        let id = acct.open_export_cursor("wxid_bob", 2, 0, 0).unwrap();
+        let cursor = acct.open_export_cursor("wxid_bob", 2, 0, 0).unwrap();
         assert_eq!(
-            page_ids(&acct, id).unwrap(),
+            page_ids(&cursor).unwrap(),
             vec![1, 2, 3, 11, 12],
             "the pages did not change"
         );
-        let (keys, derived) = cursor_state(&acct, id);
+        let (keys, derived) = cursor_state(&cursor);
         assert_eq!(
             derived,
             vec![false, true],
@@ -757,7 +743,7 @@ mod tests {
         assert_eq!(keys[1], ((T0 + 50) * 1000, T0 + 1, 2, 0));
         let again = acct.open_export_cursor("wxid_bob", 2, 0, 0).unwrap();
         assert_eq!(
-            cursor_state(&acct, again).1,
+            cursor_state(&again).1,
             vec![false, true],
             "the table is remembered"
         );
@@ -779,15 +765,15 @@ mod tests {
                 text(3, T0 + 60),
             ]],
         );
-        let id = acct.open_export_cursor("wxid_bob", 2, 0, 0).unwrap();
-        let (rows, more) = acct.fetch_message_batch(id).unwrap();
+        let mut cursor = acct.open_export_cursor("wxid_bob", 2, 0, 0).unwrap();
+        let (rows, more) = cursor.next_batch().unwrap();
         assert_eq!((ids(&rows), more), (vec![1, 2], true));
         assert_eq!(
-            cursor_state(&acct, id).1,
+            cursor_state(&cursor).1,
             vec![false],
             "the table was read again"
         );
-        let (rows, more) = acct.fetch_message_batch(id).unwrap();
+        let (rows, more) = cursor.next_batch().unwrap();
         assert_eq!((ids(&rows), more), (vec![3], false));
 
         // `sort_seq` 相同，但消息 2 先发送：按行排是 2、1，按索引排是 1、2
@@ -800,8 +786,8 @@ mod tests {
                 text(3, T0 + 20),
             ]],
         );
-        let id = acct.open_export_cursor("wxid_bob", 2, 0, 0).unwrap();
-        let err = acct.fetch_message_batch(id).unwrap_err();
+        let mut cursor = acct.open_export_cursor("wxid_bob", 2, 0, 0).unwrap();
+        let err = cursor.next_batch().unwrap_err();
         assert!(err.to_string().contains(KEYS_CHANGED), "{err}");
     }
 
@@ -819,11 +805,11 @@ mod tests {
                 text(3, T0 + 20),
             ]],
         );
-        let id = acct.open_export_cursor("wxid_bob", 2, 0, 0).unwrap();
-        let err = page_ids(&acct, id).unwrap_err();
+        let cursor = acct.open_export_cursor("wxid_bob", 2, 0, 0).unwrap();
+        let err = page_ids(&cursor).unwrap_err();
         assert!(err.to_string().contains(KEYS_CHANGED), "{err}");
         let again = acct.open_export_cursor("wxid_bob", 2, 0, 0).unwrap();
-        assert_eq!(page_ids(&acct, again).unwrap(), vec![2, 1, 3]);
+        assert_eq!(page_ids(&again).unwrap(), vec![2, 1, 3]);
     }
 
     #[test]
@@ -852,7 +838,7 @@ mod tests {
         };
         f.message_shard(0, &[("wxid_bob", off(vec![]))]);
         let acct = Account::new(f.db_storage(), &f.key_hex()).unwrap();
-        let id = acct.open_export_cursor("wxid_bob", 2, 0, 0).unwrap();
+        let cursor = acct.open_export_cursor("wxid_bob", 2, 0, 0).unwrap();
         // 读第一页之前，微信又写了两条消息，其中一条在已列出的消息之间
         f.message_shard(
             0,
@@ -866,17 +852,17 @@ mod tests {
             .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(3600))
             .unwrap();
         assert_eq!(
-            page_ids(&acct, id).unwrap(),
+            page_ids(&cursor).unwrap(),
             vec![1, 2, 3],
             "the pages are the ones the cursor listed"
         );
         assert_eq!(
-            cursor_state(&acct, id).1,
+            cursor_state(&cursor).1,
             vec![false],
             "the table was read again"
         );
         let again = acct.open_export_cursor("wxid_bob", 2, 0, 0).unwrap();
-        assert_eq!(page_ids(&acct, again).unwrap(), vec![1, 4, 2, 3, 5]);
+        assert_eq!(page_ids(&again).unwrap(), vec![1, 4, 2, 3, 5]);
     }
 
     /// 不同数据库中相同的键（两个数据库都保存的同一条消息）在两个方向的游标里都按数据库编号升序出现，
@@ -886,10 +872,10 @@ mod tests {
         let row = vec![(1, "null".to_string(), (T0 + 5).to_string())];
         let (_dir, acct) = keyed_account("equal-keys", &[row.clone(), row]);
         for order in [Order::NewestFirst, Order::OldestFirst] {
-            let cursor = acct
+            let mut cursor = acct
                 .open_message_cursor("wxid_bob", 10, order, 0, 0, Columns::All)
                 .unwrap();
-            let (rows, _) = acct.fetch_message_batch(cursor).unwrap();
+            let (rows, _) = cursor.next_batch().unwrap();
             assert_eq!(
                 rows.iter().map(|r| r.shard).collect::<Vec<_>>(),
                 [0, 1],
@@ -943,10 +929,10 @@ mod tests {
                 row(1, 0, 1, "wxid_bob", "hello", 0),
             ]
         );
-        let cursor = acct
+        let mut cursor = acct
             .open_message_cursor("wxid_bob", 100, Order::NewestFirst, 0, 0, Columns::Lite)
             .unwrap();
-        let (lite, _) = acct.fetch_message_batch(cursor).unwrap();
+        let (lite, _) = cursor.next_batch().unwrap();
         let unpacked: Vec<MsgRow> = rows
             .iter()
             .cloned()
@@ -958,8 +944,8 @@ mod tests {
             .collect();
         assert_eq!(lite, unpacked);
         // 最早的在前
-        let export = acct.open_export_cursor("wxid_bob", 100, 0, 0).unwrap();
-        let (exported, _) = acct.fetch_message_batch(export).unwrap();
+        let mut export = acct.open_export_cursor("wxid_bob", 100, 0, 0).unwrap();
+        let (exported, _) = export.next_batch().unwrap();
         let sourceless: Vec<MsgRow> = rows
             .into_iter()
             .rev()
@@ -971,13 +957,13 @@ mod tests {
     #[test]
     fn cursor_walks_all_messages_in_order_across_shards() {
         let (_dir, acct) = account("cursor");
-        let c = acct
+        let mut c = acct
             .open_message_cursor("wxid_bob", 2, Order::OldestFirst, 0, 0, Columns::All)
             .unwrap();
         let mut all = Vec::new();
         let mut batches = 0;
         loop {
-            let (rows, more) = acct.fetch_message_batch(c).unwrap();
+            let (rows, more) = c.next_batch().unwrap();
             batches += 1;
             all.extend(texts(&rows));
             if !more {
@@ -986,33 +972,189 @@ mod tests {
         }
         assert_eq!(batches, 3);
         assert_eq!(all, ["hello", "img", "third", "fourth", "voice"]);
-        acct.close_message_cursor(c).unwrap();
-        assert!(acct.fetch_message_batch(c).is_err());
+    }
+
+    #[test]
+    fn batches_go_on_until_nothing_is_left() {
+        let (_dir, acct) = account("cursor-batches");
+        let open = |session: &str, batch: i32| {
+            acct.open_message_cursor(session, batch, Order::OldestFirst, 0, 0, Columns::All)
+                .unwrap()
+        };
+        let batches = |cursor: MessageCursor<'_>| -> Vec<Vec<String>> {
+            cursor
+                .into_batches()
+                .map(|rows| texts(&rows.unwrap()))
+                .collect()
+        };
+        assert_eq!(
+            batches(open("wxid_bob", 2)),
+            [vec!["hello", "img"], vec!["third", "fourth"], vec!["voice"]]
+        );
+        // 最后一批正好满时，后面不再多读一批
+        assert_eq!(batches(open("wxid_bob", 5)).len(), 1);
+        assert_eq!(
+            batches(open("wxid_nobody", 2)),
+            [Vec::<String>::new()],
+            "a cursor without messages has one empty batch"
+        );
+        let mut cursor = open("wxid_bob", 2);
+        cursor.next_batch().unwrap();
+        assert_eq!(
+            batches(cursor),
+            [vec!["third", "fourth"], vec!["voice"]],
+            "the batches already read are not read again"
+        );
+    }
+
+    #[test]
+    fn batches_stop_at_the_one_that_failed() {
+        use crate::fixture::{MsgSpec, T0};
+        let text = |id: i64, at: i64| MsgSpec::text(id, "wxid_bob", at, "x");
+        // 读第一批时发现分页变了（见 `batches_read_in_order_check_the_keys_too`），后面还有消息
+        let seq = (T0 + 1) * 1000;
+        let (_dir, acct) = export_world(
+            "batch-error",
+            &[vec![
+                text(1, T0 + 9).with_sort_seq(seq),
+                text(2, T0 + 1).with_sort_seq(seq),
+                text(3, T0 + 20),
+            ]],
+        );
+        let cursor = acct.open_export_cursor("wxid_bob", 2, 0, 0).unwrap();
+        let read: Vec<Result<Vec<MsgRow>>> = cursor.into_batches().collect();
+        assert_eq!(read.len(), 1, "{read:?}");
+        let err = read[0].as_ref().unwrap_err();
+        assert!(err.to_string().contains(KEYS_CHANGED), "{err}");
+    }
+
+    /// 每批两条、共三批的游标，以及游标释放后失效的弱引用。
+    fn watched(acct: &Account) -> (MessageCursor<'_>, Weak<()>) {
+        let cursor = acct
+            .open_message_cursor("wxid_bob", 2, Order::OldestFirst, 0, 0, Columns::All)
+            .unwrap();
+        let alive = Arc::downgrade(&cursor.alive);
+        (cursor, alive)
+    }
+
+    #[test]
+    fn a_cursor_is_released_at_the_end_of_its_scope() {
+        let (_dir, acct) = account("cursor-scope");
+        let alive = {
+            let (mut cursor, alive) = watched(&acct);
+            cursor.next_batch().unwrap();
+            cursor.page(1).unwrap();
+            assert!(alive.upgrade().is_some(), "still in scope");
+            alive
+        };
+        assert!(alive.upgrade().is_none());
+    }
+
+    #[test]
+    fn a_cursor_is_released_with_its_batches() {
+        let (_dir, acct) = account("cursor-loop");
+        let (cursor, alive) = watched(&acct);
+        let mut read = 0;
+        for rows in cursor.into_batches() {
+            assert!(alive.upgrade().is_some(), "still reading");
+            read += rows.unwrap().len();
+        }
+        assert_eq!(read, 5);
+        assert!(alive.upgrade().is_none(), "read to the end");
+
+        let (cursor, alive) = watched(&acct);
+        let mut batches = 0;
+        for rows in cursor.into_batches() {
+            batches += 1;
+            if rows.unwrap().iter().any(|r| r.local_id == 1) {
+                break;
+            }
+        }
+        assert_eq!(batches, 1);
+        assert!(alive.upgrade().is_none(), "stopped early");
+    }
+
+    #[test]
+    fn a_cursor_is_released_when_an_error_is_passed_on() {
+        fn fail_midway(mut cursor: MessageCursor<'_>) -> Result<usize> {
+            let (rows, _) = cursor.next_batch()?;
+            let wanted = rows
+                .iter()
+                .find(|r| r.content == "voice")
+                .context("not in the first batch")?;
+            Ok(wanted.content.len() + cursor.page(1)?.len())
+        }
+        let (_dir, acct) = account("cursor-question-mark");
+        let (cursor, alive) = watched(&acct);
+        assert!(fail_midway(cursor).is_err());
+        assert!(alive.upgrade().is_none());
+    }
+
+    #[test]
+    fn a_cursor_is_released_by_a_panic() {
+        use std::panic::{catch_unwind, AssertUnwindSafe};
+        let (_dir, acct) = account("cursor-panic");
+        let (mut cursor, alive) = watched(&acct);
+        let outcome = catch_unwind(AssertUnwindSafe(move || {
+            cursor.next_batch().unwrap();
+            panic!("the caller failed between two batches");
+        }));
+        assert!(outcome.is_err());
+        assert!(alive.upgrade().is_none());
+
+        let (cursor, alive) = watched(&acct);
+        let outcome = catch_unwind(AssertUnwindSafe(move || {
+            for (n, rows) in cursor.into_batches().enumerate() {
+                rows.unwrap();
+                assert!(n < 1, "the caller failed at batch {n}");
+            }
+        }));
+        assert!(outcome.is_err());
+        assert!(alive.upgrade().is_none());
+        // 账号照常可用，之后打开的游标不受影响
+        let (cursor, _) = watched(&acct);
+        assert_eq!(cursor.into_batches().count(), 3);
+    }
+
+    #[test]
+    fn threads_share_one_cursor_and_release_it_once() {
+        let (_dir, acct) = account("cursor-shared");
+        let (cursor, alive) = watched(&acct);
+        std::thread::scope(|s| {
+            for page in 0..3 {
+                let cursor = &cursor;
+                s.spawn(move || assert!(!cursor.page(page).unwrap().is_empty()));
+            }
+        });
+        assert_eq!(
+            alive.strong_count(),
+            1,
+            "the threads borrowed the only cursor"
+        );
+        drop(cursor);
+        assert!(alive.upgrade().is_none());
     }
 
     #[test]
     fn pages_by_number_match_the_batches_and_leave_the_cursor_alone() {
         let (_dir, acct) = account("cursor-pages");
-        let c = acct
+        let mut c = acct
             .open_message_cursor("wxid_bob", 2, Order::OldestFirst, 0, 0, Columns::All)
             .unwrap();
-        assert_eq!(acct.message_cursor_len(c).unwrap(), (5, 2));
+        assert_eq!((c.message_count().unwrap(), c.batch_size()), (5, 2));
         // 乱序、重复和超出末尾的读取
-        let page = |i| texts(&acct.fetch_message_page(c, i).unwrap());
+        let page = |i| texts(&c.page(i).unwrap());
         assert_eq!(page(2), ["voice"]);
         assert_eq!(page(0), ["hello", "img"]);
         assert_eq!(page(1), ["third", "fourth"]);
         assert_eq!(page(1), ["third", "fourth"]);
         assert!(page(3).is_empty());
         // 顺序读取仍从开头开始
-        let (rows, more) = acct.fetch_message_batch(c).unwrap();
+        let (rows, more) = c.next_batch().unwrap();
         assert_eq!(
             (texts(&rows), more),
             (vec!["hello".to_string(), "img".into()], true)
         );
-        acct.close_message_cursor(c).unwrap();
-        assert!(acct.fetch_message_page(c, 0).is_err());
-        assert!(acct.message_cursor_len(c).is_err());
     }
 
     #[test]
@@ -1022,15 +1164,13 @@ mod tests {
         let c = acct
             .open_message_cursor("wxid_bob", 1, Order::OldestFirst, 0, 0, Columns::All)
             .unwrap();
-        let expected: Vec<Vec<String>> = (0..5)
-            .map(|i| texts(&acct.fetch_message_page(c, i).unwrap()))
-            .collect();
+        let expected: Vec<Vec<String>> = (0..5).map(|i| texts(&c.page(i).unwrap())).collect();
         std::thread::scope(|s| {
             for _ in 0..8 {
                 s.spawn(|| {
                     for round in 0..20 {
                         let i = round % 5;
-                        assert_eq!(texts(&acct.fetch_message_page(c, i).unwrap()), expected[i]);
+                        assert_eq!(texts(&c.page(i).unwrap()), expected[i]);
                     }
                 });
             }
@@ -1046,7 +1186,7 @@ mod tests {
         let (_dir, acct) = account("range");
         // [day1, day3]（含两端），最新的在前，精简行
         let (begin, end) = ((T0 + DAY) as i32, (T0 + DAY * 3) as i32);
-        let c = acct
+        let mut c = acct
             .open_message_cursor(
                 "wxid_bob",
                 10,
@@ -1056,7 +1196,7 @@ mod tests {
                 Columns::Lite,
             )
             .unwrap();
-        let (rows, more) = acct.fetch_message_batch(c).unwrap();
+        let (rows, more) = c.next_batch().unwrap();
         assert!(!more);
         assert_eq!(texts(&rows), ["fourth", "third", "img"]);
         let first = &rows[0];
@@ -1069,7 +1209,7 @@ mod tests {
         let (_dir, acct) = account("senders");
         let acct = acct.with_my_wxid(Some("wxid_me".into()));
         let read = |ok: &dyn Fn(&str) -> bool, mine: bool| -> Vec<String> {
-            let c = acct
+            let mut c = acct
                 .open_message_cursor_for_senders(
                     "wxid_bob",
                     100,
@@ -1079,8 +1219,7 @@ mod tests {
                     (ok, mine),
                 )
                 .unwrap();
-            let (rows, _) = acct.fetch_message_batch(c).unwrap();
-            acct.close_message_cursor(c).unwrap();
+            let (rows, _) = c.next_batch().unwrap();
             texts(&rows)
         };
         // wxid_bob 写了按时间排的第 1、3、5 条消息，其余的是 wxid_me 写的

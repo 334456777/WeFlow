@@ -18,31 +18,23 @@ use std::path::Path;
 use std::time::Instant;
 use weflow_core::config::{expand_home, resolve_account_dir, ConfigStore};
 use weflow_native::db::Account;
-use weflow_native::msg::Order;
+use weflow_native::msg::{MessageCursor, Order};
 use weflow_native::msg_row::Columns;
 
 fn number(row: &Value, field: &str) -> i64 {
     row[field].as_i64().unwrap_or(0)
 }
 
-fn cursor_digest(account: &Account, cursor: i64) -> Result<(usize, String)> {
+fn cursor_digest(cursor: MessageCursor<'_>) -> Result<(usize, String)> {
     let mut count = 0;
     let mut hash = Sha256::new();
-    let result = (|| -> Result<()> {
-        loop {
-            let (rows, more) = account.fetch_message_batch(cursor)?;
-            count += rows.len();
-            for row in &rows {
-                hash.update(format!("{row:?}").as_bytes());
-            }
-            if !more {
-                break;
-            }
+    for rows in cursor.into_batches() {
+        let rows = rows?;
+        count += rows.len();
+        for row in &rows {
+            hash.update(format!("{row:?}").as_bytes());
         }
-        Ok(())
-    })();
-    account.close_message_cursor(cursor)?;
-    result?;
+    }
     Ok((count, weflow_native::db::hex(&hash.finalize())))
 }
 
@@ -61,10 +53,7 @@ fn measure_cursors(
         let expected = usize::try_from(number(&case, "count"))?;
         let warm =
             account.open_message_cursor(session, 2000, Order::OldestFirst, 0, 0, Columns::All)?;
-        anyhow::ensure!(
-            cursor_digest(account, warm)?.0 == expected,
-            "warm-up count differs"
-        );
+        anyhow::ensure!(cursor_digest(warm)?.0 == expected, "warm-up count differs");
         for kind in ["exact", "export", "sender"] {
             for run in 1..=runs {
                 let started = Instant::now();
@@ -92,9 +81,9 @@ fn measure_cursors(
                 };
                 let keys = started.elapsed();
                 let first = Instant::now();
-                let _ = account.fetch_message_page(cursor, 0)?;
+                let _ = cursor.page(0)?;
                 let first = first.elapsed();
-                let signature = cursor_digest(account, cursor)?;
+                let signature = cursor_digest(cursor)?;
                 if kind != "sender" {
                     anyhow::ensure!(signature.0 == expected, "cursor count differs");
                 }
@@ -204,7 +193,7 @@ fn main() -> Result<()> {
                 for anomaly in &anomalies {
                     let time = i32::try_from(number(anomaly, "create_time"))?;
                     let fast = account.open_export_cursor(&session, 2000, time, time)?;
-                    let indexed = cursor_digest(&account, fast)?;
+                    let indexed = cursor_digest(fast)?;
                     let exact = account.open_message_cursor(
                         &session,
                         2000,
@@ -213,7 +202,7 @@ fn main() -> Result<()> {
                         time,
                         Columns::All,
                     )?;
-                    let exact = cursor_digest(&account, exact)?;
+                    let exact = cursor_digest(exact)?;
                     bounded_checks.push(
                         json!({"session": session, "time": time, "indexed_count": indexed.0,
                         "exact_count": exact.0, "ordered_rows_match": indexed == exact}),

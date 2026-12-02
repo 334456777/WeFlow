@@ -685,14 +685,9 @@ mod tests {
             proptest::prop_assert_eq!(every.len(), shards.iter().map(Vec::len).sum::<usize>());
             let cursor = acct.open_message_cursor("wxid_bob", batch, Order::NewestFirst, 0, 0, Columns::All).unwrap();
             let mut read = Vec::new();
-            loop {
-                let (rows, more) = acct.fetch_message_batch(cursor).unwrap();
-                read.extend(rows);
-                if !more {
-                    break;
-                }
+            for rows in cursor.into_batches() {
+                read.extend(rows.unwrap());
             }
-            acct.close_message_cursor(cursor).unwrap();
             proptest::prop_assert_eq!(read, every);
         }
     }
