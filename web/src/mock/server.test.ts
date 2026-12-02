@@ -1,5 +1,6 @@
+import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from '#test';
-import type { Job, ProfileSummary } from '../api/contract.gen';
+import type { DualReport, Job, ProfileSummary } from '../api/contract.gen';
 import type { Params, SampleAnswer } from '../api/client';
 import { savedKey } from '../api/setup';
 import { server } from './server';
@@ -17,6 +18,14 @@ const ask = <T>(method: 'GET' | 'POST' | 'PUT' | 'DELETE', path: string, params:
 /** 按 `Prefer: respond-async` 的要求启动一个作业。 */
 const start = (path: string, params: Params) => data<Job>(server.answer('POST', path, params, true));
 const at = (ms: number) => vi.setSystemTime(ms);
+
+const CONTRACT = JSON.parse(readFileSync(new URL('../../contract/openapi.json', import.meta.url), 'utf8'));
+/** 契约里类型 `type` 的字段 `field` 的说明中，第一段反引号里的格式，如 `MM/DD HH:MM`。 */
+const documentedFormat = (type: string, field: string): string =>
+  String(CONTRACT.components.schemas[type].properties[field].description).split('`')[1];
+/** `value` 是否符合 `format`：格式里的 Y、M、D、H、S 各对应一位数字，其余字符原样对应。 */
+const fits = (value: string, format: string) =>
+  value.length === format.length && [...format].every((c, i) => ('YMDHS'.includes(c) ? /\d/.test(value[i]) : c === value[i]));
 
 describe('the sample server (#896)', () => {
   it('keeps settings in the page: the startup options, a new profile set up step by step, the account cleared', () => {
@@ -131,5 +140,19 @@ describe('the sample server (#896)', () => {
 
   it('refuses the page\'s versions, which need a server', () => {
     expect(server.answer('GET', 'web/list', {}, false)).toEqual({ refused: true });
+  });
+
+  it('answers a dual report as the server does: the times in the contract\'s format, the sender only on the first chat', () => {
+    const format = documentedFormat('DualMessage', 'createTimeStr');
+    expect(documentedFormat('YearFirstChat', 'createTimeStr')).toBe(format);
+    const friend = 'wxid_sample_xiaolu';
+    const report = ask<DualReport>('POST', 'report/dual/generate', { friend, year: new Date().getFullYear() });
+    const year = report.yearFirstChat!;
+    const messages = [...report.firstChatMessages, ...year.firstThreeMessages];
+    expect([report.firstChat!, year, ...messages].map(m => m.createTimeStr).filter(s => !fits(s, format))).toEqual([]);
+    expect(report.firstChat!.senderUsername).toBe(friend);
+    expect(messages.filter(m => m.senderUsername !== undefined)).toEqual([]);
+    // 所有年份的报告没有「这一年」的第一次聊天
+    expect(ask<DualReport>('POST', 'report/dual/generate', { friend, year: 0 }).yearFirstChat).toBeNull();
   });
 });

@@ -115,10 +115,11 @@ export function dualReport(friend: string, year: number): DualReport {
     // 与服务端一样，只有第一次聊天的那一条写出发送者
     firstChat: { ...firsts[0], senderUsername: firsts[0].isSentByMe ? ME : friend },
     firstChatMessages: firsts,
-    yearFirstChat: {
+    // 所有年份的报告没有「这一年」，与服务端一样为 null
+    yearFirstChat: year ? {
       createTime: yearStart * 1000, createTimeStr: monthDayTimeOf(yearStart), content: story.newYear[0][0], isSentByMe: story.newYear[0][1], friendName: name, localType: 1,
       firstThreeMessages: yearFirsts,
-    },
+    } : null,
     stats: {
       totalMessages: Math.round(total * scale), totalWords: Math.round(total * 13.5 * scale), imageCount: Math.round(total * 0.08 * scale),
       voiceCount: Math.round(total * 0.022 * scale), emojiCount: Math.round(total * 0.053 * scale),
