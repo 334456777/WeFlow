@@ -166,25 +166,27 @@ pub(super) fn decode_html_entities_cow(text: &str) -> std::borrow::Cow<'_, str> 
     crate::xml::decode_entities(text)
 }
 
-/// 规范化消息内容：转义过的 XML 解开一层，见 [`normalize_app_message_cow`]。
+/// 规范化消息内容：整条转义过的 XML 解开一层，见 [`unescape_whole`]。
 pub(super) fn normalize_app_message_content(content: &str) -> String {
-    normalize_app_message_cow(content).into_owned()
+    unescape_whole(content).into_owned()
 }
 
-/// 内容中没有转义的 XML 时不复制的 [`normalize_app_message_content`]。
+/// 整条是转义过的 XML（去掉发送者之后以 `&lt;` 开头、以 `&gt;` 结尾）的 `content` 解开这一层，其他的原样返回。
+/// 每个实体只解码一次：其中的 `&amp;quot;` 得到 `&quot;`，不会在属性中间变成裸的 `"`（#922）。
 ///
-/// 同时含有 `&lt;` 和 `&gt;` 的内容视为转义过的 XML，解开一层：每个实体只解码一次，所以转义了两次的 XML
-/// 得到转义一次的（[`MsgXml::twice`] 再解开这一层），其中的 `&amp;quot;` 得到 `&quot;`，不会在属性中间变成裸的
-/// `"`（#922）。
-pub(super) fn normalize_app_message_cow(content: &str) -> std::borrow::Cow<'_, str> {
-    let has = |entity: &str| memchr::memmem::find(content.as_bytes(), entity.as_bytes()).is_some();
-    if has("&lt;") && has("&gt;") {
-        return crate::xml::decode_entities(content);
+/// 没有转义的 XML 不解开，其中的实体属于它的文字：`<title>` 等由 [`xml_text`] 解码；本身又是 XML 的值（引用的
+/// `<content>`、`<recorditem>`）由读它的地方解开它自己的一层（#1556）。解开的结果不再是整条转义过的，
+/// 所以再求一次不变。
+pub(crate) fn unescape_whole(content: &str) -> std::borrow::Cow<'_, str> {
+    let own = content[sender_prefix_len(content)..].trim();
+    if own.starts_with("&lt;") && own.ends_with("&gt;") {
+        crate::xml::decode_entities(content)
+    } else {
+        std::borrow::Cow::Borrowed(content)
     }
-    std::borrow::Cow::Borrowed(content)
 }
 
-/// `content` 规范化（[`normalize_app_message_cow`]）之后是否可能含有 `word`。规范化把每个实体换成 `<>&"'`
+/// `content` 规范化（[`unescape_whole`]）之后是否可能含有 `word`。规范化把每个实体换成 `<>&"'`
 /// 中的一个，所以结果中不含这几个字符的一段在 `content` 里原样存在：`word` 不含这几个字符时，在规范化之前搜一遍
 /// `content` 就能排除。
 fn normalized_may_contain(content: &str, word: &str) -> bool {
@@ -193,21 +195,14 @@ fn normalized_may_contain(content: &str, word: &str) -> bool {
 }
 
 /// 导出读取的一条消息的 XML：几个函数都要从内容求出的几项（规范化后的文字、`<appmsg>` 类型、是否为系统消息、
-/// 引用）在第一次被问到时求出，之后共用。
-///
-/// 有的函数读规范化一次的内容，有的读再规范化一次的（例如引用的文字从规范化后的内容再规范化一次后读取），
-/// 两者只在转义了两次的 XML 上不同，所以两份都保留：`once` 是规范化一次的内容，`twice` 是再规范化一次的。
+/// 引用）在第一次被问到时求出，之后共用，都从规范化的内容 [`once`](Self::once) 中读。
 pub struct MsgXml<'a> {
     content: &'a str,
     once: std::cell::OnceCell<std::borrow::Cow<'a, str>>,
-    /// `once` 再规范化一次的结果，只在有变化时保存。
-    twice: std::cell::OnceCell<Option<String>>,
-    app_type_twice: std::cell::OnceCell<String>,
-    /// `once` 和 `twice` 中的 `<refermsg>` 块。
-    refer_once: std::cell::OnceCell<Option<String>>,
-    refer_twice: std::cell::OnceCell<Option<String>>,
-    /// `once` 中的引用，从 `twice` 的 `<refermsg>` 读出。
-    quote_twice: std::cell::OnceCell<QuoteInfo>,
+    app_type: std::cell::OnceCell<String>,
+    /// `<refermsg>` 块。
+    refer: std::cell::OnceCell<Option<String>>,
+    quote: std::cell::OnceCell<QuoteInfo>,
     display: std::cell::OnceCell<Option<QuotedDisplay>>,
 }
 
@@ -226,11 +221,9 @@ impl<'a> MsgXml<'a> {
         Self {
             content,
             once: Default::default(),
-            twice: Default::default(),
-            app_type_twice: Default::default(),
-            refer_once: Default::default(),
-            refer_twice: Default::default(),
-            quote_twice: Default::default(),
+            app_type: Default::default(),
+            refer: Default::default(),
+            quote: Default::default(),
             display: Default::default(),
         }
     }
@@ -239,7 +232,7 @@ impl<'a> MsgXml<'a> {
     /// [`ExportMsg::xml_type`](super::ExportMsg::xml_type)，各格式和各函数不再重新求。
     pub fn of_export(msg: &'a super::ExportMsg) -> Self {
         Self {
-            app_type_twice: msg
+            app_type: msg
                 .xml_type
                 .clone()
                 .map(std::cell::OnceCell::from)
@@ -253,27 +246,14 @@ impl<'a> MsgXml<'a> {
         self.content
     }
 
-    /// 规范化一次的内容（[`normalize_app_message_content`]）。
+    /// 规范化的内容（[`unescape_whole`]）。
     pub fn once(&self) -> &str {
-        self.once
-            .get_or_init(|| normalize_app_message_cow(self.content))
+        self.once.get_or_init(|| unescape_whole(self.content))
     }
 
-    /// [`once`](Self::once) 再规范化一次的内容。
-    pub fn twice(&self) -> &str {
-        let twice = self
-            .twice
-            .get_or_init(|| match normalize_app_message_cow(self.once()) {
-                std::borrow::Cow::Borrowed(_) => None,
-                std::borrow::Cow::Owned(s) => Some(s),
-            });
-        twice.as_deref().unwrap_or_else(|| self.once())
-    }
-
-    /// 对 [`once`](Self::once) 求 [`extract_app_message_type`]，即在再规范化一次的内容中读类型。
+    /// 消息自己的 `<appmsg><type>`（[`app_type_in`]）。
     pub(crate) fn app_type_twice(&self) -> &str {
-        self.app_type_twice
-            .get_or_init(|| app_type_in(self.once(), self.twice()))
+        self.app_type.get_or_init(|| app_type_in(self.once()))
     }
 
     /// 消息是否为文字可读的系统消息：类型是系统消息（[`is_system_type`](super::kind::is_system_type)），
@@ -282,22 +262,16 @@ impl<'a> MsgXml<'a> {
         super::kind::is_system_type(local_type) || has_sysmsg(self.once())
     }
 
-    /// 对 [`once`](Self::once) 做 [`readable_system_once`](Self::readable_system_once) 的判断，
-    /// 即看再规范化一次的内容。
+    /// 同 [`readable_system_once`](Self::readable_system_once)。
     pub(crate) fn readable_system_twice(&self, local_type: i64) -> bool {
-        super::kind::is_system_type(local_type) || has_sysmsg(self.twice())
+        self.readable_system_once(local_type)
     }
 
-    /// 内容中是否可能有引用（见 [`normalized_may_contain`]）。
-    fn may_quote(&self) -> bool {
-        normalized_may_contain(self.content, "refermsg")
-    }
-
-    /// [`once`](Self::once) 中的 `<refermsg>` 块。
-    fn refer_once(&self) -> Option<&str> {
-        self.refer_once
+    /// `<refermsg>` 块；原文中没有 `refermsg` 这个词就没有（见 [`normalized_may_contain`]）。
+    fn refer(&self) -> Option<&str> {
+        self.refer
             .get_or_init(|| {
-                if self.may_quote() {
+                if normalized_may_contain(self.content, "refermsg") {
                     refermsg_xml(self.once())
                 } else {
                     None
@@ -306,36 +280,17 @@ impl<'a> MsgXml<'a> {
             .as_deref()
     }
 
-    /// [`twice`](Self::twice) 中的 `<refermsg>` 块。
-    fn refer_twice(&self) -> Option<&str> {
-        // 再规范化一次没有变化时，是同一个块
-        if std::ptr::eq(self.twice(), self.once()) {
-            return self.refer_once();
-        }
-        self.refer_twice
-            .get_or_init(|| {
-                if self.may_quote() {
-                    refermsg_xml(self.twice())
-                } else {
-                    None
-                }
-            })
-            .as_deref()
-    }
-
-    /// [`once`](Self::once) 中的引用（从 [`twice`](Self::twice) 的 `<refermsg>` 读出）：被引用的是谁、说了什么。
+    /// 内容中的引用：被引用的是谁、说了什么。
     pub(super) fn quote_twice(&self) -> &QuoteInfo {
-        self.quote_twice.get_or_init(|| {
-            self.refer_twice()
-                .map_or_else(QuoteInfo::empty, quote_info_of)
-        })
+        self.quote
+            .get_or_init(|| self.refer().map_or_else(QuoteInfo::empty, quote_info_of))
     }
 
     /// 内容所回复的消息，用来写回复的文字：回复本身的文字、被引用的人和被引用内容的预览；没有引用时为 `None`。
     pub fn quoted_display(&self) -> Option<&QuotedDisplay> {
         self.display
             .get_or_init(|| {
-                let refer = self.refer_once()?;
+                let refer = self.refer()?;
                 let info = self.quote_twice();
                 // 预览不会是空的：`quote_info_of` 写不出时为 `None`，按类型写的预览没有内容时写「[消息]」
                 let quoted_preview = info.content.clone().unwrap_or_else(|| {
@@ -355,12 +310,12 @@ impl<'a> MsgXml<'a> {
 
     /// 内容所回复的消息的服务器 ID（`<svrid>`）。
     pub fn reply_to_message_id(&self) -> Option<String> {
-        unsigned_token(&extract_xml_value(self.refer_once()?, "svrid"))
+        unsigned_token(&extract_xml_value(self.refer()?, "svrid"))
     }
 
     /// 内容所引用的消息的发送者 wxid：取 `<chatusr>`，没有时取 `<fromusr>`，`<fromusr>` 是群时为 `None`。
     pub fn quoted_sender_username(&self) -> Option<String> {
-        let refer = self.refer_once()?;
+        let refer = self.refer()?;
         let chat = extract_xml_value(refer, "chatusr");
         let from = extract_xml_value(refer, "fromusr");
         if !chat.trim().is_empty() {
@@ -432,16 +387,13 @@ fn sender_prefix(content: &str) -> Option<(&str, usize)> {
     ((newline > 0 || looks_like_id) && !content[end..].starts_with("//")).then_some((name, end))
 }
 
-/// 消息自己的 `<appmsg><type>`（先把内容规范化一次），读法见 [`app_type_in`]；没有时为空字符串。
+/// 消息自己的 `<appmsg><type>`（先规范化内容），读法见 [`app_type_in`]；没有时为空字符串。
 pub(super) fn extract_app_message_type(content: &str) -> String {
-    app_type_in(content, &normalize_app_message_cow(content))
+    app_type_in(&unescape_whole(content))
 }
 
-/// 已有规范化后的 `normalized` 时，对 `content` 求 [`extract_app_message_type`]。
-fn app_type_in(content: &str, normalized: &str) -> String {
-    if content.is_empty() {
-        return String::new();
-    }
+/// 已有规范化后的 `normalized` 时的 [`extract_app_message_type`]。
+fn app_type_in(normalized: &str) -> String {
     // 消息自己的 XML：回复的 `<refermsg>`、拍一拍的 `<patmsg>` 和聊天记录的 `<recorditem>` 里是别的消息，
     // 各有自己的 `<type>`，被引用消息的 `</appmsg>` 还会让 `<appmsg>` 提前结束，
     // 所以找 `<appmsg>` 之前先去掉它们（#1241）
@@ -1207,7 +1159,6 @@ mod tests {
         assert_eq!(normalize_app_message_content("a &amp; b"), "a &amp; b");
         let x = MsgXml::new("&lt;a&gt;&amp;lt;b&amp;gt;&lt;/a&gt;");
         assert_eq!(x.once(), "<a>&lt;b&gt;</a>");
-        assert_eq!(x.twice(), "<a><b></a>");
     }
 
     #[test]
@@ -1299,5 +1250,67 @@ mod tests {
         ));
         assert!(!is_readable_system_message(1, "<sysmsgé>"));
         assert!(is_readable_system_message(1, "<SYSMSG²>"));
+    }
+
+    /// 只有整条转义过的内容才解开一层：发送者行之后以 `&lt;` 开头、以 `&gt;` 结尾。没有转义的 XML 里，
+    /// 文字和被引用的内容中的实体原样保留（#1556）。
+    #[test]
+    fn only_content_escaped_as_a_whole_is_unescaped() {
+        for content in [
+            "<msg><appmsg><title>写 &lt;/title&gt; 就行</title></appmsg></msg>",
+            "<?xml version=\"1.0\"?>\n<msg><title>&lt;a&gt; &amp;lt;b</title></msg>",
+            "wxid_bob:\n<msg><title>&lt;a&gt;</title></msg>",
+            "<msg><refermsg><content>&lt;msg&gt;&lt;img/&gt;&lt;/msg&gt;</content></refermsg></msg>",
+            "<sysmsg><plain>&lt;a&gt; &amp;amp;</plain></sysmsg>",
+            "说 &lt;b&gt;",
+            "&lt;b&gt; 加入了群聊",
+        ] {
+            assert_eq!(normalize_app_message_content(content), content);
+            assert_eq!(MsgXml::new(content).once(), content);
+        }
+        for (content, want) in [
+            (
+                "&lt;msg&gt;&lt;title&gt;A &amp;amp; B&lt;/title&gt;&lt;/msg&gt;",
+                "<msg><title>A &amp; B</title></msg>",
+            ),
+            ("wxid_bob:\n&lt;msg/&gt;", "wxid_bob:\n<msg/>"),
+            (" \n&lt;msg/&gt;\n", " \n<msg/>\n"),
+            (
+                "&lt;?xml version=&quot;1.0&quot;?&gt;\n&lt;msg/&gt;",
+                "<?xml version=\"1.0\"?>\n<msg/>",
+            ),
+        ] {
+            assert_eq!(normalize_app_message_content(content), want);
+            // 解开之后就不是整条转义过的了
+            assert_eq!(normalize_app_message_content(want), want);
+        }
+    }
+
+    proptest::proptest! {
+        #![proptest_config(crate::property_cases(512))]
+
+        /// 任意标题写进 app 消息后读出来仍是它本身，不论消息怎样存：原样、带发送者行、带 XML 声明，
+        /// 或者整条转义过；类型也仍是消息自己的（#1556）。
+        #[test]
+        fn any_title_reads_back_however_the_message_is_kept(
+            said in "(\\PC|[<>&;]|&lt;|&gt;|&amp;|</title>|<type>6</type>|<refermsg>|</appmsg>){0,12}",
+        ) {
+            let escape = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+            let xml = format!(
+                "<msg><appmsg><title>{}</title><type>5</type></appmsg></msg>",
+                escape(&said)
+            );
+            for content in [
+                xml.clone(),
+                format!("wxid_bob:\n{xml}"),
+                format!("<?xml version=\"1.0\"?>\n{xml}"),
+                escape(&xml),
+                format!("wxid_bob:\n{}", escape(&xml)),
+            ] {
+                let x = MsgXml::new(&content);
+                proptest::prop_assert_eq!(xml_text(x.once(), "title"), said.trim(), "{}", content);
+                proptest::prop_assert_eq!(extract_app_message_type(&content), "5", "{}", content);
+            }
+        }
     }
 }

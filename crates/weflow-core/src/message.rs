@@ -33,8 +33,8 @@ use system::{clean_system_message, extract_revoker_info, parse_voip_message, pat
 use time::{normalize_timestamp_seconds, parse_compact_datetime};
 use transfer::{is_same_wxid, transfer_text};
 use xml::{
-    decode_html_entities, extract_xml_value, rx, strip_sender_line, strip_sender_prefix, xml_text,
-    MsgXml,
+    decode_html_entities, decode_html_entities_cow, extract_xml_value, rx, strip_sender_line,
+    strip_sender_prefix, xml_text, MsgXml,
 };
 
 // ───────────────────────────── 导出的消息 ─────────────────────────────
@@ -178,9 +178,16 @@ fn decode_numeric_entities(text: &str) -> String {
 /// `<des>` 只有截断的预览，完整的正文在 `<recorditem>` 里：`datatype="1"` 的条目是一段文字，各有一个 `<datadesc>`；
 /// `datatype="2"` 的条目是图片。条目中没有文字时依次用标题和 `<des>`。
 fn note_text(normalized: &str, title: &str) -> String {
+    // `<recorditem>` 里的记录在 CDATA 里或原样放着，转义过的先解开这一层
+    let record = extract_xml_value(normalized, "recorditem");
+    let record = if normalized.contains("<dataitem") {
+        std::borrow::Cow::Borrowed(normalized)
+    } else {
+        decode_html_entities_cow(&record)
+    };
     let mut parts: Vec<String> = Vec::new();
     for c in rx(r#"(?is)<dataitem\b[^>]*\bdatatype\s*=\s*["']?(\d+)["']?[^>]*>(.*?)</dataitem>"#)
-        .captures_iter(normalized)
+        .captures_iter(&record)
     {
         match &c[1] {
             "1" => {

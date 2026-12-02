@@ -10,19 +10,19 @@ pub const QUOTE: i64 = 244_813_135_921;
 
 /// 从引用消息的 `content` 取出回复的文字：XML 里第一个 `<title>`（不区分 ASCII 大小写）的内容，去掉 CDATA 标记、
 /// 解码实体、去掉制表符和换行符以外的控制字符，再去掉首尾空白；没有 `<title>` 时为空。只解码标题的内容，
-/// 所以回复里转义过的 `</title>` 属于回复的文字；整段 XML 都被转义时（解码前没有 `<title>`）先解码整段。
+/// 所以回复里转义过的 `</title>` 属于回复的文字；整段 XML 都被转义时（解码前没有 `<title>`）先解开这一层。
 pub fn reply_text(content: &str) -> String {
-    match title(content) {
-        Some(raw) => without_controls(&decode_entities(&without_cdata(raw)))
-            .trim()
-            .to_string(),
+    let unescaped;
+    let raw = match title(content) {
+        Some(raw) => raw,
         None => {
-            let decoded = without_controls(&decode_entities(content));
-            title(&decoded)
-                .map(|raw| without_cdata(raw).trim().to_string())
-                .unwrap_or_default()
+            unescaped = decode_entities(content);
+            title(&unescaped).unwrap_or_default()
         }
-    }
+    };
+    without_controls(&decode_entities(&without_cdata(raw)))
+        .trim()
+        .to_string()
 }
 
 /// 第一个 `<title>` 与其后第一个 `</title>` 之间的文字，标签不区分 ASCII 大小写。
@@ -130,6 +130,13 @@ mod tests {
         fn any_escaped_reply_reads_back(said in "\\PC*") {
             let escaped = said.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
             prop_assert_eq!(reply_text(&quote(&escaped)), said.trim());
+        }
+
+        /// 整条转义过的引用消息，回复的文字与没有转义时相同（#1556）。
+        #[test]
+        fn any_reply_escaped_as_a_whole_reads_the_same(said in "(\\PC|[<>&;]|&lt;|</title>){0,12}") {
+            let escape = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+            prop_assert_eq!(reply_text(&escape(&quote(&escape(&said)))), said.trim());
         }
     }
 }

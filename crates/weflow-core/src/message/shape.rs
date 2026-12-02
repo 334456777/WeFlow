@@ -1,12 +1,12 @@
 //! 消息的 XML 的形状（标签名和 app 消息的 `<type>`），登记未识别的消息时用（#1532）。
 //!
 //! 登记的内容会贴到公开的 issue 里，不能带上消息的文字，所以这里不用 [`MsgXml`](super::xml::MsgXml)：
-//! 它把转义的文字也解开，标题里的 `&lt;type&gt;` 会读成标签。这里按原文扫描，只认完整、配对、以 [`ROOTS`]
+//! 它只按名字找标签，CDATA 段、属性的值里写的 `<type>` 也会读成标签。这里按原文扫描，只认完整、配对、以 [`ROOTS`]
 //! 之一为根的 XML；文字、属性的值、CDATA 段和注释都跳过，其中的 `<…>` 不是标签。
 
 use std::collections::BTreeSet;
 
-use super::xml::{decode_html_entities, sender_prefix_len};
+use super::xml::{sender_prefix_len, unescape_whole};
 
 /// 微信的消息 XML 的根元素；别的根（如用户打的 HTML）不看。
 const ROOTS: [&str; 3] = ["msg", "sysmsg", "voipmsg"];
@@ -33,13 +33,10 @@ pub(crate) struct XmlShape {
 }
 
 /// `content` 的 XML 的形状；去掉发送者前缀后不是完整的、以 [`ROOTS`] 之一为根的 XML 时为 `None`。
-/// 整段转义过一次的 XML 先解开这一层，其中的文字仍然是转义的。
+/// 整段转义过一次的 XML 先解开这一层（[`unescape_whole`]），其中的文字仍然是转义的。
 pub(crate) fn xml_shape(content: &str) -> Option<XmlShape> {
-    let body = content[sender_prefix_len(content)..].trim();
-    if body.starts_with("&lt;") {
-        return scan(decode_html_entities(body).trim());
-    }
-    scan(body)
+    let xml = unescape_whole(content);
+    scan(xml[sender_prefix_len(&xml)..].trim())
 }
 
 /// 扫描一段 XML，见 [`xml_shape`]。
