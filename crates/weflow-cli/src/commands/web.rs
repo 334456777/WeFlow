@@ -1,4 +1,4 @@
-//! `weflow web`：本机保存的和已发布的 WebUI 版本、`serve` 显示的版本，以及在浏览器中打开网页。
+//! `weflow web`：本机保存的和已发布的 WebUI 版本，以及 `serve` 显示的版本。
 
 use clap::{Args, Subcommand};
 
@@ -335,48 +335,5 @@ fn published_refusal(
             )
             .to_string(),
         ),
-    }
-}
-
-/// 把 `value` 写成 URL 查询参数的值：除了非保留字符（RFC 3986）以外的每个字节都用百分号编码，
-/// 带 `+`、`&`、`#` 或 `=` 的令牌才能原样到达网页。
-pub(super) fn query_escape(value: &str) -> String {
-    value
-        .bytes()
-        .map(|b| match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
-                (b as char).to_string()
-            }
-            _ => format!("%{b:02X}"),
-        })
-        .collect()
-}
-
-/// 在默认浏览器中打开 `url`，`serve` 用它打开 WebUI；没有浏览器时什么也不做。
-pub(super) fn open_in_browser(url: &str) {
-    let mut opener = if cfg!(windows) {
-        let mut cmd = std::process::Command::new("rundll32");
-        cmd.args(["url.dll,FileProtocolHandler", url]);
-        cmd
-    } else if cfg!(target_os = "macos") {
-        let mut cmd = std::process::Command::new("open");
-        cmd.arg(url);
-        cmd
-    } else {
-        let mut cmd = std::process::Command::new("xdg-open");
-        cmd.arg(url);
-        cmd
-    };
-    let spawned = opener
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn();
-    if let Ok(mut child) = spawned {
-        // 在另一个线程里等待打开浏览器的进程：它交出地址后就结束，等待它才能回收；
-        // 不等待时，在 Unix 上它会在服务运行期间一直是僵尸进程
-        std::thread::spawn(move || {
-            let _ = child.wait();
-        });
     }
 }

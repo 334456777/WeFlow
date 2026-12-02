@@ -7,6 +7,7 @@ use std::process::ExitCode;
 
 #[cfg(feature = "alloc-stats")]
 mod alloc_stats;
+mod browser;
 mod cli;
 mod commands;
 mod files;

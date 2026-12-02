@@ -12,6 +12,8 @@
 //! x86_64 上用 DTrace，是因为强化运行时会拒绝修改线程状态和改写代码。
 
 pub(crate) mod attach;
+#[cfg(any(test, all(target_os = "macos", target_arch = "aarch64")))]
+mod bundle;
 #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
 mod dtrace;
 #[cfg(target_os = "macos")]

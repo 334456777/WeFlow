@@ -13,6 +13,7 @@ use crate::contract::{
 };
 use crate::fs_atomic::write_atomically;
 use crate::isaac64;
+use crate::percent;
 use crate::sns;
 use crate::sync::MutexExt;
 
@@ -882,9 +883,9 @@ impl ServiceHub {
         if target.is_empty() {
             return (None, None);
         }
-        let mut proxy = format!("{SNS_MEDIA_ROUTE}?url={}", url_encode(target));
+        let mut proxy = format!("{SNS_MEDIA_ROUTE}?url={}", percent::encode(target));
         if let Some(k) = key {
-            proxy.push_str(&format!("&key={}", url_encode(k)));
+            proxy.push_str(&format!("&key={}", percent::encode(k)));
         }
         if let Ok(SnsProxyResult::DataUrl(d)) = self.sns_proxy_image(raw_url, key).await {
             return (Some(d), Some(proxy));
@@ -900,19 +901,6 @@ const SNS_MEDIA_ROUTE: &str = "/api/sns/media";
 fn media_key(key: Option<&str>) -> Option<String> {
     let t = key?.trim();
     (!t.is_empty()).then(|| t.to_string())
-}
-
-fn url_encode(s: &str) -> String {
-    let mut out = String::new();
-    for b in s.bytes() {
-        match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                out.push(b as char);
-            }
-            _ => out.push_str(&format!("%{b:02X}")),
-        }
-    }
-    out
 }
 
 impl ServiceHub {
@@ -1084,43 +1072,5 @@ impl ServiceHub {
             records,
             has_more: usize::try_from(limit).is_ok_and(|limit| limit > 0 && read >= limit),
         })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use proptest::prelude::*;
-
-    use super::*;
-
-    /// 把 `url_encode` 的结果解码回字节；有不是 `%XX` 的转义时为 `None`。
-    fn percent_decode(text: &str) -> Option<Vec<u8>> {
-        let bytes = text.as_bytes();
-        let mut out = Vec::new();
-        let mut i = 0;
-        while i < bytes.len() {
-            if bytes[i] == b'%' {
-                let hex = std::str::from_utf8(bytes.get(i + 1..i + 3)?).ok()?;
-                out.push(u8::from_str_radix(hex, 16).ok()?);
-                i += 3;
-            } else {
-                out.push(bytes[i]);
-                i += 1;
-            }
-        }
-        Some(out)
-    }
-
-    proptest! {
-        #![proptest_config(crate::property_cases(256))]
-
-        /// 代理地址中的参数（媒体的地址和密钥）只含不保留的字符和 `%XX`，解码后与参数的字节相同，
-        /// 所以 `&`、`=`、`#` 和非 ASCII 的文字都不会改变路由读到的参数。
-        #[test]
-        fn any_text_encodes_to_safe_characters_that_decode_back(text in "\\PC{0,40}") {
-            let encoded = url_encode(&text);
-            prop_assert!(encoded.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.~%".contains(&b)), "{}", encoded);
-            prop_assert_eq!(percent_decode(&encoded), Some(text.into_bytes()));
-        }
     }
 }
