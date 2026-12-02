@@ -1492,15 +1492,6 @@ mod tests {
         engine_on(
             root,
             |fixture| {
-                let last = messages.iter().map(|m| m.create_time).max().unwrap_or(0);
-                fixture.session_db(&[SessionSpec {
-                    username: PEER,
-                    summary,
-                    last_timestamp: last,
-                    unread,
-                    last_msg_type: messages.last().map_or(1, |m| m.local_type),
-                    ..Default::default()
-                }]);
                 fixture.contact_db(
                     &[
                         ContactSpec::new(ME, 1, "Me"),
@@ -1508,10 +1499,35 @@ mod tests {
                     ],
                     &[],
                 );
-                fixture.message_shard(0, &[(PEER, messages)]);
+                write_peer(fixture, summary, messages, unread);
             },
             |_| {},
         )
+    }
+
+    /// 写入 `PEER` 的会话：会话中有 `messages`，显示 `unread` 条未读，最后时间是其中最晚的。
+    /// 重写 [`engine_with`] 建的账号时用 `Fixture::open` 打开它。
+    fn write_peer(fixture: &Fixture, summary: &str, messages: Vec<MsgSpec>, unread: i64) {
+        let last = messages.iter().map(|m| m.create_time).max().unwrap_or(0);
+        fixture.session_db(&[SessionSpec {
+            username: PEER,
+            summary,
+            last_timestamp: last,
+            unread,
+            last_msg_type: messages.last().map_or(1, |m| m.local_type),
+            ..Default::default()
+        }]);
+        fixture.message_shard(0, &[(PEER, messages)]);
+    }
+
+    /// 重写 [`engine_with`] 在 `root` 下建的账号中 `PEER` 的会话，见 [`write_peer`]。
+    fn rewrite_peer(root: &TestDir, summary: &str, messages: Vec<MsgSpec>, unread: i64) {
+        write_peer(
+            &Fixture::open(&root.path().join("data"), ME),
+            summary,
+            messages,
+            unread,
+        );
     }
 
     /// 合成账号上的引擎：账号由 `build` 写入，配置由 `tweak` 修改；基线已就绪，但还没有记下任何会话。
@@ -2009,6 +2025,98 @@ mod tests {
         assert!(engine.flush(true).is_empty());
     }
 
+    /// 会话第一次查看时，分不清与基线同一秒的对方消息是不是新的：未读数的增量减去更晚的新消息数，
+    /// 剩下的配额给同一秒中最后的几条；自己发的和基线之前的消息不推送。
+    #[test]
+    fn messages_in_the_baseline_second_are_pushed_within_the_unread_quota() {
+        // 各项依次是基线之后的消息、推送的文字
+        for (i, (later, pushed)) in [
+            (vec![], vec!["二", "三"]),
+            (vec![MsgSpec::text(6, PEER, 101, "四")], vec!["三", "四"]),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let root = TestDir::new(&format!("weflow-push-same-second-{i}"));
+            let mut messages = vec![
+                MsgSpec::text(1, PEER, 99, "更早"),
+                MsgSpec::text(2, PEER, 100, "一"),
+                MsgSpec::text(3, PEER, 100, "二"),
+                MsgSpec::text(4, ME, 100, "我说的"),
+                MsgSpec::text(5, PEER, 100, "三"),
+            ];
+            messages.extend(later);
+            let mut engine = engine_with(&root, "三", messages, 2);
+            engine.baseline.insert(
+                PEER.into(),
+                Baseline {
+                    last_timestamp: 100,
+                    unread_count: 0,
+                },
+            );
+            let first = engine.flush(false);
+            let texts: Vec<&str> = events(&first).iter().map(|e| e.1).collect();
+            assert_eq!(texts, pushed, "case {i}");
+            assert!(engine.flush(true).is_empty(), "case {i}: pushed once");
+        }
+    }
+
+    /// 查看过的会话中，与上一条同一秒到的新消息既不改变最后时间，也不改变未读数（正在阅读的聊天）：
+    /// 摘要没变时不读，扫描读到它时照常推送。
+    #[test]
+    fn a_message_in_the_second_of_the_last_pushed_one_is_pushed_by_the_scan() {
+        let root = TestDir::new("weflow-push-same-second-primed");
+        let first = MsgSpec::text(1, PEER, 101, "一");
+        let mut engine = engine_after_100(&root, "一", vec![first.clone()]);
+        assert_eq!(events(&engine.flush(false)), [("message.new", "一")]);
+        rewrite_peer(
+            &root,
+            "二",
+            vec![first, MsgSpec::text(2, PEER, 101, "二")],
+            1,
+        );
+        assert!(engine.flush(false).is_empty());
+        assert_eq!(events(&engine.flush(true)), [("message.new", "二")]);
+        assert!(engine.flush(true).is_empty(), "pushed once");
+    }
+
+    /// 未读数增加了，却没读到那么多对方的新消息（数据库还没写完）时，推送读到的，基线不动，下一轮再查；
+    /// 读到的条数够了，基线才推进到最新的消息和当前的未读数。
+    #[test]
+    fn a_pass_reading_fewer_messages_than_unread_grew_is_retried() {
+        let new = || MsgSpec::text(1, PEER, 101, "新消息");
+        let old = MsgSpec::text(1, PEER, 50, "旧消息");
+        // 各项依次是会话中的消息、会话显示的未读数、推送的文字、之后的基线（时间、未读数）
+        for (i, (message, unread, pushed, baseline)) in [
+            (new(), 1, vec!["新消息"], (101, 1)),
+            (new(), 3, vec!["新消息"], (100, 0)),
+            (old, 1, vec![], (100, 0)),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let root = TestDir::new(&format!("weflow-push-retry-{i}"));
+            let mut engine = engine_with(&root, "新消息", vec![message], unread);
+            engine.baseline.insert(
+                PEER.into(),
+                Baseline {
+                    last_timestamp: 100,
+                    unread_count: 0,
+                },
+            );
+            let first = engine.flush(false);
+            let texts: Vec<&str> = events(&first).iter().map(|e| e.1).collect();
+            assert_eq!(texts, pushed, "case {i}");
+            let after = engine.baseline[PEER];
+            assert_eq!(
+                (after.last_timestamp, after.unread_count),
+                baseline,
+                "case {i}"
+            );
+            assert!(engine.flush(false).is_empty(), "case {i}: pushed once");
+        }
+    }
+
     fn events(pushed: &[Value]) -> Vec<(&str, &str)> {
         pushed
             .iter()
@@ -2096,6 +2204,57 @@ mod tests {
             "the earlier message is not taken as revoked: {:?}",
             engine.recently_revoked.keys().collect::<Vec<_>>()
         );
+    }
+
+    /// 未读数减少时另外扫描最近的撤回提示：这一轮读到的新消息中已经推送过的撤回提示，扫描到时不再推送。
+    #[test]
+    fn a_revoke_pushed_with_the_new_messages_is_not_pushed_again_by_the_scan() {
+        let root = TestDir::new("weflow-push-revoke-scan-once");
+        let now = chrono::Utc::now().timestamp();
+        let revoked = MsgSpec::text(1, PEER, now - 30, "明天见");
+        let notice = MsgSpec::text(
+            2,
+            PEER,
+            now - 20,
+            &revoke_xml(Some(revoked.server_id), None, ""),
+        )
+        .of_type(10002);
+        let mut engine = engine_with(&root, "\"Bob\" 撤回了一条消息", vec![revoked, notice], 2);
+        engine.baseline.insert(
+            PEER.into(),
+            Baseline {
+                last_timestamp: now - 60,
+                unread_count: 3,
+            },
+        );
+        assert_eq!(
+            events(&engine.flush(false)),
+            [(
+                "message.revoke",
+                "对方撤回了一条消息，rawid：1001，内容为“明天见”"
+            )]
+        );
+    }
+
+    /// 撤回的推送发出之后才读到被撤回的那条消息时，不把它当作新消息推送；之后的其他消息照常推送。
+    #[test]
+    fn a_message_read_after_its_revoke_was_pushed_is_not_pushed() {
+        let root = TestDir::new("weflow-push-revoked-later");
+        let notice = MsgSpec::text(1, PEER, 101, &revoke_xml(Some(1_005), None, "")).of_type(10002);
+        let mut engine = engine_after_100(&root, "\"Bob\" 撤回了一条消息", vec![notice.clone()]);
+        assert_eq!(
+            events(&engine.flush(false)),
+            [(
+                "message.revoke",
+                "对方撤回了一条消息，rawid：1005，内容为“未知内容”"
+            )]
+        );
+        let revoked = MsgSpec::text(5, PEER, 102, "明天见");
+        rewrite_peer(&root, "明天见", vec![notice.clone(), revoked.clone()], 2);
+        assert!(engine.flush(false).is_empty());
+        let later = MsgSpec::text(6, PEER, 103, "还在吗");
+        rewrite_peer(&root, "还在吗", vec![notice, revoked, later], 3);
+        assert_eq!(events(&engine.flush(false)), [("message.new", "还在吗")]);
     }
 
     /// 推送的头像地址去掉首尾空白；只有空白或没有时不带头像。
