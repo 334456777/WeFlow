@@ -1170,3 +1170,52 @@ fn notices_quoted_names_and_record_titles_are_decoded_once() {
         }
     }
 }
+
+/// 引用另一条回复、链接、不认识的类型和系统消息时，预览里的换行和多转义了一层的 `&#x0A;` 在各格式中都是一个空格，
+/// TXT 不把一条消息拆成几行（#1212、#1554）。
+#[test]
+fn a_quote_is_written_on_one_line_in_every_format() {
+    let reply = |refer_type: &str, content: &str| {
+        format!(
+            "<msg><appmsg><title>ok</title><type>57</type><refermsg><type>{refer_type}</type><svrid>9001</svrid>\
+             <displayname>Bob</displayname><content>{content}</content></refermsg></appmsg></msg>"
+        )
+    };
+    let app = |title: &str, app_type: &str| {
+        format!(
+            "&lt;msg&gt;&lt;appmsg&gt;&lt;title&gt;{title}&lt;/title&gt;&lt;type&gt;{app_type}&lt;/type&gt;\
+             &lt;/appmsg&gt;&lt;/msg&gt;"
+        )
+    };
+    let replies = [
+        reply("49", &app("回复一&amp;#x0A;二", "57")),
+        reply("49", &app("链接一&amp;amp;#x0A;二", "5")),
+        reply("99", "其他一&amp;#x0A;二"),
+        reply(
+            "10002",
+            "&lt;sysmsg&gt;&lt;title&gt;系统一\n二&lt;/title&gt;&lt;/sysmsg&gt;",
+        ),
+    ];
+    let (root, hub, _f) = common::custom_hub("one-line", |f| {
+        f.session_db(&[session("wxid_bob")]);
+        f.contact_db(&[ContactSpec::new("wxid_bob", 1, "Bob")], &[]);
+        let rows = (1..)
+            .zip(&replies)
+            .map(|(i, xml)| MsgSpec::text(i, "wxid_bob", T0 + i * 60, xml).of_type(244_813_135_921))
+            .collect();
+        f.message_shard(0, &[("wxid_bob", rows)]);
+    });
+    for format in ["json", "arkme-json", "chatlab", "txt", "html"] {
+        let out = root.join(format!("one-line.{format}"));
+        hub.export_messages(&request("wxid_bob", format), &out)
+            .unwrap();
+        let written = std::fs::read_to_string(&out).unwrap();
+        for text in ["回复一 二", "链接一 二", "其他一 二", "系统一 二"] {
+            assert!(written.contains(text), "{format}: no {text} in {written}");
+            if format == "txt" {
+                let line = format!("ok[引用 Bob：{text}]");
+                assert!(written.lines().any(|l| l == line), "{written}");
+            }
+        }
+    }
+}
