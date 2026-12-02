@@ -1,37 +1,160 @@
-//! 年度报告。
+//! 年度报告：依次读出基本统计（[`BaseStats`]）、扩展统计（[`extras`]）、朋友圈和联系人的信息，
+//! 再由每个小节的函数组成契约里的 [`AnnualReport`]。
 
+use std::cmp::Reverse;
 use std::collections::HashMap;
 
-use chrono::{Datelike, Local, TimeZone, Timelike};
-use indexmap::IndexMap;
-use serde_json::{Map, Value};
+use chrono::{DateTime, Datelike, Local};
+use serde_json::Value;
+use weflow_native::wcdb::{Databases, Wcdb};
 
-use super::{
-    checked_year, fnum, from_native, local_ts, num, parse_local_day, year_range, ymd, DayStreak,
-};
+use super::{checked_year, local_ts, num, parse_local_day, year_range, ymd};
 use crate::contract::{
     ActivityHeatmap, AnnualReport, AnnualSnsStats, CoreFriend, FriendCount, LongestStreak,
-    LostFriend, MidnightKing, MonthlyTopFriend, MutualFriend, PeakDay, PhraseCount, ResponseSpeed,
+    LostFriend, MidnightKing, MonthlyTopFriend, MutualFriend, PeakDay, ResponseSpeed,
     SocialInitiative,
 };
 use crate::error::{AppError, AppResult};
-use crate::message::transfer::is_same_wxid;
-use crate::num::{count_f64, i64_f64};
-use crate::services::{normalize_range, normalize_timestamp, ServiceHub};
-use weflow_native::msg::Order;
-use weflow_native::msg_row::Columns;
-use weflow_native::quote::{reply_text, QUOTE};
-use weflow_native::wcdb::Databases;
+use crate::num::{i64_f64, saturating_i32};
+use crate::services::{normalize_range, ServiceHub};
+use extras::{annual_extras, Extras, Replies, Streak};
 
-const CONVERSATION_GAP: i64 = 3600;
+mod extras;
 
 fn round1(v: f64) -> f64 {
     (v * 10.0).round() / 10.0
 }
 
-/// `sender` 是否是账号自己：按数据库层的规则（[`is_same_wxid`]）与配置的 wxid 或它的裸 wxid 比较。
-fn sent_by_me(sender: &str, raw_wxid: &str, cleaned: &str) -> bool {
-    is_same_wxid(sender, raw_wxid) || is_same_wxid(sender, cleaned)
+/// 报告的账号：配置的 wxid 和它的裸 wxid。
+struct Owner {
+    wxid: String,
+    cleaned: String,
+}
+
+impl Owner {
+    /// 在朋友圈里数自己的动态时用的 ID：有裸 wxid 时用它。
+    fn sns_id(&self) -> &str {
+        if self.cleaned.is_empty() {
+            &self.wxid
+        } else {
+            &self.cleaned
+        }
+    }
+}
+
+/// 基本统计（`annual_report_stats`，或不分月份的 `aggregate_stats`）中年度报告用到的部分。
+struct BaseStats {
+    total: i64,
+    /// 每个有消息的会话，按回答中的顺序。
+    sessions: Vec<SessionCounts>,
+    /// 每天（`YYYY-MM-DD`）的消息数，按回答中的顺序。
+    daily: Vec<(String, i64)>,
+}
+
+/// 一个会话在基本统计中的消息数。
+struct SessionCounts {
+    id: String,
+    sent: i64,
+    received: i64,
+    /// 一年中每个月（1 到 12，范围内各年相加）的消息数；`aggregate_stats` 的回答中没有。
+    monthly: HashMap<i64, i64>,
+}
+
+impl SessionCounts {
+    fn total(&self) -> i64 {
+        self.sent + self.received
+    }
+}
+
+impl BaseStats {
+    /// 读数据库层的回答。
+    fn from_native(answer: &Value) -> Self {
+        let monthly = |stat: &Value| -> HashMap<i64, i64> {
+            stat.get("monthly")
+                .and_then(Value::as_object)
+                .map(|o| {
+                    o.iter()
+                        .map(|(k, v)| (crate::api::js_parse_int(k).unwrap_or(0), num(v)))
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let sessions = answer
+            .get("sessions")
+            .and_then(Value::as_object)
+            .map(|ss| {
+                ss.iter()
+                    .map(|(sid, stat)| SessionCounts {
+                        id: sid.clone(),
+                        sent: num(&stat["sent"]),
+                        received: num(&stat["received"]),
+                        monthly: monthly(stat),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let daily = answer
+            .get("daily")
+            .and_then(Value::as_object)
+            .map(|days| days.iter().map(|(day, c)| (day.clone(), num(c))).collect())
+            .unwrap_or_default();
+        Self {
+            total: num(&answer["total"]),
+            sessions,
+            daily,
+        }
+    }
+
+    /// 消息最多的一天和它的消息数；几天一样多时取先出现的，没有消息时为 `None`。
+    fn peak_day(&self) -> Option<(&str, i64)> {
+        let mut peak: Option<(&str, i64)> = None;
+        for (day, count) in &self.daily {
+            if *count > peak.map_or(0, |p| p.1) {
+                peak = Some((day, *count));
+            }
+        }
+        peak
+    }
+
+    fn session_ids(&self) -> Vec<String> {
+        self.sessions.iter().map(|s| s.id.clone()).collect()
+    }
+
+    /// 每个会话的消息数。
+    fn totals(&self) -> HashMap<&str, i64> {
+        self.sessions
+            .iter()
+            .map(|s| (s.id.as_str(), s.total()))
+            .collect()
+    }
+}
+
+/// 联系人的显示名和头像（[`ServiceHub::names_and_avatars`]）。
+struct Contacts {
+    names: HashMap<String, String>,
+    avatars: HashMap<String, String>,
+}
+
+impl Contacts {
+    /// `username` 的显示名；没有时用用户名本身。
+    fn name(&self, username: &str) -> String {
+        self.names
+            .get(username)
+            .filter(|n| !n.is_empty())
+            .cloned()
+            .unwrap_or_else(|| username.to_string())
+    }
+
+    fn avatar(&self, username: &str) -> Option<String> {
+        self.avatars.get(username).cloned()
+    }
+}
+
+/// 渐行渐远的好友：前一段和后一段时间的消息数。
+struct Drift {
+    username: String,
+    early: i64,
+    late: i64,
 }
 
 impl ServiceHub {
@@ -44,7 +167,8 @@ impl ServiceHub {
     pub fn report_annual(&self, year: i32) -> AppResult<AnnualReport> {
         let year = checked_year(year)?;
         self.emit_progress("annual-report", "connecting…", 5, 100);
-        let (wcdb, cleaned, raw_wxid) = self.report_connect()?;
+        let (wcdb, cleaned, wxid) = self.report_connect()?;
+        let owner = Owner { wxid, cleaned };
         // 报告依次读会话、消息、朋友圈和联系人
         wcdb.prefetch(&[
             Databases::Sessions,
@@ -53,727 +177,460 @@ impl ServiceHub {
             Databases::Contacts,
         ])
         .map_err(AppError::from_native)?;
-        let sessions = self.report_private_sessions(&wcdb, &cleaned);
+        let sessions = self.report_private_sessions(&wcdb, &owner.cleaned);
         if sessions.is_empty() {
             return Err(AppError::runtime("no message sessions found"));
         }
-        let is_all = year == 0;
-        let (start, end) = year_range(year);
+        let span = year_range(year);
         let now = Local::now();
 
-        let (nb, ne) = normalize_range(start, end);
-        let d = wcdb
-            .annual_report_stats(&sessions, nb, ne)
-            .or_else(|_| self.aggregate_for_reports(&wcdb, &sessions, start, end))
-            .map_err(|e| AppError::native(format!("base statistics failed: {e}")))?;
-        let total_messages = num(&d["total"]);
-
-        let mut contact_stats: Vec<(String, i64, i64)> = Vec::new(); // 会话 ID、发出、收到
-        let mut monthly_stats: Vec<(String, HashMap<i64, i64>)> = Vec::new();
-        if let Some(ss) = d.get("sessions").and_then(Value::as_object) {
-            for (sid, stat) in ss {
-                contact_stats.push((sid.clone(), num(&stat["sent"]), num(&stat["received"])));
-                let m: HashMap<i64, i64> = stat
-                    .get("monthly")
-                    .and_then(Value::as_object)
-                    .map(|o| {
-                        o.iter()
-                            .map(|(k, v)| (crate::api::js_parse_int(k).unwrap_or(0), num(v)))
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                monthly_stats.push((sid.clone(), m));
-            }
-        }
-        let mut daily_stats: Vec<(String, i64)> = Vec::new();
-        let (mut peak_day_key, mut peak_day_count) = (String::new(), 0i64);
-        if let Some(days) = d.get("daily").and_then(Value::as_object) {
-            for (day, c) in days {
-                let c = num(c);
-                daily_stats.push((day.clone(), c));
-                if c > peak_day_count {
-                    peak_day_count = c;
-                    peak_day_key = day.clone();
-                }
-            }
-        }
-        let mut heatmap = vec![vec![0i64; 24]; 7];
-        let mut midnight_stats: IndexMap<String, i64> = IndexMap::new();
-        let mut daily_contact: HashMap<String, IndexMap<String, i64>> = HashMap::new();
-        let mut conversation: IndexMap<String, (i64, i64)> = IndexMap::new();
-        let mut response_sql: Option<Map<String, Value>> = None;
-        let mut top_phrases_sql: Option<Vec<PhraseCount>> = None;
-        let (mut streak_sid, mut streak_days) = (String::new(), 0i64);
-        let (mut streak_start, mut streak_end): (
-            Option<chrono::DateTime<Local>>,
-            Option<chrono::DateTime<Local>>,
-        ) = (None, None);
-        let mut streak_done = false;
-        let mut use_sql_extras = false;
-
-        let (peak_begin, peak_end) = if peak_day_key.is_empty() {
-            (0, 0)
-        } else {
-            match parse_local_day(&peak_day_key) {
-                Some(d) => (d.timestamp(), d.timestamp() + 24 * 3600 - 1),
-                None => (0, 0),
-            }
-        };
+        let base = self.annual_base_stats(&wcdb, &sessions, span)?;
+        let peak = base.peak_day().map_or("", |(day, _)| day);
         self.emit_progress("annual-report", "loading extended statistics…", 30, 100);
-        let (eb, ee) = normalize_range(start, end);
-        let extras = wcdb.annual_report_extras(
-            &sessions,
-            eb,
-            ee,
-            normalize_timestamp(peak_begin),
-            normalize_timestamp(peak_end),
-        );
-        if let Ok(mut ex) = extras {
-            if let Some(hm) = ex
-                .get("heatmap")
-                .and_then(Value::as_array)
-                .filter(|h| h.len() == 7)
-            {
-                for (w, row) in hm.iter().enumerate() {
-                    if let Some(row) = row.as_array() {
-                        for (h, cell) in heatmap[w].iter_mut().enumerate() {
-                            *cell = row.get(h).map(num).unwrap_or(0);
-                        }
-                    }
-                }
-            }
-            if let Some(m) = ex.get("midnight").and_then(Value::as_object) {
-                for (sid, c) in m {
-                    midnight_stats.insert(sid.clone(), num(c));
-                }
-            }
-            if let Some(c) = ex.get("conversation").and_then(Value::as_object) {
-                for (sid, st) in c {
-                    conversation.insert(sid.clone(), (num(&st["initiated"]), num(&st["received"])));
-                }
-            }
-            response_sql = match ex.get_mut("response").map(Value::take) {
-                Some(Value::Object(m)) => Some(m),
-                _ => None,
-            };
-            if let (false, Some(p)) = (
-                peak_day_key.is_empty(),
-                ex.get("peakDay").and_then(Value::as_object),
-            ) {
-                let m: IndexMap<String, i64> = p.iter().map(|(k, v)| (k.clone(), num(v))).collect();
-                if !m.is_empty() {
-                    daily_contact.insert(peak_day_key.clone(), m);
-                }
-            }
-            top_phrases_sql =
-                from_native::<Vec<PhraseCount>>(&mut ex, "topPhrases")?.filter(|p| !p.is_empty());
-            if let Some(s) = ex.get("streak") {
-                let sid = s.get("sessionId").and_then(Value::as_str).unwrap_or("");
-                let days = num(&s["days"]);
-                if !sid.is_empty() && days > 0 {
-                    streak_sid = sid.to_string();
-                    streak_days = days;
-                    streak_start = s
-                        .get("startDate")
-                        .and_then(Value::as_str)
-                        .and_then(parse_local_day);
-                    streak_end = s
-                        .get("endDate")
-                        .and_then(Value::as_str)
-                        .and_then(parse_local_day);
-                    if streak_start.is_some() && streak_end.is_some() {
-                        streak_done = true;
-                    }
-                }
-            }
-            use_sql_extras = true;
-        }
-
-        // 逐条读取的后备方式所用的对话、回复和常用语的状态
-        let mut response_times: IndexMap<String, Vec<i64>> = IndexMap::new();
-        let mut phrase_count: HashMap<String, i64> = HashMap::new();
-        let mut phrase_order: Vec<String> = Vec::new();
-        if !use_sql_extras {
-            let mut last_message: HashMap<String, (i64, bool)> = HashMap::new();
-            for (i, sid) in sessions.iter().enumerate() {
-                let Ok(cursor) = wcdb.open_message_cursor(
-                    sid,
-                    1000,
-                    Order::OldestFirst,
-                    crate::num::saturating_i32(start.max(0)),
-                    crate::num::saturating_i32(end.max(0)),
-                    Columns::Lite,
-                ) else {
-                    continue;
-                };
-                let mut streak = DayStreak::default();
-                loop {
-                    let Ok((rows, more)) = wcdb.fetch_message_batch(cursor) else {
-                        break;
-                    };
-                    for row in &rows {
-                        let create_time = row.create_time.unwrap_or(0);
-                        if create_time == 0 {
-                            continue;
-                        }
-                        let sent = row.is_send
-                            || sent_by_me(row.sender.as_deref().unwrap_or(""), &raw_wxid, &cleaned);
-                        let local_type = if row.local_type == 0 {
-                            1
-                        } else {
-                            row.local_type
-                        };
-                        let conv = conversation.entry(sid.clone()).or_insert((0, 0));
-                        match last_message.get(sid) {
-                            Some(&(t, was_sent)) if create_time - t <= CONVERSATION_GAP => {
-                                if was_sent != sent && sent && !was_sent {
-                                    let rt = create_time - t;
-                                    if rt > 0 && rt < 86400 {
-                                        response_times.entry(sid.clone()).or_default().push(rt);
-                                    }
-                                }
-                            }
-                            _ => {
-                                if sent {
-                                    conv.0 += 1;
-                                } else {
-                                    conv.1 += 1;
-                                }
-                            }
-                        }
-                        last_message.insert(sid.clone(), (create_time, sent));
-                        if (local_type == 1 || local_type == QUOTE) && sent {
-                            // 引用消息的内容是它的 appmsg 的 XML：说的话在它的标题里
-                            let text = if local_type == QUOTE {
-                                reply_text(&row.content)
-                            } else {
-                                row.content.trim().to_string()
-                            };
-                            let n = text.chars().count();
-                            if (2..=20).contains(&n)
-                                && !text.contains("http")
-                                && !text.contains('<')
-                                && !text.starts_with('[')
-                            {
-                                let e = phrase_count.entry(text.clone()).or_insert(0);
-                                if *e == 0 {
-                                    phrase_order.push(text);
-                                }
-                                *e += 1;
-                            }
-                        }
-                        let Some(dt) = Local.timestamp_opt(create_time, 0).single() else {
-                            continue;
-                        };
-                        let wd = dt.weekday().num_days_from_monday() as usize;
-                        heatmap[wd][dt.hour() as usize] += 1;
-                        streak.see(dt);
-                        if dt.hour() < 6 {
-                            *midnight_stats.entry(sid.clone()).or_insert(0) += 1;
-                        }
-                        if !peak_day_key.is_empty() && ymd(dt) == peak_day_key {
-                            *daily_contact
-                                .entry(peak_day_key.clone())
-                                .or_default()
-                                .entry(sid.clone())
-                                .or_insert(0) += 1;
-                        }
-                    }
-                    if !more {
-                        break;
-                    }
-                }
-                let _ = wcdb.close_message_cursor(cursor);
-                if streak.longest > streak_days {
-                    streak_days = streak.longest;
-                    streak_sid = sid.clone();
-                    streak_start = streak.longest_start;
-                    streak_end = streak.longest_end;
-                }
-                self.emit_progress("annual-report", "analysing chats…", i + 1, sessions.len());
-            }
-            streak_done = true;
-        }
-        if !streak_done {
-            // 逐条读取，计算最长的连续聊天天数
-            for sid in &sessions {
-                let Ok(cursor) = wcdb.open_message_cursor(
-                    sid,
-                    2000,
-                    Order::OldestFirst,
-                    crate::num::saturating_i32(start.max(0)),
-                    crate::num::saturating_i32(end.max(0)),
-                    Columns::Lite,
-                ) else {
-                    continue;
-                };
-                let mut streak = DayStreak::default();
-                loop {
-                    let Ok((rows, more)) = wcdb.fetch_message_batch(cursor) else {
-                        break;
-                    };
-                    for row in &rows {
-                        let ct = row.create_time.unwrap_or(0);
-                        if ct == 0 {
-                            continue;
-                        }
-                        if let Some(dt) = Local.timestamp_opt(ct, 0).single() {
-                            streak.see(dt);
-                        }
-                    }
-                    if !more {
-                        break;
-                    }
-                }
-                let _ = wcdb.close_message_cursor(cursor);
-                if streak.longest > streak_days {
-                    streak_days = streak.longest;
-                    streak_sid = sid.clone();
-                    streak_start = streak.longest_start;
-                    streak_end = streak.longest_end;
-                }
-            }
-        }
-
-        // 朋友圈
+        let extras = annual_extras(&wcdb, &sessions, span, peak, &owner, |n| {
+            self.emit_progress("annual-report", "analysing chats…", n, sessions.len());
+        })?;
         self.emit_progress("annual-report", "analysing Moments…", 75, 100);
-        let mut sns_stats: Option<AnnualSnsStats> = None;
-        let (sb, se) = if is_all {
-            (0, now.timestamp())
-        } else {
-            (start, end)
-        };
-        if let Ok(sd) = wcdb.sns_annual_stats(
-            crate::num::saturating_i32(sb.max(0)),
-            crate::num::saturating_i32(se.max(0)),
-        ) {
-            if sd.is_object() {
-                let listed = |key: &str| -> Vec<(String, i64)> {
-                    sd.get(key)
-                        .and_then(Value::as_array)
-                        .map(|a| a.as_slice())
-                        .unwrap_or(&[])
-                        .iter()
-                        .map(|u| {
-                            let name = u.get("username").and_then(Value::as_str).unwrap_or("");
-                            (name.to_string(), num(&u["count"]))
-                        })
-                        .collect()
-                };
-                let (likers, liked) = (listed("topLikers"), listed("topLiked"));
-                let mut users: Vec<String> = Vec::new();
-                for (n, _) in likers.iter().chain(&liked) {
-                    if !n.is_empty() && !users.contains(n) {
-                        users.push(n.clone());
-                    }
-                }
-                let (names, avatars) = self.names_and_avatars(&wcdb, &users);
-                let enrich = |list: Vec<(String, i64)>| -> Vec<FriendCount> {
-                    list.into_iter()
-                        .map(|(username, count)| FriendCount {
-                            display_name: names
-                                .get(&username)
-                                .filter(|n| !n.is_empty())
-                                .cloned()
-                                .unwrap_or_else(|| username.clone()),
-                            avatar_url: avatars.get(&username).cloned(),
-                            username,
-                            count,
-                        })
-                        .collect()
-                };
-                let type_counts = sd
-                    .get("typeCounts")
-                    .and_then(Value::as_object)
-                    .map(|t| t.iter().map(|(k, v)| (k.clone(), num(v))).collect());
-                sns_stats = Some(AnnualSnsStats {
-                    total_posts: num(&sd["totalPosts"]),
-                    type_counts,
-                    top_likers: enrich(likers),
-                    top_liked: enrich(liked),
-                });
-            }
-        }
-        // 所有年份时按账号 ID 再数一次自己的动态（`my_posts`），不取所有人的 `total_posts`
-        if is_all && sns_stats.as_ref().is_none_or(|s| s.total_posts <= 0) {
-            let id = if cleaned.is_empty() {
-                &raw_wxid
-            } else {
-                &cleaned
-            };
-            if let Ok(st) = wcdb.sns_export_stats(Some(id)) {
-                let total_posts = num(&st["my_posts"]).max(0);
-                sns_stats = Some(match sns_stats {
-                    Some(s) => AnnualSnsStats { total_posts, ..s },
-                    None => AnnualSnsStats {
-                        total_posts,
-                        type_counts: None,
-                        top_likers: Vec::new(),
-                        top_liked: Vec::new(),
-                    },
-                });
-            }
-        }
-
-        // 联系人信息
+        let sns_stats = self.annual_sns(&wcdb, year, span, now, &owner);
         self.emit_progress("annual-report", "collecting contact info…", 85, 100);
-        let contact_ids: Vec<String> = contact_stats.iter().map(|c| c.0.clone()).collect();
-        let (names, avatars) = self.names_and_avatars(&wcdb, &contact_ids);
-        let info = |sid: &str| -> (String, Option<String>) {
-            (
-                names
-                    .get(sid)
-                    .filter(|n| !n.is_empty())
-                    .cloned()
-                    .unwrap_or_else(|| sid.to_string()),
-                avatars.get(sid).cloned(),
-            )
-        };
-        let self_avatar = {
-            let list = vec![raw_wxid.clone(), cleaned.clone()];
-            wcdb.avatar_urls(&list).ok().and_then(|m| {
-                m.get(&raw_wxid)
-                    .or_else(|| m.get(&cleaned))
-                    .and_then(Value::as_str)
-                    .map(str::to_string)
-            })
-        };
+        let who = self.report_contacts(&wcdb, &base.session_ids());
+        let self_avatar_url = self_avatar(&wcdb, &owner);
 
-        let mut core: Vec<(String, i64, i64)> = contact_stats.clone();
-        core.sort_by_key(|a| std::cmp::Reverse(a.1 + a.2));
-        let core_friends: Vec<CoreFriend> = core
-            .iter()
-            .take(3)
-            .map(|(sid, sent, recv)| {
-                let (display_name, avatar_url) = info(sid);
-                CoreFriend {
-                    username: sid.clone(),
-                    display_name,
-                    avatar_url,
-                    message_count: sent + recv,
-                    sent_count: *sent,
-                    received_count: *recv,
-                }
-            })
-            .collect();
-
-        let monthly_top: Vec<MonthlyTopFriend> = (1..=12i64)
-            .map(|month| {
-                let (mut max_count, mut top) = (0i64, String::new());
-                for (sid, m) in &monthly_stats {
-                    let c = m.get(&month).copied().unwrap_or(0);
-                    if c > max_count {
-                        max_count = c;
-                        top = sid.clone();
-                    }
-                }
-                let (display_name, avatar_url) = if top.is_empty() {
-                    ("暂无".to_string(), None)
-                } else {
-                    info(&top)
-                };
-                MonthlyTopFriend {
-                    month,
-                    display_name,
-                    avatar_url,
-                    message_count: max_count,
-                }
-            })
-            .collect();
-
-        let mut peak_day = None;
-        let mut max_day = 0i64;
-        for (day, count) in &daily_stats {
-            if *count > max_day {
-                max_day = *count;
-                let (mut top_friend, mut top_count) = (String::new(), 0i64);
-                if let Some(m) = daily_contact.get(day) {
-                    // 这个表保持读取会话的顺序，所以次数相同时保留先读到的好友
-                    for (sid, c) in m {
-                        if *c > top_count {
-                            top_count = *c;
-                            top_friend = info(sid).0;
-                        }
-                    }
-                }
-                peak_day = Some(PeakDay {
-                    date: day.clone(),
-                    message_count: *count,
-                    top_friend,
-                    top_friend_count: top_count,
-                });
-            }
-        }
-
-        let total_midnight: i64 = midnight_stats.values().sum();
-        let midnight_king = if total_midnight > 0 {
-            let (mut max_m, mut sid) = (0i64, String::new());
-            for (s, c) in &midnight_stats {
-                if *c > max_m {
-                    max_m = *c;
-                    sid = s.clone();
-                }
-            }
-            Some(MidnightKing {
-                display_name: info(&sid).0,
-                count: max_m,
-                percentage: round1(i64_f64(max_m) / i64_f64(total_midnight) * 100.0),
-            })
-        } else {
-            None
-        };
-
-        let longest_streak = match (
-            streak_sid.is_empty(),
-            streak_days > 0,
-            streak_start,
-            streak_end,
-        ) {
-            (false, true, Some(s), Some(e)) => Some(LongestStreak {
-                friend_name: info(&streak_sid).0,
-                days: streak_days,
-                start_date: ymd(s),
-                end_date: ymd(e),
-            }),
-            _ => None,
-        };
-
-        let mut mutual = None;
-        let mut best_diff = f64::INFINITY;
-        for (sid, sent, recv) in &contact_stats {
-            if *sent >= 50 && *recv >= 50 {
-                let ratio = i64_f64(*sent) / i64_f64(*recv);
-                let diff = (ratio - 1.0).abs();
-                if diff < best_diff {
-                    best_diff = diff;
-                    let (display_name, avatar_url) = info(sid);
-                    mutual = Some(MutualFriend {
-                        display_name,
-                        avatar_url,
-                        sent_count: *sent,
-                        received_count: *recv,
-                        ratio: (ratio * 100.0).round() / 100.0,
-                    });
-                }
-            }
-        }
-
-        let (mut total_init, mut total_recv, mut top_init_sid, mut top_init) =
-            (0i64, 0i64, String::new(), 0i64);
-        for (sid, (i, r)) in &conversation {
-            total_init += i;
-            total_recv += r;
-            if *i > top_init {
-                top_init = *i;
-                top_init_sid = sid.clone();
-            }
-        }
-        let total_conv = total_init + total_recv;
-        let social = (total_conv > 0).then(|| SocialInitiative {
-            initiated_chats: total_init,
-            received_chats: total_recv,
-            initiative_rate: round1(i64_f64(total_init) / i64_f64(total_conv) * 100.0),
-            top_initiated_friend: (top_init > 0).then(|| info(&top_init_sid).0),
-            top_initiated_count: (top_init > 0).then_some(top_init),
-        });
-
+        let core_friends = core_friends(&base, &who);
+        let monthly_top_friends = monthly_top_friends(&base, &who);
+        let peak_day = peak_day(&base, &extras, &who);
+        let midnight_king = midnight_king(&extras, &who);
+        let longest_streak = longest_streak(&extras.streak, &who);
+        let mutual_friend = mutual_friend(&base, &who);
+        let social_initiative = social_initiative(&extras, &who);
         self.emit_progress("annual-report", "building report…", 95, 100);
-        let response_speed = if let Some(resp) = response_sql.as_ref().filter(|r| !r.is_empty()) {
-            let (mut sum, mut cnt, mut fastest_id, mut fastest) =
-                (0.0f64, 0.0f64, String::new(), f64::INFINITY);
-            for (sid, st) in resp {
-                let (count, avg) = (fnum(&st["count"]), fnum(&st["avg"]));
-                if count <= 0.0 || avg <= 0.0 {
-                    continue;
-                }
-                sum += avg * count;
-                cnt += count;
-                if avg < fastest {
-                    fastest = avg;
-                    fastest_id = sid.clone();
-                }
-            }
-            (cnt > 0.0).then(|| ResponseSpeed {
-                avg_response_time: crate::num::saturating_i64((sum / cnt).round()),
-                fastest_friend: info(&fastest_id).0,
-                fastest_time: crate::num::saturating_i64(fastest.round()),
-            })
-        } else {
-            let (mut all, mut fastest_id, mut fastest) =
-                (Vec::<i64>::new(), String::new(), f64::INFINITY);
-            for (sid, times) in &response_times {
-                if times.len() >= 10 {
-                    all.extend(times);
-                    let avg = i64_f64(times.iter().sum::<i64>()) / count_f64(times.len());
-                    if avg < fastest {
-                        fastest = avg;
-                        fastest_id = sid.clone();
-                    }
-                }
-            }
-            (!all.is_empty()).then(|| ResponseSpeed {
-                avg_response_time: crate::num::saturating_i64(
-                    (i64_f64(all.iter().sum::<i64>()) / count_f64(all.len())).round(),
-                ),
-                fastest_friend: info(&fastest_id).0,
-                fastest_time: crate::num::saturating_i64(fastest.round()),
-            })
-        };
-
-        let top_phrases: Vec<PhraseCount> = match top_phrases_sql {
-            Some(p) if !p.is_empty() => p,
-            _ => {
-                let mut v: Vec<(String, i64)> = phrase_order
-                    .iter()
-                    .map(|k| (k.clone(), phrase_count[k]))
-                    .filter(|(_, c)| *c >= 2)
-                    .collect();
-                v.sort_by_key(|a| std::cmp::Reverse(a.1));
-                v.truncate(32);
-                v.into_iter()
-                    .map(|(phrase, count)| PhraseCount { phrase, count })
-                    .collect()
-            }
-        };
-
-        // 曾经亲密、后来很少联系的好友（`lost_friend`）
-        let mut lost = None;
-        let (mut max_early, mut best_early, mut best_late, mut best_sid, mut best_desc) =
-            (80i64, 0i64, 0i64, String::new(), String::new());
-        let current_year = now.year();
-        let sums = |data: &Value, sid: &str| -> i64 {
-            data.get("sessions")
-                .and_then(|s| s.get(sid))
-                .map(|s| num(&s["sent"]) + num(&s["received"]))
-                .unwrap_or(0)
-        };
-        if is_all {
-            let mut days: Vec<String> = d
-                .get("daily")
-                .and_then(Value::as_object)
-                .map(|o| o.keys().cloned().collect())
-                .unwrap_or_default();
-            days.sort();
-            if let [first_day, .., last_day] = days.as_slice() {
-                let first = parse_local_day(first_day)
-                    .map(|d| d.timestamp())
-                    .unwrap_or(0);
-                let last = parse_local_day(last_day)
-                    .map(|d| d.timestamp())
-                    .unwrap_or(0);
-                let mid = (first + last).div_euclid(2);
-                if let (Ok(e), Ok(l)) = (
-                    self.aggregate_for_reports(&wcdb, &sessions, 0, mid),
-                    self.aggregate_for_reports(&wcdb, &sessions, mid, 0),
-                ) {
-                    for sid in &sessions {
-                        let (early, late) = (sums(&e, sid), sums(&l, sid));
-                        if early > 100 && early > late * 5 && early > max_early {
-                            (max_early, best_early, best_late, best_sid, best_desc) =
-                                (early, early, late, sid.clone(), "这段时间以来".into());
-                        }
-                    }
-                }
-            }
-        } else if year == current_year {
-            let month_start = |back: i32| {
-                let total = now.year() * 12 + now.month0().cast_signed() - back;
-                local_ts(
-                    total.div_euclid(12),
-                    (total.rem_euclid(12) + 1) as u32,
-                    1,
-                    0,
-                    0,
-                    0,
-                )
-            };
-            let (rolling_start, rolling_mid, rolling_end) =
-                (month_start(11), month_start(5), now.timestamp());
-            if let (Ok(e), Ok(l)) = (
-                self.aggregate_for_reports(&wcdb, &sessions, rolling_start, rolling_mid - 1),
-                self.aggregate_for_reports(&wcdb, &sessions, rolling_mid, rolling_end),
-            ) {
-                for sid in &sessions {
-                    let (early, late) = (sums(&e, sid), sums(&l, sid));
-                    if early > 80 && early > late * 5 && early > max_early {
-                        (max_early, best_early, best_late, best_sid, best_desc) =
-                            (early, early, late, sid.clone(), "去年的这个时候".into());
-                    }
-                }
-            }
-        } else if let Some(ss) = d.get("sessions").and_then(Value::as_object) {
-            for (sid, stat) in ss {
-                let monthly = stat.get("monthly");
-                let m = |k: i64| {
-                    monthly
-                        .and_then(|m| m.get(k.to_string()))
-                        .map(num)
-                        .unwrap_or(0)
-                };
-                let early: i64 = (1..=6).map(m).sum();
-                let late: i64 = (7..=12).map(m).sum();
-                if early > 80 && early > late * 5 && early > max_early {
-                    (max_early, best_early, best_late, best_sid, best_desc) =
-                        (early, early, late, sid.clone(), format!("{year}年上半年"));
-                }
-            }
-        }
-        if !best_sid.is_empty() {
-            let (display_name, avatar_url) = if contact_ids.contains(&best_sid) {
-                info(&best_sid)
-            } else {
-                let (n, a) = self.names_and_avatars(&wcdb, std::slice::from_ref(&best_sid));
-                (
-                    n.get(&best_sid)
-                        .filter(|x| !x.is_empty())
-                        .cloned()
-                        .unwrap_or_else(|| best_sid.clone()),
-                    a.get(&best_sid).cloned(),
-                )
-            };
-            lost = Some(LostFriend {
-                username: best_sid,
-                display_name,
-                avatar_url,
-                early_count: best_early,
-                late_count: best_late,
-                period_desc: best_desc,
-            });
-        }
-
+        let response_speed = response_speed(&extras.replies, &who);
+        let lost_friend = self.lost_friend(&wcdb, &sessions, &base, year, now, &who);
         Ok(AnnualReport {
             year,
-            total_messages,
-            total_friends: contact_stats.len(),
+            total_messages: base.total,
+            total_friends: base.sessions.len(),
             core_friends,
-            monthly_top_friends: monthly_top,
+            monthly_top_friends,
             peak_day,
             longest_streak,
-            activity_heatmap: ActivityHeatmap { data: heatmap },
+            activity_heatmap: ActivityHeatmap {
+                data: extras.heatmap,
+            },
             midnight_king,
-            self_avatar_url: self_avatar,
-            mutual_friend: mutual,
-            social_initiative: social,
+            self_avatar_url,
+            mutual_friend,
+            social_initiative,
             response_speed,
-            top_phrases,
+            top_phrases: extras.phrases,
             sns_stats,
-            lost_friend: lost,
+            lost_friend,
         })
+    }
+
+    /// `sessions` 在 `span`（起止秒数）之内的基本统计：先用 `annual_report_stats`，它失败时用 `aggregate_stats`。
+    ///
+    /// # Errors
+    /// 两者都失败时返回数据库层的错误。
+    fn annual_base_stats(
+        &self,
+        wcdb: &Wcdb,
+        sessions: &[String],
+        (start, end): (i64, i64),
+    ) -> AppResult<BaseStats> {
+        let (begin, until) = normalize_range(start, end);
+        let answer = wcdb
+            .annual_report_stats(sessions, begin, until)
+            .or_else(|_| self.aggregate_for_reports(wcdb, sessions, start, end))
+            .map_err(|e| AppError::native(format!("base statistics failed: {e}")))?;
+        Ok(BaseStats::from_native(&answer))
+    }
+
+    fn report_contacts(&self, wcdb: &Wcdb, usernames: &[String]) -> Contacts {
+        let (names, avatars) = self.names_and_avatars(wcdb, usernames);
+        Contacts { names, avatars }
+    }
+
+    /// 朋友圈的统计：`year` 年（所有年份时到 `now` 为止）的动态，以及点赞最多和被点赞最多的人。
+    /// 所有年份而数据库层没有给出动态数时，按账号 ID 再数一次自己的动态（`my_posts`），不取所有人的 `total_posts`。
+    fn annual_sns(
+        &self,
+        wcdb: &Wcdb,
+        year: i32,
+        span: (i64, i64),
+        now: DateTime<Local>,
+        owner: &Owner,
+    ) -> Option<AnnualSnsStats> {
+        let is_all = year == 0;
+        let (begin, end) = if is_all { (0, now.timestamp()) } else { span };
+        let stats = wcdb
+            .sns_annual_stats(saturating_i32(begin.max(0)), saturating_i32(end.max(0)))
+            .ok()
+            .filter(Value::is_object)
+            .map(|answer| self.sns_stats(wcdb, &answer));
+        if !is_all || stats.as_ref().is_some_and(|s| s.total_posts > 0) {
+            return stats;
+        }
+        let Ok(own) = wcdb.sns_export_stats(Some(owner.sns_id())) else {
+            return stats;
+        };
+        let total_posts = num(&own["my_posts"]).max(0);
+        Some(match stats {
+            Some(s) => AnnualSnsStats { total_posts, ..s },
+            None => AnnualSnsStats {
+                total_posts,
+                type_counts: None,
+                top_likers: Vec::new(),
+                top_liked: Vec::new(),
+            },
+        })
+    }
+
+    /// 读数据库层的朋友圈统计，点赞的人带上显示名和头像。
+    fn sns_stats(&self, wcdb: &Wcdb, answer: &Value) -> AnnualSnsStats {
+        let listed = |key: &str| -> Vec<(String, i64)> {
+            answer
+                .get(key)
+                .and_then(Value::as_array)
+                .map(|a| a.as_slice())
+                .unwrap_or(&[])
+                .iter()
+                .map(|u| {
+                    let name = u.get("username").and_then(Value::as_str).unwrap_or("");
+                    (name.to_string(), num(&u["count"]))
+                })
+                .collect()
+        };
+        let (likers, liked) = (listed("topLikers"), listed("topLiked"));
+        let mut users: Vec<String> = Vec::new();
+        for (n, _) in likers.iter().chain(&liked) {
+            if !n.is_empty() && !users.contains(n) {
+                users.push(n.clone());
+            }
+        }
+        let who = self.report_contacts(wcdb, &users);
+        let named = |list: Vec<(String, i64)>| -> Vec<FriendCount> {
+            list.into_iter()
+                .map(|(username, count)| FriendCount {
+                    display_name: who.name(&username),
+                    avatar_url: who.avatar(&username),
+                    username,
+                    count,
+                })
+                .collect()
+        };
+        let type_counts = answer
+            .get("typeCounts")
+            .and_then(Value::as_object)
+            .map(|t| t.iter().map(|(k, v)| (k.clone(), num(v))).collect());
+        AnnualSnsStats {
+            total_posts: num(&answer["totalPosts"]),
+            type_counts,
+            top_likers: named(likers),
+            top_liked: named(liked),
+        }
+    }
+
+    /// 曾经亲密、后来很少联系的好友：所有年份时比较聊天记录的前后两半，今年比较最近 12 个月的前后两半，
+    /// 其他年份比较上下半年。
+    fn lost_friend(
+        &self,
+        wcdb: &Wcdb,
+        sessions: &[String],
+        base: &BaseStats,
+        year: i32,
+        now: DateTime<Local>,
+        who: &Contacts,
+    ) -> Option<LostFriend> {
+        let (drift, period) = if year == 0 {
+            let drift = self.drift_over_all_years(wcdb, sessions, base)?;
+            (drift, "这段时间以来".to_string())
+        } else if year == now.year() {
+            (
+                self.drift_this_year(wcdb, sessions, now)?,
+                "去年的这个时候".to_string(),
+            )
+        } else {
+            (drift_in_year(base)?, format!("{year}年上半年"))
+        };
+        let looked_up;
+        let names = if base.sessions.iter().any(|s| s.id == drift.username) {
+            who
+        } else {
+            looked_up = self.report_contacts(wcdb, std::slice::from_ref(&drift.username));
+            &looked_up
+        };
+        Some(LostFriend {
+            display_name: names.name(&drift.username),
+            avatar_url: names.avatar(&drift.username),
+            username: drift.username,
+            early_count: drift.early,
+            late_count: drift.late,
+            period_desc: period,
+        })
+    }
+
+    /// 所有年份：以有消息的第一天和最后一天的中点分成前后两段，前一段超过 100 条。
+    fn drift_over_all_years(
+        &self,
+        wcdb: &Wcdb,
+        sessions: &[String],
+        base: &BaseStats,
+    ) -> Option<Drift> {
+        let mut days: Vec<&str> = base.daily.iter().map(|(day, _)| day.as_str()).collect();
+        days.sort_unstable();
+        let [first, .., last] = days.as_slice() else {
+            return None;
+        };
+        let midnight = |day: &str| parse_local_day(day).map_or(0, |d| d.timestamp());
+        let mid = (midnight(first) + midnight(last)).div_euclid(2);
+        let (Ok(early), Ok(late)) = (
+            self.aggregate_for_reports(wcdb, sessions, 0, mid),
+            self.aggregate_for_reports(wcdb, sessions, mid, 0),
+        ) else {
+            return None;
+        };
+        drift_between(sessions, &early, &late, 100)
+    }
+
+    /// 今年：最近 12 个月（11 个月前的月初到现在）以 5 个月前的月初分成前后两段，前一段超过 80 条。
+    fn drift_this_year(
+        &self,
+        wcdb: &Wcdb,
+        sessions: &[String],
+        now: DateTime<Local>,
+    ) -> Option<Drift> {
+        let month_start = |back: i32| {
+            let total = now.year() * 12 + now.month0().cast_signed() - back;
+            local_ts(
+                total.div_euclid(12),
+                (total.rem_euclid(12) + 1) as u32,
+                1,
+                0,
+                0,
+                0,
+            )
+        };
+        let (start, mid) = (month_start(11), month_start(5));
+        let (Ok(early), Ok(late)) = (
+            self.aggregate_for_reports(wcdb, sessions, start, mid - 1),
+            self.aggregate_for_reports(wcdb, sessions, mid, now.timestamp()),
+        ) else {
+            return None;
+        };
+        drift_between(sessions, &early, &late, 80)
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+/// 账号自己的头像：先按配置的 wxid 找，再按裸 wxid 找。
+fn self_avatar(wcdb: &Wcdb, owner: &Owner) -> Option<String> {
+    let ids = vec![owner.wxid.clone(), owner.cleaned.clone()];
+    let avatars = wcdb.avatar_urls(&ids).ok()?;
+    avatars
+        .get(&owner.wxid)
+        .or_else(|| avatars.get(&owner.cleaned))
+        .and_then(Value::as_str)
+        .map(str::to_string)
+}
 
-    #[test]
-    fn own_messages_are_told_by_the_account_s_id_not_by_a_prefix() {
-        assert!(sent_by_me("wxid_me", "wxid_me_1a2b", "wxid_me"));
-        assert!(sent_by_me("WXID_ME", "wxid_me_1a2b", "wxid_me"));
-        assert!(sent_by_me("john", "john_1a2b", "john"));
-        // 好友的自定义 ID 是账号的 ID 加 `_` 和别的字符，以及反过来的情形
-        assert!(!sent_by_me("john", "john_smith", "john_smith"));
-        assert!(!sent_by_me("john_smith", "john", "john"));
-        assert!(!sent_by_me("", "john", "john"));
+/// 消息最多的三位好友；一样多时按会话的顺序。
+fn core_friends(base: &BaseStats, who: &Contacts) -> Vec<CoreFriend> {
+    let mut by_count: Vec<&SessionCounts> = base.sessions.iter().collect();
+    by_count.sort_by_key(|s| Reverse(s.total()));
+    by_count
+        .into_iter()
+        .take(3)
+        .map(|s| CoreFriend {
+            username: s.id.clone(),
+            display_name: who.name(&s.id),
+            avatar_url: who.avatar(&s.id),
+            message_count: s.total(),
+            sent_count: s.sent,
+            received_count: s.received,
+        })
+        .collect()
+}
+
+/// 每个月消息最多的好友；几位一样多时取先出现的，那个月没有消息时为「暂无」。
+fn monthly_top_friends(base: &BaseStats, who: &Contacts) -> Vec<MonthlyTopFriend> {
+    (1..=12i64)
+        .map(|month| {
+            let (mut max_count, mut top) = (0i64, "");
+            for s in &base.sessions {
+                let count = s.monthly.get(&month).copied().unwrap_or(0);
+                if count > max_count {
+                    max_count = count;
+                    top = &s.id;
+                }
+            }
+            let (display_name, avatar_url) = if top.is_empty() {
+                ("暂无".to_string(), None)
+            } else {
+                (who.name(top), who.avatar(top))
+            };
+            MonthlyTopFriend {
+                month,
+                display_name,
+                avatar_url,
+                message_count: max_count,
+            }
+        })
+        .collect()
+}
+
+/// 消息最多的一天，以及那天消息最多的好友。
+fn peak_day(base: &BaseStats, extras: &Extras, who: &Contacts) -> Option<PeakDay> {
+    let (day, count) = base.peak_day()?;
+    let (mut top_friend, mut top_count) = (String::new(), 0i64);
+    // 这个表保持读取会话的顺序，所以次数相同时保留先读到的好友
+    for (sid, c) in &extras.peak_day {
+        if *c > top_count {
+            top_count = *c;
+            top_friend = who.name(sid);
+        }
     }
+    Some(PeakDay {
+        date: day.to_string(),
+        message_count: count,
+        top_friend,
+        top_friend_count: top_count,
+    })
+}
+
+/// 深夜（0:00 到 5:59）消息最多的好友，以及他的消息占深夜消息的百分比；几位一样多时取先读到的。
+fn midnight_king(extras: &Extras, who: &Contacts) -> Option<MidnightKing> {
+    let total: i64 = extras.midnight.values().sum();
+    if total <= 0 {
+        return None;
+    }
+    let (mut most, mut sid) = (0i64, "");
+    for (s, c) in &extras.midnight {
+        if *c > most {
+            most = *c;
+            sid = s;
+        }
+    }
+    Some(MidnightKing {
+        display_name: who.name(sid),
+        count: most,
+        percentage: round1(i64_f64(most) / i64_f64(total) * 100.0),
+    })
+}
+
+/// 最长的连续聊天；不知道第一天或最后一天时为 `None`。
+fn longest_streak(streak: &Streak, who: &Contacts) -> Option<LongestStreak> {
+    match (
+        streak.session.is_empty(),
+        streak.days > 0,
+        streak.start,
+        streak.end,
+    ) {
+        (false, true, Some(start), Some(end)) => Some(LongestStreak {
+            friend_name: who.name(&streak.session),
+            days: streak.days,
+            start_date: ymd(start),
+            end_date: ymd(end),
+        }),
+        _ => None,
+    }
+}
+
+/// 互动最平衡的好友：双方各发了至少 50 条、发出和收到之比最接近 1 的一位；一样接近时取先出现的。
+fn mutual_friend(base: &BaseStats, who: &Contacts) -> Option<MutualFriend> {
+    let mut mutual = None;
+    let mut best_diff = f64::INFINITY;
+    for s in &base.sessions {
+        if s.sent >= 50 && s.received >= 50 {
+            let ratio = i64_f64(s.sent) / i64_f64(s.received);
+            let diff = (ratio - 1.0).abs();
+            if diff < best_diff {
+                best_diff = diff;
+                mutual = Some(MutualFriend {
+                    display_name: who.name(&s.id),
+                    avatar_url: who.avatar(&s.id),
+                    sent_count: s.sent,
+                    received_count: s.received,
+                    ratio: (ratio * 100.0).round() / 100.0,
+                });
+            }
+        }
+    }
+    mutual
+}
+
+/// 聊天由谁发起：账号所有者发起的比例，以及他最常主动找的好友。
+fn social_initiative(extras: &Extras, who: &Contacts) -> Option<SocialInitiative> {
+    let (mut initiated, mut received, mut top_sid, mut top) = (0i64, 0i64, "", 0i64);
+    for (sid, rounds) in &extras.conversation {
+        initiated += rounds.initiated;
+        received += rounds.received;
+        if rounds.initiated > top {
+            top = rounds.initiated;
+            top_sid = sid;
+        }
+    }
+    let total = initiated + received;
+    (total > 0).then(|| SocialInitiative {
+        initiated_chats: initiated,
+        received_chats: received,
+        initiative_rate: round1(i64_f64(initiated) / i64_f64(total) * 100.0),
+        top_initiated_friend: (top > 0).then(|| who.name(top_sid)),
+        top_initiated_count: (top > 0).then_some(top),
+    })
+}
+
+/// 回复的快慢（[`Replies::speed`]）。
+fn response_speed(replies: &Replies, who: &Contacts) -> Option<ResponseSpeed> {
+    let speed = replies.speed()?;
+    Some(ResponseSpeed {
+        avg_response_time: speed.average,
+        fastest_friend: who.name(speed.fastest),
+        fastest_time: speed.fastest_time,
+    })
+}
+
+/// `candidates`（会话、前一段和后一段的消息数）中前一段超过 `more_than` 条、后一段不到前一段的五分之一的会话里，
+/// 前一段最多的一个；前一段至少要超过 80 条，几个一样多时取先出现的。
+fn most_drifted<'a>(
+    candidates: impl IntoIterator<Item = (&'a str, i64, i64)>,
+    more_than: i64,
+) -> Option<Drift> {
+    let mut best: Option<Drift> = None;
+    for (username, early, late) in candidates {
+        if early > more_than && early > late * 5 && early > best.as_ref().map_or(80, |b| b.early) {
+            best = Some(Drift {
+                username: username.to_string(),
+                early,
+                late,
+            });
+        }
+    }
+    best
+}
+
+/// 按前后两段时间的统计（`aggregate_stats` 的回答 `early`、`late`）中各会话的消息数找出 [`most_drifted`] 的好友。
+fn drift_between(
+    sessions: &[String],
+    early: &Value,
+    late: &Value,
+    more_than: i64,
+) -> Option<Drift> {
+    let (early, late) = (BaseStats::from_native(early), BaseStats::from_native(late));
+    let (early, late) = (early.totals(), late.totals());
+    let count = |totals: &HashMap<&str, i64>, sid: &str| totals.get(sid).copied().unwrap_or(0);
+    let candidates = sessions
+        .iter()
+        .map(|sid| (sid.as_str(), count(&early, sid), count(&late, sid)));
+    most_drifted(candidates, more_than)
+}
+
+/// 其他年份：比较上半年和下半年，上半年超过 80 条。
+fn drift_in_year(base: &BaseStats) -> Option<Drift> {
+    let candidates = base.sessions.iter().map(|s| {
+        let months = |range: std::ops::RangeInclusive<i64>| -> i64 {
+            range.map(|m| s.monthly.get(&m).copied().unwrap_or(0)).sum()
+        };
+        (s.id.as_str(), months(1..=6), months(7..=12))
+    });
+    most_drifted(candidates, 80)
 }
