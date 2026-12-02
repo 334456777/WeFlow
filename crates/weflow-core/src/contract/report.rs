@@ -302,7 +302,7 @@ pub struct DualMessage {
     pub sender_username: Option<String>,
     /// 发送时间，Unix 毫秒。
     pub create_time: i64,
-    /// 发送时间，服务端所在时区的 `YYYY-MM-DD HH:MM:SS`。
+    /// 发送时间，服务端所在时区的 `MM/DD HH:MM`，不含年份。
     pub create_time_str: String,
     /// 消息类型，与解析过的消息的 `localType` 相同。
     pub local_type: i64,
@@ -323,7 +323,7 @@ pub struct DualMessage {
 pub struct YearFirstChat {
     /// 发送时间，Unix 毫秒。
     pub create_time: i64,
-    /// 发送时间，服务端所在时区的 `YYYY-MM-DD HH:MM:SS`。
+    /// 发送时间，服务端所在时区的 `MM/DD HH:MM`，不含年份。
     pub create_time_str: String,
     /// 微信保存的内容：文字消息为文字，其他消息为原始内容（常为 XML）。
     pub content: String,
