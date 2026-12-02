@@ -22,6 +22,8 @@ on:
       - "!crates/weflow-core/src/export_msg/moments.html"
       - "!crates/weflow-core/src/export_msg/colours.css"
       - "!crates/weflow-core/src/export_msg/build.mjs"
+      # 模糊测试，不属于根目录的工作区：下面的作业不编译它，由 docs_consistency 检查它的 Rust 代码的注释
+      - "fuzz/**"
       - "Cargo.toml"
       - "Cargo.lock"
       - "rust-toolchain.toml"
@@ -72,7 +74,7 @@ jobs:
           while read -r path; do
             case "$path" in
               "$t"/template*.html | "$t"/list*.html | "$t"/moments*.html | "$t"/colours.css | "$t"/build.mjs) ;;
-              crates/* | Cargo.toml | Cargo.lock | rust-toolchain.toml | clippy.toml | .cargo/* | Makefile | \
+              crates/* | fuzz/* | Cargo.toml | Cargo.lock | rust-toolchain.toml | clippy.toml | .cargo/* | Makefile | \
                 web/contract/* | web/package.json | .github/workflows/ci.yml) code=true ;;
             esac
           done <<< "$files"
