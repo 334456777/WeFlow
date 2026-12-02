@@ -143,21 +143,18 @@ impl DisplayPref {
     }
 }
 
-/// 去掉首尾空白和控制字符后的群昵称；只剩引号、逗号、顿号和 `@` 时为空。
+/// 先去掉控制字符、再去掉首尾空白的群昵称；只剩引号、逗号、顿号和 `@` 时为空。规范化过的再规范化不变（#1560）。
 /// 导出、聊天窗口和群面板都按这一条规则读取成员的群昵称（#1266）。
 pub fn normalize_group_nickname(value: &str) -> String {
-    let cleaned: String = value
-        .trim()
+    let kept: String = value
         .chars()
         .filter(|c| !(*c <= '\u{1f}' || *c == '\u{7f}'))
         .collect();
-    if cleaned.is_empty() {
-        return String::new();
-    }
+    let cleaned = kept.trim();
     if cleaned.chars().all(|c| ",\"'“”‘’，、@".contains(c)) {
         return String::new();
     }
-    cleaned
+    cleaned.to_string()
 }
 
 /// 只保留群昵称没有歧义的身份：身份不分大小写，规范化（见 [`normalize_group_nickname`]）后只有一种群昵称。
@@ -337,6 +334,49 @@ mod tests {
             ("'s", "'s"),
         ] {
             assert_eq!(normalize_group_nickname(raw), kept, "{raw:?}");
+        }
+    }
+
+    /// 控制字符挡在空白外面时，首尾空白也去掉；规范化过的群昵称再规范化不变（#1560）。
+    #[test]
+    fn a_normalized_group_nickname_stays_the_same() {
+        for (raw, want) in [
+            ("\u{7} x", "x"),
+            ("\u{7} \u{7}", ""),
+            ("x \u{7f}", "x"),
+            (" \u{1}\u{3000}x\u{2} y\u{3}\u{a0}\u{4}", "x y"),
+            ("\u{7} @\u{7} ", ""),
+            (" 小明 ", "小明"),
+        ] {
+            let once = normalize_group_nickname(raw);
+            assert_eq!(once, want, "{raw:?}");
+            assert_eq!(normalize_group_nickname(&once), once, "{raw:?}");
+        }
+    }
+
+    /// 可信的群昵称与按身份找到的相同：只差首尾空白和控制字符的算同一个，只有空白和控制字符的不算（#1560）。
+    #[test]
+    fn a_trusted_nickname_resolves_to_itself() {
+        let map = build_trusted_group_nicknames(
+            [
+                ("wxid_a", "\u{7} x"),
+                ("wxid_b", "\u{7} Beta"),
+                ("wxid_b", "Beta"),
+                ("wxid_c", "Gamma"),
+                ("wxid_c", "\u{7} \u{7}"),
+                ("wxid_d", "\u{7} \u{7}"),
+            ]
+            .map(|(id, nick)| (id.to_string(), nick.to_string())),
+        );
+        for (id, want) in [
+            ("wxid_a", "x"),
+            ("wxid_b", "Beta"),
+            ("wxid_c", "Gamma"),
+            ("wxid_d", ""),
+        ] {
+            let trusted = map.get(id).map_or("", String::as_str);
+            assert_eq!(trusted, want, "{id}");
+            assert_eq!(resolve_group_nickname(&map, &[id]), want, "{id}");
         }
     }
 }
