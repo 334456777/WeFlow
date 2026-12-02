@@ -30,6 +30,7 @@
   transition: color var(--duration-hover) ease;
 }
 .settings-nav-row.active .settings-nav-icon { color: var(--fg); }
+.settings-nav-icon .nav-mark { top: 0; right: 0; left: auto; }
 /* 没有服务端时，需要服务端的分区 */
 .settings-nav-row.idle .conversation-preview { color: var(--fg-subtle); }
 
@@ -45,6 +46,7 @@
 .settings-group-head h3 { color: var(--fg-muted); font-size: var(--text-xs); line-height: var(--leading-xs); font-weight: var(--weight-semibold); }
 .settings-group-head p { color: var(--fg-subtle); font-size: var(--text-xs); line-height: var(--leading-xs); }
 .settings-group-actions { display: flex; flex-shrink: 0; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-2); }
+.settings-group-actions a.secondary-button { color: inherit; text-decoration: none; }
 .settings-group.danger .settings-group-head h3, .settings-group.danger .secondary-button:not(:disabled) { color: var(--state-danger); }
 
 .toggle { position: relative; display: inline-flex; flex-shrink: 0; cursor: pointer; }

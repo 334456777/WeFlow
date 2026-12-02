@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, render, screen, within } from '@testing-librar
 import { afterEach, describe, expect, it, vi } from '#test';
 import { App } from './App';
 import { LIVE_READ_MS } from './api/live';
+import { AGAIN_MS, FIRST_MS } from './settings/useUnrecognized';
 
 afterEach(() => {
   cleanup();
@@ -94,6 +95,8 @@ function answer(url: string): Response {
     case '/api/sns/stats':
     case '/api/sns/post-counts':
       return json({ success: true, data: {} });
+    case '/db/unrecognized':
+      return json({ success: true, data: { items: [] } });
     case '/api/chat/search': {
       const keyword = params.get('keyword') ?? '';
       return json({ success: true, data: [{ ...message(params.get('session') ?? '', 1), _session_id: params.get('session'), _cursor: 'hit.' + keyword, parsedContent: '说到' + keyword }] });
@@ -255,6 +258,25 @@ describe('requests of the chat page', () => {
     expect(conversations()).toEqual(['秦川']);
     expect(messages().length).toBeGreaterThan(0);
     expect(messages().every(text => text.startsWith('b 的消息'))).toBe(true);
+  });
+});
+
+describe('requests for what was not recognized (#1533)', () => {
+  it('come a while after the page has started, each minute from then on, and when their section of the settings is opened', async () => {
+    account = 'a';
+    vi.useFakeTimers();
+    try {
+      serve();
+      expect(await requestsOf(() => { render(<App />); })).not.toContain('GET /db/unrecognized');
+      expect(await requestsOf(() => { vi.advanceTimersByTime(FIRST_MS); })).toEqual(['GET /db/unrecognized']);
+      expect(await requestsOf(() => { fireEvent.click(screen.getByRole('button', { name: '设置' })); })).not.toContain('GET /db/unrecognized');
+      const sections = within(screen.getByRole('navigation', { name: '设置分组' }));
+      expect(await requestsOf(() => { fireEvent.click(sections.getByRole('button', { name: /^未识别的内容/ })); })).toEqual(['GET /db/unrecognized']);
+      const again = await requestsOf(() => { vi.advanceTimersByTime(AGAIN_MS); });
+      expect(again.filter(request => request === 'GET /db/unrecognized')).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

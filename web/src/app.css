@@ -154,6 +154,10 @@ time, .num { font-variant-numeric: tabular-nums; }
 .nav-item:hover { color: var(--fg); }
 .nav-item.selected { font-weight: var(--weight-semibold); }
 .nav-label { transition: opacity var(--duration-base) var(--ease-out); }
+/* 导航的图标右上角的圆点：这个页面里有要看的东西（#1533）。侧栏收起时，以及在手机的标签栏和导航面板里，
+   同样在图标旁边。 */
+:has(> .nav-mark) { position: relative; }
+.nav-mark { position: absolute; top: 7px; left: 26px; width: 7px; height: 7px; border-radius: 50%; background: var(--state-busy); pointer-events: none; }
 
 /* 在有外形层的皮肤下，角色的外形层（styles/roles.css）画在元素里面：元素在原处设为定位元素，
    除非它的页面另有定位（这一层低于页面的层）。 */
@@ -701,6 +705,8 @@ time, .num { font-variant-numeric: tabular-nums; }
 }
 .mobile-tab span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mobile-tab[aria-current='page'] { font-weight: var(--weight-semibold); }
+.mobile-tab .nav-mark { top: 6px; left: calc(50% + 9px); }
+.nav-sheet-item .nav-mark { top: 10px; left: calc(50% + 10px); }
 .nav-sheet {
   width: 100%; max-width: 100%; margin: auto 0 0; padding: var(--space-4) calc(var(--space-4) + env(safe-area-inset-right)) calc(var(--space-4) + env(safe-area-inset-bottom)) calc(var(--space-4) + env(safe-area-inset-left));
   border: 0; border-radius: var(--radius-xl) var(--radius-xl) 0 0; background: var(--dialog-bg); box-shadow: var(--dialog-shadow); color: inherit;

@@ -1,8 +1,9 @@
 import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from '#test';
-import type { DualReport, Job, ProfileSummary } from '../api/contract.gen';
+import type { DualReport, Job, ProfileSummary, UnrecognizedSummary } from '../api/contract.gen';
 import type { Params, SampleAnswer } from '../api/client';
 import { savedKey } from '../api/setup';
+import { safeUrl } from '../links';
 import { server } from './server';
 
 // 示例服务端在页面（这里是整个测试运行）打开期间保留改动，其他测试文件也用它：
@@ -136,6 +137,14 @@ describe('the sample server (#896)', () => {
     expect(ask<Job>('GET', 'jobs/' + job.id)).toMatchObject({ status: 'succeeded', result: { success: true, data: { saved: ['decrypt_key'] } } });
     expect(keyed()).toBe(true);
     ask('PUT', 'config/set', { key: 'current_profile', value: 'default' });
+  });
+
+  it('reports what it did not recognize, each shape a row, without a link to submit it', () => {
+    const { items, report } = ask<UnrecognizedSummary>('GET', 'db/unrecognized');
+    const rows = report!.body.split('\n').filter(line => line.startsWith('| `'));
+    expect(rows.map(row => row.split('`')[1].split(' ')[0])).toEqual(items.map(item => item.kind));
+    for (const [i, item] of items.entries()) expect(rows[i]).toContain(`| ${item.count} |`);
+    expect(safeUrl(report!.url)).toBeUndefined();
   });
 
   it('refuses the page\'s versions, which need a server', () => {

@@ -1,6 +1,6 @@
 // 设置页（#214、#776）：按内容保存在哪里分组的分区列表，旁边是打开的分区（手机上一次只显示一个）。
 // 每个分区由几组设置行组成：连接和 token、账号、这个浏览器保存的设置、服务端的启动选项、AI 模型、缓存、
-// 网页版本，以及命令行自带的工具和命令控制台（#217）。
+// 网页版本、命令行自带的工具和命令控制台（#217），以及未识别内容的报告（#1533）。
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ReactNode, RefObject } from 'react';
 import { ArrowClockwise } from '@phosphor-icons/react';
@@ -21,8 +21,10 @@ import { NeedsServer, SettingRow, SettingsGroup, SettingsSection } from './layou
 import { CacheSetting } from './MoreSettings';
 import { ServeOptions } from './ServeOptions';
 import { SECTIONS, SettingsNav, sectionLabel, type SectionId } from './SettingsNav';
+import { UnrecognizedReport } from './UnrecognizedReport';
 import { VersionInUse, WebVersions } from './WebVersions';
 import type { ProfilesState } from './useProfiles';
+import type { UnrecognizedState } from './useUnrecognized';
 import { t } from '../i18n';
 import './settings.css';
 
@@ -41,8 +43,8 @@ function Sections({ open, pane, children }: { open: SectionId; pane: RefObject<H
 }
 
 /** 设置页。它没有自己的卡片：操作控制台继续显示之前浏览的页面的卡片。 */
-export function useSettingsPage(shell: Shell, prefs: Preferences, { profiles: { profiles, failed, reload }, recheck, onSetup }: {
-  profiles: ProfilesState; recheck(): void; onSetup(): void;
+export function useSettingsPage(shell: Shell, prefs: Preferences, { profiles: { profiles, failed, reload }, unrecognized, recheck, onSetup }: {
+  profiles: ProfilesState; unrecognized: UnrecognizedState; recheck(): void; onSetup(): void;
 }): Page & { openSection(id: SectionId): void } {
   // 保存在服务端的设置：由回答的服务端读写，没有服务端时由示例服务端代替（#896）；网页版本和命令控制台需要真的服务端
   const { backend, connected, sample, usable, health: acting, profile, mobileDetail, setMobileDetail } = shell;
@@ -67,6 +69,7 @@ export function useSettingsPage(shell: Shell, prefs: Preferences, { profiles: { 
     cache: t('各部分的大小和清理'),
     web: t('正在使用 {version}', { version: WEB.version }),
     console: t('CLI 工具和任意命令'),
+    unrecognized: !unrecognized.found ? '' : unrecognized.found.items.length ? t('{n} 种', { n: unrecognized.found.items.length }) : t('没有'),
   };
   const offline = <NeedsServer onConnect={() => go('connection')} />;
 
@@ -120,12 +123,16 @@ export function useSettingsPage(shell: Shell, prefs: Preferences, { profiles: { 
             <SettingsGroup title={t('运行命令')}><CommandConsole pick={consolePick} onPicked={consolePicked} /></SettingsGroup>
           </> : offline}
         </SettingsSection>;
+      case 'unrecognized':
+        return <SettingsSection title={sectionLabel(id)}>
+          {usable ? <UnrecognizedReport state={unrecognized} sample={sample} /> : offline}
+        </SettingsSection>;
     }
   };
 
   const view = <BrowserPanel label={t('设置')} className="settings-browser" detail={mobileDetail} onBack={() => setMobileDetail(false)}
     back={t('返回设置')} title={sectionLabel(open)} paneLabel={sectionLabel(open)} pane={pane} detailKey={open}
-    list={<SettingsNav open={open} summaries={summaries} connected={connected} sample={sample} onOpen={go} />}>
+    list={<SettingsNav open={open} summaries={summaries} marked={unrecognized.prompting ? 'unrecognized' : null} connected={connected} sample={sample} onOpen={go} />}>
     <Sections open={open} pane={pane}>{section}</Sections>
   </BrowserPanel>;
   return { view, openSection: go };

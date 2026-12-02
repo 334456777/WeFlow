@@ -216,6 +216,37 @@ export const checks: Check[] = [
     },
   },
   {
+    // 合成账号里没有未识别的内容：先看服务端自己的回答，再换成遇到了两种的回答
+    name: 'unrecognized content: none here; met, it is marked, its report shown and linked, the mark gone once dismissed (#1533)',
+    async run(page) {
+      const marks = () => [...document.querySelectorAll('.nav-mark')].map(mark => mark.closest('button')!.textContent);
+      await navigate(page, '设置', '设置');
+      await page.click('.settings-nav-row', '未识别的内容');
+      await page.untilTexts('nothing unrecognized', '.settings-detail:not([hidden]) h4', texts => texts.includes('没有未识别的内容'));
+      await page.until('no mark', m => m.length === 0, marks);
+
+      await page.eval(() => {
+        const real = window.fetch;
+        const items = [{ kind: 'localType', localType: 12345, count: 2 }, { kind: 'oddCell', count: 1 }];
+        const report = { title: 't', body: 'the report\n'.repeat(60), url: 'https://github.com/334456777/WeFlow/issues/new?title=t&body=b', truncated: true };
+        window.fetch = Object.assign((input: RequestInfo | URL, init?: RequestInit) => String(input) === '/db/unrecognized'
+          ? Promise.resolve(new Response(JSON.stringify({ success: true, data: { items, report } }), { headers: { 'Content-Type': 'application/json' } }))
+          : real(input, init), real);
+      });
+      // 离开设置再回来，分区重新打开、重新读取
+      await navigate(page, '微信支付', '微信支付浏览');
+      await navigate(page, '设置', '设置');
+      await page.until('the settings and their section marked', m => m.length === 2 && m[0] === '设置' && m[1]!.startsWith('未识别的内容'), marks);
+      const shown = await page.until('the report', s => s.text.startsWith('the report') && s.href !== null, () => {
+        const pane = document.querySelector('.settings-detail:not([hidden])')!, link = pane.querySelector('a');
+        return { text: pane.querySelector('.console-output')?.textContent ?? '', href: link?.getAttribute('href') ?? null, target: link?.target, rel: link?.rel };
+      });
+      if (!shown.href!.startsWith('https://github.com/334456777/WeFlow/issues/new?') || shown.target !== '_blank' || shown.rel !== 'noopener noreferrer') throw new Error('the link: ' + JSON.stringify(shown));
+      await page.click('.settings-detail:not([hidden]) button', '不再提示');
+      await page.until('the marks gone', m => m.length === 0, marks);
+    },
+  },
+  {
     name: 'settings: a clear plan of the cache, its long path cut short, both its buttons in view (#1072)',
     run: page => clearPlanInView(page, false),
   },
