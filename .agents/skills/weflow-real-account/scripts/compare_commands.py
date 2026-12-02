@@ -7,7 +7,9 @@
 `1` 和 `1.0` 算作不同。只打印行号、退出码、计数和用时，不打印回答和命令的参数，因此命令里指定了会话时，输出也可以公开。
 
 命令里可以写占位符 `{group}`、`{friend}`、`{biz}`：先用旧二进制运行 `chat sessions`，按会话的顺序取第一个群聊、
-第一个不是系统账号的好友和第一个不是微信支付的公众号代入。命令文件因此不含会话 id，可以提交；取不到时报错退出。
+第一个不是系统账号的好友和第一个不是微信支付的公众号代入。`{member}` 是 `{group}` 的第一个成员（`group members`），
+`{message}` 和 `{image}` 是 `{group}` 最新 5000 条（`chat messages`）里第一条消息、第一张图片的 `localId`。
+命令文件因此不含 id，可以提交；取不到时报错退出。
 """
 import json
 import os
@@ -17,7 +19,7 @@ import sys
 import time
 
 VOLATILE = {"updatedAt", "createdAt", "elapsed_ms", "diagnostics"}
-PLACEHOLDERS = ("{group}", "{friend}", "{biz}")
+PLACEHOLDERS = ("{group}", "{friend}", "{biz}", "{member}", "{message}", "{image}")
 # 不是好友的系统账号
 SYSTEM_ACCOUNTS = {"filehelper", "weixin", "fmessage", "floatbottle", "medianote", "newsapp", "notifymessage",
                    "brandsessionholder", "brandservicesessionholder", "qqmail", "qmessage", "tmessage"}
@@ -64,6 +66,33 @@ def pick_sessions(names):
     return picked
 
 
+def ask(binary, args, env):
+    """一条命令的回答；不是 JSON 时为 None。"""
+    done = subprocess.run([binary, "--json", *args], env=env, capture_output=True)
+    try:
+        return json.loads(done.stdout)
+    except ValueError:
+        return None
+
+
+def pick(binary, wanted, env):
+    """`wanted` 里各占位符的值，只问用得到的命令；取不到的不在结果里。"""
+    picked = pick_sessions(usernames(ask(binary, ["chat", "sessions"], env)))
+    group = picked.get("{group}")
+    if group and "{member}" in wanted:
+        member = next(usernames(ask(binary, ["group", "members", group], env)), None)
+        if member:
+            picked["{member}"] = member
+    if group and ("{message}" in wanted or "{image}" in wanted):
+        answer = ask(binary, ["chat", "messages", group, "--limit", "5000"], env)
+        rows = answer.get("data") if isinstance(answer, dict) else None
+        for row in rows if isinstance(rows, list) else []:
+            picked.setdefault("{message}", str(row["localId"]))
+            if row["localType"] & 0xFFFFFFFF == 3:
+                picked.setdefault("{image}", str(row["localId"]))
+    return picked
+
+
 def fill(arg, picked):
     """把参数里的占位符换成挑出的会话。"""
     for placeholder, name in picked.items():
@@ -92,16 +121,12 @@ def main():
     with open(commands_file, encoding="utf-8") as f:
         commands = [(n, shlex.split(line)) for n, line in enumerate(f, 1)
                     if line.strip() and not line.lstrip().startswith("#")]
-    if any(p in arg for _, args in commands for arg in args for p in PLACEHOLDERS):
-        listed = subprocess.run([old, "--json", "chat", "sessions"], env=env, capture_output=True)
-        try:
-            picked = pick_sessions(usernames(json.loads(listed.stdout)))
-        except ValueError:
-            picked = {}
-        missing = [p for p in PLACEHOLDERS if p not in picked
-                   and any(p in arg for _, args in commands for arg in args)]
+    wanted = [p for p in PLACEHOLDERS if any(p in arg for _, args in commands for arg in args)]
+    if wanted:
+        picked = pick(old, wanted, env)
+        missing = [p for p in wanted if p not in picked]
         if missing:
-            sys.exit(f"no session for {', '.join(missing)} in `chat sessions` of the old binary")
+            sys.exit(f"no value for {', '.join(missing)} in the answers of the old binary")
         commands = [(n, [fill(arg, picked) for arg in args]) for n, args in commands]
     same = differ = 0
     spent = [0.0, 0.0]

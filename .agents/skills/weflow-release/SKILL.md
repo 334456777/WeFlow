@@ -15,11 +15,11 @@ description: 发布 weflow 和 WebUI 的新版本（维护者）：定版本号�
 
 ## 发版前对比
 
-每个碰后端的 PR 合并前单独验证过，但它们合在一起以后的行为，只有在发版前对比一次才看得到（[#1537](https://github.com/334456777/WeFlow/issues/1537)）。开出发版 PR 之前，在本机的真实账号上做：
+每个碰后端的 PR 合并前单独验证过，但它们合在一起以后的行为，只有在发版前对比一次才看得到（[#1537](https://github.com/334456777/WeFlow/issues/1537)，Wiki [发布与 CI#发版步骤](https://github.com/334456777/WeFlow/wiki/发布与-CI#发版步骤) 的第 2 步）。开出发版 PR 之前，在本机的真实账号上做：
 
 1. 编出上一个发布版（它的 tag）和这次要发布的 `origin/main` 两个二进制，各用单独的 `CARGO_TARGET_DIR`（[weflow-perf](../weflow-perf/SKILL.md#新旧二进制)）。
 2. 按 [weflow-real-account](../weflow-real-account/SKILL.md#改动前后对比) 的禁忌和隔离的配置，用 `compare_commands.py` 跑 [`release_commands.txt`](../weflow-real-account/scripts/release_commands.txt)。导出再按同一节的第 4 步逐字节比较，至少各取一个会话导出 `json` 和 `html`。
-3. 每一处不同都要对上这一版里的某个 PR（预期的改动）。对不上的当作 bug：建 issue、修好以后重新对比，再发版。
+3. 有不同的行先用旧二进制和它自己比几次：自己和自己也不同的是这条命令的结果不稳定，单独建 bug issue，不算这一版的差异。其余每一处不同都要对上这一版里的某个 PR（预期的改动）。对不上的当作 bug：建 issue、修好以后重新对比，再发版。
 4. 汇总写进发版 PR 的正文：比较了几条、相同和不同的条数，每处不同对应哪个 PR。只写汇总。
 
 ## 发版 PR

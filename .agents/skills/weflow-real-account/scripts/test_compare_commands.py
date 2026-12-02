@@ -164,6 +164,43 @@ class Compare(unittest.TestCase):
         self.assertEqual(len(self.calls("old")), 4)
         self.assertEqual(len(self.calls("new")), 3)
 
+    def test_a_member_and_a_message_are_taken_from_the_group_and_not_printed(self):
+        answers = {
+            "chat sessions": (0, {"success": True, "data": [{"username": "g1@chatroom"}]}),
+            "group members g1@chatroom": (0, {"success": True, "data": {
+                "chatroomId": "g1@chatroom", "members": [{"username": "m_one"}, {"username": "m_two"}]}}),
+            "chat messages g1@chatroom --limit 5000": (0, {"success": True, "data": [
+                {"localId": 4322, "localType": 1}, {"localId": 4321, "localType": 3}]}),
+            "group member g1@chatroom m_one": (0, {"success": True, "data": {}}),
+            "chat message g1@chatroom --local-id 4322": (0, {"success": True, "data": {}}),
+            "chat image-info g1@chatroom 4321": (0, {"success": True, "data": {}}),
+        }
+        old, new = self.binary("old", answers), self.binary("new", answers)
+        done = self.compare(old, new, "group member {group} {member}\nchat message {group} --local-id {message}\n"
+                                      "chat image-info {group} {image}\n")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        for private in ("g1@chatroom", "m_one", "4321", "4322"):
+            self.assertNotIn(private, done.stdout + done.stderr)
+        # 没用到的占位符不问
+        done = self.compare(old, new, "group member {group} {member}\n")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        asked = [" ".join(c["args"]) for c in self.calls("old")]
+        self.assertEqual(asked.count("--json chat messages g1@chatroom --limit 5000"), 1)
+
+    def test_a_group_without_members_or_messages_stops_before_running_anything(self):
+        answers = {
+            "chat sessions": (0, {"success": True, "data": [{"username": "g1@chatroom"}]}),
+            "group members g1@chatroom": (0, {"success": True, "data": {"members": []}}),
+            "chat messages g1@chatroom --limit 5000": (0, {"success": True, "data": []}),
+        }
+        old, new = self.binary("old", answers), self.binary("new", answers)
+        done = self.compare(old, new, "group member {group} {member}\nchat message {group} --local-id {message}\n"
+                                      "chat image-info {group} {image}\n")
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("{member}, {message}, {image}", done.stderr)
+        self.assertNotIn("g1@chatroom", done.stdout + done.stderr)
+        self.assertFalse((self.root / "new.json.log").exists())
+
     def test_a_placeholder_without_a_session_stops_before_running_anything(self):
         answers = {"chat sessions": (0, {"success": True, "data": [{"username": "g1@chatroom"}]})}
         old, new = self.binary("old", answers), self.binary("new", answers)
