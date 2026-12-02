@@ -155,9 +155,12 @@ struct Answer {
 }
 
 impl ModelApi {
-    /// 去掉首尾空白和末尾的 `/` 后的基础地址；为空时用该格式的官方地址。
+    /// 去掉开头的空白、末尾的空白和 `/` 后的基础地址；为空时用该格式的官方地址。
     fn base(&self) -> &str {
-        let base = self.base_url.trim().trim_end_matches('/');
+        let base = self
+            .base_url
+            .trim_start()
+            .trim_end_matches(|c: char| c == '/' || c.is_whitespace());
         if base.is_empty() {
             self.format.default_base_url()
         } else {
@@ -400,6 +403,25 @@ mod tests {
             api(ModelApiFormat::Anthropic, "").models_endpoint(),
             "https://api.anthropic.com/v1/models?limit=1000"
         );
+    }
+
+    /// 基础地址末尾的空白和 `/` 不论怎样交替都去掉，只剩它们时用该格式的官方地址；网页的 `endpointOf` 相同。
+    #[test]
+    fn whitespace_and_slashes_after_the_base_are_dropped_together() {
+        for (base, endpoint) in [
+            (
+                " https://x.test/v1 / ",
+                "https://x.test/v1/chat/completions",
+            ),
+            ("https://x.test/v1/ /", "https://x.test/v1/chat/completions"),
+            (" / / ", "https://api.openai.com/v1/chat/completions"),
+        ] {
+            assert_eq!(
+                api(ModelApiFormat::OpenAi, base).endpoint(),
+                endpoint,
+                "{base:?}"
+            );
+        }
     }
 
     #[test]

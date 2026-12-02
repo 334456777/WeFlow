@@ -1,7 +1,10 @@
 //! 系统消息：撤回、填上名字的模板、拍一拍和通话（VoIP）。
 
+use std::borrow::Cow;
+
 use super::xml::{
-    extract_xml_value, normalize_app_message_content, rx, sender_prefix_len, strip_sender_prefix,
+    decode_text_entities, normalize_app_message_content, rx, sender_prefix_len,
+    strip_sender_prefix, xml_text,
 };
 use crate::chat_msg::clean_utf16;
 
@@ -69,61 +72,79 @@ pub(super) fn has_sysmsg(normalized: &str) -> bool {
     crate::xml::has_open(&normalized[sender_prefix_len(normalized)..], "sysmsg")
 }
 
+/// 系统消息的内容：整条是转义过的 XML（去掉发送者之后以 `&lt;` 开头、以 `&gt;` 结尾）时解开这一层，其他的原样。
+pub(crate) fn unescape_notice(content: &str) -> Cow<'_, str> {
+    let own = content[sender_prefix_len(content)..].trim();
+    if own.starts_with("&lt;") && own.ends_with("&gt;") {
+        crate::xml::decode_entities(content)
+    } else {
+        Cow::Borrowed(content)
+    }
+}
+
 /// 系统消息给人看的文字，依次取：`<revokemsg>` 的 `<content>`；`<replacemsg>` 的 CDATA；
 /// `<template>`，其中的名字按 [`fill_template_links`] 填上；`<title>`；去掉全部标签后的文字，为空时是 `[系统消息]`。
+/// CDATA 之外的实体解码一次（#1554），调用处不再解码。
 pub fn clean_system_message(content: &str) -> String {
-    if content.is_empty() {
-        return "[系统消息]".into();
-    }
-    let mut content = content.to_string();
-    if let Some(c) = rx(r"(?is)<sysmsg[^>]*>(.*?)</sysmsg>").captures(&content.clone()) {
-        content = c[1].to_string();
-    }
+    let unescaped = unescape_notice(content);
+    let content = rx(r"(?is)<sysmsg[^>]*>(.*?)</sysmsg>")
+        .captures(&unescaped)
+        .and_then(|c| c.get(1))
+        .map_or(unescaped.as_ref(), |inner| inner.as_str());
     // 数据库中保存的撤回：`<revokemsg><content>…</content><revoketime>…</revoketime></revokemsg>`，
     // 后面有时还有别的元素；只有 `<content>` 是提示的文字
-    if let Some((_, revoke)) = crate::xml::elements(&content, "revokemsg").next() {
-        let notice = extract_xml_value(revoke, "content");
+    if let Some((_, revoke)) = crate::xml::elements(content, "revokemsg").next() {
+        let notice = xml_text(revoke, "content");
         if !notice.is_empty() {
             return notice;
         }
     }
-    if let Some(c) = rx(r"(?i)<replacemsg><!\[CDATA\[(.*?)\]\]></replacemsg>").captures(&content) {
+    if let Some(c) = rx(r"(?i)<replacemsg><!\[CDATA\[(.*?)\]\]></replacemsg>").captures(content) {
         return c[1].trim().to_string();
     }
-    if let Some(c) = rx(r"(?i)<template><!\[CDATA\[(.*?)\]\]></template>").captures(&content) {
-        let template = fill_template_links(&c[1], &content);
-        let source = content.clone();
-        let replaced = rx(r"\$\{([^}]+)\}").replace_all(&template, |caps: &regex::Captures<'_>| {
+    if let Some(c) = rx(r"(?i)<template><!\[CDATA\[(.*?)\]\]></template>").captures(content) {
+        // 先去掉模板自己的标签再填名字：成员昵称里的 `<…>` 是昵称的一部分
+        let tag = rx(r"<[^>]+>");
+        let template = fill_template_links(&tag.replace_all(&c[1], ""), content);
+        let filled = rx(r"\$\{([^}]+)\}").replace_all(&template, |caps: &regex::Captures<'_>| {
             let name = regex::escape(&caps[1]);
             let pat = format!(r"(?i)<{name}><!\[CDATA\[([^\]]*)\]\]></{name}>");
             rx(&pat)
-                .captures(&source)
-                .map(|m| m[1].to_string())
+                .captures(content)
+                .map(|m| tag.replace_all(&m[1], "").into_owned())
                 .unwrap_or_default()
         });
-        return rx(r"<[^>]+>").replace_all(&replaced, "").trim().to_string();
+        return filled.trim().to_string();
     }
-    if let Some(c) = rx(r"(?is)<title>(.*?)</title>").captures(&content) {
-        let title = c[1]
-            .replace("<![CDATA[", "")
-            .replace("]]>", "")
-            .trim()
-            .to_string();
-        if !title.is_empty() {
-            return title;
-        }
+    let title = xml_text(content, "title");
+    if !title.is_empty() {
+        return title;
     }
-    content = content.replace("<![CDATA[", "").replace("]]>", "");
-    let stripped = rx(r"(?i)<img[^>]*>").replace_all(&content, "").to_string();
-    let stripped = rx(r"</?[a-zA-Z0-9_:]+[^>]*>")
-        .replace_all(&stripped, "")
-        .to_string();
-    let stripped = rx(r"\s+").replace_all(&stripped, " ").trim().to_string();
-    if stripped.is_empty() {
+    let text = text_without_tags(content);
+    if text.is_empty() {
         "[系统消息]".into()
     } else {
-        stripped
+        text
     }
+}
+
+/// `xml` 去掉全部标签后的文字：CDATA 之外的实体解码一次，连续的空白并成一个空格。
+fn text_without_tags(xml: &str) -> String {
+    let unmarked = |s: &str| s.replace("<![CDATA[", "").replace("]]>", "");
+    let mut text = String::with_capacity(xml.len());
+    let mut rest = xml;
+    while let Some((before, after)) = rest.split_once("<![CDATA[") {
+        let (cdata, after) = after.split_once("]]>").unwrap_or((after, ""));
+        text.push_str(&unmarked(before));
+        // CDATA 里的 `&` 先转义，与外面的文字一起解码之后仍是它本身
+        text.push_str(&unmarked(cdata).replace('&', "&amp;"));
+        rest = after;
+    }
+    text.push_str(&unmarked(rest));
+    let text = rx(r"(?i)<img[^>]*>").replace_all(&text, "");
+    let text = rx(r"</?[a-zA-Z0-9_:]+[^>]*>").replace_all(&text, "");
+    let text = decode_text_entities(&text);
+    rx(r"\s+").replace_all(&text, " ").trim().to_string()
 }
 
 /// 拍一拍（`(62 << 32) | 49`）的文字，聊天窗口与导出相同（#1196）：把保存的整条消息 `content` 的实体解码一次，
@@ -192,10 +213,10 @@ fn fill_template_links(template: &str, source: &str) -> String {
             continue;
         }
         let nicknames: Vec<String> = crate::xml::elements(body, "member")
-            .map(|(_, member)| extract_xml_value(member, "nickname"))
+            .map(|(_, member)| xml_text(member, "nickname"))
             .filter(|nickname| !nickname.is_empty())
             .collect();
-        let separator = match extract_xml_value(body, "separator") {
+        let separator = match xml_text(body, "separator") {
             s if s.is_empty() => "、".to_string(),
             s => s,
         };
@@ -204,8 +225,8 @@ fn fill_template_links(template: &str, source: &str) -> String {
     text
 }
 
-/// 可读的系统消息（带 `<sysmsg>` 的消息）的文字：`<sysmsg>` 中的 `<plain>`，没有时取 `<text>`；去掉发送者前缀，
-/// 连续的空白并成一个空格。
+/// 可读的系统消息（带 `<sysmsg>` 的消息）的文字：`<sysmsg>` 中的 `<plain>`，没有时取 `<text>`，
+/// CDATA 之外的实体解码一次；去掉发送者前缀，连续的空白并成一个空格。
 pub fn extract_readable_system_message_text(content: &str) -> String {
     if content.is_empty() {
         return String::new();
@@ -215,9 +236,9 @@ pub fn extract_readable_system_message_text(content: &str) -> String {
     let source = crate::xml::elements(&stripped, "sysmsg")
         .next()
         .map_or_else(|| normalized.clone(), |(_, body)| body.to_string());
-    let mut text = extract_xml_value(&source, "plain");
+    let mut text = xml_text(&source, "plain");
     if text.is_empty() {
-        text = extract_xml_value(&source, "text");
+        text = xml_text(&source, "text");
     }
     let text = strip_sender_prefix(&text);
     rx(r"\s+").replace_all(&text, " ").trim().to_string()
@@ -456,5 +477,99 @@ mod tests {
         );
         assert_eq!(clean_system_message(""), "[系统消息]");
         assert_eq!(extract_readable_system_message_text(""), "");
+    }
+
+    /// 系统消息的文字只解码一次实体，CDATA 里的原样（#1554）。
+    #[test]
+    fn a_notice_is_decoded_once_outside_cdata() {
+        let sysmsg = |body: &str| format!("<sysmsg type=\"x\">{body}</sysmsg>");
+        for (body, said) in [
+            // 数据库中保存的撤回
+            (
+                "<revokemsg><content>\"A &amp; B\" 撤回了一条消息</content><revoketime>0</revoketime></revokemsg>",
+                "\"A & B\" 撤回了一条消息",
+            ),
+            (
+                "<revokemsg><content>\"&lt;b&gt; &amp;amp;\" 撤回了一条消息</content></revokemsg>",
+                "\"<b> &amp;\" 撤回了一条消息",
+            ),
+            (
+                "<revokemsg><content><![CDATA[\"A &amp; B\" 撤回了一条消息]]></content></revokemsg>",
+                "\"A &amp; B\" 撤回了一条消息",
+            ),
+            (
+                "<revokemsg><replacemsg><![CDATA[\"A &amp; B\" 撤回了一条消息]]></replacemsg></revokemsg>",
+                "\"A &amp; B\" 撤回了一条消息",
+            ),
+            ("<title>A &amp; B &#233;</title>", "A & B é"),
+            ("<title><![CDATA[A &amp; B]]></title>", "A &amp; B"),
+            ("<a>A &amp; B</a> &lt;b&gt; &amp;amp;", "A & B <b> &amp;"),
+            ("<a><![CDATA[A &amp; <i>B</i>]]></a> &amp; C", "A &amp; B & C"),
+            ("<a><![CDATA[A &amp; B", "A &amp; B"),
+            ("<a>第一行&#x0A;第二行</a>", "第一行 第二行"),
+        ] {
+            assert_eq!(clean_system_message(&sysmsg(body)), said, "{body}");
+        }
+        // 纯文字的提示，以及整条转义过的 XML
+        assert_eq!(
+            clean_system_message("\"A &amp; B\" 撤回了一条消息"),
+            "\"A & B\" 撤回了一条消息"
+        );
+        assert_eq!(
+            clean_system_message("&lt;b&gt; 加入了群聊"),
+            "<b> 加入了群聊"
+        );
+        for prefix in ["", "room@chatroom:\n"] {
+            assert_eq!(
+                clean_system_message(&format!(
+                    "{prefix}&lt;sysmsg type=&quot;revokemsg&quot;&gt;&lt;revokemsg&gt;&lt;content&gt;\"A &amp;amp; B\" \
+                     撤回了一条消息&lt;/content&gt;&lt;/revokemsg&gt;&lt;/sysmsg&gt;"
+                )),
+                "\"A & B\" 撤回了一条消息"
+            );
+        }
+    }
+
+    /// 模板里的名字只解码一次实体，CDATA 里的原样；名字里的 `<…>` 是名字的一部分，去掉的只是模板自己的标签（#1554）。
+    #[test]
+    fn the_names_in_a_template_are_decoded_once() {
+        let invite = |name: &str, separator: &str| {
+            clean_system_message(&format!(
+                "<sysmsg type=\"sysmsgtemplate\"><sysmsgtemplate><content_template>\
+                 <template><![CDATA[<a href=\"$names$\">\"$names$\"</a>加入了群聊]]></template><link_list>\
+                 <link name=\"names\"><memberlist><member><nickname>{name}</nickname></member>\
+                 <member><nickname><![CDATA[C]]></nickname></member></memberlist>\
+                 <separator>{separator}</separator></link></link_list></content_template></sysmsgtemplate></sysmsg>"
+            ))
+        };
+        for (name, read) in [
+            ("A &amp; B", "A & B"),
+            ("A &amp;amp; B", "A &amp; B"),
+            ("&lt;A&gt;", "<A>"),
+            ("<![CDATA[A &amp; B]]>", "A &amp; B"),
+            ("<![CDATA[<A>]]>", "<A>"),
+        ] {
+            assert_eq!(
+                invite(name, "、"),
+                format!("\"{read}、C\"加入了群聊"),
+                "{name}"
+            );
+        }
+        assert_eq!(invite("A", "&amp;"), "\"A&C\"加入了群聊");
+        assert_eq!(invite("A", "<![CDATA[&amp;]]>"), "\"A&amp;C\"加入了群聊");
+    }
+
+    /// `<plain>`、`<text>` 只解码一次实体，CDATA 里的原样（#1554）。
+    #[test]
+    fn the_plain_text_of_a_notice_is_decoded_once() {
+        for (body, said) in [
+            ("<plain>A &amp; B &#233;</plain>", "A & B é"),
+            ("<plain>A &amp;amp; B</plain>", "A &amp; B"),
+            ("<plain><![CDATA[A &amp; B]]></plain>", "A &amp; B"),
+            ("<plain></plain><text>A &amp; B</text>", "A & B"),
+        ] {
+            let xml = format!("room@chatroom:\n<sysmsg type=\"x\">{body}</sysmsg>");
+            assert_eq!(extract_readable_system_message_text(&xml), said, "{body}");
+        }
     }
 }

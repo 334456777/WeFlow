@@ -38,7 +38,7 @@ use super::{chrome, Exporter};
 use crate::locale;
 use crate::message::appmsg::extract_arkme_app_message_meta_in;
 use crate::message::forward::RecordKind;
-use crate::message::xml::{decode_html_entities, rx, xml_text, MsgXml};
+use crate::message::xml::{rx, xml_text, MsgXml};
 use crate::message::ExportMsg;
 
 const TEMPLATE_ZH: &str = include_str!("template.zh.html");
@@ -339,13 +339,7 @@ impl Exporter<'_, '_> {
         {
             m.u = -1;
             m.k = Kind::System as u8;
-            // 系统消息的文字带着 XML 里的实体，这里解码；拍一拍的文字已经解码过（#1196）
-            let text = self.html_message_text(msg, &x);
-            m.x = Some(if x.app_type_twice() == "62" {
-                text
-            } else {
-                decode_html_entities(&text)
-            });
+            m.x = Some(self.html_message_text(msg, &x));
             return m;
         }
         m.u = self.page_user(state, msg);

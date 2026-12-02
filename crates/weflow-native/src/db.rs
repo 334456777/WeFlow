@@ -86,7 +86,6 @@ pub struct Account {
     cache: Arc<Mutex<Cache>>,
     /// 账号所有者的身份（wxid，可以带账号目录的后缀 `_xxxx`），用来判断哪些消息是用户自己发的。
     my_wxid: Option<String>,
-    pub(crate) cursors: Mutex<crate::msg::cursor::Cursors>,
     /// 这个句柄的查询在一个快照上最多使用的连接数（见 [`Account::set_read_connections`]）。
     read_connections: std::sync::atomic::AtomicUsize,
     /// 因快照过期而重新执行的查询数（见 [`Account::stale_reruns`]）。
@@ -147,7 +146,7 @@ pub(crate) fn inflate_blob(b: &[u8]) -> Cow<'_, [u8]> {
 }
 
 /// BLOB 的文本形式：先解压 zstd 帧，是合法的 UTF-8 时为文本，否则为小写十六进制。
-fn blob_to_string(b: &[u8]) -> String {
+pub(crate) fn blob_to_string(b: &[u8]) -> String {
     let bytes = inflate_blob(b);
     match std::str::from_utf8(&bytes) {
         Ok(s) => s.to_string(),
@@ -172,7 +171,6 @@ impl Account {
             raw_key: sqlcipher::parse_key(hex_key)?,
             cache: shared_cache(),
             my_wxid: None,
-            cursors: Mutex::default(),
             read_connections: std::sync::atomic::AtomicUsize::new(1),
             stale_reruns: Default::default(),
         })

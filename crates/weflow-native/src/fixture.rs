@@ -843,6 +843,15 @@ impl Fixture {
         );
     }
 
+    /// 写入由 `sql` 建表和写入行的 `contact/contact.db`：[`contact_db`](Self::contact_db) 写不出的内容，
+    /// 如没有某一列的表、值为 `NULL` 的列、`stranger` 表中的行。
+    pub fn contact_db_from(&self, sql: &str) {
+        self.write(
+            "contact/contact.db",
+            plain_db_with(|c: &Connection| c.execute_batch(sql).unwrap()),
+        );
+    }
+
     /// 按微信的写法写入 `message/message_fts.db`：每组一张 FTS5 表（这里用 SQLite 自带的分词器，微信用的是
     /// `mmftstokenizer`），还有一张用户名表，它的行号就是各行的 `session_id`。
     pub fn message_fts_db(&self, groups: &[Vec<FtsSpec<'_>>]) {

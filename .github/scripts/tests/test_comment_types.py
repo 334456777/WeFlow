@@ -89,6 +89,12 @@ def as_case(path):
     return path.replace("**", "*")
 
 
+def starts_on_push(file, paths):
+    """推送只改了 `file` 时，`on.push.paths` 为 `paths` 的工作流是否启动：取决于最后一个匹配的项，`!` 开头的是排除。"""
+    matched = [p for p in paths if fnmatch.fnmatchcase(file, as_case(p.removeprefix("!")))]
+    return bool(matched) and not matched[-1].startswith("!")
+
+
 class CommentTypes(unittest.TestCase):
     def test_list_comments_and_docs_check_read_the_same_files(self):
         self.assertEqual(sorted(list_comments().PATTERNS), sorted(rust_types()))
@@ -104,14 +110,19 @@ class CommentTypes(unittest.TestCase):
         self.assertEqual(on_prs, comment_types)
 
     def test_ci_checks_the_rust_code_and_the_makefile(self):
-        self.assertTrue({"crates/**", "Makefile"} <= set(push_paths("ci.yml")))
-        self.assertTrue({"crates/*", "Makefile"} <= set(case_arms("ci.yml")["code=true"]))
         listed = subprocess.run(["git", "ls-files", "-z", "*.rs", "Makefile", "**/Makefile"], cwd=ROOT,
                                 capture_output=True, text=True, check=False)
         if listed.returncode:
             self.skipTest(f"git ls-files 不能用：{listed.stderr.strip()}")
-        outside = [p for p in listed.stdout.split("\0") if p and not p.startswith("crates/") and p != "Makefile"]
-        self.assertEqual(outside, [], "这些文件不在 ci.yml 检查的路径里，PR 上没有人检查它们的注释")
+        files = [p for p in listed.stdout.split("\0") if p]
+        self.assertIn("Makefile", files)
+        self.assertGreater(len(files), 100)
+        on_push = push_paths("ci.yml")
+        self.assertEqual([p for p in files if not starts_on_push(p, on_push)], [],
+                         "这些文件不在 ci.yml 的 on.push.paths 里，推送到 main 时没有人检查它们的注释")
+        on_prs = case_arms("ci.yml")["code=true"]
+        self.assertEqual([p for p in files if not any(fnmatch.fnmatchcase(p, a) for a in on_prs)], [],
+                         "这些文件不在 ci.yml 的 changes 作业的 case 里，PR 上没有人检查它们的注释")
 
 
 class DocsCheckPaths(unittest.TestCase):

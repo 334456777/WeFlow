@@ -19,7 +19,8 @@ use crate::export_msg::{csv_text_cell, write_csv};
 use crate::message::kind::is_system_type;
 use crate::message::transfer::is_same_wxid;
 use crate::message::xml::rx;
-use weflow_native::msg::Order;
+use weflow_native::contact::{ChatroomMember, Contact};
+use weflow_native::msg::{MessageCursor, Order};
 use weflow_native::msg_row::{Columns, MsgRow};
 use weflow_native::wcdb::Databases;
 
@@ -36,6 +37,21 @@ struct MemberContact {
     local_type: i64,
 }
 
+impl From<Contact> for MemberContact {
+    /// 联系人的各个名字去掉首尾空白；没有类型时为 0。
+    fn from(contact: Contact) -> Self {
+        let trimmed = |text: &str| text.trim().to_string();
+        Self {
+            remark: trimmed(&contact.remark),
+            nick_name: trimmed(&contact.nick_name),
+            alias: trimmed(&contact.alias),
+            username: trimmed(&contact.username),
+            encrypt_username: trimmed(&contact.encrypt_username),
+            local_type: contact.local_type.unwrap_or(0),
+        }
+    }
+}
+
 /// 别人发到群里的消息，微信在正文前加的 `<sender>:` 一行。
 const SENDER_LINE: &str = r"(?i)^\s*([a-zA-Z0-9_@-]{4,}):\s*(?:\r?\n|<br\s*/?>)";
 
@@ -50,17 +66,6 @@ fn pick_str(row: &Value, key: &str) -> String {
         Some(Value::String(s)) => s.trim().to_string(),
         Some(other) => other.to_string().trim().to_string(),
     }
-}
-
-/// `row` 中字段 `key` 的数（数字或数字的文字）向下取整；没有这个字段或读不出时为 0。
-fn pick_int(row: &Value, key: &str) -> i64 {
-    row.get(key)
-        .and_then(|v| {
-            v.as_f64()
-                .or_else(|| v.as_str().and_then(|s| s.trim().parse::<f64>().ok()))
-        })
-        .filter(|n| n.is_finite())
-        .map_or(0, |n| crate::num::saturating_i64(n.floor()))
 }
 
 fn non_neg_int(v: &Value) -> i64 {
@@ -93,7 +98,7 @@ pub(crate) fn build_id_candidates(values: &[&str]) -> Vec<String> {
 /// 可以信任的成员群昵称（[`build_trusted_group_nicknames`]），只取 `candidates` 中的；
 /// 没有 `candidates` 时取全部成员的。
 fn trusted_nicknames(
-    entries: &Map<String, Value>,
+    entries: BTreeMap<String, String>,
     candidates: &[String],
 ) -> HashMap<String, String> {
     let wanted: HashSet<String> = candidates
@@ -103,9 +108,8 @@ fn trusted_nicknames(
         .collect();
     build_trusted_group_nicknames(
         entries
-            .iter()
-            .filter(|(id, _)| wanted.is_empty() || wanted.contains(&id.trim().to_lowercase()))
-            .map(|(id, nick)| (id.clone(), nick.as_str().unwrap_or_default().to_string())),
+            .into_iter()
+            .filter(|(id, _)| wanted.is_empty() || wanted.contains(&id.trim().to_lowercase())),
     )
 }
 
@@ -114,25 +118,15 @@ fn trusted_nicknames(
 fn member_contacts_and_nicknames(
     wcdb: &weflow_native::wcdb::Wcdb,
     chatroom_id: &str,
-    members: &[Value],
+    members: &[ChatroomMember],
     usernames: &[String],
 ) -> (HashMap<String, MemberContact>, HashMap<String, String>) {
     let mut contacts: HashMap<String, MemberContact> = HashMap::new();
     for u in usernames {
-        let mc = match wcdb.contact(u).ok().filter(Value::is_object) {
-            Some(c) => MemberContact {
-                remark: pick_str(&c, "remark"),
-                nick_name: pick_str(&c, "nick_name"),
-                alias: pick_str(&c, "alias"),
-                username: pick_str(&c, "username"),
-                encrypt_username: pick_str(&c, "encrypt_username"),
-                local_type: 0,
-            },
-            None => MemberContact::default(),
-        };
-        contacts.insert(u.clone(), mc);
+        let contact = wcdb.contact(u).ok().flatten().unwrap_or_default();
+        contacts.insert(u.clone(), contact.into());
     }
-    let mut vals: Vec<String> = members.iter().map(|m| pick_str(m, "username")).collect();
+    let mut vals: Vec<String> = members.iter().map(member_id).collect();
     for c in contacts.values() {
         vals.extend([
             c.username.clone(),
@@ -141,10 +135,8 @@ fn member_contacts_and_nicknames(
         ]);
     }
     let refs: Vec<&str> = vals.iter().map(String::as_str).collect();
-    let nick_map = match wcdb.group_nicknames(chatroom_id) {
-        Ok(Value::Object(m)) => trusted_nicknames(&m, &build_id_candidates(&refs)),
-        _ => HashMap::new(),
-    };
+    let nicknames = wcdb.group_nicknames(chatroom_id).unwrap_or_default();
+    let nick_map = trusted_nicknames(nicknames, &build_id_candidates(&refs));
     (contacts, nick_map)
 }
 
@@ -154,12 +146,17 @@ fn resolve_nickname(map: &HashMap<String, String>, candidates: &[String]) -> Str
     resolve_group_nickname(map, &candidates)
 }
 
-/// 群主的用户名：只读数据库层把 `chat_room.owner` 指的成员标为 `isOwner`；没有这样的成员时为 `None`。
-fn group_owner(members: &[Value]) -> Option<String> {
+/// 成员的用户名，去掉首尾空白。
+fn member_id(member: &ChatroomMember) -> String {
+    member.username.trim().to_string()
+}
+
+/// 群主的用户名：只读数据库层把 `chat_room.owner` 指的成员标为群主；没有这样的成员时为 `None`。
+fn group_owner(members: &[ChatroomMember]) -> Option<String> {
     members
         .iter()
-        .filter(|m| m.get("isOwner").and_then(Value::as_bool) == Some(true))
-        .map(|m| pick_str(m, "username"))
+        .filter(|m| m.is_owner)
+        .map(member_id)
         .find(|u| !u.is_empty())
 }
 
@@ -236,16 +233,9 @@ impl ServiceHub {
         &self,
         wcdb: &weflow_native::wcdb::Wcdb,
         chatroom_id: &str,
-    ) -> AppResult<Vec<Value>> {
-        Ok(
-            match wcdb
-                .group_members(chatroom_id)
-                .map_err(AppError::from_native)?
-            {
-                Value::Array(members) => members,
-                _ => Vec::new(),
-            },
-        )
+    ) -> AppResult<Vec<ChatroomMember>> {
+        wcdb.group_members(chatroom_id)
+            .map_err(AppError::from_native)
     }
 
     fn member_contact_lookup(
@@ -257,18 +247,8 @@ impl ServiceHub {
         let refs: Vec<&str> = usernames.iter().map(String::as_str).collect();
         let candidates = build_id_candidates(&refs);
         for batch in candidates.chunks(200) {
-            let Ok(Value::Array(rows)) = wcdb.contacts_compact(batch) else {
-                continue;
-            };
-            for row in rows {
-                let c = MemberContact {
-                    remark: pick_str(&row, "remark"),
-                    nick_name: pick_str(&row, "nick_name"),
-                    alias: pick_str(&row, "alias"),
-                    username: pick_str(&row, "username"),
-                    encrypt_username: pick_str(&row, "encrypt_username"),
-                    local_type: pick_int(&row, "local_type"),
-                };
+            for row in wcdb.contacts_compact(batch).unwrap_or_default() {
+                let c = MemberContact::from(row);
                 for key in build_id_candidates(&[&c.username, &c.encrypt_username, &c.alias]) {
                     lookup
                         .entry(key.to_lowercase())
@@ -336,7 +316,7 @@ impl ServiceHub {
         }
         let usernames: Vec<String> = members
             .iter()
-            .map(|m| pick_str(m, "username"))
+            .map(member_id)
             .filter(|u| !u.is_empty())
             .collect();
         if usernames.is_empty() {
@@ -354,7 +334,7 @@ impl ServiceHub {
         let mut nick_candidates: Vec<String> = Vec::new();
         {
             let mut vals: Vec<&str> = Vec::new();
-            let owned: Vec<String> = members.iter().map(|m| pick_str(m, "username")).collect();
+            let owned: Vec<String> = members.iter().map(member_id).collect();
             vals.extend(owned.iter().map(String::as_str));
             for c in contact_lookup.values() {
                 vals.extend([
@@ -365,15 +345,13 @@ impl ServiceHub {
             }
             nick_candidates.extend(build_id_candidates(&vals));
         }
-        let nick_map = match wcdb.group_nicknames(chatroom_id) {
-            Ok(Value::Object(m)) => trusted_nicknames(&m, &nick_candidates),
-            _ => HashMap::new(),
-        };
+        let nicknames = wcdb.group_nicknames(chatroom_id).unwrap_or_default();
+        let nick_map = trusted_nicknames(nicknames, &nick_candidates);
         let my_wxid = self.my_wxid_cleaned();
 
         let mut data: Vec<(GroupMember, String)> = Vec::new();
         for member in &members {
-            let wxid = pick_str(member, "username");
+            let wxid = member_id(member);
             if wxid.is_empty() {
                 continue;
             }
@@ -417,10 +395,7 @@ impl ServiceHub {
                 alias,
                 remark,
                 group_nickname,
-                avatar_url: member
-                    .get("avatarUrl")
-                    .and_then(Value::as_str)
-                    .map(str::to_string),
+                avatar_url: member.avatar_url.clone(),
                 is_owner,
                 is_friend,
                 message_count: count,
@@ -489,11 +464,7 @@ impl ServiceHub {
             .map(|r| pick_str(r, "username"))
             .filter(|u| u.contains("@chatroom"))
             .collect();
-        let counts = wcdb
-            .group_member_counts(&ids)
-            .ok()
-            .and_then(|v| v.as_object().cloned())
-            .unwrap_or_default();
+        let counts = wcdb.group_member_counts(&ids).unwrap_or_default();
         let book = self.contact_book(&wcdb, &ids);
         let mut groups: Vec<GroupChat> = ids
             .iter()
@@ -506,7 +477,7 @@ impl ServiceHub {
                 GroupChat {
                     username: id.clone(),
                     display_name: display,
-                    member_count: counts.get(id).and_then(Value::as_i64).unwrap_or(0),
+                    member_count: counts.get(id).copied().unwrap_or(0),
                     avatar_url: c.and_then(|c| c.avatar_url.clone()),
                 }
             })
@@ -533,7 +504,7 @@ impl ServiceHub {
         let members = self.members_of(wcdb, chatroom_id)?;
         let usernames: Vec<String> = members
             .iter()
-            .map(|m| pick_str(m, "username"))
+            .map(member_id)
             .filter(|u| !u.is_empty())
             .collect();
         let (names, _) = self.names_and_avatars(wcdb, &usernames);
@@ -544,7 +515,7 @@ impl ServiceHub {
         Ok(members
             .iter()
             .map(|m| {
-                let wxid = pick_str(m, "username");
+                let wxid = member_id(m);
                 let contact = contacts.get(&wxid).cloned().unwrap_or_default();
                 let normalized = clean_account_dir_name(&wxid);
                 let mut lookup = build_id_candidates(&[
@@ -573,8 +544,8 @@ impl ServiceHub {
                     "groupNickname".into(),
                     json!(resolve_nickname(&nick_map, &lookup)),
                 );
-                if let Some(a) = m.get("avatarUrl").filter(|v| !v.is_null()) {
-                    o.insert("avatarUrl".into(), a.clone());
+                if let Some(url) = &m.avatar_url {
+                    o.insert("avatarUrl".into(), json!(url));
                 }
                 o.insert(
                     "isOwner".into(),
@@ -784,15 +755,15 @@ impl ServiceHub {
 
     /// 只读 `member` 可能发的消息的游标：只读这个成员的行（以及发送者没有解析出来的行），
     /// 所以在 20 万条消息的群里扫描一个成员，工作量只是这个成员所占的那一份。
-    fn member_cursor(
+    fn member_cursor<'w>(
         &self,
-        wcdb: &weflow_native::wcdb::Wcdb,
+        wcdb: &'w weflow_native::wcdb::Wcdb,
         chatroom_id: &str,
         member: &str,
         batch: i32,
         order: Order,
         (start, end): (i64, i64),
-    ) -> AppResult<i64> {
+    ) -> AppResult<MessageCursor<'w>> {
         let norm = |v: i64| {
             if v <= 0 {
                 0
@@ -854,94 +825,84 @@ impl ServiceHub {
         let mut phrase_order: Vec<String> = Vec::new();
         let mut emoji_order: Vec<String> = Vec::new();
 
-        let result = (|| -> AppResult<()> {
-            loop {
-                let (rows, has_more) = wcdb
-                    .fetch_message_batch(cursor)
-                    .map_err(AppError::from_native)?;
-                if rows.is_empty() {
-                    break;
+        for rows in cursor.into_batches() {
+            let rows = rows.map_err(AppError::from_native)?;
+            if rows.is_empty() {
+                break;
+            }
+            for row in &rows {
+                let sender = if row.is_send {
+                    my_wxid.clone()
+                } else {
+                    self.row_sender(row, &my_wxid)
+                };
+                if sender.is_empty() {
+                    continue;
                 }
-                for row in &rows {
-                    let sender = if row.is_send {
-                        my_wxid.clone()
-                    } else {
-                        self.row_sender(row, &my_wxid)
-                    };
-                    if sender.is_empty() {
-                        continue;
-                    }
-                    let key = sender.trim().to_lowercase();
-                    let matched = *match_cache
-                        .entry(key)
-                        .or_insert_with(|| is_same_wxid(member, &sender));
-                    if !matched {
-                        continue;
-                    }
-                    let msg_type = row.local_type;
-                    let create_time = row.create_time.unwrap_or(0);
-                    // 只有写着发送者的那一行才是发送者行（#656）：账号所有者的文字中 `TODO:` 这样的第一行要保留
-                    let body = row.content.trim();
-                    let content = match rx(SENDER_LINE).captures(body) {
-                        Some(line) if line[1].trim().eq_ignore_ascii_case(sender.trim()) => {
-                            &body[line[0].len()..]
-                        }
-                        _ => body,
-                    };
-                    total += 1;
-                    if msg_type == 1 || msg_type == 244813135921 {
-                        text += 1;
-                        // 引用消息的内容是它的 appmsg 的 XML：说的话在它的标题里（#1092）
-                        let said: Cow<'_, str> = if msg_type == 1 {
-                            Cow::Borrowed(content.trim())
-                        } else {
-                            Cow::Owned(weflow_native::quote::reply_text(content))
-                        };
-                        if !said.is_empty() {
-                            if said.chars().count() <= 20 {
-                                let e = phrases.entry(said.to_string()).or_insert(0);
-                                if *e == 0 {
-                                    phrase_order.push(said.to_string());
-                                }
-                                *e += 1;
-                            }
-                            for m in rx(TEXT_EMOJI).find_iter(&said) {
-                                let e = emojis.entry(m.as_str().to_string()).or_insert(0);
-                                if *e == 0 {
-                                    emoji_order.push(m.as_str().to_string());
-                                }
-                                *e += 1;
-                            }
-                        }
-                    } else if msg_type == 3 {
-                        image += 1;
-                    } else if msg_type == 34 {
-                        voice += 1;
-                    } else if msg_type == 43 {
-                        video += 1;
-                    } else if msg_type == 47 {
-                        emoji += 1;
-                    } else {
-                        other += 1;
-                    }
-                    *type_counts.entry(msg_type).or_insert(0) += 1;
-                    if create_time > 0 {
-                        first = Some(first.map_or(create_time, |f| f.min(create_time)));
-                        last = Some(last.map_or(create_time, |l| l.max(create_time)));
-                        if let Some(d) = Local.timestamp_opt(create_time, 0).single() {
-                            hourly[d.hour() as usize] += 1;
-                            days.insert((d.year(), d.month0(), d.day()));
-                        }
-                    }
+                let key = sender.trim().to_lowercase();
+                let matched = *match_cache
+                    .entry(key)
+                    .or_insert_with(|| is_same_wxid(member, &sender));
+                if !matched {
+                    continue;
                 }
-                if !has_more {
-                    break;
+                let msg_type = row.local_type;
+                let create_time = row.create_time.unwrap_or(0);
+                // 只有写着发送者的那一行才是发送者行（#656）：账号所有者的文字中 `TODO:` 这样的第一行要保留
+                let body = row.content.trim();
+                let content = match rx(SENDER_LINE).captures(body) {
+                    Some(line) if line[1].trim().eq_ignore_ascii_case(sender.trim()) => {
+                        &body[line[0].len()..]
+                    }
+                    _ => body,
+                };
+                total += 1;
+                if msg_type == 1 || msg_type == 244813135921 {
+                    text += 1;
+                    // 引用消息的内容是它的 appmsg 的 XML：说的话在它的标题里（#1092）
+                    let said: Cow<'_, str> = if msg_type == 1 {
+                        Cow::Borrowed(content.trim())
+                    } else {
+                        Cow::Owned(weflow_native::quote::reply_text(content))
+                    };
+                    if !said.is_empty() {
+                        if said.chars().count() <= 20 {
+                            let e = phrases.entry(said.to_string()).or_insert(0);
+                            if *e == 0 {
+                                phrase_order.push(said.to_string());
+                            }
+                            *e += 1;
+                        }
+                        for m in rx(TEXT_EMOJI).find_iter(&said) {
+                            let e = emojis.entry(m.as_str().to_string()).or_insert(0);
+                            if *e == 0 {
+                                emoji_order.push(m.as_str().to_string());
+                            }
+                            *e += 1;
+                        }
+                    }
+                } else if msg_type == 3 {
+                    image += 1;
+                } else if msg_type == 34 {
+                    voice += 1;
+                } else if msg_type == 43 {
+                    video += 1;
+                } else if msg_type == 47 {
+                    emoji += 1;
+                } else {
+                    other += 1;
+                }
+                *type_counts.entry(msg_type).or_insert(0) += 1;
+                if create_time > 0 {
+                    first = Some(first.map_or(create_time, |f| f.min(create_time)));
+                    last = Some(last.map_or(create_time, |l| l.max(create_time)));
+                    if let Some(d) = Local.timestamp_opt(create_time, 0).single() {
+                        hourly[d.hour() as usize] += 1;
+                        days.insert((d.year(), d.month0(), d.day()));
+                    }
                 }
             }
-            Ok(())
-        })();
-        let _ = wcdb.close_message_cursor(cursor);
-        result?;
+        }
 
         let top =
             |counts: &HashMap<String, i64>, order: &[String], n: usize| -> Vec<(String, i64)> {
@@ -1011,32 +972,22 @@ impl ServiceHub {
             }
             *cache.entry(key).or_insert_with(|| is_same_wxid(member, s))
         };
-        let result = (|| -> AppResult<()> {
-            loop {
-                let (rows, has_more) = wcdb
-                    .fetch_message_batch(cursor)
-                    .map_err(AppError::from_native)?;
-                if rows.is_empty() {
-                    break;
+        for rows in cursor.into_batches() {
+            let rows = rows.map_err(AppError::from_native)?;
+            if rows.is_empty() {
+                break;
+            }
+            for row in rows {
+                let sender = self.row_sender(&row, &my_wxid);
+                if !sender.is_empty() && !matches(&sender, &mut cache) {
+                    continue;
                 }
-                for row in rows {
-                    let sender = self.row_sender(&row, &my_wxid);
-                    if !sender.is_empty() && !matches(&sender, &mut cache) {
-                        continue;
-                    }
-                    let msg = chat_msg::map_msg_row(row, &table_name, &my_wxid);
-                    if matches(msg.sender_username.as_deref().unwrap_or(""), &mut cache) {
-                        out.push(msg);
-                    }
-                }
-                if !has_more {
-                    break;
+                let msg = chat_msg::map_msg_row(row, &table_name, &my_wxid);
+                if matches(msg.sender_username.as_deref().unwrap_or(""), &mut cache) {
+                    out.push(msg);
                 }
             }
-            Ok(())
-        })();
-        let _ = wcdb.close_message_cursor(cursor);
-        result?;
+        }
         Ok(out)
     }
 
@@ -1072,7 +1023,7 @@ impl ServiceHub {
         let wcdb = self.open_wcdb()?;
         let my_wxid = self.my_wxid_cleaned();
         let batch_size = crate::num::saturating_i32((limit * 4).max(240));
-        let db_cursor = self.member_cursor(
+        let mut db_cursor = self.member_cursor(
             &wcdb,
             chatroom_id,
             member,
@@ -1086,64 +1037,56 @@ impl ServiceHub {
         let mut consumed = 0usize;
         let mut cursor = cursor_in;
         let mut has_more = false;
-        let result = (|| -> AppResult<()> {
-            while matched.len() < limit {
-                let (rows, batch_more) = wcdb
-                    .fetch_message_batch(db_cursor)
-                    .map_err(AppError::from_native)?;
-                if rows.is_empty() {
-                    has_more = false;
-                    break;
-                }
-                let mut start_index = 0usize;
-                if cursor > consumed {
-                    let skip = (cursor - consumed).min(rows.len());
-                    consumed += skip;
-                    start_index = skip;
-                    if start_index >= rows.len() {
-                        if !batch_more {
-                            has_more = false;
-                            break;
-                        }
-                        continue;
-                    }
-                }
-                let batch_len = rows.len();
-                for (index, row) in rows.into_iter().enumerate().skip(start_index) {
-                    consumed += 1;
-                    let sender = self.row_sender(&row, &my_wxid);
-                    let is_match = |s: &str, cache: &mut HashMap<String, bool>| -> bool {
-                        let key = s.trim().to_lowercase();
-                        !key.is_empty()
-                            && *cache.entry(key).or_insert_with(|| is_same_wxid(member, s))
-                    };
-                    if !sender.is_empty() && !is_match(&sender, &mut cache) {
-                        continue;
-                    }
-                    let msg = chat_msg::map_msg_row(row, &table_name, &my_wxid);
-                    if !is_match(msg.sender_username.as_deref().unwrap_or(""), &mut cache) {
-                        continue;
-                    }
-                    matched.push(msg);
-                    if matched.len() >= limit {
-                        cursor = consumed;
-                        has_more = index < batch_len - 1 || batch_more;
+        while matched.len() < limit {
+            let (rows, batch_more) = db_cursor.next_batch().map_err(AppError::from_native)?;
+            if rows.is_empty() {
+                has_more = false;
+                break;
+            }
+            let mut start_index = 0usize;
+            if cursor > consumed {
+                let skip = (cursor - consumed).min(rows.len());
+                consumed += skip;
+                start_index = skip;
+                if start_index >= rows.len() {
+                    if !batch_more {
+                        has_more = false;
                         break;
                     }
+                    continue;
                 }
+            }
+            let batch_len = rows.len();
+            for (index, row) in rows.into_iter().enumerate().skip(start_index) {
+                consumed += 1;
+                let sender = self.row_sender(&row, &my_wxid);
+                let is_match = |s: &str, cache: &mut HashMap<String, bool>| -> bool {
+                    let key = s.trim().to_lowercase();
+                    !key.is_empty() && *cache.entry(key).or_insert_with(|| is_same_wxid(member, s))
+                };
+                if !sender.is_empty() && !is_match(&sender, &mut cache) {
+                    continue;
+                }
+                let msg = chat_msg::map_msg_row(row, &table_name, &my_wxid);
+                if !is_match(msg.sender_username.as_deref().unwrap_or(""), &mut cache) {
+                    continue;
+                }
+                matched.push(msg);
                 if matched.len() >= limit {
-                    break;
-                }
-                cursor = consumed;
-                if !batch_more {
-                    has_more = false;
+                    cursor = consumed;
+                    has_more = index < batch_len - 1 || batch_more;
                     break;
                 }
             }
-            Ok(())
-        })();
-        let _ = wcdb.close_message_cursor(db_cursor);
-        result?;
+            if matched.len() >= limit {
+                break;
+            }
+            cursor = consumed;
+            if !batch_more {
+                has_more = false;
+                break;
+            }
+        }
         Ok(MemberMessages {
             messages: matched,
             has_more,
@@ -1368,7 +1311,8 @@ impl ServiceHub {
         let session_remark = wcdb
             .contact(chatroom_id)
             .ok()
-            .map(|c| pick_str(&c, "remark"))
+            .flatten()
+            .map(|c| c.remark.trim().to_string())
             .unwrap_or_default();
         let members = self.members_of(&wcdb, chatroom_id)?;
         if members.is_empty() {
@@ -1376,7 +1320,7 @@ impl ServiceHub {
         }
         let usernames: Vec<String> = members
             .iter()
-            .map(|m| pick_str(m, "username"))
+            .map(member_id)
             .filter(|u| !u.is_empty())
             .collect();
         let (display, _) = self.names_and_avatars(&wcdb, &usernames);
@@ -1385,7 +1329,7 @@ impl ServiceHub {
         let my_wxid = self.my_wxid_cleaned();
         let mut rows: Vec<[String; 5]> = Vec::new();
         for m in &members {
-            let wxid = pick_str(m, "username");
+            let wxid = member_id(m);
             let c = contacts.get(&wxid).cloned().unwrap_or_default();
             let fallback = display.get(&wxid).cloned().unwrap_or_default();
             let nick = if !c.nick_name.is_empty() {

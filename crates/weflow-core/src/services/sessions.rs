@@ -12,7 +12,6 @@ use super::*;
 use crate::api;
 use crate::chat_msg::{self, ChatMessage};
 use crate::contract::{Contact, ContactKind, Session};
-use crate::message::row::row_int;
 use weflow_native::wcdb::Databases;
 
 fn js_int(v: Option<&Value>) -> Option<i64> {
@@ -88,35 +87,13 @@ impl ServiceHub {
             return None;
         }
         let wcdb = self.open_wcdb().ok()?;
-        let contact = wcdb.contact(username).ok().filter(Value::is_object);
+        let contact = wcdb.contact(username).ok().flatten().unwrap_or_default();
         let avatar = wcdb
             .avatar_urls(&[username])
             .ok()
-            .and_then(|m| m.get(username).and_then(Value::as_str).map(str::to_string));
-        let pick = |key: &str| {
-            contact
-                .as_ref()
-                .and_then(|c| c.get(key))
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string)
-        };
-        let name = pick("remark")
-            .or_else(|| pick("nick_name"))
-            .or_else(|| pick("alias"))
-            .unwrap_or_else(|| username.to_string());
+            .and_then(|mut urls| urls.remove(username));
+        let name = contact.display_name().unwrap_or(username).to_string();
         Some((avatar, name))
-    }
-
-    fn contacts_compact_for(
-        &self,
-        wcdb: &weflow_native::wcdb::Wcdb,
-        usernames: &[String],
-    ) -> Vec<Value> {
-        match wcdb.contacts_compact(usernames) {
-            Ok(Value::Array(rows)) => rows,
-            _ => Vec::new(),
-        }
     }
 
     /// 筛选、分类后的会话列表，显示名和头像取自微信的数据库。
@@ -149,10 +126,10 @@ impl ServiceHub {
             .collect();
         let mut openim_types: HashMap<String, i64> = HashMap::new();
         if !openim_ids.is_empty() {
-            for row in self.contacts_compact_for(wcdb, &openim_ids) {
-                let u = first_str(&row, &["username"]).trim().to_string();
-                if let (false, Some(t)) = (u.is_empty(), js_int(row.get("local_type"))) {
-                    openim_types.insert(u, t);
+            for row in wcdb.contacts_compact(&openim_ids).unwrap_or_default() {
+                let u = row.username.trim();
+                if let (false, Some(t)) = (u.is_empty(), row.local_type) {
+                    openim_types.insert(u.to_string(), t);
                 }
             }
         }
@@ -195,43 +172,35 @@ impl ServiceHub {
         // 补上会话表里没有的公众号等会话
         let mut existing: HashSet<String> = sessions.iter().map(|s| s.username.clone()).collect();
         // 只取可能属于这几类的联系人，而不是每个联系人一行
-        if let Ok(Value::Array(contacts)) = wcdb.contacts_maybe_special() {
-            for row in contacts {
-                let username = first_str(&row, &["username"]).trim().to_string();
-                if username.is_empty() || existing.contains(&username) {
-                    continue;
-                }
-                let lowered = username.to_lowercase();
-                let local_type = js_int(row.get("local_type"));
-                let official = is_official(&username);
-                let special_weixin = lowered.starts_with("weixin") && lowered != "weixin";
-                let special_openim = allowed_openim_by_local_type(&username, local_type);
-                if !official && !special_weixin && !special_openim {
-                    continue;
-                }
-                let display = ["remark", "nick_name", "alias"]
-                    .iter()
-                    .map(|k| first_str(&row, &[k]))
-                    .find(|s| !s.is_empty())
-                    .unwrap_or_else(|| username.clone());
-                existing.insert(username.clone());
-                sessions.push(Session {
-                    username,
-                    // 随服务端的语言（#1389）
-                    summary: if official {
-                        crate::locale::tr(
-                            "View the official account's past messages",
-                            "查看公众号历史消息",
-                        )
-                    } else {
-                        crate::locale::tr("No messages yet", "暂无会话记录")
-                    }
-                    .to_string(),
-                    display_name: display,
-                    self_wxid: my.clone(),
-                    ..Session::default()
-                });
+        for row in wcdb.contacts_maybe_special().unwrap_or_default() {
+            let username = row.username.trim().to_string();
+            if username.is_empty() || existing.contains(&username) {
+                continue;
             }
+            let lowered = username.to_lowercase();
+            let official = is_official(&username);
+            let special_weixin = lowered.starts_with("weixin") && lowered != "weixin";
+            let special_openim = allowed_openim_by_local_type(&username, row.local_type);
+            if !official && !special_weixin && !special_openim {
+                continue;
+            }
+            existing.insert(username.clone());
+            sessions.push(Session {
+                display_name: row.display_name().unwrap_or(&username).to_string(),
+                username,
+                // 随服务端的语言（#1389）
+                summary: if official {
+                    crate::locale::tr(
+                        "View the official account's past messages",
+                        "查看公众号历史消息",
+                    )
+                } else {
+                    crate::locale::tr("No messages yet", "暂无会话记录")
+                }
+                .to_string(),
+                self_wxid: my.clone(),
+                ..Session::default()
+            });
         }
 
         // 给公众号算出未读数，公众号没有未读数的列
@@ -368,8 +337,7 @@ impl ServiceHub {
     pub fn chat_contacts_parsed(&self) -> AppResult<Vec<Contact>> {
         let me = self.configured_wxid().unwrap_or_default();
         let wcdb = self.open_wcdb()?;
-        let raw = wcdb.contacts().map_err(AppError::from_native)?;
-        let rows = raw.as_array().cloned().unwrap_or_default();
+        let rows = wcdb.contacts().map_err(AppError::from_native)?;
         let mut last_contact: HashMap<String, i64> = HashMap::new();
         if let Ok(Value::Array(sessions)) = wcdb.sessions() {
             for s in sessions {
@@ -382,13 +350,12 @@ impl ServiceHub {
         }
         let label_names = self.contact_label_names(&wcdb);
         let mut contacts: Vec<(Contact, i64)> = Vec::new();
-        for row in &rows {
-            let username = first_str(row, &["username"]).trim().to_string();
+        for row in rows {
+            let username = row.contact.username.trim().to_string();
             if username.is_empty() || weflow_native::db::same_identity(&username, &me) {
                 continue;
             }
-            let local_type = row_int(row, "local_type", 0);
-            let quan_pin = first_str(row, &["quan_pin"]).trim().to_string();
+            let local_type = row.contact.local_type.unwrap_or(0);
             let lowered = username.to_lowercase();
             let openim = is_enterprise_openim(&username);
             if openim && !allowed_openim_by_local_type(&username, Some(local_type)) {
@@ -404,33 +371,26 @@ impl ServiceHub {
                 || (local_type == 1 && !NOT_FRIENDS.contains(&username.as_str()))
             {
                 ContactKind::Friend
-            } else if local_type == 0 && !quan_pin.is_empty() {
+            } else if local_type == 0 && !row.quan_pin.trim().is_empty() {
                 ContactKind::FormerFriend
             } else {
                 continue;
             };
-            let remark = first_str(row, &["remark"]);
-            let nick = first_str(row, &["nick_name"]);
-            let alias = first_str(row, &["alias"]);
-            let display = [&remark, &nick, &alias]
-                .into_iter()
-                .find(|s| !s.is_empty())
-                .cloned()
-                .unwrap_or_else(|| username.clone());
             let set = |text: String| Some(text).filter(|t| !t.is_empty());
-            let extra = crate::contact_extra::ContactRow::new(row);
+            let extra = crate::contact_extra::ContactRow::new(&row);
             let labels = extra.labels(&label_names);
+            let (signature, region) = (extra.signature(), extra.region());
             let t = last_contact.get(&username).copied().unwrap_or(0);
             let contact = Contact {
-                display_name: display,
-                remark: set(remark),
-                nickname: set(nick),
-                alias: set(alias),
+                display_name: row.contact.display_name().unwrap_or(&username).to_string(),
+                remark: set(row.contact.remark),
+                nickname: set(row.contact.nick_name),
+                alias: set(row.contact.alias),
                 labels: Some(labels).filter(|l| !l.is_empty()),
-                detail_description: set(extra.signature()),
-                region: set(extra.region()),
+                detail_description: set(signature),
+                region: set(region),
                 kind,
-                avatar_url: set(first_str(row, &["big_head_url", "small_head_url"])),
+                avatar_url: row.avatar_url,
                 username,
             };
             contacts.push((contact, t));

@@ -28,7 +28,6 @@
 use std::path::Path;
 use std::time::Instant;
 
-use serde_json::Value;
 use sha2::{Digest, Sha256};
 use weflow_core::config::{AppContext, ConfigStore};
 use weflow_core::export_msg::names::{ContactInfo, DisplayPref, NameBook};
@@ -36,7 +35,7 @@ use weflow_core::export_msg::{Exporter, SessionInfo, Settings};
 use weflow_core::message::{collect_rows, CollectOptions, ExportMsg};
 use weflow_core::services::{MessageExportRequest, ServiceHub};
 use weflow_native::fixture::{ContactSpec, Fixture, MsgSpec, RoomSpec, SessionSpec, T0};
-use weflow_native::msg::Order;
+use weflow_native::msg::{MessageCursor, Order};
 use weflow_native::msg_row::Columns;
 use weflow_native::msg_row::MsgRow;
 use weflow_native::wcdb::Wcdb;
@@ -262,9 +261,7 @@ fn request(format: &str) -> MessageExportRequest {
 fn read_pages(wcdb: &Wcdb, begin: i32, end: i32) -> anyhow::Result<Vec<Vec<MsgRow>>> {
     let cursor =
         wcdb.open_message_cursor(ROOM, BATCH, Order::OldestFirst, begin, end, Columns::All)?;
-    let pages = fetch_all(wcdb, cursor);
-    let _ = wcdb.close_message_cursor(cursor);
-    pages
+    fetch_all(cursor)
 }
 
 /// 会话在 `[begin, end]` 上的游标读出的行数，每页读完就丢弃（即流式读取的开销，不留住各页）。
@@ -272,32 +269,20 @@ fn count_rows(wcdb: &Wcdb, begin: i32, end: i32) -> anyhow::Result<usize> {
     let cursor =
         wcdb.open_message_cursor(ROOM, BATCH, Order::OldestFirst, begin, end, Columns::All)?;
     let mut rows = 0;
-    let result = loop {
-        match wcdb.fetch_message_batch(cursor) {
-            Ok((page, more)) => {
-                rows += page.len();
-                if !more {
-                    break Ok(rows);
-                }
-            }
-            Err(e) => break Err(e),
-        }
-    };
-    let _ = wcdb.close_message_cursor(cursor);
-    result
+    for page in cursor.into_batches() {
+        rows += page?.len();
+    }
+    Ok(rows)
 }
 
-fn fetch_all(wcdb: &Wcdb, cursor: i64) -> anyhow::Result<Vec<Vec<MsgRow>>> {
+fn fetch_all(cursor: MessageCursor<'_>) -> anyhow::Result<Vec<Vec<MsgRow>>> {
     let mut pages = Vec::new();
-    loop {
-        let (page, more) = wcdb.fetch_message_batch(cursor)?;
+    for page in cursor.into_batches() {
+        let page = page?;
         if page.is_empty() {
             break;
         }
         pages.push(page);
-        if !more {
-            break;
-        }
     }
     Ok(pages)
 }
@@ -345,7 +330,7 @@ fn keys(wcdb: &Wcdb, args: &Args) -> anyhow::Result<()> {
     for kind in ["exact", "export", "sender"] {
         for run in 1..=args.runs {
             let started = Instant::now();
-            let cursor = match kind {
+            let mut cursor = match kind {
                 "export" => wcdb.open_export_cursor(ROOM, BATCH, 0, 0)?,
                 "sender" => wcdb.open_message_cursor_for_senders(
                     ROOM,
@@ -366,32 +351,27 @@ fn keys(wcdb: &Wcdb, args: &Args) -> anyhow::Result<()> {
             let mut digest = Sha256::new();
             let mut sender_digest = Sha256::new();
             let mut sender_count = 0usize;
-            let result = (|| -> anyhow::Result<()> {
-                loop {
-                    let t = Instant::now();
-                    let (rows, more) = wcdb.fetch_message_batch(cursor)?;
-                    fetch_time += t.elapsed();
-                    first_batch.get_or_insert_with(|| started.elapsed());
-                    count += rows.len();
-                    // 校验不计入取批的计时。按游标的顺序对完整的行（包括内容、发送者和分片）求哈希：
-                    // 读得少或顺序不对的游标不会被当成更快的
-                    for row in &rows {
-                        let bytes = format!("{row:?}");
-                        digest.update(&bytes);
-                        let name = row.sender.as_deref().unwrap_or("");
-                        if name.is_empty() || name == "wxid_m0" {
-                            sender_count += 1;
-                            sender_digest.update(&bytes);
-                        }
-                    }
-                    if !more {
-                        break;
+            loop {
+                let t = Instant::now();
+                let (rows, more) = cursor.next_batch()?;
+                fetch_time += t.elapsed();
+                first_batch.get_or_insert_with(|| started.elapsed());
+                count += rows.len();
+                // 校验不计入取批的计时。按游标的顺序对完整的行（包括内容、发送者和分片）求哈希：
+                // 读得少或顺序不对的游标不会被当成更快的
+                for row in &rows {
+                    let bytes = format!("{row:?}");
+                    digest.update(&bytes);
+                    let name = row.sender.as_deref().unwrap_or("");
+                    if name.is_empty() || name == "wxid_m0" {
+                        sender_count += 1;
+                        sender_digest.update(&bytes);
                     }
                 }
-                Ok(())
-            })();
-            wcdb.close_message_cursor(cursor)?;
-            result?;
+                if !more {
+                    break;
+                }
+            }
             let checksum = weflow_native::db::hex(&digest.finalize());
             let actual = (count, checksum.clone());
             let expected = if kind == "sender" {
@@ -441,10 +421,8 @@ fn stages(root: &Path, wcdb: &Wcdb, args: &Args) -> anyhow::Result<()> {
             wcdb.open_message_cursor(ROOM, BATCH, Order::OldestFirst, 0, 0, Columns::All)
         })?;
         let pages = timed(&format!("reader: fetch every batch #{run}"), || {
-            fetch_all(wcdb, cursor)
-        });
-        let _ = wcdb.close_message_cursor(cursor);
-        let pages = pages?;
+            fetch_all(cursor)
+        })?;
         let msgs: Vec<ExportMsg> = timed(&format!("parser: collect_rows #{run}"), || {
             pages
                 .into_iter()
@@ -484,10 +462,8 @@ fn stages(root: &Path, wcdb: &Wcdb, args: &Args) -> anyhow::Result<()> {
 
         for format in [args.format.as_str(), "txt"] {
             let mut names = NameBook::new(|u: &str| {
-                wcdb.contact(u)
-                    .ok()
-                    .filter(Value::is_object)
-                    .map(|v| ContactInfo::from_value(u, &v))
+                let contact = wcdb.contact(u).ok().flatten()?;
+                Some(ContactInfo::of(u, contact))
             });
             let mut exporter = Exporter {
                 session: SessionInfo {

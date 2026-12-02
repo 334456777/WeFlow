@@ -37,11 +37,19 @@ pub enum AvatarSource {
     Download,
 }
 
-/// 把 `value` 中文件名不能含的字符换成 `_`，去掉首尾空白和末尾的点；什么都不剩时为 `fallback`。
+/// 用作文件名或文件夹名的 `value`：去掉开头的空白、末尾的空白和点，其余文件名不能含的字符换成 `_`；
+/// 什么都不剩时为 `fallback`。
+///
+/// 末尾的空白和点交替出现时也全部去掉，处理两次与一次相同：Windows 去掉路径末尾的空格和点，名称带着它们时，
+/// 写出的文件和按名称找的对不上。
 pub fn sanitize_file_name(value: &str, fallback: &str) -> String {
-    let replaced: String = value
-        .trim()
-        .chars()
+    let kept = value
+        .trim_start()
+        .trim_end_matches(|c: char| c == '.' || c.is_whitespace());
+    if kept.is_empty() {
+        return fallback.to_string();
+    }
+    kept.chars()
         .map(|c| {
             if matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*')
                 || (c as u32) < 0x20
@@ -51,13 +59,7 @@ pub fn sanitize_file_name(value: &str, fallback: &str) -> String {
                 c
             }
         })
-        .collect();
-    let safe = replaced.trim_end_matches('.').to_string();
-    if safe.is_empty() {
-        fallback.to_string()
-    } else {
-        safe
-    }
+        .collect()
 }
 
 /// 消息导出复制的一个媒体文件。
@@ -84,5 +86,42 @@ mod tests {
         assert_eq!(js_parse_int("abc"), None);
         assert_eq!(sanitize_file_name(" a/b:c. ", "x"), "a_b_c");
         assert_eq!(sanitize_file_name("...", "x"), "x");
+    }
+
+    /// 末尾的空白和点不论怎样交替都去掉，开头的点和中间的空白、点保留。
+    #[test]
+    fn trailing_whitespace_and_dots_are_dropped_together() {
+        for (value, name) in [
+            ("a .", "a"),
+            (" a . ", "a"),
+            ("a. . .", "a"),
+            ("a\t.", "a"),
+            ("a\u{3000}.", "a"),
+            (" . . ", "x"),
+            ("", "x"),
+            (".a", ".a"),
+            ("a . b", "a . b"),
+            ("a\tb", "a_b"),
+        ] {
+            assert_eq!(sanitize_file_name(value, "x"), name, "{value:?}");
+        }
+    }
+
+    proptest::proptest! {
+        #![proptest_config(crate::property_cases(256))]
+
+        /// 任意文字得到的名字再处理一次不变，开头没有空白，末尾没有空白和点。
+        #[test]
+        fn any_sanitized_name_stays_the_same(
+            value in proptest::prop_oneof!["[ .\t\u{3000}/:\u{1}a微]{0,12}", "(?s:.{0,12})"],
+        ) {
+            let name = sanitize_file_name(&value, "x");
+            proptest::prop_assert_eq!(&sanitize_file_name(&name, "x"), &name);
+            proptest::prop_assert!(!name.starts_with(char::is_whitespace), "{:?}", name);
+            proptest::prop_assert!(
+                !name.ends_with(|c: char| c == '.' || c.is_whitespace()),
+                "{:?}", name
+            );
+        }
     }
 }

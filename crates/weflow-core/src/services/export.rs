@@ -2,11 +2,10 @@
 
 use std::path::{Path, PathBuf};
 
-use serde_json::Value;
-
 use super::{export_stream, ServiceHub};
 use crate::config::clean_account_dir_name;
 use crate::error::{AppError, AppResult};
+use weflow_native::contact::ChatroomMember;
 use weflow_native::wcdb::Databases;
 
 impl ServiceHub {
@@ -264,19 +263,10 @@ impl ServiceHub {
         let mut names = name_book(wcdb);
         let is_group = session_id.ends_with("@chatroom");
         let (group_nicks, group_members) = if is_group {
-            let nick_value = wcdb.group_nicknames(session_id).unwrap_or(Value::Null);
-            let entries: Vec<(String, String)> = nick_value
-                .as_object()
-                .map(|o| {
-                    o.iter()
-                        .filter_map(|(k, v)| v.as_str().map(|n| (k.clone(), n.to_string())))
-                        .collect()
-                })
-                .unwrap_or_default();
-            let members_value = wcdb.group_members(session_id).unwrap_or(Value::Null);
+            let members = wcdb.group_members(session_id).unwrap_or_default();
             (
-                build_trusted_group_nicknames(entries),
-                extract_member_ids(&members_value),
+                build_trusted_group_nicknames(wcdb.group_nicknames(session_id).unwrap_or_default()),
+                extract_member_ids(&members),
             )
         } else {
             (std::collections::HashMap::new(), Vec::new())
@@ -486,20 +476,17 @@ fn no_messages(req: &MessageExportRequest) -> AppError {
 fn name_book(wcdb: &weflow_native::wcdb::Wcdb) -> crate::export_msg::names::NameBook<'_> {
     use crate::export_msg::names::{ContactInfo, NameBook};
     NameBook::new(move |username: &str| {
-        wcdb.contact(username)
-            .ok()
-            .filter(|v| v.is_object() && !v.as_object().is_none_or(|o| o.is_empty()))
-            .map(|v| ContactInfo::from_value(username, &v))
+        let contact = wcdb.contact(username).ok().flatten()?;
+        Some(ContactInfo::of(username, contact))
     })
 }
 
 /// 只读数据库层列出的群成员（`group_members`）的用户名，去掉空的和重复的。
-fn extract_member_ids(value: &Value) -> Vec<String> {
+fn extract_member_ids(members: &[ChatroomMember]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
-    for item in value.as_array().into_iter().flatten() {
-        let id = item["username"].as_str().unwrap_or("");
-        if !id.is_empty() && !out.iter().any(|o| o == id) {
-            out.push(id.to_string());
+    for ChatroomMember { username, .. } in members {
+        if !username.is_empty() && !out.contains(username) {
+            out.push(username.clone());
         }
     }
     out
@@ -508,12 +495,14 @@ fn extract_member_ids(value: &Value) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     #[test]
     fn member_ids_are_the_usernames_without_repeats() {
-        let v = json!([{"username": "a"}, {"username": ""}, {"username": "b"}, {"username": "a"}]);
-        assert_eq!(extract_member_ids(&v), vec!["a", "b"]);
-        assert!(extract_member_ids(&Value::Null).is_empty());
+        let members = ["a", "", "b", "a"].map(|username| ChatroomMember {
+            username: username.into(),
+            ..ChatroomMember::default()
+        });
+        assert_eq!(extract_member_ids(&members), vec!["a", "b"]);
+        assert!(extract_member_ids(&[]).is_empty());
     }
 }
