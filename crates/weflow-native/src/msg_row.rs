@@ -40,7 +40,8 @@ pub(crate) struct RowContext<'a> {
     pub(crate) observe: &'a dyn Fn(Anomaly),
 }
 
-fn sort_key(sort_seq: i64, create_time: i64, local_id: i64) -> (i64, i64, i64) {
+/// 聊天窗口中的排序键 `(sort_seq, create_time, local_id)`：没有 `sort_seq`（0）的消息按 `create_time * 1000` 排。
+pub(crate) fn sort_key(sort_seq: i64, create_time: i64, local_id: i64) -> (i64, i64, i64) {
     // 换算成毫秒会溢出的时间饱和到它所在的一端，与 SQLite 溢出成 REAL 后的排序一致
     let seq = if sort_seq == 0 {
         create_time.saturating_mul(1000)
