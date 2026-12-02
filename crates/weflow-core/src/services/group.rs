@@ -1454,7 +1454,31 @@ fn escape_pointer(s: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::simple_type_name;
+    use super::*;
+
+    proptest::proptest! {
+        #![proptest_config(crate::property_cases(256))]
+
+        /// 任意身份的候选不重不漏：每个不为空的身份去掉空白后都在其中，账号目录名另有去掉后缀的；没有别的，
+        /// 先后是第一次出现的先后；再求一遍候选，原有的都在、先后不变。
+        #[test]
+        fn any_identities_give_each_candidate_once(
+            values in proptest::collection::vec("( ?wxid_[ab]{1,2}(_1a2b)?|[a-c]{1,3}(_x9y8)?| ?)", 0..6),
+        ) {
+            let borrowed: Vec<&str> = values.iter().map(String::as_str).collect();
+            let candidates = build_id_candidates(&borrowed);
+            let distinct: HashSet<&String> = candidates.iter().collect();
+            proptest::prop_assert_eq!(distinct.len(), candidates.len(), "{:?}", candidates);
+            let want: HashSet<String> = values
+                .iter()
+                .flat_map(|v| [v.trim().to_string(), clean_account_dir_name(v)])
+                .filter(|v| !v.is_empty())
+                .collect();
+            proptest::prop_assert_eq!(&candidates.iter().cloned().collect::<HashSet<_>>(), &want);
+            let first = |id: &str| values.iter().position(|v| v.trim() == id || clean_account_dir_name(v) == id);
+            proptest::prop_assert!(candidates.windows(2).all(|w| first(&w[0]) <= first(&w[1])), "{:?}", candidates);
+        }
+    }
 
     #[test]
     fn system_notices_keep_the_same_member_type_name() {

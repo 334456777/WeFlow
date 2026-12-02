@@ -560,6 +560,165 @@ mod tests {
         unreachable!()
     }
 
+    /// 给 [`keyed_account`] 的一个数据库的行：发送时间在 `T0` 之后的 10 秒内，`sort_seq` 大多与它相符，
+    /// 有的差得很远、缺失（null 或 0）或为负。
+    fn mostly_regular_rows() -> impl proptest::strategy::Strategy<Value = Vec<(i64, String, String)>>
+    {
+        use proptest::prelude::*;
+        prop::collection::vec((0u8..12, 0i64..10, 0i64..10), 0..16).prop_map(|cells| {
+            (1i64..)
+                .zip(cells)
+                .map(|(id, (kind, time, other))| {
+                    let create = T0 + time;
+                    let seq = match kind {
+                        0 => "null".to_string(),
+                        1 => "0".to_string(),
+                        2 => "-7".to_string(),
+                        3 => ((T0 + other) * 1000).to_string(),
+                        _ => (create * 1000 + other).to_string(),
+                    };
+                    (id, seq, create.to_string())
+                })
+                .collect()
+        })
+    }
+
+    /// 游标一批一批读出的全部行；批次改变时为错误。
+    fn every_batch(cursor: MessageCursor<'_>) -> Result<Vec<MsgRow>> {
+        let batches: Vec<Vec<MsgRow>> = cursor.into_batches().collect::<Result<_>>()?;
+        Ok(batches.concat())
+    }
+
+    proptest::proptest! {
+        #![proptest_config(crate::property_cases(24))]
+
+        /// 任意会话的导出游标，最多重新开始几次（每张表一次），一批一批读出的正是按行排序的全部消息，不重不漏；
+        /// 按页号乱序读的与按批读的相同（#39）。
+        #[test]
+        fn any_export_reads_every_message_once_in_order(
+            shards in proptest::collection::vec(mostly_regular_rows(), 1..=3),
+            batch in 1i32..7,
+        ) {
+            let (_dir, acct) = keyed_account("any-export", &shards);
+            let exact = || {
+                acct.open_message_cursor("wxid_bob", batch, Order::OldestFirst, 0, 0, Columns::NoSource)
+                    .unwrap()
+            };
+            let want = every_batch(exact()).unwrap();
+            proptest::prop_assert_eq!(want.len(), shards.iter().map(Vec::len).sum::<usize>());
+            let mut restarts = 0;
+            let got = loop {
+                let cursor = acct.open_export_cursor("wxid_bob", batch, 0, 0).unwrap();
+                match every_batch(cursor) {
+                    Ok(rows) => break rows,
+                    Err(e) => {
+                        proptest::prop_assert!(e.to_string().contains(KEYS_CHANGED), "{}", e);
+                        restarts += 1;
+                        proptest::prop_assert!(restarts <= shards.len(), "still starting over");
+                    }
+                }
+            };
+            proptest::prop_assert_eq!(&got, &want);
+            let cursor = exact();
+            let pages = want.len().div_ceil(cursor.batch_size());
+            let mut paged = Vec::new();
+            for page in (0..pages).rev() {
+                let mut rows = cursor.page(page).unwrap();
+                rows.extend(paged);
+                paged = rows;
+            }
+            proptest::prop_assert_eq!(paged, want);
+            proptest::prop_assert!(cursor.page(pages).unwrap().is_empty());
+        }
+
+        /// 任意时间范围的游标读出的正是全部消息中发送时间在范围之内（含两端）的那些，两个方向都一样，
+        /// 导出游标也一样；相同的键在两个方向上都按数据库的编号升序，除此之外互为倒序。
+        #[test]
+        fn any_range_is_the_messages_sent_in_it(
+            shards in proptest::collection::vec(mostly_regular_rows(), 1..=3),
+            range in (proptest::option::of(0i64..10), proptest::option::of(0i64..10)),
+        ) {
+            let (_dir, acct) = keyed_account("any-range", &shards);
+            let bound = |t: Option<i64>| t.map_or(0, |t| (T0 + t) as i32);
+            let (begin, end) = (bound(range.0), bound(range.1));
+            let read = |order, begin, end| {
+                let cursor = acct
+                    .open_message_cursor("wxid_bob", 5, order, begin, end, Columns::NoSource)
+                    .unwrap();
+                every_batch(cursor).unwrap()
+            };
+            let inside = |r: &MsgRow| {
+                let time = r.create_time.unwrap();
+                time >= i64::from(begin) && (end == 0 || time <= i64::from(end))
+            };
+            for order in [Order::OldestFirst, Order::NewestFirst] {
+                let mut want = read(order, 0, 0);
+                want.retain(inside);
+                proptest::prop_assert_eq!(read(order, begin, end), want);
+            }
+            let oldest = read(Order::OldestFirst, begin, end);
+            let mut newest = read(Order::NewestFirst, begin, end);
+            newest.reverse();
+            let keys = |rows: &[MsgRow]| rows.iter().map(MsgRow::key).collect::<Vec<_>>();
+            proptest::prop_assert_eq!(keys(&oldest), keys(&newest));
+            let shards: Vec<u32> = oldest.iter().map(|r| r.shard).collect();
+            newest.sort_by_key(|r| (r.key(), r.shard));
+            proptest::prop_assert_eq!(shards, newest.iter().map(|r| r.shard).collect::<Vec<_>>());
+            if begin > 0 || end > 0 {
+                let cursor = acct.open_export_cursor("wxid_bob", 3, begin, end).unwrap();
+                proptest::prop_assert_eq!(every_batch(cursor).unwrap(), oldest);
+            }
+        }
+    }
+
+    proptest::proptest! {
+        #![proptest_config(crate::property_cases(16))]
+
+        /// 任意发送者的游标读出的正是全部消息中由他们发的那些，以及没有发送者的；要账号自己的消息时再加上自己发的。
+        #[test]
+        fn any_senders_cursor_is_the_messages_they_sent(
+            shards in proptest::collection::vec(
+                proptest::collection::vec(
+                    proptest::sample::select(&["wxid_bob", "wxid_eve", "wxid_me", ""][..]),
+                    0..10,
+                ),
+                1..=2,
+            ),
+            wanted in proptest::sample::subsequence(vec!["wxid_bob", "wxid_eve", "wxid_me", "wxid_x"], 0..=4),
+            mine in proptest::bool::ANY,
+        ) {
+            use crate::fixture::MsgSpec;
+            let shards: Vec<Vec<MsgSpec>> = shards
+                .iter()
+                .map(|senders| {
+                    (1i64..)
+                        .zip(senders)
+                        .map(|(id, sender)| MsgSpec::text(id, sender, T0 + id * 7 % 11, "x"))
+                        .collect()
+                })
+                .collect();
+            let (_dir, acct) = export_world("any-senders", &shards);
+            let acct = acct.with_my_wxid(Some("wxid_me".into()));
+            let read = |senders: Option<SenderFilter<'_>>| {
+                let cursor = match senders {
+                    None => acct.open_message_cursor("wxid_bob", 4, Order::OldestFirst, 0, 0, Columns::Lite),
+                    Some(s) => acct.open_message_cursor_for_senders(
+                        "wxid_bob", 4, Order::OldestFirst, (0, 0), Columns::Lite, s,
+                    ),
+                }
+                .unwrap();
+                every_batch(cursor).unwrap()
+            };
+            let mut want = read(None);
+            want.retain(|r| match r.sender.as_deref() {
+                None => true,
+                Some(sender) => wanted.contains(&sender) || (mine && sender == "wxid_me"),
+            });
+            let ok = |name: &str| wanted.contains(&name);
+            proptest::prop_assert_eq!(read(Some((&ok, mine))), want);
+        }
+    }
+
     #[test]
     fn cursor_keys_preserve_null_and_non_integer_fallbacks() {
         let root = TestDir::new("weflow-key-types");

@@ -503,6 +503,97 @@ mod tests {
         assert_eq!(liker_usernames(XML), ["wxid_carol", "wxid_me"]);
     }
 
+    /// 性质测试用的文字：有 XML 的特殊字符和像实体的片段，首尾没有空白。
+    fn text() -> impl proptest::strategy::Strategy<Value = String> {
+        use proptest::prelude::*;
+        prop::collection::vec(
+            prop::sample::select(
+                &[
+                    "a", "中", "🙂", " ", "&", "&amp;", "lt;", "<", ">", "\"", "'", "#39;", "/",
+                ][..],
+            ),
+            0..10,
+        )
+        .prop_map(|pieces| pieces.concat().trim().to_string())
+    }
+
+    /// 转义成 XML 的 `text`。
+    fn escaped(text: &str) -> String {
+        text.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+            .replace('"', "&quot;")
+            .replace('\'', "&#39;")
+    }
+
+    proptest::proptest! {
+        #![proptest_config(crate::property_cases(256))]
+
+        /// 任意动态读回的都是写进去的：ID、时间、文字，每张图片的地址和属性（没有的取缩略图的），实况照片，
+        /// 以及点赞者的昵称和用户名，个数和顺序都不变。
+        #[test]
+        fn any_post_reads_back(
+            ids in (proptest::num::i64::ANY, 1..u64::MAX, 0..4_000_000_000_i64, 1..60_i64),
+            desc in text(),
+            media in proptest::collection::vec(
+                (text(), text(), proptest::option::of("[a-z0-9]{1,6}"), "[a-z0-9]{1,6}", proptest::option::of(text())),
+                0..4,
+            ),
+            likes in proptest::collection::vec(("wxid_[a-z]{1,4}", text()), 0..4),
+        ) {
+            let (tid, id, time, kind) = ids;
+            let list: String = media
+                .iter()
+                .map(|(url, thumb, key, token, live)| {
+                    let key = key.as_ref().map_or(String::new(), |k| format!(" key=\"{k}\""));
+                    let live = live.as_ref().map_or(String::new(), |l| {
+                        format!("<livePhoto><url>{}</url></livePhoto>", escaped(l))
+                    });
+                    format!(
+                        "<media><thumb type=\"1\" key=\"k0\" token=\"t0\">{}</thumb><url{key} token=\"{token}\">{}</url>{live}</media>",
+                        escaped(thumb),
+                        escaped(url)
+                    )
+                })
+                .collect();
+            let liked: String = likes
+                .iter()
+                .map(|(who, name)| {
+                    let name = escaped(name);
+                    format!("<user_comment><username>{who}</username><nickname>{name}</nickname></user_comment>")
+                })
+                .collect();
+            let xml = format!(
+                "<TimelineObject><id>{id}</id><username>wxid_bob</username><createTime>{time}</createTime>\
+                 <contentDesc>{}</contentDesc><ContentObject><type>{kind}</type><mediaList>{list}</mediaList></ContentObject>\
+                 <like_user_list>{liked}</like_user_list></TimelineObject>",
+                escaped(&desc)
+            );
+            let post = parse_post(tid, "", &xml);
+            proptest::prop_assert_eq!(&post.id, &id.to_string());
+            proptest::prop_assert_eq!(post.tid.parse::<u64>().unwrap().cast_signed(), tid);
+            proptest::prop_assert_eq!((post.username.as_str(), post.create_time, post.kind), ("wxid_bob", time, kind));
+            proptest::prop_assert_eq!(&post.content_desc, &desc);
+            let read: Vec<_> = post
+                .media
+                .iter()
+                .map(|m| {
+                    let live = m.live_photo.as_ref().map(|l| l.url.clone());
+                    (m.url.clone(), m.thumb.clone(), m.key.clone().unwrap(), m.token.clone().unwrap(), live)
+                })
+                .collect();
+            let want: Vec<_> = media
+                .into_iter()
+                .map(|(url, thumb, key, token, live)| (url, thumb, key.unwrap_or("k0".into()), token, live))
+                .collect();
+            proptest::prop_assert_eq!(read, want, "{}", xml);
+            let names: Vec<&String> = likes.iter().map(|(_, n)| n).filter(|n| !n.is_empty()).collect();
+            proptest::prop_assert_eq!(post.likes.iter().collect::<Vec<_>>(), names);
+            let who: Vec<String> = likes.iter().map(|(w, _)| w.clone()).collect();
+            proptest::prop_assert_eq!(liker_usernames(&xml), who);
+        }
+    }
+
     #[test]
     fn text_and_nicknames_decode_each_entity_once() {
         assert_eq!(

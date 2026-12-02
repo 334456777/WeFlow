@@ -301,6 +301,8 @@ pub fn parse_voip_message(content: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::message::xml::samples::{self, Form};
+    use weflow_native::msg_row::MsgRow;
 
     #[test]
     fn voip_parsing() {
@@ -340,6 +342,136 @@ mod tests {
         assert_eq!(call("<room_type>2</room_type>", "已取消"), "[通话] 已取消");
         assert_eq!(call("", "通话时长 00:09"), "[通话] 00:09");
         assert_eq!(parse_voip_message(""), "[通话]");
+    }
+
+    /// 性质测试用的成员昵称：不为空，可以像标签（`<b>`），没有模板的占位用的 `$`。
+    fn nickname() -> impl proptest::strategy::Strategy<Value = String> {
+        use proptest::prelude::*;
+        (samples::text(), ">?")
+            .prop_map(|(t, end)| {
+                format!("{t}{end}")
+                    .replace(['$', ']'], "")
+                    .trim()
+                    .to_string()
+            })
+            .prop_filter("空的昵称", |t| !t.is_empty())
+    }
+
+    proptest::proptest! {
+        #![proptest_config(crate::property_cases(256))]
+
+        /// 任意撤回提示的文字，不论放在 `<replacemsg>` 还是 `<content>` 里，读出的都是它，聊天窗口也一样；
+        /// 其后的其他元素不算提示的文字。
+        #[test]
+        fn any_revoke_notice_reads_back(
+            name in samples::text(),
+            form in samples::form(),
+            replaced in proptest::bool::ANY,
+            session in "(wxid_[a-z]{1,6}|[a-zA-Z][a-z0-9_-]{1,6})",
+        ) {
+            let name = name.replace("]]", "] ]");
+            let notice = format!("\"{name}\" 撤回了一条消息");
+            let written = form.write(&notice);
+            let body = if replaced {
+                format!("<session>{session}</session><replacemsg><![CDATA[{notice}]]></replacemsg>")
+            } else {
+                format!("<content>{written}</content><revoketime>0</revoketime><fromusername>{session}</fromusername>")
+            };
+            let xml = format!(
+                "<sysmsg type=\"revokemsg\"><revokemsg>{body}</revokemsg><extcommoninfo><id>7</id></extcommoninfo></sysmsg>"
+            );
+            proptest::prop_assert_eq!(clean_system_message(&xml), notice.as_str());
+            let info = extract_revoker_info(&xml);
+            proptest::prop_assert!(info.is_revoke && !info.is_self_revoke);
+            proptest::prop_assert_eq!(info.revoker_wxid.as_deref(), Some(session.as_str()));
+            let row = MsgRow { local_type: 10002, content: xml.clone(), ..MsgRow::default() };
+            let shown = crate::chat_msg::map_msg_rows(vec![row], "wxid_bob", "wxid_me").remove(0);
+            proptest::prop_assert_eq!(shown.parsed_content, notice.as_str(), "{}", xml);
+            let own = xml.replace(&written, "你撤回了一条消息").replace(&notice, "你撤回了一条消息");
+            let info = extract_revoker_info(&own);
+            proptest::prop_assert!(info.is_revoke && info.is_self_revoke && info.revoker_wxid.is_none());
+        }
+
+        /// 任意模板：每个 `$名字$` 换成那个 link 的全部成员的昵称，用它的分隔符连接，没有成员的换成空，
+        /// 其余文字保持原样；各 link 的先后不影响结果。
+        #[test]
+        fn any_template_is_filled_with_the_names_of_its_links(
+            who in proptest::collection::vec(nickname(), 1..4),
+            invited in proptest::collection::vec(nickname(), 0..4),
+            separator in proptest::option::of(proptest::sample::select(&["、", "，", ", "][..])),
+            swapped in proptest::bool::ANY,
+        ) {
+            let link = |name: &str, members: &[String]| {
+                let members: String = members
+                    .iter()
+                    .map(|m| format!("<member><username>u</username><nickname><![CDATA[{m}]]></nickname></member>"))
+                    .collect();
+                let separator = separator
+                    .map_or(String::new(), |s| format!("<separator><![CDATA[{s}]]></separator>"));
+                format!("<link name=\"{name}\" type=\"link_profile\"><memberlist>{members}</memberlist>{separator}</link>")
+            };
+            let (first, second) = (link("username", &who), link("names", &invited));
+            let links = if swapped { format!("{second}{first}") } else { format!("{first}{second}") };
+            let xml = format!(
+                "<sysmsg type=\"sysmsgtemplate\"><sysmsgtemplate><content_template type=\"tmpl_type_profile\">\
+                 <plain><![CDATA[]]></plain><template><![CDATA[\"$username$\"邀请\"$names$\"加入了群聊]]></template>\
+                 <link_list>{links}</link_list></content_template></sysmsgtemplate></sysmsg>"
+            );
+            // 分隔符两端的空白去掉，与其他元素的值一样
+            let joined = |names: &[String]| names.join(separator.map_or("、", str::trim));
+            let want = format!("\"{}\"邀请\"{}\"加入了群聊", joined(&who), joined(&invited));
+            proptest::prop_assert_eq!(clean_system_message(&xml), want, "{}", xml);
+        }
+
+        /// 任意带 `<plain>` 的系统消息，可读的文字就是它，连续的空白并成一个空格。
+        #[test]
+        fn any_plain_notice_reads_back(
+            words in proptest::collection::vec("[a-zA-Z0-9中文]{1,5}", 1..5),
+            gap in "[ \n\t]{1,3}",
+            sender in "((wxid_a|1@chatroom):\n)?",
+        ) {
+            let xml = format!(
+                "{sender}<sysmsg type=\"x\"><plain><![CDATA[{}]]></plain><text>other</text></sysmsg>",
+                words.join(&gap)
+            );
+            proptest::prop_assert_eq!(extract_readable_system_message_text(&xml), words.join(" "));
+        }
+
+        /// 任意拍一拍的标题，转义后读出的都是原来的文字（#1196）；没有标题时读出「拍了拍」那一句，
+        /// 不带微信附在后面的 wxid 和字符。
+        #[test]
+        fn any_pat_reads_back(
+            who in "[a-zA-Z0-9中文é🙂&\"']{1,8}",
+            whom in "[a-zA-Z0-9中文é🙂&']{1,8}",
+            tail in "(wxid_[a-z0-9]{3,8}|ງ໐໐໓)?",
+        ) {
+            let said = format!("\"{who}\" 拍了拍 \"{whom}\"");
+            let written = Form::Named.write(&said);
+            let titled = format!("<msg><appmsg><title>{written}</title><type>62</type></appmsg></msg>");
+            proptest::prop_assert_eq!(pat_text(&titled), said.as_str());
+            let untitled = format!("<msg><appmsg><title></title><des>{written}{tail}</des></appmsg></msg>");
+            proptest::prop_assert_eq!(pat_text(&untitled), said.as_str());
+        }
+
+        /// 任意接通的通话都写出它的种类和时长。
+        #[test]
+        fn any_answered_call_says_how_long_it_was(
+            room in 0..3_u32,
+            hours in proptest::option::of(1..100_u32),
+            minutes in 0..60_u32,
+            seconds in 0..60_u32,
+            space in " {0,2}",
+        ) {
+            let time = hours.map_or(format!("{minutes:02}:{seconds:02}"), |h| {
+                format!("{h}:{minutes:02}:{seconds:02}")
+            });
+            let xml = format!(
+                "<voipmsg><VoIPBubbleMsg><msg><![CDATA[通话时长{space}{time}]]></msg><room_type>{room}</room_type>\
+                 </VoIPBubbleMsg></voipmsg>"
+            );
+            let kind = ["视频通话", "语音通话", "通话"][room as usize];
+            proptest::prop_assert_eq!(parse_voip_message(&xml), format!("[{kind}] {time}"));
+        }
     }
 
     /// 拍一拍的标题带转义的实体，解码一次后读出（#1196）。

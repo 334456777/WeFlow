@@ -1370,6 +1370,28 @@ fn extract_session_ids(sessions: &Value) -> Vec<String> {
 mod tests {
     use super::*;
 
+    proptest::proptest! {
+        #![proptest_config(crate::property_cases(256))]
+
+        /// 任意两个身份：有共同的键正好就是 `is_same_wxid` 认为是同一个账号，其中的账号目录名是 id 加微信添加的后缀。
+        #[test]
+        fn any_two_identities_share_a_key_when_they_are_one_account(
+            base in proptest::sample::select(&["wxid_abc", "john", "lily-9", "Wxid_ABC"][..]),
+            other in proptest::sample::select(&["wxid_abc", "wxid_abd", "john", "johnny", "WXID_abc"][..]),
+            folder in proptest::option::of("[0-9a-f]{4}"),
+            space in " {0,1}",
+        ) {
+            let a = format!("{space}{base}{}", folder.map_or(String::new(), |f| format!("_{f}")));
+            let keys = identity_keys(&a);
+            let shares = identity_keys(other).iter().any(|k| keys.contains(k));
+            proptest::prop_assert_eq!(
+                shares,
+                crate::message::transfer::is_same_wxid(&a, other),
+                "{:?} {:?}", a, other
+            );
+        }
+    }
+
     #[test]
     fn identity_keys_join_an_account_and_its_folder_but_not_another_id() {
         let shares = |a: &str, b: &str| {

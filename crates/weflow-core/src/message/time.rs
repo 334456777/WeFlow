@@ -108,4 +108,57 @@ mod tests {
         }
         assert!(local_midnight(2026, 2, 30).is_none());
     }
+
+    proptest::proptest! {
+        #![proptest_config(crate::property_cases(256))]
+
+        /// 任意时刻都在它的本地日期的零点和下一天的零点之间，两个零点显示的日期就是这两天；
+        /// 所以一天一天的范围首尾相接，每个时刻恰好属于一天。
+        #[test]
+        fn any_moment_is_in_its_local_day(ts in 0..7_000_000_000_i64) {
+            use chrono::Datelike;
+            let day = Local.timestamp_opt(ts, 0).unwrap().date_naive();
+            let start = local_midnight(day.year(), day.month(), day.day()).unwrap();
+            let next = local_midnight_after(day.year(), day.month(), day.day()).unwrap();
+            proptest::prop_assert!(start <= ts && ts < next, "{} <= {} < {}", start, ts, next);
+            // 零点是这一天的第一秒：前一秒属于前一天
+            for (first, day) in [(start, day), (next, day.succ_opt().unwrap())] {
+                proptest::prop_assert_eq!(&format_timestamp(first)[..10], day.to_string());
+                proptest::prop_assert_eq!(&format_timestamp(first - 1)[..10], day.pred_opt().unwrap().to_string());
+            }
+        }
+
+        /// 任意时刻写成的紧凑日期读回的就是它；本地时钟拨回时两次经过的时刻说不清是哪一次，读作 0。
+        #[test]
+        fn any_compact_date_reads_back(ts in 631_152_000..7_000_000_000_i64, parts in 0..3_usize) {
+            let digits: String = format_timestamp(ts).chars().filter(char::is_ascii_digit).collect();
+            let digits = &digits[..[8, 12, 14][parts]];
+            let whole = chrono::NaiveDateTime::parse_from_str(&format!("{digits:0<14}"), "%Y%m%d%H%M%S").unwrap();
+            let want = Local
+                .from_local_datetime(&whole)
+                .single()
+                .map_or(0, |t| t.timestamp());
+            proptest::prop_assert_eq!(parse_compact_datetime(digits), want);
+            if parts == 2 && want != 0 {
+                proptest::prop_assert_eq!(want, ts);
+            }
+        }
+
+        /// 任意秒数以秒、毫秒、微秒或纳秒表示，换算出的都是这一秒；换算过的再换算不变。
+        #[test]
+        fn any_unit_gives_the_same_second(ts in 10_000_001..9_000_000_000_i64, rest in 0.1..0.9_f64, unit in 0..4) {
+            let value = (crate::num::i64_f64(ts) + rest) * 1000_f64.powi(unit);
+            proptest::prop_assert_eq!(normalize_timestamp_seconds(value), ts);
+            proptest::prop_assert_eq!(normalize_timestamp_seconds(crate::num::i64_f64(ts)), ts);
+            proptest::prop_assert_eq!(normalize_timestamp_seconds(-value), 0);
+        }
+
+        /// 任意 Unix 秒的 ISO 写法读回的是同一秒。
+        #[test]
+        fn any_iso_time_reads_back(ts in -62_000_000_000..250_000_000_000_i64) {
+            let iso = format_iso_timestamp(ts);
+            let read = chrono::DateTime::parse_from_rfc3339(&iso).unwrap();
+            proptest::prop_assert_eq!(read.timestamp(), ts, "{}", iso);
+        }
+    }
 }
