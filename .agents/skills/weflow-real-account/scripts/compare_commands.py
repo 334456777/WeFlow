@@ -8,7 +8,8 @@
 
 命令里可以写占位符 `{group}`、`{friend}`、`{biz}`：先用旧二进制运行 `chat sessions`，按会话的顺序取第一个群聊、
 第一个不是系统账号的好友和第一个不是微信支付的公众号代入。`{member}` 是 `{group}` 的第一个成员（`group members`），
-`{message}` 和 `{image}` 是 `{group}` 最新 5000 条（`chat messages`）里第一条消息、第一张图片的 `localId`。
+`{message}` 和 `{image}` 是 `{group}` 最新 5000 条（`chat messages`）里第一条消息、第一张图片的 `localId`，
+`{message_time}` 和 `{image_time}` 是它们的 `createTime`：`localId` 在不同的消息库里会重复，命令要同时给出时间。
 命令文件因此不含 id，可以提交；取不到时报错退出。
 """
 import json
@@ -19,7 +20,7 @@ import sys
 import time
 
 VOLATILE = {"updatedAt", "createdAt", "elapsed_ms", "diagnostics"}
-PLACEHOLDERS = ("{group}", "{friend}", "{biz}", "{member}", "{message}", "{image}")
+PLACEHOLDERS = ("{group}", "{friend}", "{biz}", "{member}", "{message}", "{message_time}", "{image}", "{image_time}")
 # 不是好友的系统账号
 SYSTEM_ACCOUNTS = {"filehelper", "weixin", "fmessage", "floatbottle", "medianote", "newsapp", "notifymessage",
                    "brandsessionholder", "brandservicesessionholder", "qqmail", "qmessage", "tmessage"}
@@ -83,13 +84,14 @@ def pick(binary, wanted, env):
         member = next(usernames(ask(binary, ["group", "members", group], env)), None)
         if member:
             picked["{member}"] = member
-    if group and ("{message}" in wanted or "{image}" in wanted):
+    if group and any(p.startswith(("{message", "{image")) for p in wanted):
         answer = ask(binary, ["chat", "messages", group, "--limit", "5000"], env)
         rows = answer.get("data") if isinstance(answer, dict) else None
         for row in rows if isinstance(rows, list) else []:
-            picked.setdefault("{message}", str(row["localId"]))
-            if row["localType"] & 0xFFFFFFFF == 3:
-                picked.setdefault("{image}", str(row["localId"]))
+            kinds = ["message", "image"] if row["localType"] & 0xFFFFFFFF == 3 else ["message"]
+            for kind in kinds:
+                picked.setdefault(f"{{{kind}}}", str(row["localId"]))
+                picked.setdefault(f"{{{kind}_time}}", str(row["createTime"]))
     return picked
 
 
