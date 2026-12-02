@@ -455,6 +455,35 @@ impl Account {
         Ok(out.into_inner())
     }
 
+    /// 在 `path` 上执行只读查询，每一行用 `reader` 按结果的列名建的函数读出。
+    ///
+    /// # Errors
+    ///
+    /// 与 [`query`](Self::query) 相同。
+    pub(crate) fn query_as<T, R>(
+        &self,
+        path: &Path,
+        sql: &str,
+        params: &[&dyn rusqlite::ToSql],
+        reader: impl Fn(&[&str]) -> R,
+    ) -> Result<Vec<T>>
+    where
+        R: Fn(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
+    {
+        self.with_db(path, |conn| {
+            let mut stmt = conn
+                .prepare(sql)
+                .with_context(|| format!("bad query: {sql}"))?;
+            let read = reader(&stmt.column_names());
+            let mut rows = stmt.query(params)?;
+            let mut out = Vec::new();
+            while let Some(row) = rows.next()? {
+                out.push(read(row)?);
+            }
+            Ok(out)
+        })
+    }
+
     /// 与 [`query`](Self::query) 相同，但每读到一行就交给 `each`，不收集起来。
     /// `start` 在第一行之前运行；快照过期、从头重新读取各行时再运行一次（见 [`with_db`](Self::with_db)）：
     /// 它必须重置 `each` 累积的内容。

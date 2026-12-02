@@ -6,6 +6,7 @@
 //! 从正在运行的微信取得数据库密钥，[`wechat_version`] 读出它的版本。
 
 pub mod anomaly;
+mod cell;
 pub mod cipher_vfs;
 pub mod contact;
 pub mod db;
