@@ -12,6 +12,7 @@ mod account;
 mod analytics;
 mod backup;
 mod chat;
+mod check;
 mod cleanup;
 mod export;
 mod export_media;
@@ -71,6 +72,8 @@ pub struct ServiceHub {
     analytics_counting: std::sync::Arc<analytics::Counting>,
     image_state: std::sync::Arc<std::sync::Mutex<image::ImageState>>,
     insight_state: std::sync::Arc<std::sync::Mutex<insight::InsightState>>,
+    /// 读取和导出遇到的未识别项（#1532）。
+    unrecognized: std::sync::Arc<crate::unrecognized::Unrecognized>,
 }
 
 /// 只显示档案名：配置里有密钥。
@@ -94,7 +97,14 @@ impl ServiceHub {
             analytics_counting: Default::default(),
             image_state: Default::default(),
             insight_state: Default::default(),
+            unrecognized: Default::default(),
         }
+    }
+
+    /// 这个 hub（和它的副本）读取和导出时遇到的未识别项（#1532）：每种第一次遇到时在 stderr 打一行，
+    /// [`snapshot`](crate::unrecognized::Unrecognized::snapshot) 取出当前的全部条目。
+    pub fn unrecognized(&self) -> &crate::unrecognized::Unrecognized {
+        &self.unrecognized
     }
 
     /// 读取的配置文件。

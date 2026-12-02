@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use super::ServiceHub;
 use crate::config::{clean_account_dir_name, resolve_account_dir, ProfileConfig};
 use crate::error::{AppError, AppResult};
+use crate::unrecognized::Unrecognized;
 
 impl ServiceHub {
     /// 本系统上微信默认存放数据目录的位置（`db detect`）。
@@ -95,6 +96,8 @@ impl ServiceHub {
         let (account_dir, key, wxid) = self.connection_inputs()?;
         let mut wcdb = weflow_native::wcdb::Wcdb::new();
         wcdb.open_unchecked(&account_dir, &key, wxid.as_deref())
+            .map_err(AppError::from_native)?;
+        wcdb.set_anomaly_observer(Unrecognized::observer(&self.unrecognized))
             .map_err(AppError::from_native)?;
         // 校验密钥要在 `session.db` 上做一次很慢的密钥派生。校验通过后记下（密钥、`session.db` 的盐、账号）的指纹，
         // 之后用同样的密钥和数据库运行时跳过校验。

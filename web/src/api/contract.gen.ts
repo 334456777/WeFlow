@@ -1941,6 +1941,43 @@ export interface WebPruned {
   shown: string[];
 }
 
+/** 扫描整个账号的结果（`db check`）：不认识的消息类型、缺少的表和列，以及读不出的内容。 */
+export interface DbCheck {
+  /** 读过的会话消息表数。 */
+  tables: number;
+  /** 读过的消息条数。 */
+  messages: number;
+  /** 未识别项，按种类和值排列；都认识时为空。 */
+  items: UnrecognizedItem[];
+}
+
+/** 一种未识别项：它的形状和遇到的次数。 */
+export interface UnrecognizedItem {
+  /** 哪一类。 */
+  kind: UnrecognizedKind;
+  /** `localType`：消息的 `local_type`；`messageXml`：消息的基本类型，即 `local_type` 的低 32 位。其他种类省略。 */
+  localType?: number;
+  /** `appType`：app 消息的 `<type>`。其他种类省略。 */
+  appType?: number;
+  /** `missingTable`、`missingColumn`：表名，会话的消息表写作 `Msg_*`。其他种类省略。 */
+  table?: string;
+  /** `missingColumn`：列名。其他种类省略。 */
+  column?: string;
+  /**
+   * `localType`、`appType`、`messageXml`：这些消息的 XML 中出现过的标签名，不含值，按字母排列，最多 64 个。
+   * 没有时省略。
+   */
+  tags?: string[];
+  /**
+   * 遇到的次数。`db check` 中，消息类为消息的条数，表和列为缺它的表数，读不出的内容为单元格数；
+   * 读取和导出中为遇到的次数，同一条消息读几次就计几次。
+   */
+  count: number;
+}
+
+/** 未识别项的种类。 */
+export type UnrecognizedKind = "localType" | "appType" | "messageXml" | "missingTable" | "missingColumn" | "compressedContent" | "oddCell";
+
 /** `db scan` 在一个文件夹下找到的账号，即含 `db_storage` 文件夹的子文件夹。 */
 export interface DbScan {
   /** 扫描的文件夹，主目录已展开。 */
@@ -2869,6 +2906,7 @@ export interface Answers {
   "config remove-profile": ConfigWritten | Cancelled;
   "config set": ConfigWritten;
   "config unset": ConfigWritten;
+  "db check": DbCheck;
   "db detect": DbCandidates;
   "db scan": DbScan;
   "db test": DbConnection;

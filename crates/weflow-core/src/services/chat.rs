@@ -146,8 +146,25 @@ impl ServiceHub {
                 start: None,
                 end: None,
                 sender_filter: None,
+                unrecognized: Some(&self.unrecognized),
             },
         )
+    }
+
+    /// 会话 `session_id` 的行转换成的聊天消息，没有认出来的在 [`unrecognized`](Self::unrecognized) 登记。
+    fn chat_messages(&self, rows: Vec<MsgRow>, session_id: &str) -> Vec<ChatMessage> {
+        let messages = chat_msg::map_msg_rows(rows, session_id, &self.my_wxid_cleaned());
+        for message in &messages {
+            self.note_chat_message(message);
+        }
+        messages
+    }
+
+    /// 一行的 [`chat_messages`](Self::chat_messages)；`table_name` 是会话的表名，`my_wxid` 是账号的 wxid。
+    pub(super) fn chat_message(&self, row: MsgRow, table_name: &str, my_wxid: &str) -> ChatMessage {
+        let message = chat_msg::map_msg_row(row, table_name, my_wxid);
+        self.note_chat_message(&message);
+        message
     }
 
     // ── 单条消息 ──
@@ -1236,7 +1253,7 @@ impl ServiceHub {
         session_id: &str,
     ) -> Vec<crate::contract::ParsedMessage> {
         let cursors: Vec<String> = rows.iter().map(|r| r.pos().token()).collect();
-        chat_msg::map_msg_rows(rows, session_id, &self.my_wxid_cleaned())
+        self.chat_messages(rows, session_id)
             .into_iter()
             .zip(cursors)
             .map(|(message, cursor)| crate::contract::ParsedMessage {
@@ -1252,11 +1269,7 @@ impl ServiceHub {
     pub fn parsed_lookup(&self, row: MsgRow, session_id: &str) -> crate::contract::ParsedMessage {
         let cursor = row.pos().token();
         crate::contract::ParsedMessage {
-            message: chat_msg::map_msg_row(
-                row,
-                &table_name_for(session_id),
-                &self.my_wxid_cleaned(),
-            ),
+            message: self.chat_message(row, &table_name_for(session_id), &self.my_wxid_cleaned()),
             cursor,
             session_id: None,
         }
@@ -1290,7 +1303,7 @@ impl ServiceHub {
                 let cursor = hit.row.pos().token();
                 let table_name = table_name_for(&hit.session_id);
                 crate::contract::ParsedMessage {
-                    message: chat_msg::map_msg_row(hit.row, &table_name, &my),
+                    message: self.chat_message(hit.row, &table_name, &my),
                     cursor,
                     session_id: Some(hit.session_id),
                 }
@@ -1363,7 +1376,7 @@ impl ServiceHub {
         let fetched = wcdb.fetch_message_batch(cursor);
         let _ = wcdb.close_message_cursor(cursor);
         let (rows, _) = fetched.map_err(AppError::from_native)?;
-        let mut msgs = chat_msg::map_msg_rows(rows, session_id, &self.my_wxid_cleaned());
+        let mut msgs = self.chat_messages(rows, session_id);
         msgs.sort_by(oldest_first);
         Ok(msgs)
     }
@@ -1385,7 +1398,7 @@ impl ServiceHub {
         let rows = wcdb
             .messages(session_id, crate::num::saturating_i32(page), 0)
             .map_err(AppError::from_native)?;
-        let mapped = chat_msg::map_msg_rows(rows, session_id, &self.my_wxid_cleaned());
+        let mapped = self.chat_messages(rows, session_id);
         let is_group = session_id.contains("@chatroom");
         let visible: Vec<ChatMessage> = mapped
             .iter()

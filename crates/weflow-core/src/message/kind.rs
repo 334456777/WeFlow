@@ -1,6 +1,9 @@
 //! 消息类型：把微信的 `local_type` 换算成导出用的类型码和类型名。
 
-use super::appmsg::{app_message_kind_in, app_type, row_kept_in, row_of_kind, AppType};
+use super::appmsg::{
+    app_message_kind_in, app_type, is_known_app_type, row_kept_in, row_of_kind, AppType,
+};
+use super::shape::xml_shape;
 use super::xml::{extract_app_message_type, normalize_app_message_content, MsgXml};
 
 /// `local_type` 是否为微信的系统消息：类型的低 32 位为 10000 或 10002（撤回提示等）。
@@ -12,9 +15,25 @@ pub(crate) fn is_system_type(local_type: i64) -> bool {
 /// 消息在导出中的类型码（ChatLab 的 `type`）：可读的系统消息为 80；app 消息取 [`MsgXml`] 给出的 `<type>`
 /// 或种类在表中的那一行；其余按 `local_type`。
 pub fn convert_message_type_in(local_type: i64, x: &MsgXml<'_>) -> i64 {
+    type_code_in(local_type, x).unwrap_or_else(|fallback| match fallback {
+        Fallback::Link => 7,
+        Fallback::Other => 99,
+    })
+}
+
+/// 没有判出类型码的消息归入的类型。
+enum Fallback {
+    /// 链接（7）。
+    Link,
+    /// 其他消息（99）。
+    Other,
+}
+
+/// [`convert_message_type_in`] 判出的类型码；没有判出时为归入的类型。
+fn type_code_in(local_type: i64, x: &MsgXml<'_>) -> Result<i64, Fallback> {
     let normalized = x.once();
     if x.readable_system_twice(local_type) {
-        return 80;
+        return Ok(80);
     }
     let xml_type_raw = x.app_type_twice();
     let xml_type: Option<i64> = xml_type_raw.parse().ok();
@@ -24,14 +43,23 @@ pub fn convert_message_type_in(local_type: i64, x: &MsgXml<'_>) -> i64 {
     let looks_app = local_type == 49 || normalized.contains("<appmsg");
     if looks_app || xml_type.is_some_and(|t| t != 0) {
         // 取 app 消息类型表中的那一行（#1180），没有时取 XML 判出的种类的那一行（#1263）；都没有的 app 消息算链接
-        return app_row(local_type, x).map_or(7, |row| row.chatlab);
+        return app_row(local_type, x)
+            .map(|row| row.chatlab)
+            .ok_or(Fallback::Link);
     }
     // XML 没有写出类型的 app 消息：按 `local_type` 高位保存的 `<type>`；
     // 表中没有这个 `<type>` 时与存为 49 的一样（#1263）
     if local_type & 0xFFFF_FFFF == 49 {
-        return row_kept_in(local_type).map_or(7, |row| row.chatlab);
+        return row_kept_in(local_type)
+            .map(|row| row.chatlab)
+            .ok_or(Fallback::Link);
     }
-    match local_type {
+    listed_type_code(local_type).ok_or(Fallback::Other)
+}
+
+/// 不是 app 消息的 `local_type` 在类型表中的类型码；表中没有时为 `None`。
+fn listed_type_code(local_type: i64) -> Option<i64> {
+    Some(match local_type {
         1 => 0,
         3 => 1,
         34 => 2,
@@ -41,8 +69,67 @@ pub fn convert_message_type_in(local_type: i64, x: &MsgXml<'_>) -> i64 {
         42 => 27,
         50 => 23,
         t if is_system_type(t) => 80,
-        _ => 99,
+        _ => return None,
+    })
+}
+
+/// 内容是 `<msg>` 的类型（图片、语音、名片、视频、表情和位置），它们的字段都从这段 XML 读出。
+const XML_TYPES: [i64; 6] = [3, 34, 42, 43, 47, 48];
+
+/// 一条消息没有认出来的是什么（#1532）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Unlisted {
+    /// `local_type` 不在类型表中，内容也没有让它归入别的类型。
+    LocalType,
+    /// app 消息的这个 `<type>` 不在 app 消息类型表中，种类也判不出来。
+    AppType(i64),
+    /// 内容应当是 XML，却没有字段所在的元素，或者读不出 app 消息的 `<type>`，字段都读作空。
+    Xml,
+}
+
+/// `local_type` 的消息没有认出来的是什么；都认得时为 `None`。
+///
+/// 类型表中的类型不看文字里写了什么：文字消息里粘贴的 XML 不是微信的新类型。
+pub(crate) fn unlisted_in(local_type: i64, x: &MsgXml<'_>) -> Option<Unlisted> {
+    if local_type & 0xFFFF_FFFF == 49 {
+        return unlisted_app_in(local_type, x);
     }
+    if listed_type_code(local_type).is_none() {
+        return type_code_in(local_type, x)
+            .is_err()
+            .then_some(Unlisted::LocalType);
+    }
+    let reads = !XML_TYPES.contains(&local_type) || x.content().is_empty() || has_msg_xml(x);
+    (!reads).then_some(Unlisted::Xml)
+}
+
+/// 内容中是否有 `<msg>` 或 `<appmsg>`（可能转义过一次）。
+fn has_msg_xml(x: &MsgXml<'_>) -> bool {
+    let has = |xml: &str| xml.contains("<msg") || xml.contains("<appmsg");
+    has(x.content()) || has(x.once())
+}
+
+/// app 消息（`local_type` 的低 32 位为 49）的 [`unlisted_in`]。
+fn unlisted_app_in(local_type: i64, x: &MsgXml<'_>) -> Option<Unlisted> {
+    // 微信 4 在高 32 位保存的 `<type>`；存为 49 的没有
+    let kept = Some(local_type >> 32).filter(|t| *t != 0);
+    let unknown_kept = kept.filter(|t| !is_known_app_type(*t));
+    if x.content().is_empty() {
+        return unknown_kept.map(Unlisted::AppType);
+    }
+    if app_type(x.app_type_twice()).is_some() || x.readable_system_twice(local_type) {
+        return None;
+    }
+    // `card` 是判不出种类的 app 消息；引用只凭 `local_type` 就能判出，它的内容仍要是 XML
+    if app_message_kind_in(x, local_type).is_some_and(|kind| kind != "card") && has_msg_xml(x) {
+        return None;
+    }
+    // 值取自消息自己的结构或 `local_type`，不取 `app_type_twice`：它解开转义的文字，会把标题里写的当作类型
+    let unknown = xml_shape(x.content())
+        .and_then(|shape| shape.app_type)
+        .filter(|t| !is_known_app_type(*t))
+        .or(unknown_kept);
+    Some(unknown.map_or(Unlisted::Xml, Unlisted::AppType))
 }
 
 /// 消息的类型名（导出的「类型」列）：有内容时，可读的系统消息为「系统消息」，app 消息取 [`MsgXml`] 给出的
@@ -129,6 +216,66 @@ mod tests {
         let card = "<msg><appmsg><title>T</title><type>999</type></appmsg></msg>";
         assert_eq!(message_type_name_in(49, &MsgXml::new(card)), "链接消息");
         assert_eq!(convert_message_type_in(49, &MsgXml::new(card)), 7);
+    }
+
+    /// 类型表和 app 消息类型表中的类型、判得出种类的 app 消息、系统消息，以及既没有内容也没有保存 `<type>` 的
+    /// app 消息都认得；其余按没有认出来的是什么区分（#1532）。
+    #[test]
+    fn a_message_is_unlisted_by_what_is_not_known_of_it() {
+        let app = |inner: &str| format!("<msg><appmsg><title>T</title>{inner}</appmsg></msg>");
+        let known: [(i64, String); 17] = [
+            (1, "hello".into()),
+            // 文字消息里粘贴的 XML
+            (1, app("<type>999</type><secret/>")),
+            (1, "<type>13800138000</type>".into()),
+            (3, "wxid_bob:\n<msg><img md5=\"x\"/></msg>".into()),
+            (3, "&lt;msg&gt;&lt;img/&gt;&lt;/msg&gt;".into()),
+            (3, String::new()),
+            (50, "<voipmsg/>".into()),
+            (10000, "notice".into()),
+            ((7 << 32) | 10002, "<sysmsg/>".into()),
+            (12345, "<sysmsg type=\"x\"></sysmsg>".into()),
+            (49, app("<type>5</type>")),
+            (49, app("<type>115</type>")),
+            (
+                49,
+                app("<type>999</type><refermsg><type>1</type></refermsg>"),
+            ),
+            (49, app("<type>999</type><location label=\"here\"/>")),
+            (49, String::new()),
+            ((57 << 32) | 49, String::new()),
+            ((115 << 32) | 49, String::new()),
+        ];
+        for (local_type, content) in &known {
+            assert_eq!(
+                unlisted_in(*local_type, &MsgXml::new(content)),
+                None,
+                "{local_type}: {content}"
+            );
+        }
+        // 标题里写的类型不是消息的类型
+        let spoofed = "<msg><appmsg><title>&lt;type&gt;138001&lt;/type&gt;</title></appmsg></msg>";
+        let unlisted: [(i64, String, Unlisted); 12] = [
+            ((57 << 32) | 49, "words".into(), Unlisted::Xml),
+            ((5 << 32) | 49, "words".into(), Unlisted::Xml),
+            (12345, String::new(), Unlisted::LocalType),
+            (12345, "words".into(), Unlisted::LocalType),
+            (12345, app("<type>999</type>"), Unlisted::LocalType),
+            ((7 << 32) | 3, "words".into(), Unlisted::LocalType),
+            (49, app("<type>999</type>"), Unlisted::AppType(999)),
+            ((999 << 32) | 49, String::new(), Unlisted::AppType(999)),
+            ((998 << 32) | 49, "words".into(), Unlisted::AppType(998)),
+            (49, app(""), Unlisted::Xml),
+            (49, spoofed.into(), Unlisted::Xml),
+            (3, "words".into(), Unlisted::Xml),
+        ];
+        for (local_type, content, want) in &unlisted {
+            assert_eq!(
+                unlisted_in(*local_type, &MsgXml::new(content)),
+                Some(*want),
+                "{local_type}: {content}"
+            );
+        }
     }
 
     /// 存为 `(<type> << 32) | 49` 的 app 消息，不论 XML 是否写出类型，

@@ -435,6 +435,7 @@ fn stages(root: &Path, wcdb: &Wcdb, args: &Args) -> anyhow::Result<()> {
         start: None,
         end: None,
         sender_filter: None,
+        unrecognized: None,
     };
     for run in 1..=args.runs.min(2) {
         let cursor = timed(&format!("reader: open cursor (key scan) #{run}"), || {
