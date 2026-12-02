@@ -3,8 +3,6 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use serde_json::Value;
-
 use super::*;
 use crate::sns::CachedContact;
 
@@ -70,7 +68,7 @@ impl ServiceHub {
         if usernames.is_empty() {
             return HashMap::new();
         }
-        texts(wcdb.display_names(usernames))
+        wcdb.display_names(usernames).unwrap_or_default()
     }
 
     /// `usernames` 中有头像的人的头像地址；读不出联系人时为空。
@@ -82,7 +80,7 @@ impl ServiceHub {
         if usernames.is_empty() {
             return HashMap::new();
         }
-        texts(wcdb.avatar_urls(usernames))
+        wcdb.avatar_urls(usernames).unwrap_or_default()
     }
 
     /// [`Self::contact_names`] 和 [`Self::contact_avatars`]。
@@ -119,41 +117,9 @@ impl ServiceHub {
         let Ok(wcdb) = self.open_wcdb() else {
             return Vec::new();
         };
-        match wcdb.group_nicknames(chatroom_id) {
-            Ok(Value::Object(m)) => m
-                .into_iter()
-                .map(|(k, v)| (k, v.as_str().unwrap_or("").to_string()))
-                .collect(),
-            _ => Vec::new(),
-        }
-    }
-}
-
-/// 数据库门面（facade）回答的 `{ username: text }`，去掉空的文字；读不出时为空。
-fn texts(answer: anyhow::Result<Value>) -> HashMap<String, String> {
-    let Ok(Value::Object(map)) = answer else {
-        return HashMap::new();
-    };
-    map.into_iter()
-        .filter_map(|(username, text)| match text {
-            Value::String(text) if !text.is_empty() => Some((username, text)),
-            _ => None,
-        })
-        .collect()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn texts_keep_the_names_given_and_drop_the_empty_ones() {
-        let answer = json!({ "wxid_a": "Alice", "wxid_b": "", "wxid_c": 3 });
-        let got = texts(Ok(answer));
-        assert_eq!(got.len(), 1, "{got:?}");
-        assert_eq!(got["wxid_a"], "Alice");
-        assert!(texts(Err(anyhow::anyhow!("no contact database"))).is_empty());
-        assert!(texts(Ok(json!([]))).is_empty());
+        wcdb.group_nicknames(chatroom_id)
+            .unwrap_or_default()
+            .into_iter()
+            .collect()
     }
 }

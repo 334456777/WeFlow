@@ -146,7 +146,7 @@ pub(crate) fn inflate_blob(b: &[u8]) -> Cow<'_, [u8]> {
 }
 
 /// BLOB 的文本形式：先解压 zstd 帧，是合法的 UTF-8 时为文本，否则为小写十六进制。
-fn blob_to_string(b: &[u8]) -> String {
+pub(crate) fn blob_to_string(b: &[u8]) -> String {
     let bytes = inflate_blob(b);
     match std::str::from_utf8(&bytes) {
         Ok(s) => s.to_string(),

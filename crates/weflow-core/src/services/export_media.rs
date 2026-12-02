@@ -4,8 +4,6 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use serde_json::Value;
-
 use super::image::{CacheWrites, Since};
 use super::*;
 use crate::api::{self, ApiExportedMedia, ApiMediaOptions};
@@ -338,11 +336,11 @@ impl ServiceHub {
             }
         }
         if source == api::AvatarSource::Download && !elsewhere.is_empty() {
-            let urls = wcdb.avatar_urls(&elsewhere).ok().unwrap_or(Value::Null);
+            let urls = wcdb.avatar_urls(&elsewhere).unwrap_or_default();
             let wanted: Vec<(String, String)> = elsewhere
                 .into_iter()
                 .filter_map(|user| {
-                    let url = urls.get(&user)?.as_str()?.to_string();
+                    let url = urls.get(&user)?.clone();
                     Some((user, url))
                 })
                 .collect();

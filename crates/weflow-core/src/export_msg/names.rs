@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use serde_json::Value;
+use weflow_native::contact::Contact;
 
 /// 联系人的各个名字；联系人没有的字段为空。
 #[derive(Clone, Debug, Default)]
@@ -20,22 +20,18 @@ pub struct ContactInfo {
 }
 
 impl ContactInfo {
-    /// 从联系人表的行 `v` 读出各个名字；行里没有用户名时用 `username`。
-    pub fn from_value(username: &str, v: &Value) -> Self {
-        let s = |key: &str| v.get(key).and_then(Value::as_str).unwrap_or("").to_string();
+    /// 联系人表的行 `contact` 中的各个名字；行里没有用户名时用 `username`。
+    pub fn of(username: &str, contact: Contact) -> Self {
         ContactInfo {
-            username: {
-                let u = s("username");
-                if u.is_empty() {
-                    username.to_string()
-                } else {
-                    u
-                }
+            username: if contact.username.is_empty() {
+                username.to_string()
+            } else {
+                contact.username
             },
-            nickname: s("nick_name"),
-            remark: s("remark"),
-            alias: s("alias"),
-            local_type: v.get("local_type").and_then(Value::as_i64).unwrap_or(0),
+            nickname: contact.nick_name,
+            remark: contact.remark,
+            alias: contact.alias,
+            local_type: contact.local_type.unwrap_or(0),
         }
     }
 
@@ -245,19 +241,19 @@ mod tests {
         assert_eq!(DisplayPref::parse("nickname"), Some(DisplayPref::Nickname));
     }
 
-    /// 联系人表的一行按列名读出各个名字；行里没有用户名时用给出的用户名，没有的列为空，`local_type` 不是数字时为 0。
+    /// 联系人表的一行给出各个名字；行里没有用户名时用给出的用户名，没有的列为空，没有 `local_type` 时为 0。
     /// 显示名依次取备注、昵称、微信号，都没有时为用户名。
     #[test]
     fn a_contact_row_gives_its_names() {
-        let row = serde_json::json!({
-            "username": "wxid_bob",
-            "nick_name": "Bob",
-            "remark": "Bobby",
-            "alias": "bob_b",
-            "local_type": 1,
-            "big_head_url": "http://h/bob",
-        });
-        let bob = ContactInfo::from_value("ignored", &row);
+        let row = Contact {
+            username: "wxid_bob".into(),
+            nick_name: "Bob".into(),
+            remark: "Bobby".into(),
+            alias: "bob_b".into(),
+            local_type: Some(1),
+            ..Contact::default()
+        };
+        let bob = ContactInfo::of("ignored", row);
         assert_eq!(
             (
                 bob.username.as_str(),
@@ -269,18 +265,24 @@ mod tests {
             ("wxid_bob", "Bob", "Bobby", "bob_b", 1)
         );
         assert_eq!(bob.display_name(), "Bobby");
-        let alias_only = ContactInfo::from_value(
+        let alias_only = ContactInfo::of(
             "wxid_x",
-            &serde_json::json!({ "alias": "x_alias", "local_type": "1" }),
+            Contact {
+                alias: "x_alias".into(),
+                ..Contact::default()
+            },
         );
         assert_eq!(
             (alias_only.username.as_str(), alias_only.local_type),
             ("wxid_x", 0)
         );
         assert_eq!(alias_only.display_name(), "x_alias");
-        let nick_only = ContactInfo::from_value(
+        let nick_only = ContactInfo::of(
             "wxid_n",
-            &serde_json::json!({ "username": "", "nick_name": "N" }),
+            Contact {
+                nick_name: "N".into(),
+                ..Contact::default()
+            },
         );
         assert_eq!(
             (
@@ -290,7 +292,7 @@ mod tests {
             ("wxid_n", "N")
         );
         assert_eq!(
-            ContactInfo::from_value("wxid_e", &serde_json::json!({})).display_name(),
+            ContactInfo::of("wxid_e", Contact::default()).display_name(),
             "wxid_e"
         );
     }

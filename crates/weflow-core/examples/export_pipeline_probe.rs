@@ -28,7 +28,6 @@
 use std::path::Path;
 use std::time::Instant;
 
-use serde_json::Value;
 use sha2::{Digest, Sha256};
 use weflow_core::config::{AppContext, ConfigStore};
 use weflow_core::export_msg::names::{ContactInfo, DisplayPref, NameBook};
@@ -463,10 +462,8 @@ fn stages(root: &Path, wcdb: &Wcdb, args: &Args) -> anyhow::Result<()> {
 
         for format in [args.format.as_str(), "txt"] {
             let mut names = NameBook::new(|u: &str| {
-                wcdb.contact(u)
-                    .ok()
-                    .filter(Value::is_object)
-                    .map(|v| ContactInfo::from_value(u, &v))
+                let contact = wcdb.contact(u).ok().flatten()?;
+                Some(ContactInfo::of(u, contact))
             });
             let mut exporter = Exporter {
                 session: SessionInfo {
