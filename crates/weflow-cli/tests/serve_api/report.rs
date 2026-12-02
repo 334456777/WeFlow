@@ -77,15 +77,16 @@ fn a_check_writes_a_report_and_its_link() {
     );
     let body = report["body"].as_str().unwrap();
     for part in [
-        format!("- WeFlow: {}\n", env!("CARGO_PKG_VERSION")),
         format!("- System: {} {}\n", std::env::consts::OS, std::env::consts::ARCH),
         "| `localType 12345` | message type 12345, shown as \"other\" | 2 | `msg` `newkind` |\n".into(),
         "| `appType 999` | app message type 999, shown as a link | 2 | `appmsg` `msg` `title` `type` |\n"
             .into(),
     ] {
-        // 构建的版本可能带着提交，版本号后面不一定就是行尾
-        assert!(body.contains(part.trim_end()), "{part} is not in {body}");
+        assert!(body.contains(&part), "{part} is not in {body}");
     }
+    // 版本取自 git tag，与 Cargo.toml 的不一定相同
+    let (_, version) = body.split_once("\n- WeFlow: ").unwrap();
+    assert!(version.starts_with(|c: char| c.is_ascii_digit()), "{body}");
     let fits = json!({ "$ref": "#/components/schemas/DbCheck" });
     assert_eq!(
         misfits(&contract(), &fits, &doc["data"]),
