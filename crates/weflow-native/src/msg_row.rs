@@ -118,7 +118,7 @@ thread_local! {
 }
 
 /// 解压 `bytes`（以 [`ZSTD_MAGIC`] 开头）；不是有效的 zstd 数据时为 `None`。
-fn inflate(bytes: &[u8]) -> Option<Vec<u8>> {
+pub(crate) fn inflate(bytes: &[u8]) -> Option<Vec<u8>> {
     // 输入不恰好在某一帧的结尾结束时交给 `decode_all`，由它处理错误和截断
     DCTX.with(|slot| {
         inflate_with(
@@ -163,7 +163,7 @@ fn inflate_with(dctx: &mut zstd::zstd_safe::DCtx<'static>, bytes: &[u8]) -> Opti
 /// 把字节读成文字：是 zstd 帧时先解压，再按 UTF-8 解码。不是有效的 UTF-8 时，
 /// 无效的序列少于字符数的五分之一就删掉这些序列，否则每个字节读作一个字符（Latin-1）。
 /// 是 zstd 帧却解压不出来时调用 `not_inflated`，按原样的字节读。
-fn bytes_to_text(bytes: &[u8], not_inflated: impl FnOnce()) -> String {
+pub(crate) fn bytes_to_text(bytes: &[u8], not_inflated: impl FnOnce()) -> String {
     let inflated = if bytes.starts_with(&ZSTD_MAGIC) {
         let inflated = inflate(bytes);
         if inflated.is_none() {

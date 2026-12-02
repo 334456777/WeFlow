@@ -1,0 +1,117 @@
+# 用 cargo-fuzz 对解析和解密的入口做模糊测试（#1536）：只在 Linux 和 macOS 上运行（Windows 上在 WSL 里），不进 CI。
+# 它是单独的工作区，不属于根目录的工作区：在这个目录下运行时用自己的 nightly 工具链（`rust-toolchain.toml`），
+# 依赖的版本记在自己的 `Cargo.lock` 里。
+[package]
+name = "weflow-fuzz"
+version = "0.0.0"
+edition = "2021"
+license = "Unlicense"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+serde_json = { version = "1.0.140", features = ["preserve_order"] }
+weflow-core = { path = "../crates/weflow-core" }
+# 页解密的目标用测试的密钥和加密函数（`sqlcipher::testutil`）
+weflow-native = { path = "../crates/weflow-native", features = ["test-fixtures"] }
+weflow-silk = { path = "../crates/weflow-silk" }
+
+# 生成种子语料的 `examples/seeds.rs` 才用到
+[dev-dependencies]
+aes = "0.9"
+rusqlite = "0.40"
+weflow-silk = { path = "../crates/weflow-silk", features = ["test-encoder"] }
+zstd = "0.14"
+
+[workspace]
+members = ["."]
+
+# 崩溃的调用栈带上行号
+[profile.release]
+debug = 1
+
+# 与根目录 `Cargo.toml` 的 `[patch.crates-io]` 相同（那里写了原因）：补丁只作用于它所在的工作区，这里要再写一遍，
+# 改那边时同步改这里
+[patch.crates-io]
+heic-rs = { git = "https://github.com/334456777/heic-rs", rev = "d65a571c85709125d50f139373f2852d1ef015cf" }
+sha2 = { git = "https://github.com/334456777/hashes", rev = "e717feec478ba9f18a0942bf7bc73194284a3eb7" }
+
+# 根目录工作区的 lint 中适用于这里的几项（见根目录的 `Cargo.toml`）
+[lints.rust]
+elided_lifetimes_in_paths = "warn"
+missing_debug_implementations = "warn"
+missing_docs = "warn"
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(fuzzing)'] }
+unsafe_op_in_unsafe_fn = "warn"
+unused_qualifications = "warn"
+
+[lints.clippy]
+allow_attributes_without_reason = "warn"
+cast_lossless = "warn"
+cast_possible_truncation = "warn"
+cast_possible_wrap = "warn"
+cast_sign_loss = "warn"
+dbg_macro = "warn"
+expect_used = "warn"
+semicolon_if_nothing_returned = "warn"
+uninlined_format_args = "warn"
+unwrap_used = "warn"
+
+[[bin]]
+name = "page_cipher"
+path = "fuzz_targets/page_cipher.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "message_xml"
+path = "fuzz_targets/message_xml.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "zstd_content"
+path = "fuzz_targets/zstd_content.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "image_dat"
+path = "fuzz_targets/image_dat.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "wxgf"
+path = "fuzz_targets/wxgf.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "silk"
+path = "fuzz_targets/silk.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "contact_buffer"
+path = "fuzz_targets/contact_buffer.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sns_xml"
+path = "fuzz_targets/sns_xml.rs"
+test = false
+doc = false
+bench = false

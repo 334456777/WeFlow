@@ -246,14 +246,24 @@ impl Account {
 /// `row` 不是对象或者是空对象时说明不了什么，为空。
 pub fn missing_in_row(table: &KnownTable, row: &Value) -> Vec<&'static str> {
     match row.as_object() {
-        Some(fields) if !fields.is_empty() => table
-            .columns
-            .iter()
-            .filter(|c| !fields.keys().any(|k| k.eq_ignore_ascii_case(c)))
-            .copied()
-            .collect(),
+        Some(fields) if !fields.is_empty() => {
+            missing_columns(table, fields.keys().map(String::as_str))
+        }
         _ => Vec::new(),
     }
+}
+
+/// `table` 中不在 `names`（查询结果的列名，不分大小写）里的列。
+pub(crate) fn missing_columns<'n>(
+    table: &KnownTable,
+    names: impl Iterator<Item = &'n str> + Clone,
+) -> Vec<&'static str> {
+    table
+        .columns
+        .iter()
+        .filter(|c| !names.clone().any(|n| n.eq_ignore_ascii_case(c)))
+        .copied()
+        .collect()
 }
 
 #[cfg(test)]

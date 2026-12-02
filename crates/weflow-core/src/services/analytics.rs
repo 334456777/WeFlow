@@ -276,10 +276,7 @@ impl ServiceHub {
                 continue;
             };
             let (mut s_total, mut s_sent, mut s_recv, mut s_last) = (0i64, 0i64, 0i64, 0i64);
-            loop {
-                let Ok((rows, more)) = wcdb.fetch_message_batch(cursor) else {
-                    break;
-                };
+            for rows in cursor.into_batches().map_while(Result::ok) {
                 for row in &rows {
                     let create_time = row.create_time.unwrap_or(0);
                     if create_time == 0
@@ -319,11 +316,7 @@ impl ServiceHub {
                         *monthly.entry(month).or_insert(0) += 1;
                     }
                 }
-                if !more {
-                    break;
-                }
             }
-            let _ = wcdb.close_message_cursor(cursor);
             if s_total > 0 {
                 sessions.insert(session_id.clone(), json!({ "total": s_total, "sent": s_sent, "received": s_recv, "lastTime": s_last }));
             }
@@ -397,19 +390,7 @@ impl ServiceHub {
         if usernames.is_empty() {
             return HashMap::new();
         }
-        wcdb.contact_alias_map(usernames)
-            .ok()
-            .and_then(|v| v.as_object().cloned())
-            .map(|m| {
-                m.into_iter()
-                    .filter_map(|(k, v)| {
-                        v.as_str()
-                            .filter(|a| !a.is_empty())
-                            .map(|a| (k, a.to_string()))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default()
+        wcdb.contact_alias_map(usernames).unwrap_or_default()
     }
 
     /// 可以在统计中排除的私聊，带显示名、头像和微信号；已排除而不在会话列表里的用户名也列出。

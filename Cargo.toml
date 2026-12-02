@@ -6,6 +6,8 @@ members = [
   "crates/weflow-cli",
   "crates/weflow-fake-model",
 ]
+# 模糊测试（#1536）是单独的工作区，用自己的 nightly 工具链和锁文件
+exclude = ["fuzz"]
 resolver = "2"
 
 [workspace.package]
@@ -23,8 +25,8 @@ missing_copy_implementations = "warn"
 missing_debug_implementations = "warn"
 # 每个公开项和每个 crate 根（包括测试、示例和构建脚本）都有文档注释（#915）
 missing_docs = "warn"
-# `cargo kani` 的证明（#501）用到的 `cfg(kani)`
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }
+# `cargo kani` 的证明（#501）用到的 `cfg(kani)`，`cargo fuzz` 的模糊测试（#1536）用到的 `cfg(fuzzing)`
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)', 'cfg(fuzzing)'] }
 # `unsafe fn` 写明调用者要保证什么；其中的每个不安全操作仍各写在自己的 `unsafe` 块里，并带 `SAFETY` 说明（#1113）
 unsafe_op_in_unsafe_fn = "warn"
 # 作用域里已有的名字不再写多余的路径限定（#1113）
@@ -144,10 +146,10 @@ codegen-units = 1
 # heic-rs 0.1.4 加上 4:2:2 和 4:4:4 帧内解码的修复（tbraun96/heic-rs#15，#559），以及 fork 上的提速（分支
 # perf/hevc-decode-speed，#1103）：相邻块是否可用每块只算一次，CABAC 的判定不用分支，
 # 系数的非零矩形范围从残差编码中取得，反变换用 16 位的值，亮度去块滤波用 SSE2，去块一次处理一条带的行，
-# 解码出的平面直接作为帧交出、不复制，参考样本就地收集。这些提速只在 fork 上：
-# 换成含这个修复的 crates.io 版本会失去它们
+# 解码出的平面直接作为帧交出、不复制，参考样本就地收集。fork 还检查超出 HEVC 的范围就会溢出的几个值，
+# 超出的按损坏的码流报错（#1545）。提速和检查只在 fork 上：换成含 4:2:2、4:4:4 修复的 crates.io 版本会失去它们
 [patch.crates-io]
-heic-rs = { git = "https://github.com/334456777/heic-rs", rev = "ea533996610641500e9cd038b5b55bc4a915abf3" }
+heic-rs = { git = "https://github.com/334456777/heic-rs", rev = "d65a571c85709125d50f139373f2852d1ef015cf" }
 # sha2 0.11.1，运行时选用的 SHA-512 AVX2 后端同时启用 BMI1/BMI2（RustCrypto/hashes#940，#535）；
 # 发布了含这项改动的版本后换回 crates.io
 sha2 = { git = "https://github.com/334456777/hashes", rev = "e717feec478ba9f18a0942bf7bc73194284a3eb7" }

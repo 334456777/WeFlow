@@ -1,8 +1,8 @@
 //! 合并转发的聊天记录：其中的条目和文字。
 
 use super::xml::{
-    decode_html_entities_cow, decode_text_entities, extract_app_message_type, extract_xml_value,
-    normalize_app_message_content, normalize_app_message_cow, rx, strip_cdata,
+    decode_html_entities_cow, extract_app_message_type, extract_xml_value,
+    normalize_app_message_content, normalize_app_message_cow, rx, xml_text,
 };
 use super::ForwardRecord;
 use std::collections::HashSet;
@@ -141,8 +141,7 @@ fn parse_forward_container(container: &str) -> Vec<Item> {
 fn parse_forward_data_item(body: &str, attrs: &str) -> Option<Item> {
     let nested_xml = crate::xml::outer_elements(body, "recordxml")
         .next()
-        .map(|(_, inner)| strip_cdata(inner))
-        .unwrap_or_default();
+        .map_or("", |(_, inner)| inner);
     // 条目自己的字段，不是嵌套在其中的记录的条目的字段（#1174）
     let body = crate::xml::without_outer_elements(body, "recordxml");
     let body = body.as_ref();
@@ -153,38 +152,27 @@ fn parse_forward_data_item(body: &str, attrs: &str) -> Option<Item> {
         .or_else(|| Some(extract_xml_value(body, "datatype")).filter(|s| !s.is_empty()))
         .unwrap_or_else(|| "0".into());
     let datatype = datatype_raw.parse::<i64>().unwrap_or(0);
-    // 数字实体（`&#x0A;`）也在同一遍里解码（#1199）
-    let text = |s: &str| decode_text_entities(s).into_owned();
-    let sourcename = text(&extract_xml_value(body, "sourcename"));
+    let sourcename = xml_text(body, "sourcename");
     let sourcetime = extract_xml_value(body, "sourcetime");
-    let mut datadesc = extract_xml_value(body, "datadesc");
+    let mut datadesc = xml_text(body, "datadesc");
     if datadesc.is_empty() {
-        datadesc = extract_xml_value(body, "content");
+        datadesc = xml_text(body, "content");
     }
-    let datadesc = text(&datadesc);
-    let datatitle = text(&extract_xml_value(body, "datatitle"));
+    let datatitle = xml_text(body, "datatitle");
     let nested_list = if datatype == 17 && !nested_xml.is_empty() {
-        Some(parse_forward_records(&nested_xml)).filter(|l| !l.is_empty())
+        Some(parse_forward_records(nested_xml)).filter(|l| !l.is_empty())
     } else {
         None
     };
-    let pick = |a: String, b: &str| if !a.is_empty() { a } else { b.to_string() };
-    let chat_record_title = text(&pick(
-        if nested_xml.is_empty() {
-            String::new()
-        } else {
-            extract_xml_value(&nested_xml, "title")
-        },
-        &datatitle,
-    ));
-    let chat_record_desc = text(&pick(
-        if nested_xml.is_empty() {
-            String::new()
-        } else {
-            extract_xml_value(&nested_xml, "desc")
-        },
-        &datadesc,
-    ));
+    // 嵌套的记录自己的标题和描述，不是它的条目（更里层的记录）的；没有时用条目的，条目的已经解码过（#1555）
+    let nested_own = crate::xml::without_outer_elements(nested_xml, "datalist");
+    let nested_or = |tag: &str, item: &str| {
+        Some(xml_text(&nested_own, tag))
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| item.to_string())
+    };
+    let chat_record_title = nested_or("title", &datatitle);
+    let chat_record_desc = nested_or("desc", &datadesc);
     if sourcename.is_empty() && datadesc.is_empty() && datatitle.is_empty() {
         return None;
     }
@@ -263,12 +251,13 @@ fn build_forward_lines(record: &ForwardRecord, depth: usize) -> Vec<String> {
 }
 
 /// 聊天记录消息的导出文字：第一行是 `[转发的聊天记录]` 加标题（依次取 `<nickname>`、`<title>`、`<des>`、
-/// `<displayname>`），下面每个条目一行。
+/// `<displayname>`，不取条目里的），下面每个条目一行。
 pub(super) fn format_forward_chat_record_content(content: &str) -> String {
     let normalized = normalize_app_message_content(content);
+    let own = crate::xml::without_outer_elements(&normalized, "datalist");
     let name = ["nickname", "title", "des", "displayname"]
         .iter()
-        .map(|t| extract_xml_value(&normalized, t))
+        .map(|t| xml_text(&own, t))
         .find(|v| !v.is_empty())
         .unwrap_or_else(|| "聊天记录".into());
     let header = format!("[转发的聊天记录]{name}");
@@ -452,5 +441,139 @@ mod tests {
             item("x")
         );
         assert_eq!(parse_chat_history(&twice).map(|l| l.len()), Some(1));
+    }
+
+    /// 第一行的标题和条目的文字只解码一次实体，CDATA 里的原样（#1554）；标题取消息自己的，不取条目里的。
+    #[test]
+    fn the_title_and_the_items_are_decoded_once() {
+        let record = |head: &str, items: &str| {
+            format!(
+                "<msg><appmsg>{head}<type>19</type><recorditem><recordinfo><datalist>{items}</datalist></recordinfo>\
+                 </recorditem></appmsg></msg>"
+            )
+        };
+        let hi =
+            "<dataitem datatype=\"1\"><sourcename>B</sourcename><datadesc>hi</datadesc></dataitem>";
+        for (head, title) in [
+            ("<title>A &amp; B的聊天记录</title>", "A & B的聊天记录"),
+            ("<title>A &amp;amp; B</title>", "A &amp; B"),
+            ("<title><![CDATA[A &amp; B]]></title>", "A &amp; B"),
+            ("<title>Caf&#233;</title>", "Café"),
+            ("<title></title><des>A &amp; B</des>", "A & B"),
+            ("<nickname>A &amp; B</nickname><title>t</title>", "A & B"),
+        ] {
+            assert_eq!(
+                format_forward_chat_record_content(&record(head, hi)),
+                format!("[转发的聊天记录]{title}\nB: hi"),
+                "{head}"
+            );
+        }
+        // 条目（如视频号的）里的 `<nickname>`、`<title>` 不是记录的标题
+        let item = "<dataitem datatype=\"1\"><nickname>条目</nickname><title>条目</title><sourcename>B</sourcename>\
+                    <datadesc>hi</datadesc></dataitem>";
+        assert_eq!(
+            format_forward_chat_record_content(&record("<title>记录</title>", item)),
+            "[转发的聊天记录]记录\nB: hi"
+        );
+        assert_eq!(
+            format_forward_chat_record_content(&record("", item)),
+            "[转发的聊天记录]聊天记录\nB: hi"
+        );
+        // 条目写成 CDATA 的文字原样
+        let items = "<dataitem datatype=\"1\"><sourcename><![CDATA[A &amp; B]]></sourcename>\
+                     <datadesc><![CDATA[1 &lt; 2]]></datadesc></dataitem>\
+                     <dataitem datatype=\"5\"><sourcename>A &amp; B</sourcename><datadesc></datadesc>\
+                     <content>c &amp;amp;</content><datatitle>t &amp;amp;</datatitle></dataitem>";
+        let items = parse_chat_history(&record("<title>t</title>", items)).unwrap();
+        assert_eq!(
+            (items[0].sourcename.as_str(), items[0].datadesc.as_deref()),
+            ("A &amp; B", Some("1 &lt; 2"))
+        );
+        assert_eq!(
+            (
+                items[1].sourcename.as_str(),
+                items[1].datadesc.as_deref(),
+                items[1].datatitle.as_deref()
+            ),
+            ("A & B", Some("c &amp;"), Some("t &amp;"))
+        );
+    }
+
+    /// 嵌套的记录自己没有标题、描述时用条目的，不再解码一次，也不取更里层的记录的（#1555）。
+    #[test]
+    fn a_nested_record_without_a_title_is_named_by_its_item() {
+        let nested = |own: &str, items: &str| {
+            format!(
+                "<recordxml><recordinfo>{own}<datalist>{items}</datalist></recordinfo></recordxml>"
+            )
+        };
+        let said =
+            "<dataitem datatype=\"1\"><sourcename>C</sourcename><datadesc>hi</datadesc></dataitem>";
+        let inner = format!(
+            "<dataitem datatype=\"17\">{}<sourcename>B</sourcename></dataitem>",
+            nested("<title>里面</title><desc>里面的</desc>", said)
+        );
+        let read = |item: &str| {
+            let xml = record_of(&[("datatype=\"17\"", item)]);
+            let record = parse_chat_history(&xml).unwrap().remove(0);
+            let line = format_forward_chat_record_content(&xml)
+                .lines()
+                .nth(1)
+                .unwrap_or_default()
+                .to_string();
+            (record, line)
+        };
+        for (own, items, outer, title, desc) in [
+            // 没有嵌套的标题：条目的标题只解码一次
+            (
+                "",
+                said,
+                "<datatitle>a &amp;amp;lt; b</datatitle><datadesc>c &amp;amp; d</datadesc>",
+                "a &amp;lt; b",
+                "c &amp; d",
+            ),
+            // 更里层的记录的标题不是这个记录的
+            (
+                "",
+                &inner,
+                "<datatitle>外面</datatitle><datadesc>外面的</datadesc>",
+                "外面",
+                "外面的",
+            ),
+            // 嵌套的记录自己的标题解码一次
+            (
+                "<title>x &amp;amp; y</title><desc>z &amp;lt;</desc>",
+                &inner,
+                "<datatitle>外面</datatitle>",
+                "x &amp; y",
+                "z &lt;",
+            ),
+        ] {
+            let (record, line) = read(&format!(
+                "{}<sourcename>A</sourcename>{outer}",
+                nested(own, items)
+            ));
+            assert_eq!(record.chat_record_title.as_deref(), Some(title), "{outer}");
+            assert_eq!(record.chat_record_desc.as_deref(), Some(desc), "{outer}");
+            assert_eq!(line, format!("A: [转发的聊天记录]{title}"), "{outer}");
+        }
+        // 没有嵌套的记录的条目
+        let (record, _) = read("<sourcename>A</sourcename><datatitle>x &amp;amp; y</datatitle>");
+        assert_eq!(record.datatitle.as_deref(), Some("x &amp; y"));
+        assert_eq!(record.chat_record_title, record.datatitle);
+        // 嵌套的记录写成 CDATA 的标题
+        let body = "<recordxml><recordinfo><title><![CDATA[x &amp; y]]></title><datalist><dataitem datatype=\"1\">\
+                    <sourcename>C</sourcename><datadesc>hi</datadesc></dataitem></datalist></recordinfo></recordxml>\
+                    <sourcename>A</sourcename>";
+        let item = parse_forward_data_item(body, "datatype=\"17\"").unwrap();
+        assert_eq!(item.record.chat_record_title.as_deref(), Some("x &amp; y"));
+        // 整个嵌套的记录放在 CDATA 里：里面的 XML 解码一次
+        let body = "<recordxml><![CDATA[<recordinfo><title>x &amp; y</title><datalist><dataitem datatype=\"1\">\
+                    <sourcename>C</sourcename><datadesc>1 &lt; 2</datadesc></dataitem></datalist></recordinfo>]]>\
+                    </recordxml><sourcename>A</sourcename>";
+        let item = parse_forward_data_item(body, "datatype=\"17\"").unwrap();
+        assert_eq!(item.record.chat_record_title.as_deref(), Some("x & y"));
+        let list = item.record.chat_record_list.unwrap();
+        assert_eq!(list[0].datadesc.as_deref(), Some("1 < 2"));
     }
 }

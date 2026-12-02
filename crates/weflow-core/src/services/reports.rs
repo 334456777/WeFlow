@@ -260,13 +260,9 @@ impl ServiceHub {
             strategy = "edge-scan";
             for sid in &sessions {
                 let edge = |order: Order| -> i64 {
-                    let Ok(cursor) = wcdb.open_message_cursor(sid, 1, order, 0, 0, Columns::Lite)
-                    else {
-                        return 0;
-                    };
-                    let r = wcdb.fetch_message_batch(cursor);
-                    let _ = wcdb.close_message_cursor(cursor);
-                    r.ok()
+                    wcdb.open_message_cursor(sid, 1, order, 0, 0, Columns::Lite)
+                        .and_then(|mut cursor| cursor.next_batch())
+                        .ok()
                         .and_then(|(rows, _)| rows.first().and_then(|r| r.create_time))
                         .unwrap_or(0)
                 };
@@ -316,15 +312,11 @@ fn read_batches(
             Columns::Lite,
         )
         .ok()?;
-    loop {
-        let Ok((rows, more)) = wcdb.fetch_message_batch(cursor) else {
-            break;
-        };
-        if see(rows).is_break() || !more {
+    for rows in cursor.into_batches().map_while(Result::ok) {
+        if see(rows).is_break() {
             break;
         }
     }
-    let _ = wcdb.close_message_cursor(cursor);
     Some(())
 }
 

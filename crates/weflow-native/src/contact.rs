@@ -4,36 +4,202 @@
 //! `chatroom_member(room_id, member_id)` 把 `chat_room.id` 和成员的联系人 ID 关联起来，`chat_room.owner`
 //! 是群主的用户名。每个成员的群昵称保存在类似 protobuf 的 `chat_room.ext_buffer` 里。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use rusqlite::types::ValueRef;
-use rusqlite::ToSql;
-use serde_json::{json, Map, Value};
+use rusqlite::{Row, ToSql};
+use serde_json::Value;
 
-use crate::db::Account;
+use crate::anomaly::Anomaly;
+use crate::db::{blob_to_string, Account};
+use crate::schema::{missing_columns, CONTACT};
 
 /// 不是个人的账号，不计入 `private` 的数量。
 const NOT_PRIVATE: &[&str] = &["medianote", "floatbottle", "qmessage", "qqmail", "fmessage"];
+/// 找一个联系人时依次查的表。
+const CONTACT_TABLES: [&str; 2] = ["contact", "stranger"];
 /// 每次 `IN (...)` 查询的行数（远低于 SQLite 的变量个数上限）。
 const CHUNK: usize = 400;
 
-fn text(row: &Value, key: &str) -> String {
-    row.get(key)
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string()
+/// `contact` 或 `stranger` 的一行：联系人是谁，叫什么名字。
+///
+/// 没有这一列，或者这一格是 `NULL` 或数时，文字为空。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Contact {
+    /// 用户名（wxid、`…@chatroom`、`gh_…` 等）。
+    pub username: String,
+    /// 微信的 `local_type`：好友为 1，曾经的好友为 0 并带拼音；没有这一列，或者这一格不是整数时为 `None`。
+    pub local_type: Option<i64>,
+    /// 账号所有者给联系人的备注。
+    pub remark: String,
+    /// 联系人给自己起的昵称；群聊为群名。
+    pub nick_name: String,
+    /// 微信号。
+    pub alias: String,
+    /// 加密的用户名（如 `v3_…@stranger`）。
+    pub encrypt_username: String,
 }
 
-fn int(row: &Value, key: &str) -> i64 {
-    row.get(key).and_then(Value::as_i64).unwrap_or(0)
+impl Contact {
+    /// 备注，没有时依次取昵称、微信号；都为空时为 `None`。
+    pub fn display_name(&self) -> Option<&str> {
+        [&self.remark, &self.nick_name, &self.alias]
+            .into_iter()
+            .find(|name| !name.is_empty())
+            .map(String::as_str)
+    }
+
+    /// 读列名为 `names` 的结果中一行的函数。
+    fn reader(names: &[&str]) -> impl Fn(&Row<'_>) -> rusqlite::Result<Self> {
+        let at = |name| position(names, name);
+        let (username, local_type) = (at("username"), at("local_type"));
+        let (remark, nick_name, alias) = (at("remark"), at("nick_name"), at("alias"));
+        let encrypt_username = at("encrypt_username");
+        move |row| {
+            Ok(Self {
+                username: text_at(row, username)?,
+                local_type: int_at(row, local_type)?,
+                remark: text_at(row, remark)?,
+                nick_name: text_at(row, nick_name)?,
+                alias: text_at(row, alias)?,
+                encrypt_username: text_at(row, encrypt_username)?,
+            })
+        }
+    }
 }
 
-fn first_non_empty(row: &Value, keys: &[&str]) -> String {
-    keys.iter()
-        .map(|k| text(row, k))
-        .find(|s| !s.is_empty())
-        .unwrap_or_default()
+/// `contact` 的一行中联系人列表要用的各列。文字为空的规则与 [`Contact`] 相同。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ContactDetails {
+    /// 联系人是谁，叫什么名字。
+    pub contact: Contact,
+    /// 昵称的全拼；`local_type` 为 0 的行有全拼时是曾经的好友。
+    pub quan_pin: String,
+    /// 头像的地址：大头像，没有时为小头像；都没有时为 `None`。
+    pub avatar_url: Option<String>,
+    /// `description` 列：个性签名。
+    pub description: String,
+    /// `extra_buffer` 列的 protobuf 字节：签名、地区和标签的 ID；没有时为空。
+    pub extra_buffer: Vec<u8>,
+}
+
+impl ContactDetails {
+    /// 读列名为 `names` 的结果中一行的函数。
+    fn reader(names: &[&str]) -> impl Fn(&Row<'_>) -> rusqlite::Result<Self> {
+        let contact = Contact::reader(names);
+        let avatar = AVATAR_COLUMNS.map(|name| position(names, name));
+        let (quan_pin, description) = (position(names, "quan_pin"), position(names, "description"));
+        let extra_buffer = position(names, "extra_buffer");
+        move |row| {
+            Ok(Self {
+                contact: contact(row)?,
+                quan_pin: text_at(row, quan_pin)?,
+                avatar_url: first_text(row, &avatar)?,
+                description: text_at(row, description)?,
+                extra_buffer: match extra_buffer {
+                    Some(column) => bytes_of(row.get_ref(column)?),
+                    None => Vec::new(),
+                },
+            })
+        }
+    }
+}
+
+/// 一个会话在微信的会话列表里的状态，见 [`Account::contact_status`]。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ContactStatus {
+    /// 是否折叠进了「折叠的聊天」。
+    pub is_folded: bool,
+    /// 是否设了消息免打扰。
+    pub is_muted: bool,
+    /// 是否置顶。
+    pub is_pinned: bool,
+}
+
+/// 各类联系人的数量，见 [`Account::contact_type_counts`]。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ContactTypeCounts {
+    /// 好友。
+    pub private: i64,
+    /// 群聊。
+    pub group: i64,
+    /// 公众号。
+    pub official: i64,
+    /// 曾经的好友。
+    pub former_friend: i64,
+}
+
+/// 群聊的一个成员。成员没有 `contact` 的行，或者这一格是 `NULL` 或数时，文字为空。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ChatroomMember {
+    /// 成员的用户名。
+    pub username: String,
+    /// 成员给自己起的昵称。
+    pub nick_name: String,
+    /// 账号所有者给成员的备注。
+    pub remark: String,
+    /// 微信号。
+    pub alias: String,
+    /// 头像的地址：大头像，没有时为小头像；都没有时为 `None`。
+    pub avatar_url: Option<String>,
+    /// 是否为群主。
+    pub is_owner: bool,
+}
+
+/// 头像地址的列，大头像在前。
+const AVATAR_COLUMNS: [&str; 2] = ["big_head_url", "small_head_url"];
+
+/// 名为 `name` 的列在列名为 `names` 的结果中的位置；结果没有这一列时为 `None`。
+fn position(names: &[&str], name: &str) -> Option<usize> {
+    names.iter().position(|n| *n == name)
+}
+
+/// 一格中的文字；字节先还原 WCDB 的压缩，不是 UTF-8 时为十六进制。`NULL` 和数为空。
+fn text_of(cell: ValueRef<'_>) -> String {
+    match cell {
+        ValueRef::Text(t) => String::from_utf8_lossy(t).into_owned(),
+        ValueRef::Blob(b) => blob_to_string(b),
+        ValueRef::Null | ValueRef::Integer(_) | ValueRef::Real(_) => String::new(),
+    }
+}
+
+/// 一格中的整数；其他值为 `None`。
+fn int_of(cell: ValueRef<'_>) -> Option<i64> {
+    match cell {
+        ValueRef::Integer(i) => Some(i),
+        ValueRef::Null | ValueRef::Real(_) | ValueRef::Text(_) | ValueRef::Blob(_) => None,
+    }
+}
+
+/// 一格中的字节，不解压；文字按其中的十六进制解码（[`decode_hex`]），`NULL` 和数为空。
+fn bytes_of(cell: ValueRef<'_>) -> Vec<u8> {
+    match cell {
+        ValueRef::Blob(b) => b.to_vec(),
+        ValueRef::Text(t) => std::str::from_utf8(t).map(decode_hex).unwrap_or_default(),
+        ValueRef::Null | ValueRef::Integer(_) | ValueRef::Real(_) => Vec::new(),
+    }
+}
+
+/// `row` 的第 `column` 列的文字（[`text_of`]）；没有这一列时为空。
+fn text_at(row: &Row<'_>, column: Option<usize>) -> rusqlite::Result<String> {
+    column.map_or(Ok(String::new()), |c| Ok(text_of(row.get_ref(c)?)))
+}
+
+/// `row` 的第 `column` 列的整数（[`int_of`]）；没有这一列时为 `None`。
+fn int_at(row: &Row<'_>, column: Option<usize>) -> rusqlite::Result<Option<i64>> {
+    column.map_or(Ok(None), |c| Ok(int_of(row.get_ref(c)?)))
+}
+
+/// `row` 的 `columns` 各列中第一个不为空的文字（[`text_of`]）。
+fn first_text(row: &Row<'_>, columns: &[Option<usize>]) -> rusqlite::Result<Option<String>> {
+    for column in columns.iter().flatten() {
+        let text = text_of(row.get_ref(*column)?);
+        if !text.is_empty() {
+            return Ok(Some(text));
+        }
+    }
+    Ok(None)
 }
 
 fn placeholders(n: usize) -> String {
@@ -42,7 +208,7 @@ fn placeholders(n: usize) -> String {
 
 /// `names` 中去掉首尾空白后互不相同、不为空的用户名，保持原来的顺序。
 pub fn distinct_usernames(names: &[impl AsRef<str>]) -> Vec<String> {
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = HashSet::new();
     names
         .iter()
         .map(|name| name.as_ref().trim())
@@ -81,7 +247,7 @@ fn is_member_id(id: &str) -> bool {
 ///
 /// 这段数据是类似 protobuf 的字节流，其中成员的条目形如 `0x0a <len> <username> 0x12 <len> <nickname> ...`；
 /// 与桌面版一样按这个形状扫描，不依赖（没有文档的）外层消息结构。
-fn parse_group_nicknames(buf: &[u8]) -> BTreeMap<String, String> {
+pub(crate) fn parse_group_nicknames(buf: &[u8]) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
     let mut i = 0;
     while i + 2 < buf.len() {
@@ -137,25 +303,77 @@ impl Account {
         self.db_path("contact/contact.db")
     }
 
-    /// 给定用户名的联系人行（`contact` 里没有的再从 `stranger` 里找）。
-    fn contact_rows(&self, usernames: &[String]) -> Result<Vec<Value>> {
-        let mut rows = Vec::new();
-        let mut found = std::collections::HashSet::new();
-        for table in ["contact", "stranger"] {
-            let wanted: Vec<&String> = usernames.iter().filter(|u| !found.contains(*u)).collect();
+    /// 在 `contact.db` 上执行 `sql`，每一行用 `reader` 按结果的列名建的函数读出。
+    fn contact_query<T, R>(
+        &self,
+        sql: &str,
+        params: &[&dyn ToSql],
+        reader: impl Fn(&[&str]) -> R,
+    ) -> Result<Vec<T>>
+    where
+        R: Fn(&Row<'_>) -> rusqlite::Result<T>,
+    {
+        self.with_db(&self.contact_db(), |conn| {
+            let mut stmt = conn
+                .prepare(sql)
+                .with_context(|| format!("bad query: {sql}"))?;
+            let read = reader(&stmt.column_names());
+            let mut rows = stmt.query(params)?;
+            let mut out = Vec::new();
+            while let Some(row) = rows.next()? {
+                out.push(read(row)?);
+            }
+            Ok(out)
+        })
+    }
+
+    /// 给定用户名的联系人行（`contact` 里没有的再从 `stranger` 里找）：用户名，
+    /// 以及用 `reader` 按列名建的函数从这一行读出的值。
+    fn contact_rows<T, R>(
+        &self,
+        usernames: &[String],
+        reader: impl Fn(&[&str]) -> R,
+    ) -> Result<Vec<(String, T)>>
+    where
+        R: Fn(&Row<'_>) -> rusqlite::Result<T>,
+    {
+        let named = |names: &[&str]| {
+            let (username, read) = (position(names, "username"), reader(names));
+            move |row: &Row<'_>| Ok((text_at(row, username)?, read(row)?))
+        };
+        let mut rows: Vec<(String, T)> = Vec::new();
+        for table in CONTACT_TABLES {
+            let found: HashSet<&str> = rows.iter().map(|(u, _)| u.as_str()).collect();
+            let wanted: Vec<&String> = usernames
+                .iter()
+                .filter(|u| !found.contains(u.as_str()))
+                .collect();
             for chunk in wanted.chunks(CHUNK) {
                 let sql = format!(
                     "select * from {table} where username in ({})",
                     placeholders(chunk.len())
                 );
                 let params: Vec<&dyn ToSql> = chunk.iter().map(|u| *u as &dyn ToSql).collect();
-                for r in self.query(&self.contact_db(), &sql, &params)? {
-                    found.insert(text(&r, "username"));
-                    rows.push(r);
-                }
+                rows.extend(self.contact_query(&sql, &params, named)?);
             }
         }
         Ok(rows)
+    }
+
+    /// 给定用户名的联系人各自的 `columns` 中第一个不为空的文字，以用户名为键；都为空的不列出。
+    fn first_texts<const N: usize>(
+        &self,
+        usernames: &[String],
+        columns: [&str; N],
+    ) -> Result<HashMap<String, String>> {
+        let rows = self.contact_rows(usernames, |names| {
+            let columns = columns.map(|name| position(names, name));
+            move |row: &Row<'_>| first_text(row, &columns)
+        })?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|(username, text)| Some((username, text?)))
+            .collect())
     }
 
     /// `contact` 的全部行。
@@ -163,28 +381,39 @@ impl Account {
     /// # Errors
     ///
     /// 无法读取 `contact.db`（打开、解密或查询失败）。
-    pub fn contacts(&self) -> Result<Value> {
-        Ok(Value::Array(self.query(
-            &self.contact_db(),
-            "select * from contact",
-            &[],
-        )?))
+    pub fn contacts(&self) -> Result<Vec<ContactDetails>> {
+        self.contact_query("select * from contact", &[], |names| {
+            // 缺的列读作空值，查询不会失败，所以在这里报告
+            for column in missing_columns(&CONTACT, names.iter().copied()) {
+                self.observe(Anomaly::MissingColumn(CONTACT.name, column));
+            }
+            ContactDetails::reader(names)
+        })
     }
 
-    /// `contact` 中 `username` 含有 `gh_`、含有不区分 ASCII 大小写的 `weixin` 或 `@openim`，或者不是文字的行，
-    /// 按表中的顺序：包括全部公众号、`weixin…` 和 `@openim` 联系人，以及其他由调用方区分的行。
-    /// 只把这些行转换成结果，不像 [`contacts`](Self::contacts) 那样转换每个联系人。
+    /// `contact` 的全部行，保持微信保存的原样：每行是以列名为键的 JSON 对象，列和列的先后随微信的版本而不同。
     ///
     /// # Errors
     ///
     /// 无法读取 `contact.db`（打开、解密或查询失败）。
-    pub fn contacts_maybe_special(&self) -> Result<Value> {
-        Ok(Value::Array(self.query(
-            &self.contact_db(),
+    pub fn raw_contacts(&self) -> Result<Vec<Value>> {
+        self.query(&self.contact_db(), "select * from contact", &[])
+    }
+
+    /// `contact` 中 `username` 含有 `gh_`、含有不区分 ASCII 大小写的 `weixin` 或 `@openim`，或者不是文字的行，
+    /// 按表中的顺序：包括全部公众号、`weixin…` 和 `@openim` 联系人，以及其他由调用方区分的行。
+    /// 只读出这些行，不像 [`contacts`](Self::contacts) 那样读出每个联系人。
+    ///
+    /// # Errors
+    ///
+    /// 无法读取 `contact.db`（打开、解密或查询失败）。
+    pub fn contacts_maybe_special(&self) -> Result<Vec<Contact>> {
+        self.contact_query(
             "select * from contact where typeof(username) <> 'text' or instr(username, 'gh_') > 0 \
              or instr(lower(username), 'weixin') > 0 or instr(lower(username), '@openim') > 0",
             &[],
-        )?))
+            Contact::reader,
+        )
     }
 
     /// 给定用户名的联系人行；列表为空时返回全部联系人。
@@ -192,75 +421,89 @@ impl Account {
     /// # Errors
     ///
     /// 无法读取 `contact.db`（打开、解密或查询失败）。
-    pub fn contacts_compact(&self, usernames: &[String]) -> Result<Value> {
+    pub fn contacts_compact(&self, usernames: &[String]) -> Result<Vec<Contact>> {
         if usernames.is_empty() {
-            return self.contacts();
+            return self.contact_query("select * from contact", &[], Contact::reader);
         }
-        Ok(Value::Array(self.contact_rows(usernames)?))
+        let rows = self.contact_rows(usernames, Contact::reader)?;
+        Ok(rows.into_iter().map(|(_, contact)| contact).collect())
     }
 
-    /// 一个联系人的行；不认识这个用户名时为 `{}`。
+    /// 一个联系人的行；不认识这个用户名时为 `None`。
     ///
     /// # Errors
     ///
     /// 无法读取 `contact.db`（打开、解密或查询失败）。
-    pub fn contact(&self, username: &str) -> Result<Value> {
-        Ok(self
-            .contact_rows(&[username.to_string()])?
-            .into_iter()
-            .next()
-            .unwrap_or_else(|| json!({})))
+    pub fn contact(&self, username: &str) -> Result<Option<Contact>> {
+        let rows = self.contact_rows(&[username.to_string()], Contact::reader)?;
+        Ok(rows.into_iter().next().map(|(_, contact)| contact))
     }
 
-    /// 各类联系人的数量 `{ "private": n, "group": n, "official": n, "former_friend": n }`。
-    /// 账号自己的行按好友保存（`local_type` 为 1），不计入（#1079）。
+    /// 一个联系人的行，保持微信保存的原样（见 [`raw_contacts`](Self::raw_contacts)）；
+    /// 不认识这个用户名时为 `None`。
     ///
     /// # Errors
     ///
     /// 无法读取 `contact.db`（打开、解密或查询失败）。
-    pub fn contact_type_counts(&self) -> Result<Value> {
-        let (mut private, mut group, mut official, mut former) = (0, 0, 0, 0);
-        let rows = self.query(
-            &self.contact_db(),
+    pub fn raw_contact(&self, username: &str) -> Result<Option<Value>> {
+        for table in CONTACT_TABLES {
+            let sql = format!("select * from {table} where username = ?1");
+            let rows = self.query(&self.contact_db(), &sql, &[&username])?;
+            if let Some(row) = rows.into_iter().next() {
+                return Ok(Some(row));
+            }
+        }
+        Ok(None)
+    }
+
+    /// 各类联系人的数量。账号自己的行按好友保存（`local_type` 为 1），不计入（#1079）。
+    ///
+    /// # Errors
+    ///
+    /// 无法读取 `contact.db`（打开、解密或查询失败）。
+    pub fn contact_type_counts(&self) -> Result<ContactTypeCounts> {
+        let rows = self.contact_query(
             "select username, local_type, quan_pin from contact",
             &[],
+            |_| {
+                |row: &Row<'_>| {
+                    Ok((
+                        text_of(row.get_ref(0)?),
+                        int_of(row.get_ref(1)?).unwrap_or(0),
+                        !text_of(row.get_ref(2)?).is_empty(),
+                    ))
+                }
+            },
         )?;
-        for r in &rows {
-            let username = text(r, "username");
+        let mut counts = ContactTypeCounts::default();
+        for (username, local_type, has_quan_pin) in rows {
             if username.is_empty() || self.is_me(&username) {
                 continue;
             }
             if username.ends_with("@chatroom") {
-                group += 1;
+                counts.group += 1;
             } else if username.starts_with("gh_") {
-                official += 1;
-            } else if int(r, "local_type") == 1 && !NOT_PRIVATE.contains(&username.as_str()) {
-                private += 1;
-            } else if int(r, "local_type") == 0 && !text(r, "quan_pin").is_empty() {
-                former += 1;
+                counts.official += 1;
+            } else if local_type == 1 && !NOT_PRIVATE.contains(&username.as_str()) {
+                counts.private += 1;
+            } else if local_type == 0 && has_quan_pin {
+                counts.former_friend += 1;
             }
         }
-        Ok(
-            json!({ "private": private, "group": group, "official": official, "former_friend": former }),
-        )
+        Ok(counts)
     }
 
-    /// `{ username: name }`：依次取备注、昵称、微信号，都没有时为用户名本身。
+    /// 给定用户名的显示名，以用户名为键：依次取备注、昵称、微信号，都没有时为用户名本身。
     ///
     /// # Errors
     ///
     /// 无法读取 `contact.db`（打开、解密或查询失败）。
-    pub fn display_names(&self, usernames: &[String]) -> Result<Value> {
-        let mut map: Map<String, Value> = Map::new();
-        for r in self.contact_rows(usernames)? {
-            let u = text(&r, "username");
-            let name = first_non_empty(&r, &["remark", "nick_name", "alias"]);
-            map.insert(u.clone(), json!(if name.is_empty() { u } else { name }));
-        }
+    pub fn display_names(&self, usernames: &[String]) -> Result<HashMap<String, String>> {
+        let mut names = self.first_texts(usernames, ["remark", "nick_name", "alias"])?;
         for u in usernames {
-            map.entry(u.clone()).or_insert_with(|| json!(u));
+            names.entry(u.clone()).or_insert_with(|| u.clone());
         }
-        Ok(Value::Object(map))
+        Ok(names)
     }
 
     /// 微信在本机为 `username` 保存的头像（`head_image/head_image.db`）：
@@ -282,8 +525,7 @@ impl Account {
                 // 按存储的字节取图片（zstd 帧先解压）；文字单元格按其中的十六进制解码
                 let bytes = match row.get_ref(0)? {
                     ValueRef::Blob(b) => crate::db::inflate_blob(b).into_owned(),
-                    ValueRef::Text(t) => std::str::from_utf8(t).map(decode_hex).unwrap_or_default(),
-                    ValueRef::Null | ValueRef::Integer(_) | ValueRef::Real(_) => Vec::new(),
+                    cell => bytes_of(cell),
                 };
                 if !bytes.is_empty() {
                     return Ok(Some(bytes));
@@ -293,39 +535,25 @@ impl Account {
         })
     }
 
-    /// 有头像地址的联系人的 `{ username: url }`（优先取大头像）。
+    /// 有头像地址的联系人的头像地址（优先取大头像），以用户名为键。
     ///
     /// # Errors
     ///
     /// 无法读取 `contact.db`（打开、解密或查询失败）。
-    pub fn avatar_urls(&self, usernames: &[String]) -> Result<Value> {
-        let mut map = Map::new();
-        for r in self.contact_rows(usernames)? {
-            let url = first_non_empty(&r, &["big_head_url", "small_head_url"]);
-            if !url.is_empty() {
-                map.insert(text(&r, "username"), json!(url));
-            }
-        }
-        Ok(Value::Object(map))
+    pub fn avatar_urls(&self, usernames: &[String]) -> Result<HashMap<String, String>> {
+        self.first_texts(usernames, AVATAR_COLUMNS)
     }
 
-    /// 设了微信号的联系人的 `{ username: alias }`。
+    /// 设了微信号的联系人的微信号，以用户名为键。
     ///
     /// # Errors
     ///
     /// 无法读取 `contact.db`（打开、解密或查询失败）。
-    pub fn contact_alias_map(&self, usernames: &[String]) -> Result<Value> {
-        let mut map = Map::new();
-        for r in self.contact_rows(usernames)? {
-            let alias = text(&r, "alias");
-            if !alias.is_empty() {
-                map.insert(text(&r, "username"), json!(alias));
-            }
-        }
-        Ok(Value::Object(map))
+    pub fn contact_alias_map(&self, usernames: &[String]) -> Result<HashMap<String, String>> {
+        self.first_texts(usernames, ["alias"])
     }
 
-    /// 各联系人的折叠、免打扰和置顶状态 `{ username: { isFolded, isMuted, isPinned } }`。
+    /// 各联系人的折叠、免打扰和置顶状态，以用户名为键；不认识的用户名不列出。
     ///
     /// 微信把它们保存在 `contact.flag` 的位里（折叠的群聊：第 28 位；免打扰的单聊：第 9 位；任何会话的置顶：
     /// 第 11 位，#885），群聊的免打扰还保存在 `chat_room_notify` 里（1 表示关闭通知）。
@@ -333,125 +561,111 @@ impl Account {
     /// # Errors
     ///
     /// 无法读取 `contact.db`（打开、解密或查询失败）。
-    pub fn contact_status(&self, usernames: &[String]) -> Result<Value> {
-        let mut map = Map::new();
-        for r in self.contact_rows(usernames)? {
-            let flag = int(&r, "flag");
-            let muted = int(&r, "chat_room_notify") == 1 || flag & (1 << 9) != 0;
-            let folded = flag & (1 << 28) != 0;
-            let pinned = flag & (1 << 11) != 0;
-            map.insert(
-                text(&r, "username"),
-                json!({ "isFolded": folded, "isMuted": muted, "isPinned": pinned }),
-            );
-        }
-        Ok(Value::Object(map))
+    pub fn contact_status(&self, usernames: &[String]) -> Result<HashMap<String, ContactStatus>> {
+        let rows = self.contact_rows(usernames, |names| {
+            let (flag, notify) = (position(names, "flag"), position(names, "chat_room_notify"));
+            move |row: &Row<'_>| {
+                let flag = int_at(row, flag)?.unwrap_or(0);
+                Ok(ContactStatus {
+                    is_folded: flag & (1 << 28) != 0,
+                    is_muted: int_at(row, notify)? == Some(1) || flag & (1 << 9) != 0,
+                    is_pinned: flag & (1 << 11) != 0,
+                })
+            }
+        })?;
+        Ok(rows.into_iter().collect())
     }
 
-    fn room(&self, chatroom_id: &str) -> Result<Option<Value>> {
-        let rows = self.query(
-            &self.contact_db(),
-            "select id, username, owner, ext_buffer from chat_room where username = ?1",
-            &[&chatroom_id],
-        )?;
+    /// 群 `chatroom_id` 在 `chat_room` 中的 `columns` 各列，用 `read` 读出；不认识这个群时为 `None`。
+    fn room<T>(
+        &self,
+        chatroom_id: &str,
+        columns: &str,
+        read: impl Fn(&Row<'_>) -> rusqlite::Result<T> + Copy,
+    ) -> Result<Option<T>> {
+        let sql = format!("select {columns} from chat_room where username = ?1");
+        let rows = self.contact_query(&sql, &[&chatroom_id], |_| read)?;
         Ok(rows.into_iter().next())
     }
 
-    /// 群的成员：`[{ username, nickName, remark, alias, avatarUrl?, isOwner? }]`。
+    /// 群的成员，按加入的先后；不认识的群为空。
     ///
     /// # Errors
     ///
     /// 无法读取 `contact.db`（打开、解密或查询失败）。
-    pub fn group_members(&self, chatroom_id: &str) -> Result<Value> {
-        let Some(room) = self.room(chatroom_id)? else {
-            return Ok(json!([]));
+    pub fn group_members(&self, chatroom_id: &str) -> Result<Vec<ChatroomMember>> {
+        let room = self.room(chatroom_id, "id, owner", |row| {
+            Ok((
+                int_of(row.get_ref(0)?).unwrap_or(0),
+                text_of(row.get_ref(1)?),
+            ))
+        })?;
+        let Some((room_id, owner)) = room else {
+            return Ok(Vec::new());
         };
-        let owner = text(&room, "owner");
-        let rows = self.query(
-            &self.contact_db(),
-            "select n.username as username, c.nick_name as nick_name, c.remark as remark, c.alias as alias, \
-             coalesce(nullif(c.big_head_url, ''), c.small_head_url) as avatar \
+        let owner = owner.as_str();
+        self.contact_query(
+            "select n.username, c.nick_name, c.remark, c.alias, \
+             coalesce(nullif(c.big_head_url, ''), c.small_head_url) \
              from chatroom_member m join name2id n on n.rowid = m.member_id \
              left join contact c on c.id = m.member_id where m.room_id = ?1 order by m.rowid",
-            &[&int(&room, "id")],
-        )?;
-        let members: Vec<Value> = rows
-            .into_iter()
-            .map(|r| {
-                let u = text(&r, "username");
-                let mut o = json!({ "username": u, "nickName": text(&r, "nick_name"), "remark": text(&r, "remark"), "alias": text(&r, "alias") });
-                let avatar = text(&r, "avatar");
-                if !avatar.is_empty() {
-                    o["avatarUrl"] = json!(avatar);
+            &[&room_id],
+            |_| {
+                move |row: &Row<'_>| {
+                    let username = text_of(row.get_ref(0)?);
+                    Ok(ChatroomMember {
+                        nick_name: text_of(row.get_ref(1)?),
+                        remark: text_of(row.get_ref(2)?),
+                        alias: text_of(row.get_ref(3)?),
+                        avatar_url: first_text(row, &[Some(4)])?,
+                        is_owner: !owner.is_empty() && username == owner,
+                        username,
+                    })
                 }
-                if !owner.is_empty() && u == owner {
-                    o["isOwner"] = json!(true);
-                }
-                o
-            })
-            .collect();
-        Ok(Value::Array(members))
+            },
+        )
     }
 
-    /// `{ "count": n }`：`chatroom_member` 中这个群的成员数；不认识的群为 0。
+    /// `chatroom_member` 中这个群的成员数；不认识的群为 0。
     ///
     /// # Errors
     ///
     /// 无法读取 `contact.db`（打开、解密或查询失败）。
-    pub fn group_member_count(&self, chatroom_id: &str) -> Result<Value> {
-        let Some(room) = self.room(chatroom_id)? else {
-            return Ok(json!({ "count": 0 }));
+    pub fn group_member_count(&self, chatroom_id: &str) -> Result<i64> {
+        let room = self.room(chatroom_id, "id", |row| Ok(int_of(row.get_ref(0)?)))?;
+        let Some(room_id) = room else {
+            return Ok(0);
         };
-        let rows = self.query(
-            &self.contact_db(),
-            "select count(*) as n from chatroom_member where room_id = ?1",
-            &[&int(&room, "id")],
+        let counts = self.contact_query(
+            "select count(*) from chatroom_member where room_id = ?1",
+            &[&room_id.unwrap_or(0)],
+            |_| |row: &Row<'_>| row.get(0),
         )?;
-        Ok(json!({ "count": int(&rows[0], "n") }))
+        Ok(counts.first().copied().unwrap_or(0))
     }
 
-    /// 每个给定的群的 `{ chatroom: count }`。
+    /// 每个给定的群的成员数，以群的用户名为键；不认识的群为 0。
     ///
     /// # Errors
     ///
     /// 无法读取 `contact.db`（打开、解密或查询失败）。
-    pub fn group_member_counts(&self, chatroom_ids: &[String]) -> Result<Value> {
-        let mut map = Map::new();
-        for id in chatroom_ids {
-            let n = self.group_member_count(id)?["count"].as_i64().unwrap_or(0);
-            map.insert(id.clone(), json!(n));
-        }
-        Ok(Value::Object(map))
+    pub fn group_member_counts(&self, chatroom_ids: &[String]) -> Result<HashMap<String, i64>> {
+        chatroom_ids
+            .iter()
+            .map(|id| Ok((id.clone(), self.group_member_count(id)?)))
+            .collect()
     }
 
-    /// 从群的 `ext_buffer` 解析出的 `{ username: group nickname }`。
+    /// 从群的 `ext_buffer` 解析出的群昵称，以成员的用户名为键；不认识的群为空。
     ///
     /// # Errors
     ///
     /// 无法读取 `contact.db`（打开、解密或查询失败）。
-    pub fn group_nicknames(&self, chatroom_id: &str) -> Result<Value> {
-        let Some(room) = self.room(chatroom_id)? else {
-            return Ok(json!({}));
-        };
-        let buf = decode_hex(&text(&room, "ext_buffer"));
-        Ok(Value::Object(
-            parse_group_nicknames(&buf)
-                .into_iter()
-                .map(|(k, v)| (k, json!(v)))
-                .collect(),
-        ))
-    }
-
-    /// `{ "ext_buffer": "<hex>" }`；不认识这个群时为空对象。
-    ///
-    /// # Errors
-    ///
-    /// 无法读取 `contact.db`（打开、解密或查询失败）。
-    pub fn chat_room_ext_buffer(&self, chatroom_id: &str) -> Result<Value> {
-        Ok(match self.room(chatroom_id)? {
-            Some(room) => json!({ "ext_buffer": text(&room, "ext_buffer") }),
-            None => json!({}),
-        })
+    pub fn group_nicknames(&self, chatroom_id: &str) -> Result<BTreeMap<String, String>> {
+        let buffer = self.room(chatroom_id, "ext_buffer", |row| {
+            Ok(bytes_of(row.get_ref(0)?))
+        })?;
+        Ok(parse_group_nicknames(&buffer.unwrap_or_default()))
     }
 }
 
@@ -611,47 +825,101 @@ mod tests {
         let cipher = PageCipher::derive(&KEY, &SALT);
         std::fs::write(dir.join("contact/contact.db"), encrypt_db(&db, &cipher)).unwrap();
         let a = Account::new(dir.path(), &hex(&KEY)).unwrap();
-        let all = a.contacts().unwrap();
-        let want: Vec<&Value> = all
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|r| match &r["username"] {
-                Value::String(u) => {
-                    let l = u.to_ascii_lowercase();
-                    u.contains("gh_") || l.contains("weixin") || l.contains("@openim")
-                }
-                _ => true,
+        let all = a.contacts_compact(&[]).unwrap();
+        let want: Vec<Contact> = all
+            .into_iter()
+            .filter(|c| {
+                let l = c.username.to_ascii_lowercase();
+                // 不是文字的用户名读作空
+                c.username.is_empty()
+                    || c.username.contains("gh_")
+                    || l.contains("weixin")
+                    || l.contains("@openim")
             })
             .collect();
-        let found = a.contacts_maybe_special().unwrap();
-        assert_eq!(found.as_array().unwrap().iter().collect::<Vec<_>>(), want);
+        assert_eq!(a.contacts_maybe_special().unwrap(), want);
         // `b@kefu.OpenIM` 不含 `@openim`
         assert_eq!(want.len(), 9, "{want:?}");
+    }
+
+    /// 各列按列名读取，不论列的先后：没有的列和 `NULL` 读作空，存成字节的文字读作文字，数不读作文字，文字不读作数；
+    /// 头像取第一个不为空的；`extra_buffer` 是原来的字节，存成文字的按十六进制解码。
+    #[test]
+    fn a_row_is_read_by_its_column_names() {
+        let dir = TestDir::new("weflow-contact-cells");
+        std::fs::create_dir_all(dir.join("contact")).unwrap();
+        let db = plain_db_with(|c: &Connection| {
+            c.execute_batch(
+                "create table contact(small_head_url, local_type, remark, extra_buffer, username, quan_pin, big_head_url);
+                 insert into contact values
+                     ('http://small', 3, x'e5a487e6b3a8', x'0aff00', 'wxid_a', 'a', ''),
+                     ('http://small', '1', 42, '0aff', 'wxid_b', null, 'http://big'),
+                     (null, 1.5, null, null, null, 7, null);",
+            )
+            .unwrap();
+        });
+        let cipher = PageCipher::derive(&KEY, &SALT);
+        std::fs::write(dir.join("contact/contact.db"), encrypt_db(&db, &cipher)).unwrap();
+        let rows = Account::new(dir.path(), &hex(&KEY))
+            .unwrap()
+            .contacts()
+            .unwrap();
+        let contact = |username: &str, local_type, remark: &str| Contact {
+            username: username.into(),
+            local_type,
+            remark: remark.into(),
+            ..Contact::default()
+        };
+        assert_eq!(
+            rows,
+            [
+                ContactDetails {
+                    contact: contact("wxid_a", Some(3), "备注"),
+                    quan_pin: "a".into(),
+                    avatar_url: Some("http://small".into()),
+                    extra_buffer: vec![0x0a, 0xff, 0x00],
+                    ..ContactDetails::default()
+                },
+                ContactDetails {
+                    contact: contact("wxid_b", None, ""),
+                    avatar_url: Some("http://big".into()),
+                    extra_buffer: vec![0x0a, 0xff],
+                    ..ContactDetails::default()
+                },
+                ContactDetails::default(),
+            ]
+        );
     }
 
     fn ids(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()
     }
 
+    fn texts(entries: &[(&str, &str)]) -> HashMap<String, String> {
+        entries
+            .iter()
+            .map(|(username, text)| (username.to_string(), text.to_string()))
+            .collect()
+    }
+
     #[test]
     fn contact_lookups() {
         let (_d, acct) = account("lookup");
-        assert_eq!(acct.contact("wxid_bob").unwrap()["nick_name"], "Bob");
-        assert_eq!(acct.contact("nobody").unwrap(), json!({}));
-        assert_eq!(acct.contacts().unwrap().as_array().unwrap().len(), 7);
-        assert_eq!(
-            acct.contacts_compact(&[])
-                .unwrap()
-                .as_array()
-                .unwrap()
-                .len(),
-            7
-        );
+        let bob = acct.contact("wxid_bob").unwrap().unwrap();
+        assert_eq!(bob.nick_name, "Bob");
+        assert_eq!(acct.contact("nobody").unwrap(), None);
+        let row = acct.raw_contact("wxid_bob").unwrap().unwrap();
+        assert_eq!(row["nick_name"], "Bob");
+        assert_eq!(acct.raw_contact("nobody").unwrap(), None);
+        let all = acct.contacts().unwrap();
+        assert_eq!(all.len(), 7);
+        assert_eq!(all[1].contact, bob);
+        assert_eq!(acct.raw_contacts().unwrap().len(), 7);
+        assert_eq!(acct.contacts_compact(&[]).unwrap().len(), 7);
         let some = acct
             .contacts_compact(&ids(&["wxid_bob", "gh_news", "nobody"]))
             .unwrap();
-        assert_eq!(some.as_array().unwrap().len(), 2);
+        assert_eq!(some.len(), 2);
     }
 
     #[test]
@@ -660,7 +928,12 @@ mod tests {
         // wxid_me 和 wxid_bob（不算 medianote）、一个群、一个公众号、一个曾经的好友（local_type 为 0 且有拼音）
         assert_eq!(
             acct.contact_type_counts().unwrap(),
-            json!({"private": 2, "group": 1, "official": 1, "former_friend": 1})
+            ContactTypeCounts {
+                private: 2,
+                group: 1,
+                official: 1,
+                former_friend: 1
+            }
         );
     }
 
@@ -670,70 +943,71 @@ mod tests {
         let who = ids(&["wxid_bob", "wxid_eve", "nobody"]);
         assert_eq!(
             acct.display_names(&who).unwrap(),
-            json!({"wxid_bob": "Bobby", "wxid_eve": "Eve", "nobody": "nobody"})
+            texts(&[
+                ("wxid_bob", "Bobby"),
+                ("wxid_eve", "Eve"),
+                ("nobody", "nobody")
+            ])
         );
         // 优先取大头像，没有时取小头像，都没有时不列出
         assert_eq!(
             acct.avatar_urls(&who).unwrap(),
-            json!({"wxid_bob": "http://big", "wxid_eve": "http://eve-small"})
+            texts(&[("wxid_bob", "http://big"), ("wxid_eve", "http://eve-small")])
         );
         assert_eq!(
             acct.contact_alias_map(&who).unwrap(),
-            json!({"wxid_bob": "bb"})
+            texts(&[("wxid_bob", "bb")])
         );
         let st = acct
             .contact_status(&ids(&["room1@chatroom", "wxid_bob", "wxid_eve"]))
             .unwrap();
         assert_eq!(
             st["room1@chatroom"],
-            json!({"isFolded": true, "isMuted": true, "isPinned": false})
+            ContactStatus {
+                is_folded: true,
+                is_muted: true,
+                is_pinned: false
+            }
         );
-        assert_eq!(
-            st["wxid_bob"],
-            json!({"isFolded": false, "isMuted": false, "isPinned": false})
-        );
+        assert_eq!(st["wxid_bob"], ContactStatus::default());
         // 置顶：flag 的第 11 位，不论旁边还设了哪些位
         assert_eq!(
             st["wxid_eve"],
-            json!({"isFolded": false, "isMuted": false, "isPinned": true})
+            ContactStatus {
+                is_folded: false,
+                is_muted: false,
+                is_pinned: true
+            }
         );
     }
 
     #[test]
     fn group_membership_owner_and_nicknames() {
         let (_d, acct) = account("group");
-        let m = acct.group_members("room1@chatroom").unwrap();
-        let members = m.as_array().unwrap();
-        let names: Vec<&str> = members
-            .iter()
-            .map(|x| x["username"].as_str().unwrap())
-            .collect();
+        let members = acct.group_members("room1@chatroom").unwrap();
+        let names: Vec<&str> = members.iter().map(|m| m.username.as_str()).collect();
         assert_eq!(names, ["wxid_me", "wxid_bob", "wxid_eve"]);
-        assert_eq!(members[1]["isOwner"], true);
-        assert!(members[0].get("isOwner").is_none());
-        assert_eq!(members[1]["remark"], "Bobby");
-        assert_eq!(
-            acct.group_member_count("room1@chatroom").unwrap(),
-            json!({"count": 3})
-        );
+        assert!(members[1].is_owner);
+        assert!(!members[0].is_owner);
+        assert_eq!(members[1].remark, "Bobby");
+        assert_eq!(acct.group_member_count("room1@chatroom").unwrap(), 3);
         assert_eq!(
             acct.group_member_counts(&ids(&["room1@chatroom", "x@chatroom"]))
                 .unwrap(),
-            json!({"room1@chatroom": 3, "x@chatroom": 0})
+            HashMap::from([
+                ("room1@chatroom".to_string(), 3),
+                ("x@chatroom".to_string(), 0)
+            ])
         );
         assert_eq!(
             acct.group_nicknames("room1@chatroom").unwrap(),
-            json!({"wxid_bob": "Bobby-in-room", "wxid_eve": "Eve!"})
+            BTreeMap::from([
+                ("wxid_bob".to_string(), "Bobby-in-room".to_string()),
+                ("wxid_eve".to_string(), "Eve!".to_string())
+            ])
         );
-        assert!(
-            !acct.chat_room_ext_buffer("room1@chatroom").unwrap()["ext_buffer"]
-                .as_str()
-                .unwrap()
-                .is_empty()
-        );
-        assert_eq!(acct.group_members("x@chatroom").unwrap(), json!([]));
-        assert_eq!(acct.group_nicknames("x@chatroom").unwrap(), json!({}));
-        assert_eq!(acct.chat_room_ext_buffer("x@chatroom").unwrap(), json!({}));
+        assert!(acct.group_members("x@chatroom").unwrap().is_empty());
+        assert!(acct.group_nicknames("x@chatroom").unwrap().is_empty());
     }
 
     #[test]

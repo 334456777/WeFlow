@@ -6,7 +6,7 @@ mod common;
 
 use serde_json::json;
 use weflow_core::services::ResourceQuery;
-use weflow_native::fixture::{ContactSpec, Fixture, MsgSpec, SessionSpec, VoiceSpec, T0};
+use weflow_native::fixture::{ContactSpec, Fixture, FtsSpec, MsgSpec, SessionSpec, VoiceSpec, T0};
 
 fn session(username: &'static str) -> SessionSpec<'static> {
     SessionSpec {
@@ -1213,6 +1213,53 @@ fn a_page_since_a_time_starts_at_its_first_message_and_hits_page_from_theirs() {
             .unwrap(),
     );
     assert_eq!(ids(&around), vec![10, 5]);
+}
+
+// ── 搜索的结果不随机器的快慢变化（#1543）──
+
+/// 群里最旧的一条是微信的索引没有收录的链接，其余是收录了的压缩文字，它们不含要找的词。
+/// 从最新的消息往旧读到最旧的这条要解压很多文字，耗时超过旧的 15 毫秒预算，但行数在预算以内。
+#[test]
+fn a_search_finds_the_same_messages_however_slow_the_machine_is() {
+    const ROOM: &str = "room1@chatroom";
+    const LINK: i64 = (4 << 32) | 49;
+    let (_root, hub, _f) = common::custom_hub("chat-search-slow", |f| {
+        f.session_db(&[session(ROOM)]);
+        let mut messages = vec![MsgSpec::text(
+            1,
+            "wxid_alice",
+            T0,
+            "wxid_alice:\n<msg><appmsg><title>好好看</title><type>5</type></appmsg></msg>",
+        )
+        .of_type(LINK)];
+        let mut indexed = Vec::new();
+        let mut x = 1u64;
+        for i in 2..=1900 {
+            let mut text = String::new();
+            for _ in 0..750 {
+                // 随机的十六进制文字：压缩后约剩一半，解压要花时间
+                x = x.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+                text.push_str(&format!("{x:016x}"));
+            }
+            messages.push(
+                MsgSpec::text(i, "wxid_alice", T0 + i, &format!("wxid_alice:\n{text}"))
+                    .compressed(),
+            );
+            indexed.push(FtsSpec {
+                text: format!("text {i}"),
+                local_id: i,
+                sort_seq: (T0 + i) * 1000,
+                local_type: 1,
+                session: ROOM,
+                create_time: T0 + i,
+            });
+        }
+        f.message_shard(0, &[(ROOM, messages)]);
+        f.message_fts_db(&[indexed]);
+    });
+    let found = hub.search("好好看", Some(ROOM), 10, 0, 0, 0).unwrap();
+    let ids: Vec<i64> = found.iter().map(|hit| hit.row.local_id).collect();
+    assert_eq!(ids, [1]);
 }
 
 // ── 用不了的输入报用法错误（#1047）──
