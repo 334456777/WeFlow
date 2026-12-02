@@ -1120,3 +1120,53 @@ fn chatlab_records_keep_the_time_each_item_was_sent() {
         .collect();
     assert!(members.contains(&"Bob"), "{members:?}");
 }
+
+/// 系统消息、被引用者的名字和转发的聊天记录的标题在各格式中只解码一次实体，CDATA 里的原样（#1554）。
+#[test]
+fn notices_quoted_names_and_record_titles_are_decoded_once() {
+    let revoke =
+        "<sysmsg type=\"revokemsg\"><revokemsg><content>\"A &amp; B\" 撤回了一条消息</content>\
+                  <revoketime>0</revoketime></revokemsg></sysmsg>";
+    let cdata = "<sysmsg type=\"x\"><title><![CDATA[群公告 C &amp; D]]></title></sysmsg>";
+    let plain = "<sysmsg type=\"x\"><plain>E &amp;amp; F 加入了群聊</plain></sysmsg>";
+    let reply =
+        "<msg><appmsg><title>ok</title><type>57</type><refermsg><type>1</type><svrid>9001</svrid>\
+         <displayname>G &amp; H</displayname><content>hi</content></refermsg></appmsg></msg>";
+    let record = "<msg><appmsg><title>I &amp; J的聊天记录</title><type>19</type><recorditem><![CDATA[<recordinfo>\
+                  <datalist><dataitem datatype=\"1\"><sourcename>K</sourcename><datadesc>hi</datadesc></dataitem>\
+                  </datalist></recordinfo>]]></recorditem></appmsg></msg>";
+    let (root, hub, _f) = common::custom_hub("entities", |f| {
+        f.session_db(&[session("wxid_bob")]);
+        f.contact_db(&[ContactSpec::new("wxid_bob", 1, "Bob")], &[]);
+        f.message_shard(
+            0,
+            &[(
+                "wxid_bob",
+                vec![
+                    MsgSpec::text(1, "wxid_bob", T0, revoke).of_type(10000),
+                    MsgSpec::text(2, "wxid_bob", T0 + 60, cdata).of_type(10000),
+                    MsgSpec::text(3, "wxid_bob", T0 + 120, plain).of_type(10000),
+                    MsgSpec::text(4, "wxid_bob", T0 + 180, reply).of_type(244_813_135_921),
+                    MsgSpec::text(5, "wxid_bob", T0 + 240, record).of_type(49),
+                ],
+            )],
+        );
+    });
+    for format in ["json", "arkme-json", "chatlab", "txt", "html"] {
+        let out = root.join(format!("entities.{format}"));
+        hub.export_messages(&request("wxid_bob", format), &out)
+            .unwrap();
+        let written = std::fs::read_to_string(&out).unwrap();
+        let mark = if format == "txt" { "\"" } else { "\\\"" };
+        let notice = format!("{mark}A & B{mark} 撤回了一条消息");
+        for text in [
+            notice.as_str(),
+            "群公告 C &amp; D",
+            "E &amp; F 加入了群聊",
+            "G & H",
+            "I & J的聊天记录",
+        ] {
+            assert!(written.contains(text), "{format}: no {text} in {written}");
+        }
+    }
+}

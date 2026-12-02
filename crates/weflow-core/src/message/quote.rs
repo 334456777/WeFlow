@@ -1,9 +1,9 @@
 //! 引用回复：被引用的内容、它的预览和发送者。
 
+use super::system::{clean_system_message, unescape_notice};
 use super::xml::{
-    decode_html_entities, decode_text_entities, extract_app_message_type, extract_xml_value,
-    looks_like_wxid, normalize_app_message_content, sanitize_quoted_content, strip_sender_prefix,
-    MsgXml,
+    decode_text_entities, extract_app_message_type, extract_xml_value, looks_like_wxid,
+    normalize_app_message_content, sanitize_quoted_content, strip_sender_prefix, xml_text, MsgXml,
 };
 
 /// 回复中被引用的消息，各项取自 `<refermsg>`，没有时为 `None`。
@@ -167,20 +167,19 @@ pub(crate) fn extract_preferred_quoted_text(refer_xml: &str) -> String {
 /// 规范化后的内容中的 `<refermsg>` 块所引用的消息。
 pub(super) fn quote_info_of(refer: impl AsRef<str>) -> QuoteInfo {
     let refer = refer.as_ref();
-    let mut sender = extract_xml_value(refer, "displayname");
+    let mut sender = xml_text(refer, "displayname");
     if !sender.is_empty() && looks_like_wxid(&sender) {
         sender.clear();
     }
     let refer_content = extract_xml_value(refer, "content");
     let refer_type = extract_xml_value(refer, "type");
     let svrid = extract_xml_value(refer, "svrid");
-    let decoded = decode_html_entities(&refer_content);
-    let quoted_body = strip_sender_prefix(&decoded);
+    let quoted_body = strip_sender_prefix(&decode_text_entities(&refer_content));
     let quotes_system = refer_type.parse().is_ok_and(super::kind::is_system_type)
         || quoted_body.trim_start().starts_with("<sysmsg");
     let display = if quotes_system {
         // 被引用的是系统消息（撤回提示等）：写提示的文字，不写它的 XML（#1432）
-        system_quote_text(&quoted_body)
+        system_quote_text(crate::xml::tag_inner(refer, "content").unwrap_or_default())
     } else {
         match refer_type.as_str() {
             "1" => extract_preferred_quoted_text(refer),
@@ -210,16 +209,23 @@ pub(super) fn quote_info_of(refer: impl AsRef<str>) -> QuoteInfo {
     }
 }
 
-/// 被引用的系统消息 `content` 的文字：撤回提示的 `replacemsg` 写着发生了什么，有它时只取它（为空时不去取
-/// `<session>` 等其他元素的文字），其他按 [`clean_system_message`]。提示为空时写聊天窗口给系统消息的标签
-/// 「[系统消息]」，不退回到按类型写的预览：类型不是数字时那里会写出 XML（#1469）。
-///
-/// [`clean_system_message`]: super::system::clean_system_message
+/// 被引用的系统消息的文字，`content` 是 `<refermsg>` 的 `<content>` 的原文（CDATA 标记和实体都在）。
+/// 撤回提示的 `replacemsg` 写着发生了什么，有它时只取它（为空时不去取 `<session>` 等其他元素的文字），其他按
+/// [`clean_system_message`]；实体与系统消息自己的文字一样，CDATA 之外的解码一次（#1554）。
+/// 提示为空时写聊天窗口给系统消息的标签「[系统消息]」，不退回到按类型写的预览：类型不是数字时那里会写出 XML（#1469）。
 fn system_quote_text(content: &str) -> String {
-    let text = if content.contains("<replacemsg") {
-        extract_xml_value(content, "replacemsg")
+    // 整个放在 CDATA 里的内容（截短的没有结尾）取里面的系统消息
+    let content = content.trim();
+    let content = content
+        .strip_prefix("<![CDATA[")
+        .map(|inner| inner.strip_suffix("]]>").unwrap_or(inner))
+        .filter(|inner| !inner.contains("]]>"))
+        .unwrap_or(content);
+    let notice = strip_sender_prefix(&unescape_notice(content));
+    let text = if notice.contains("<replacemsg") {
+        xml_text(&notice, "replacemsg")
     } else {
-        super::system::clean_system_message(content)
+        clean_system_message(&notice)
     };
     if text.trim().is_empty() {
         "[系统消息]".into()
@@ -291,17 +297,17 @@ fn looks_like_xml_payload(text: &str) -> bool {
     .any(|p| head.starts_with(p))
 }
 
-/// 被引用内容的文字：XML 换成可读的预览，其他文字清理后返回；为空或含 wxid 的内容为 `[消息]`。
+/// 被引用内容的文字：XML 换成可读的预览，其他文字解码一次实体、清理后返回；为空或含 wxid 的内容为 `[消息]`。
 fn quoted_other_preview(refer_content: &str) -> String {
-    let decoded = decode_html_entities(refer_content);
+    let decoded = decode_text_entities(refer_content);
     let body = strip_sender_prefix(&decoded);
     if looks_like_xml_payload(&body) {
         return quoted_xml_preview(&body);
     }
-    if refer_content.is_empty() || refer_content.contains("wxid_") {
+    if decoded.is_empty() || decoded.contains("wxid_") {
         "[消息]".into()
     } else {
-        sanitize_quoted_content(refer_content)
+        sanitize_quoted_content(&decoded)
     }
 }
 
@@ -454,5 +460,114 @@ mod tests {
         assert_eq!(quote("今天天气很好，去公园吧", "公", "公"), "公");
         assert_eq!(quote("今天天气很好，去公园吧", "很好", "好"), "很好");
         assert_eq!(quote("今天天气很好🙂，去公园吧", "🙂", "园"), "🙂，去公园");
+    }
+
+    /// `<refermsg>` 的内容是 `refer` 的回复的预览和被引用者。
+    fn quoted(refer: &str) -> (String, Option<String>) {
+        let xml = format!(
+            "<msg><appmsg><title>ok</title><type>57</type><refermsg>{refer}</refermsg></appmsg></msg>"
+        );
+        let d = MsgXml::new(&xml).quoted_display().cloned().unwrap();
+        (d.quoted_preview, d.quoted_sender)
+    }
+
+    /// 被引用者的名字解码一次实体，CDATA 里的原样（#1554）。
+    #[test]
+    fn the_quoted_sender_is_decoded_once() {
+        for (name, want) in [
+            ("A &amp; B", "A & B"),
+            ("A &amp;amp; B", "A &amp; B"),
+            ("<![CDATA[A &amp; B]]>", "A &amp; B"),
+            ("Caf&#233;", "Café"),
+        ] {
+            let refer =
+                format!("<type>1</type><displayname>{name}</displayname><content>hi</content>");
+            assert_eq!(quoted(&refer), ("hi".into(), Some(want.into())), "{name}");
+        }
+        let xml = "<msg><appmsg><title>ok</title><type>57</type><refermsg><type>1</type>\
+                   <displayname>A &amp; B</displayname><content>hi</content></refermsg></appmsg></msg>";
+        assert_eq!(
+            parse_message_content(xml, 244_813_135_921, None, None, None).as_deref(),
+            Some("ok[引用 A & B：hi]")
+        );
+        // 是 wxid 的名字不写
+        let refer = "<type>1</type><displayname>wx&#105;d_abcd</displayname><content>hi</content>";
+        assert_eq!(quoted(refer), ("hi".into(), None));
+    }
+
+    /// 类型不认识的被引用内容：文字解码一次实体，XML 的标题不多解码（#1554）。
+    #[test]
+    fn quoted_content_of_an_unknown_type_is_decoded_once() {
+        for (content, want) in [
+            ("A &amp; B", "A & B"),
+            ("A &amp;amp; B", "A &amp; B"),
+            ("Caf&#233;", "Café"),
+            (
+                "&lt;msg&gt;&lt;appmsg&gt;&lt;title&gt;A &amp;amp;amp; B&lt;/title&gt;&lt;type&gt;5&lt;/type&gt;\
+                 &lt;/appmsg&gt;&lt;/msg&gt;",
+                "A &amp; B",
+            ),
+        ] {
+            let refer = format!("<type>99</type><content>{content}</content>");
+            assert_eq!(quoted(&refer).0, want, "{content}");
+        }
+    }
+
+    /// 被引用的系统消息的提示与系统消息自己的文字一样，只解码一次实体，CDATA 里的原样（#1554）。
+    #[test]
+    fn a_quoted_system_message_is_decoded_once() {
+        let escape = |xml: &str| {
+            xml.replace('&', "&amp;")
+                .replace('<', "&lt;")
+                .replace('>', "&gt;")
+        };
+        for (notice, want) in [
+            (
+                "<sysmsg type=\"revokemsg\"><revokemsg><replacemsg><![CDATA[\"A &amp; B\" 撤回了一条消息]]></replacemsg>\
+                 </revokemsg></sysmsg>",
+                "\"A &amp; B\" 撤回了一条消息",
+            ),
+            (
+                "<sysmsg type=\"revokemsg\"><revokemsg><replacemsg>\"A &amp;amp; B\" 撤回了一条消息</replacemsg>\
+                 </revokemsg></sysmsg>",
+                "\"A &amp; B\" 撤回了一条消息",
+            ),
+            (
+                "<sysmsg type=\"revokemsg\"><revokemsg><content>\"A &amp;amp; B\" 撤回了一条消息</content>\
+                 <revoketime>0</revoketime></revokemsg></sysmsg>",
+                "\"A &amp; B\" 撤回了一条消息",
+            ),
+            (
+                "<sysmsg type=\"x\"><title>A &amp;amp; B</title></sysmsg>",
+                "A &amp; B",
+            ),
+            (
+                "<sysmsg type=\"x\"><title><![CDATA[A &amp; B]]></title></sysmsg>",
+                "A &amp; B",
+            ),
+        ] {
+            // 转义过的，以及整个放在 CDATA 里的（其中没有 CDATA 时）
+            let refer = format!("<type>10002</type><content>{}</content>", escape(notice));
+            assert_eq!(quoted(&refer).0, want, "{notice}");
+            if !notice.contains("CDATA") {
+                let refer = format!("<type>10002</type><content><![CDATA[{notice}]]></content>");
+                assert_eq!(quoted(&refer).0, want, "{notice}");
+            }
+        }
+        for (content, want) in [
+            ("\"A &amp; B\" 撤回了一条消息", "\"A & B\" 撤回了一条消息"),
+            (
+                "room@chatroom:\n\"A &amp; B\" 撤回了一条消息",
+                "\"A & B\" 撤回了一条消息",
+            ),
+            (
+                "<![CDATA[\"A &amp; B\" 撤回了一条消息]]>",
+                "\"A & B\" 撤回了一条消息",
+            ),
+            ("A &amp;amp; B", "A &amp; B"),
+        ] {
+            let refer = format!("<type>10000</type><content>{content}</content>");
+            assert_eq!(quoted(&refer).0, want, "{content}");
+        }
     }
 }
