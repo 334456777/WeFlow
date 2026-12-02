@@ -23,6 +23,7 @@ import { pushes } from './official';
 import { payRecords } from './pay';
 import { contactRows, contacts, groups, ME, nameOf, officials, person, pinned, sessionName } from './people';
 import { annualReport, dualReport, reportYears } from './reports';
+import { unrecognized } from './unrecognized';
 import { clearCache, health, listCache } from './upkeep';
 
 type Params = Parameters<SampleServer['answer']>[2];
@@ -329,6 +330,7 @@ const table = {
     const tested = testDatabase();
     return 'problem' in tested ? new Failure(400, 'config_error', tested.problem) : tested.data;
   },
+  'GET db/unrecognized': () => unrecognized(),
   'POST key/image': () => saveImageKeys(),
   'DELETE cache/clear-account': params => (flag(params, 'dry-run') ? planClearAccount() : clearAccount()),
   'GET api/cache/list': () => listCache(),

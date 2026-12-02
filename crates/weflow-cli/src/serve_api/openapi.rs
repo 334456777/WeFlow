@@ -273,7 +273,7 @@ fn operation(
     let mut parameters = Vec::new();
     let mut properties = Map::new();
     let mut required = Vec::new();
-    for arg in api_args(cmd) {
+    for arg in api_args(cmd, &name) {
         let param = param_of(arg);
         let mut schema = schema_of(arg, param.kind);
         let mut needed = arg.is_required_set();
@@ -759,10 +759,15 @@ pub(super) fn contract(zh: bool) -> &'static Contract {
             data.insert("web update", of(generator.subschema_for::<WebUpdated>()));
             data.insert("web prune", of(generator.subschema_for::<WebPruned>()));
             use weflow_core::contract::{
-                DbCheck, DbKey, DbScan, ImageKeys, ImageMemKey, WeChatProcesses,
+                DbCheck, DbKey, DbScan, ImageKeys, ImageMemKey, UnrecognizedSummary,
+                WeChatProcesses,
             };
             data.insert("db check", of(generator.subschema_for::<DbCheck>()));
             data.insert("db scan", of(generator.subschema_for::<DbScan>()));
+            data.insert(
+                "db unrecognized",
+                of(generator.subschema_for::<UnrecognizedSummary>()),
+            );
             data.insert("key db", of(generator.subschema_for::<DbKey>()));
             data.insert("key image", of(generator.subschema_for::<ImageKeys>()));
             data.insert(
@@ -1859,7 +1864,64 @@ mod tests {
             "Error": errors,
             "Job": jobs,
             "JobProgressEvent": progress,
+            "UnrecognizedSummary": unrecognized_samples(),
         })
+    }
+
+    /// `db unrecognized` 的回答：什么都没遇到时，以及遇到几种时。
+    fn unrecognized_samples() -> Vec<weflow_core::contract::UnrecognizedSummary> {
+        use weflow_core::contract::{
+            UnrecognizedItem, UnrecognizedKind, UnrecognizedReport, UnrecognizedSummary,
+        };
+
+        let item = |kind, count| UnrecognizedItem {
+            kind,
+            local_type: None,
+            app_type: None,
+            table: None,
+            column: None,
+            tags: Vec::new(),
+            count,
+        };
+        let items = vec![
+            UnrecognizedItem {
+                local_type: Some(12345),
+                tags: ["msg", "newkind"].map(String::from).to_vec(),
+                ..item(UnrecognizedKind::LocalType, 2)
+            },
+            UnrecognizedItem {
+                app_type: Some(999),
+                tags: ["appmsg", "msg", "title", "type"]
+                    .map(String::from)
+                    .to_vec(),
+                ..item(UnrecognizedKind::AppType, 1)
+            },
+            UnrecognizedItem {
+                table: Some("Msg_*".into()),
+                column: Some("status".into()),
+                ..item(UnrecognizedKind::MissingColumn, 3)
+            },
+            item(UnrecognizedKind::OddCell, 1),
+        ];
+        // 报告的文字随程序的语言变化，这里写死
+        let report = UnrecognizedReport {
+            title: "未识别的内容：localType 12345、appType 999 等 4 种".into(),
+            body: "- WeFlow：8.1.0\n- 系统：windows x86_64\n\n| 形状 | 次数 |\n| --- | ---: |\n| `localType 12345` | 2 |\n"
+                .into(),
+            url: "https://github.com/334456777/WeFlow/issues/new?title=localType%2012345&body=-%20WeFlow%EF%BC%9A8.1.0"
+                .into(),
+            truncated: true,
+        };
+        vec![
+            UnrecognizedSummary {
+                items: Vec::new(),
+                report: None,
+            },
+            UnrecognizedSummary {
+                items,
+                report: Some(report),
+            },
+        ]
     }
 
     /// `web/contract/samples.json` 就是 [`samples`] 的结果。要重写时运行
@@ -1993,6 +2055,16 @@ mod tests {
         });
         broken("JobProgressEvent", 1, &|v| {
             v.as_object_mut().unwrap().remove("progress");
+        });
+        // 网页显示报告的全文，打开它的链接，截断时说明要粘贴全文
+        for key in ["body", "url", "truncated"] {
+            broken("UnrecognizedSummary", 1, &|v| {
+                v["report"].as_object_mut().unwrap().remove(key);
+            });
+        }
+        broken("UnrecognizedSummary", 0, &|v| v["report"] = Value::Null);
+        broken("UnrecognizedSummary", 1, &|v| {
+            v["items"][0]["kind"] = json!("something");
         });
     }
 

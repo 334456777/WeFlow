@@ -3,7 +3,8 @@
 use serde_json::json;
 use weflow_core::error::{AppError, AppResult};
 
-use crate::commands::web::{open_in_browser, query_escape, web_backend};
+use crate::browser;
+use crate::commands::web::web_backend;
 use crate::serve_api;
 
 /// 服务启动时 `/ui/` 显示的东西：网页；没有网页、要显示的版本 `fetch` 还在下载时说明正在下载；都没有时为
@@ -38,7 +39,10 @@ pub(super) fn page_url(bound: std::net::SocketAddr, token: &str) -> String {
     } else {
         bound
     };
-    format!("http://{at}/ui/?token={}", query_escape(token))
+    format!(
+        "http://{at}/ui/?token={}",
+        weflow_core::percent::encode(token)
+    )
 }
 
 /// 服务运行时在后台下载的网页版本：下载完成后服务就显示它。
@@ -106,7 +110,8 @@ impl WebDownload {
             json!({ "type": "webui_ready", "version": self.version, "uiUrl": self.page_url }),
         );
         if self.browse && !self.had_page {
-            open_in_browser(&self.page_url);
+            // 没有浏览器时，网页的地址已经在上面的事件里
+            let _ = browser::open(&self.page_url);
         }
     }
 

@@ -36,6 +36,7 @@ pub use chat::ResourceQuery;
 pub use export::{MessageExportRequest, MESSAGE_EXPORT_FORMATS};
 pub use group::MEMBER_MESSAGES_LIMIT;
 pub use key::interrupt_key_db;
+pub(crate) use key::running_wechat_version;
 pub use sns::{SnsExportOptions, SnsMediaFetch, SnsProxyResult, SnsTimelineQuery};
 
 /// 读取能否用 WeFlow 保存的上一次的回答，还是必须重新查询数据库。
@@ -101,9 +102,19 @@ impl ServiceHub {
         }
     }
 
+    /// 以后遇到的未识别项登记在 `registry`：命令行在命令结束后从它读出，`serve` 的各个 hub 共用一个（#1533）。
+    #[must_use]
+    pub fn with_unrecognized(
+        mut self,
+        registry: std::sync::Arc<crate::unrecognized::Unrecognized>,
+    ) -> Self {
+        self.unrecognized = registry;
+        self
+    }
+
     /// 这个 hub（和它的副本）读取和导出时遇到的未识别项（#1532）：每种第一次遇到时在 stderr 打一行，
     /// [`snapshot`](crate::unrecognized::Unrecognized::snapshot) 取出当前的全部条目。
-    pub fn unrecognized(&self) -> &crate::unrecognized::Unrecognized {
+    pub fn unrecognized(&self) -> &std::sync::Arc<crate::unrecognized::Unrecognized> {
         &self.unrecognized
     }
 

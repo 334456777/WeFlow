@@ -14,8 +14,11 @@ export interface NavItem<Id extends string> {
   short?: string;
 }
 
+/** 导航里标着圆点的页面，以及圆点的意思。 */
+export type NavMarks<Id extends string> = Partial<Record<Id, string>>;
+
 /** 标签栏和它的「更多」面板。 */
-export function MobileNav<Id extends string>({ items, tabs, current, onSelect, status, open, onOpen }: {
+export function MobileNav<Id extends string>({ items, tabs, current, onSelect, status, marks = {}, open, onOpen }: {
   items: readonly NavItem<Id>[];
   /** 直接放在标签栏上的页面；其他页面在「更多」里。 */
   tabs: readonly Id[];
@@ -23,31 +26,36 @@ export function MobileNav<Id extends string>({ items, tabs, current, onSelect, s
   onSelect(id: Id): void;
   /** 显示在面板里的连接状态。 */
   status: ReactNode;
+  /** 标着圆点的页面；面板里的页面有圆点时，「更多」也有。 */
+  marks?: NavMarks<Id>;
   open: boolean;
   onOpen(open: boolean): void;
 }) {
   const more = items.filter(item => !tabs.includes(item.id));
   const chosen = more.find(item => item.id === current);
+  const marked = more.map(item => marks[item.id]).find(mark => mark);
   return <>
     <nav className="mobile-nav" aria-label={t('主导航')}>
       {tabs.map(id => {
         const item = items.find(i => i.id === id)!;
         const Icon = item.icon;
         const selected = id === current;
-        return <button key={id} type="button" className="mobile-tab as-row" aria-current={selected ? 'page' : undefined} onClick={() => onSelect(id)}>
+        return <button key={id} type="button" className="mobile-tab as-row" aria-current={selected ? 'page' : undefined} aria-description={marks[id]} onClick={() => onSelect(id)}>
           <Icon size={22} weight={selected ? 'fill' : 'regular'} aria-hidden="true" /><span>{t(item.short ?? item.label)}</span>
+          {marks[id] && <i className="nav-mark" aria-hidden="true" />}
         </button>;
       })}
-      <button type="button" className="mobile-tab as-row" aria-current={chosen ? 'page' : undefined} aria-haspopup="dialog" aria-expanded={open} onClick={() => onOpen(!open)}>
+      <button type="button" className="mobile-tab as-row" aria-current={chosen ? 'page' : undefined} aria-haspopup="dialog" aria-expanded={open} aria-description={marked} onClick={() => onOpen(!open)}>
         <DotsThreeOutline size={22} weight={chosen ? 'fill' : 'regular'} aria-hidden="true" /><span>{chosen ? t(chosen.short ?? chosen.label) : t('更多')}</span>
+        {marked && <i className="nav-mark" aria-hidden="true" />}
       </button>
     </nav>
-    <NavSheet items={more} current={current} open={open} status={status} onSelect={id => { onOpen(false); onSelect(id); }} onClose={() => onOpen(false)} />
+    <NavSheet items={more} current={current} open={open} status={status} marks={marks} onSelect={id => { onOpen(false); onSelect(id); }} onClose={() => onOpen(false)} />
   </>;
 }
 
-function NavSheet<Id extends string>({ items, current, open, status, onSelect, onClose }: {
-  items: readonly NavItem<Id>[]; current: Id; open: boolean; status: ReactNode; onSelect(id: Id): void; onClose(): void;
+function NavSheet<Id extends string>({ items, current, open, status, marks, onSelect, onClose }: {
+  items: readonly NavItem<Id>[]; current: Id; open: boolean; status: ReactNode; marks: NavMarks<Id>; onSelect(id: Id): void; onClose(): void;
 }) {
   const presence = usePresence(open);
   const ref = useRef<HTMLDialogElement>(null);
@@ -65,8 +73,9 @@ function NavSheet<Id extends string>({ items, current, open, status, onSelect, o
       {items.map(item => {
         const Icon = item.icon;
         const selected = item.id === current;
-        return <button key={item.id} type="button" className={'nav-sheet-item as-option' + (selected ? ' selected' : '')} aria-current={selected ? 'page' : undefined} onClick={() => onSelect(item.id)}>
+        return <button key={item.id} type="button" className={'nav-sheet-item as-option' + (selected ? ' selected' : '')} aria-current={selected ? 'page' : undefined} aria-description={marks[item.id]} onClick={() => onSelect(item.id)}>
           <Icon size={24} weight={selected ? 'fill' : 'regular'} aria-hidden="true" /><span>{t(item.label)}</span>
+          {marks[item.id] && <i className="nav-mark" aria-hidden="true" />}
         </button>;
       })}
     </div>

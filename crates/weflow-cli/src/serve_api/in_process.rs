@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use serde_json::Value;
@@ -13,6 +13,7 @@ use weflow_core::error::{AppError, AppResult};
 use weflow_core::reads::{image_variant, MediaRead, MessagePage, Read};
 use weflow_core::services::{ServiceHub, MEMBER_MESSAGES_LIMIT};
 use weflow_core::sync::MutexExt;
+use weflow_core::unrecognized::Unrecognized;
 
 use super::endpoints::{find_param, flag_value, Endpoint, Kind, Params};
 
@@ -154,17 +155,26 @@ struct Open {
 
 /// 进程内路由的 `ServiceHub`，配置文件变化（`PUT /config/set`、换档案等）时重建。
 /// 数据库在重建前后保持打开：`weflow-native` 按路径保留它们。
-#[derive(Default)]
 pub(super) struct Hub {
     open: Mutex<Option<Open>>,
+    /// 各个 `ServiceHub` 遇到的未识别项，重建时保留。
+    unrecognized: Arc<Unrecognized>,
 }
 
 impl Hub {
+    /// 还没有建 `ServiceHub`；以后建的都把未识别项登记在 `unrecognized`。
+    pub(super) fn new(unrecognized: Arc<Unrecognized>) -> Self {
+        Self {
+            open: Mutex::default(),
+            unrecognized,
+        }
+    }
+
     /// 在后台建好 `ServiceHub`，它会打开聊天页面用到的数据库（见 [`hub_and_generation`]），
     /// 第一个请求到来时它们已经就绪。
     ///
     /// [`hub_and_generation`]: Self::hub_and_generation
-    pub(super) fn warm(self: &std::sync::Arc<Self>) {
+    pub(super) fn warm(self: &Arc<Self>) {
         let hub = self.clone();
         std::thread::spawn(move || hub.get());
     }
@@ -193,6 +203,7 @@ impl Hub {
             None => None,
         };
         let (hub, config) = crate::reads::open_hub()?;
+        let hub = hub.with_unrecognized(Arc::clone(&self.unrecognized));
         // 读取配置期间发生的变化由下一个请求发现
         let stamp = if open.is_some() && in_use.as_ref() == Some(&config) {
             before

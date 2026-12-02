@@ -1,7 +1,9 @@
-//! 在子进程中运行的命令：命令行、通过 stdin 交给子进程的页密钥、自行结束的命令，以及结果的 HTTP 状态。
+//! 在子进程中运行的命令：命令行、通过 stdin 交给子进程的页密钥、自行结束的命令、命令遇到的未识别项，
+//! 以及结果的 HTTP 状态。
 
 use axum::http::StatusCode;
 use serde_json::Value;
+use weflow_core::unrecognized::Unrecognized;
 
 use crate::served::{CANCEL_ON_STDIN, KEYS_ON_STDIN};
 
@@ -82,6 +84,14 @@ pub(super) async fn run(
     let output = child.wait_with_output().await;
     drop(stdin);
     output
+}
+
+/// `line` 是命令在 stderr 上的一行。命令登记的未识别项在它自己的进程里，结束时由一个事件带出：把它们并入服务的
+/// `registry`（#1533）。
+pub(super) fn take_in_unrecognized(registry: &Unrecognized, line: &str) {
+    if let Some(items) = crate::unrecognized::items_of(line) {
+        registry.take_in(&items);
+    }
 }
 
 /// `--json` 文档对应的 HTTP 状态：先看错误码，再看退出码。

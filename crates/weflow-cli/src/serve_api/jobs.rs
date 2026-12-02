@@ -16,6 +16,7 @@ use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt};
 use tokio::sync::{broadcast, watch, Semaphore};
 use weflow_core::sync::MutexExt;
+use weflow_core::unrecognized::Unrecognized;
 
 use super::child::status_for;
 
@@ -428,6 +429,8 @@ pub(super) struct Jobs {
     list: Mutex<VecDeque<Arc<Job>>>,
     /// 各个作业的进度和结束。
     changes: broadcast::Sender<Change>,
+    /// 服务遇到的未识别项，作业的命令遇到的并入这里（#1533）。
+    unrecognized: Arc<Unrecognized>,
 }
 
 /// 订阅所有作业的变化时得到的（见 [`Jobs::watch`]）。
@@ -448,10 +451,12 @@ pub(super) enum Ended {
 }
 
 impl Jobs {
-    pub(super) fn new() -> Self {
+    /// 还没有作业；以后的作业的命令遇到的未识别项并入 `unrecognized`。
+    pub(super) fn new(unrecognized: Arc<Unrecognized>) -> Self {
         Self {
             list: Mutex::new(VecDeque::new()),
             changes: broadcast::channel(CHANGES).0,
+            unrecognized,
         }
     }
 
@@ -514,8 +519,9 @@ impl Jobs {
         let running = job.clone();
         let cancelled = job.cancel.subscribe();
         tokio::spawn(async move {
+            let unrecognized = &jobs.unrecognized;
             run(&running, limit, cancelled, |job, cancelled| {
-                run_child(job, exe, args, lang, cancelled)
+                run_child(job, exe, args, lang, unrecognized, cancelled)
             })
             .await;
             jobs.prune();
@@ -579,13 +585,14 @@ async fn run<'a, W, F>(
     work(job, cancelled).await;
 }
 
-/// 在子进程中运行作业的命令：stderr 的每一行成为作业的事件，stdout 成为结果。取消时终止进程；
-/// 自行结束的命令先关闭它的 stdin，[`CLEAN_UP`] 内没有结束才终止。
+/// 在子进程中运行作业的命令：stderr 的每一行成为作业的事件，stdout 成为结果，命令遇到的未识别项并入 `unrecognized`。
+/// 取消时终止进程；自行结束的命令先关闭它的 stdin，[`CLEAN_UP`] 内没有结束才终止。
 async fn run_child(
     job: &Job,
     exe: PathBuf,
     args: Vec<String>,
     lang: &'static str,
+    unrecognized: &Unrecognized,
     mut cancelled: watch::Receiver<bool>,
 ) {
     let mut child = match super::child::spawn(&exe, &args, lang).await {
@@ -636,6 +643,7 @@ async fn run_child(
     });
     let forward = async {
         while let Some(line) = rx.recv().await {
+            super::child::take_in_unrecognized(unrecognized, &line);
             job.stderr_line(&line);
         }
     };
@@ -820,7 +828,7 @@ mod tests {
     /// 改从作业保存的事件中补读错过的：每个事件只收到一次，顺序不变，最后是 `result`。
     #[tokio::test]
     async fn a_subscriber_that_falls_behind_reads_the_kept_events() {
-        let jobs = Arc::new(Jobs::new());
+        let jobs = Arc::new(Jobs::new(Arc::default()));
         let job = Arc::new(job());
         jobs.list.lock().unwrap().push_back(job.clone());
         let path = ["jobs".to_string(), job.id.clone(), "events".to_string()];
@@ -928,7 +936,7 @@ mod tests {
     /// 以及作业的结束（#1351）。两个作业同时运行时，两者的进度都从这一个事件流收到。
     #[tokio::test]
     async fn the_jobs_stream_tells_the_running_jobs_then_follows_each_job() {
-        let jobs = Arc::new(Jobs::new());
+        let jobs = Arc::new(Jobs::new(Arc::default()));
         let done = running_in(&jobs);
         assert!(done.finish(Status::Succeeded, Some(0), 200, succeeded(1)));
         let first = running_in(&jobs);
@@ -967,7 +975,7 @@ mod tests {
     /// 运行中的作业发送最新的进度，客户端知道在运行、其间结束了的作业发送结束；通道里还留着的更早的变化被跳过。
     #[tokio::test]
     async fn a_jobs_stream_that_falls_behind_catches_up_on_each_job() {
-        let jobs = Arc::new(Jobs::new());
+        let jobs = Arc::new(Jobs::new(Arc::default()));
         let busy = running_in(&jobs);
         let ending = running_in(&jobs);
         let mut changes = Changes::open(&jobs).await;
@@ -998,7 +1006,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_queued_job_is_cancelled_before_it_runs_and_then_forgotten() {
-        let jobs = Arc::new(Jobs::new());
+        let jobs = Arc::new(Jobs::new(Arc::default()));
         // 没有空位：作业排队等待
         let limit = Arc::new(Semaphore::new(0));
         let job = jobs.start(
@@ -1028,7 +1036,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_command_that_cannot_start_fails_its_job() {
-        let jobs = Arc::new(Jobs::new());
+        let jobs = Arc::new(Jobs::new(Arc::default()));
         let job = jobs.start(
             PathBuf::from("weflow-that-is-not-there"),
             vec!["export".into()],

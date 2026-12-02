@@ -12,6 +12,8 @@
 //! x86_64 上用 DTrace，是因为强化运行时会拒绝修改线程状态和改写代码。
 
 pub(crate) mod attach;
+#[cfg(any(test, target_os = "macos"))]
+mod bundle;
 #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
 mod dtrace;
 #[cfg(target_os = "macos")]
@@ -42,3 +44,12 @@ pub use interrupt::interrupt;
 pub use platform::Hook;
 #[cfg(target_os = "macos")]
 pub use process::{wechat_processes, WeChatProcess};
+
+/// 进程 `pid` 所在的应用包的版本；进程不在，或者它不是 [`wechat_processes`] 会列出的主程序时为 `None`。
+#[cfg(target_os = "macos")]
+pub(crate) fn wechat_version(pid: u32) -> Option<String> {
+    let executable = process::executable_path(pid).ok()?;
+    process::is_main(&executable)
+        .then(|| bundle::read_version(&executable))
+        .flatten()
+}

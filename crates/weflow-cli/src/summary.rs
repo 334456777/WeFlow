@@ -8,7 +8,7 @@ use weflow_core::render::{field, labelled};
 use crate::cli::Commands;
 use crate::commands::cache::{cache_summary, CacheCommand, CacheSubcommand};
 use crate::commands::config::{ConfigCommand, ConfigSubcommand};
-use crate::commands::db::{check_summary, DbCommand, DbSubcommand};
+use crate::commands::db::{check_summary, unrecognized_summary, DbCommand, DbSubcommand};
 use crate::commands::image::{AutoDownloadSubcommand, ImageCommand, ImageSubcommand};
 use crate::commands::key::{keys_summary, KeyCommand, KeySubcommand};
 
@@ -26,6 +26,8 @@ pub(crate) enum Summary {
     DbCheck,
     /// `db detect`：只列出存在的数据目录。
     DbDetect,
+    /// `db unrecognized`：未识别项和它们的报告。
+    DbUnrecognized,
     /// `db wxid`：找到的账号的 wxid。
     DbWxid,
     /// `key` 的子命令。
@@ -67,8 +69,9 @@ impl Summary {
                     | ConfigSubcommand::RemoveProfile { .. },
             }) => Self::ConfigSaved,
             Commands::Db(DbCommand { command }) => match command {
-                DbSubcommand::Check => Self::DbCheck,
+                DbSubcommand::Check(_) => Self::DbCheck,
                 DbSubcommand::Detect => Self::DbDetect,
+                DbSubcommand::Unrecognized => Self::DbUnrecognized,
                 DbSubcommand::Wxid { .. } => Self::DbWxid,
                 _ => return None,
             },
@@ -117,6 +120,7 @@ impl Summary {
                 None => String::new(),
             }),
             Self::DbCheck => check_summary(data, paint),
+            Self::DbUnrecognized => unrecognized_summary(data, paint),
             Self::DbDetect => {
                 // 只列出存在的目录，标签写成保存它的设置的名字（`db_path:`）
                 let found: Vec<&str> = data["candidates"]

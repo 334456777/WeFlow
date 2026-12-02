@@ -32,6 +32,7 @@ import { Scrollbar } from './Scrollbar';
 import { SetupDialog } from './settings/SetupDialog';
 import { dismissSetup, setupDismissed, useProfiles } from './settings/useProfiles';
 import { useSettingsPage } from './settings/useSettingsPage';
+import { useUnrecognized } from './settings/useUnrecognized';
 import { useActingHealth } from './shell/acting';
 import type { OpenAt, Page, Shell } from './shell/page';
 import { usePreferences } from './shell/preferences';
@@ -94,6 +95,7 @@ export function App() {
     if (profile && !profile.complete && !setupDismissed()) setSetupOpen(true);
   }, [profile?.name, profile?.complete]);
   const closeSetup = () => { dismissSetup(); setSetupOpen(false); };
+  const unrecognized = useUnrecognized(usable, sample, scope, jobs.jobs);
   const [sessions, reloadSessions] = useSessions(records, scope);
   const sessionList = sessions.status === 'ready' ? sessions.sessions : [];
   const sessionNames = useMemo(() => new Map(sessionList.map(s => [s.username, s.displayName || s.username])), [sessionList]);
@@ -112,7 +114,7 @@ export function App() {
     selectSection('chat');
     chat.openAt(sessionId, localId, createTime);
   };
-  const settings = useSettingsPage(shell, prefs, { profiles, recheck: recheckBackend, onSetup: () => setSetupOpen(true) });
+  const settings = useSettingsPage(shell, prefs, { profiles, unrecognized, recheck: recheckBackend, onSetup: () => setSetupOpen(true) });
   // 从灵感信箱页打开 AI 设置，在那里选择为哪些会话写见解（#1078）
   const openAiSettings = () => { selectSection('settings'); settings.openSection('ai'); };
   const pages: Record<Navigation, Page> = {
@@ -158,7 +160,8 @@ export function App() {
   }, [section, shownCardIds]);
 
   return <SampleContext.Provider value={sample}><main key={language} className={'workspace' + (fold.folded ? ' sidebar-collapsed' : '')}>
-    <Sidebar section={section} onSelect={selectSection} fold={fold} backend={backend} realtime={prefs.realtime} />
+    <Sidebar section={section} onSelect={selectSection} fold={fold} backend={backend} realtime={prefs.realtime}
+      marks={unrecognized.prompting ? { settings: t('有未识别的内容') } : {}} />
     <div ref={mainRef} className="main-area">
       {page.view ?? chat.view}
       <section ref={consoleRef} className="console scroll-area" aria-label={t('操作控制台')}>

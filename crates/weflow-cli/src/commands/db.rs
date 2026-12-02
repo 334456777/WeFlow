@@ -1,15 +1,19 @@
-//! `weflow db`：微信的数据目录、其中的账号、连接测试，以及检查账号中有没有不认识的内容。
+//! `weflow db`：微信的数据目录、其中的账号、连接测试，以及检查账号中有没有不认识的内容和它们的报告。
 
 use clap::{Args, Subcommand};
 
 use serde::Deserialize;
 use serde_json::{json, Value};
 use weflow_core::colour::{Paint, Role};
-use weflow_core::contract::{DbCheck, UnrecognizedItem, UnrecognizedKind};
+use weflow_core::contract::{DbCheck, UnrecognizedItem, UnrecognizedKind, UnrecognizedSummary};
 use weflow_core::error::AppResult;
 use weflow_core::locale::tr;
 use weflow_core::services::ServiceHub;
 use weflow_core::unrecognized::describe;
+use weflow_core::unrecognized::report::report_here;
+
+use crate::unrecognized::{report_text, summary_of};
+use crate::VERSION;
 
 #[derive(Args, Debug)]
 pub(crate) struct DbCommand {
@@ -29,7 +33,10 @@ pub(crate) enum DbSubcommand {
     /// Open the configured database with the key and show a short summary
     Test,
     /// Scan the whole account for message types and tables WeFlow does not recognize; the result has no chat data
-    Check,
+    Check(CheckArgs),
+    /// What a running `weflow serve` has met that WeFlow does not recognize, with its report; asked through the
+    /// command API. In a terminal, use `db check`
+    Unrecognized,
     /// Show the wxid of each account in the WeChat data directory, the value `config set wxid` takes
     Wxid {
         /// WeChat data directory; default: `db_path` from the config, else the usual locations
@@ -37,18 +44,52 @@ pub(crate) enum DbSubcommand {
     },
 }
 
-/// 运行 `db` 中不是读取的子命令（`db scan`、`db check`）；其余的由 `read_of` 作为读取运行。
+#[derive(Args, Debug)]
+pub(crate) struct CheckArgs {
+    /// Also write a report of what is not recognized, for a GitHub issue, and a link that opens a new issue filled in
+    /// with it. Nothing is sent
+    #[arg(long)]
+    pub(crate) report: bool,
+    /// Open the link of --report in the default browser, for you to read and submit there
+    #[arg(long, requires = "report")]
+    open: bool,
+}
+
+/// 运行 `db` 中不是读取的子命令（`db scan`、`db check`、`db unrecognized`）；其余的由 `read_of` 作为读取运行。
 pub(crate) fn handle_db(command: &DbCommand, hub: &ServiceHub) -> AppResult<Value> {
     match &command.command {
         DbSubcommand::Scan { root } => Ok(json!(hub.db_scan(root))),
-        DbSubcommand::Check => Ok(json!(hub.db_check()?)),
+        DbSubcommand::Check(args) => Ok(json!(check(args, hub)?)),
+        DbSubcommand::Unrecognized => Ok(json!(summary_of(hub.unrecognized()))),
         DbSubcommand::Detect | DbSubcommand::Test | DbSubcommand::Wxid { .. } => {
             unreachable!("a read")
         }
     }
 }
 
-/// `db check` 给人看的回答：读了多少，再逐项列出未识别项和次数，有标签名的在下一行列出；回答读不出时为 `None`。
+/// `db check`：要求了报告时附上报告，要求打开时在浏览器中打开它的链接。
+fn check(args: &CheckArgs, hub: &ServiceHub) -> AppResult<DbCheck> {
+    let mut checked = hub.db_check()?;
+    if args.report {
+        checked.report = report_here(&checked.items, VERSION);
+    }
+    if let Some(report) = checked.report.as_ref().filter(|_| args.open) {
+        if let Err(err) = crate::browser::open(&report.url) {
+            weflow_core::output::warn(&format!(
+                "{}\n{}",
+                tr(
+                    "cannot open the browser; open the link of the report yourself",
+                    "打不开浏览器，请自己打开报告的链接",
+                ),
+                weflow_core::render::reason_line(&err.to_string())
+            ));
+        }
+    }
+    Ok(checked)
+}
+
+/// `db check` 给人看的回答：读了多少，再逐项列出未识别项和次数，有标签名的在下一行列出，最后是要求的报告；
+/// 回答读不出时为 `None`。
 pub(crate) fn check_summary(data: &Value, paint: Paint) -> Option<String> {
     let check = DbCheck::deserialize(data).ok()?;
     let mut out = weflow_core::render::field(
@@ -69,9 +110,37 @@ pub(crate) fn check_summary(data: &Value, paint: Paint) -> Option<String> {
         out.push('\n');
         return Some(out);
     }
-    out.push_str(&paint.paint(Role::Strong, tr("Not recognized:", "不认识的：")));
+    out.push_str(&items_text(&check.items, paint));
+    if let Some(report) = &check.report {
+        out.push_str(&report_text(report, paint));
+    }
+    Some(out)
+}
+
+/// `db unrecognized` 给人看的回答，列法与 `db check` 相同；回答读不出时为 `None`。
+pub(crate) fn unrecognized_summary(data: &Value, paint: Paint) -> Option<String> {
+    let summary = UnrecognizedSummary::deserialize(data).ok()?;
+    if summary.items.is_empty() {
+        return Some(format!(
+            "{}\n",
+            tr(
+                "Nothing was met by this process; `weflow db check` scans the whole account.",
+                "这个进程没有遇到不认识的内容；用 `weflow db check` 扫描整个账号。",
+            )
+        ));
+    }
+    let mut out = items_text(&summary.items, paint);
+    if let Some(report) = &summary.report {
+        out.push_str(&report_text(report, paint));
+    }
+    Some(out)
+}
+
+/// 逐项列出未识别项和次数，有标签名的在下一行列出。
+fn items_text(items: &[UnrecognizedItem], paint: Paint) -> String {
+    let mut out = paint.paint(Role::Strong, tr("Not recognized:", "不认识的："));
     out.push('\n');
-    for item in &check.items {
+    for item in items {
         let count = counted(item).replace("{n}", &item.count.to_string());
         out.push_str(&format!(
             "  {}{}\n",
@@ -85,7 +154,7 @@ pub(crate) fn check_summary(data: &Value, paint: Paint) -> Option<String> {
             ));
         }
     }
-    Some(out)
+    out
 }
 
 /// 未识别项的次数和它数的是什么，`{n}` 是次数。

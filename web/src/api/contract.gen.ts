@@ -1949,6 +1949,8 @@ export interface DbCheck {
   messages: number;
   /** 未识别项，按种类和值排列；都认识时为空。 */
   items: UnrecognizedItem[];
+  /** 这些未识别项的报告；没有要求（`report`）或者没有未识别项时省略。 */
+  report?: UnrecognizedReport;
 }
 
 /** 一种未识别项：它的形状和遇到的次数。 */
@@ -1978,6 +1980,18 @@ export interface UnrecognizedItem {
 /** 未识别项的种类。 */
 export type UnrecognizedKind = "localType" | "appType" | "messageXml" | "missingTable" | "missingColumn" | "compressedContent" | "oddCell";
 
+/** 未识别项的报告（#1533），按程序的语言写。由用户在浏览器里看过之后自己提交，WeFlow 不发送它。 */
+export interface UnrecognizedReport {
+  /** issue 的标题。 */
+  title: string;
+  /** 报告的全文，Markdown。 */
+  body: string;
+  /** 在 GitHub 上新建 issue 的链接，预填了标题和正文，最长约 8 KB。 */
+  url: string;
+  /** 链接放不下报告的全文：其中的正文只有开头的部分，要由用户把全文粘贴进去。 */
+  truncated: boolean;
+}
+
 /** `db scan` 在一个文件夹下找到的账号，即含 `db_storage` 文件夹的子文件夹。 */
 export interface DbScan {
   /** 扫描的文件夹，主目录已展开。 */
@@ -1992,6 +2006,14 @@ export interface ScannedAccount {
   wxid: string;
   /** 文件夹。 */
   path: string;
+}
+
+/** `weflow serve` 从启动到现在遇到的未识别项（`db unrecognized`），包括它在后台运行的命令遇到的。 */
+export interface UnrecognizedSummary {
+  /** 未识别项，按种类和值排列；没有时为空。 */
+  items: UnrecognizedItem[];
+  /** 这些未识别项的报告；没有未识别项时省略。 */
+  report?: UnrecognizedReport;
 }
 
 /** `key db` 从微信读到的数据库密钥。 */
@@ -2910,6 +2932,7 @@ export interface Answers {
   "db detect": DbCandidates;
   "db scan": DbScan;
   "db test": DbConnection;
+  "db unrecognized": UnrecognizedSummary;
   "db wxid": DbAccounts;
   "export contacts": ExportWritten;
   "export footprint": ExportWritten;

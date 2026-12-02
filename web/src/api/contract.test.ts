@@ -16,6 +16,8 @@ import type * as Contract from './contract.gen';
 import { listResources, type ResourceQuery } from './details';
 import { describeCommand, isFinished, jobDetail, listJobs, type Job } from './jobs';
 import { getMessages, searchMessages } from './messages';
+import { getUnrecognized, shapeKey } from './unrecognized';
+import { safeUrl } from '../links';
 
 const TEXT = readFileSync(new URL('../../contract/samples.json', import.meta.url), 'utf8');
 const SAMPLES = JSON.parse(TEXT) as {
@@ -25,6 +27,7 @@ const SAMPLES = JSON.parse(TEXT) as {
   ResourcePage: Contract.ResourcePage[];
   Error: Contract.Error[];
   Job: Contract.Job[];
+  UnrecognizedSummary: Contract.UnrecognizedSummary[];
 };
 
 /** `fetch` 依次收到的请求。 */
@@ -149,6 +152,16 @@ describe('the samples of the contract (#400)', () => {
     ]);
     expect(describeCommand(jobs[0].command)).toBe('导出聊天记录');
     expect(new Date(jobs[0].createdAt).toISOString()).toBe('2023-11-14T22:13:20.000Z');
+  });
+
+  it('are what was not recognized, each shape with a key of its own (#1533)', async () => {
+    const [none, met] = SAMPLES.UnrecognizedSummary;
+    serve(ok(none), ok(met));
+    expect(await getUnrecognized()).toEqual({ items: [] });
+    const { items, report } = await getUnrecognized();
+    expect(asked.map(url => url.pathname)).toEqual(['/db/unrecognized', '/db/unrecognized']);
+    expect(items.map(shapeKey)).toEqual(['localType 12345   ', 'appType  999  ', 'missingColumn   Msg_* status', 'oddCell    ']);
+    expect([report?.truncated, safeUrl(report?.url)]).toEqual([true, report?.url]);
   });
 
   it('fail with the code, the message and the details the server gave', async () => {

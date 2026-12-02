@@ -6,7 +6,7 @@ import {
 } from '@phosphor-icons/react';
 import type { Backend } from '../api/backend';
 import { HoverTrack } from '../HoverTrack';
-import { MobileNav } from '../MobileNav';
+import { MobileNav, type NavMarks } from '../MobileNav';
 import type { Navigation } from '../types';
 import { Connection } from './Connection';
 import { msg, t } from '../i18n';
@@ -65,8 +65,10 @@ export function useSidebarFold(): SidebarFold {
 }
 
 /** 导航：各个页面和连接状态；手机上是标签栏。 */
-export function Sidebar({ section, onSelect, fold, backend, realtime }: {
+export function Sidebar({ section, onSelect, fold, backend, realtime, marks = {} }: {
   section: Navigation; onSelect(section: Navigation): void; fold: SidebarFold; backend: Backend; realtime: boolean;
+  /** 标着圆点的页面，以及圆点的意思。 */
+  marks?: NavMarks<Navigation>;
 }) {
   const phone = useMediaQuery('(max-width: 640px)');
   const [sheet, setSheet] = useState(false);
@@ -77,8 +79,11 @@ export function Sidebar({ section, onSelect, fold, backend, realtime }: {
         {navigation.map(item => {
           const Icon = item.icon;
           const current = section === item.id;
-          return <button key={item.id} type="button" className={'nav-item' + (current ? ' selected' : '')} aria-current={current ? 'page' : undefined} aria-label={t(item.label)} title={t(item.label)} onClick={() => onSelect(item.id)}>
+          const mark = marks[item.id];
+          return <button key={item.id} type="button" className={'nav-item' + (current ? ' selected' : '')} aria-current={current ? 'page' : undefined} aria-label={t(item.label)} aria-description={mark}
+            title={mark ? t(item.label) + t('：') + mark : t(item.label)} onClick={() => onSelect(item.id)}>
             <Icon size={18} weight={current ? 'fill' : 'regular'} aria-hidden="true" /><span className="nav-label">{t(item.label)}</span>
+            {mark && <span className="nav-mark" aria-hidden="true" />}
           </button>;
         })}
       </nav>
@@ -87,6 +92,6 @@ export function Sidebar({ section, onSelect, fold, backend, realtime }: {
         {connection}
       </div>
     </aside>
-    {phone && <MobileNav items={navigation} tabs={MOBILE_TABS} current={section} onSelect={onSelect} status={connection} open={sheet} onOpen={setSheet} />}
+    {phone && <MobileNav items={navigation} tabs={MOBILE_TABS} current={section} onSelect={onSelect} status={connection} marks={marks} open={sheet} onOpen={setSheet} />}
   </>;
 }

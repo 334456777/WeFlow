@@ -308,7 +308,7 @@ describe('App', () => {
     // 连接状态排在最前，需要服务端的分组标明这一点（#776）
     expect(screen.getByRole('region', { name: '连接状态' }).textContent).toContain('weflow serve');
     const sections = screen.getByRole('navigation', { name: '设置分组' });
-    expect(Array.from(sections.querySelectorAll('.conversation-name'), name => name.textContent)).toEqual(['连接状态', '账号', '外观与浏览', '启动选项', 'AI 见解', '缓存', '网页版本', '命令控制台']);
+    expect(Array.from(sections.querySelectorAll('.conversation-name'), name => name.textContent)).toEqual(['连接状态', '账号', '外观与浏览', '启动选项', 'AI 见解', '缓存', '网页版本', '命令控制台', '未识别的内容']);
     // 没有服务端：示例服务端把服务端的设置保存在页面里（#896），所以这些分组可以用；
     // 命令控制台需要服务端
     expect(within(sections).getByRole('button', { name: /^启动选项/ }).textContent).toContain('地址、端口和并发');

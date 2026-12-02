@@ -10,7 +10,7 @@ use super::common::{
 };
 
 /// 标准账号另加一个会话，其中有不认识的 `local_type` 和 app 消息的 `<type>` 各两条。
-fn home_with_unknown_types(root: &Path) -> PathBuf {
+pub(super) fn home_with_unknown_types(root: &Path) -> PathBuf {
     account_home_with(root, |f| {
         let app = "<msg><appmsg><title>confidential</title><type>999</type></appmsg></msg>";
         let msg = |id, local_type, content: &str| {
@@ -38,26 +38,39 @@ fn home_with_unknown_types(root: &Path) -> PathBuf {
     })
 }
 
-fn items() -> Value {
+/// `db check` 在这个账号里列出的未识别项。
+pub(super) fn items() -> Value {
     json!([
         { "kind": "localType", "localType": 12345, "tags": ["msg", "newkind"], "count": 2 },
         { "kind": "appType", "appType": 999, "tags": ["appmsg", "msg", "title", "type"], "count": 2 },
     ])
 }
 
-fn assert_no_account_data(text: &str) {
+pub(super) fn assert_no_account_data(text: &str) {
     for secret in ["wxid_", "confidential", "Msg_", "chatroom", "1700000"] {
         assert!(!text.contains(secret), "{secret} is in {text}");
     }
 }
 
-/// `stderr` 中 `unrecognized` 事件的各行。
-fn events(stderr: &str) -> Vec<Value> {
+/// `stderr` 中 `type` 为 `kind` 的事件。
+pub(super) fn events(stderr: &str, kind: &str) -> Vec<Value> {
     stderr
         .lines()
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .filter(|event| event["type"] == "unrecognized")
+        .filter(|event| event["type"] == kind)
         .collect()
+}
+
+/// 命令结束时的提示，`n` 是未识别项的种数。
+pub(super) fn hint(lang: &str, n: usize) -> String {
+    if lang == "zh" {
+        format!("遇到 {n} 种没有认出来的内容；`weflow db check --report` 可以生成提交到 GitHub issue 的报告，不含聊天数据")
+    } else {
+        format!(
+            "Some content was not recognized (kinds: {n}); `weflow db check --report` writes a report of it for a \
+             GitHub issue, without chat data"
+        )
+    }
 }
 
 #[test]
@@ -65,10 +78,17 @@ fn a_check_lists_unknown_types_as_json_and_as_text() {
     let root = temp_root("check-cli");
     let home = home_with_unknown_types(&root);
     let (exit, stdout, stderr) = run_cli(&home, &["--json", "db", "check"]);
-    assert_eq!((exit, stderr.as_str()), (0, ""), "{stdout}");
+    assert_eq!(exit, 0, "{stdout}");
     let doc: Value = serde_json::from_str(&stdout).unwrap();
     assert_eq!(doc["data"]["items"], items());
+    assert_eq!(doc["data"].get("report"), None);
     assert_no_account_data(&stdout);
+    // stderr 上只有结束时的提示
+    assert_eq!(stderr.lines().count(), 1, "{stderr}");
+    let hints = events(&stderr, "unrecognized_summary");
+    assert_eq!(hints[0]["message"], hint("en", 2));
+    assert_eq!(hints[0]["items"], items());
+    assert_no_account_data(&stderr);
 
     let said = |lang: &str| {
         let out = weflow(&home)
@@ -77,7 +97,11 @@ fn a_check_lists_unknown_types_as_json_and_as_text() {
             .args(["db", "check"])
             .output()
             .unwrap();
-        assert!(out.status.success() && out.stderr.is_empty());
+        assert!(out.status.success());
+        assert_eq!(
+            String::from_utf8_lossy(&out.stderr),
+            format!("{}\n", hint(lang, 2))
+        );
         let text = String::from_utf8_lossy(&out.stdout).into_owned();
         assert_no_account_data(&text);
         text
@@ -162,7 +186,7 @@ fn each_shape_is_announced_once_on_stderr() {
     let args = ["chat", "messages", "wxid_carol", "--parsed"];
     let (exit, _, stderr) = run_cli(&home, &[&["--json"], &args[..]].concat());
     assert_eq!(exit, 0, "{stderr}");
-    let printed = events(&stderr);
+    let printed = events(&stderr, "unrecognized");
     assert_eq!(
         shapes(&printed),
         want.map(|(kind, value)| (kind.to_string(), value))
@@ -197,7 +221,7 @@ fn each_shape_is_announced_once_on_stderr() {
     // 两次读取都回答之后，第一次打的行已经写出；读它的线程可能还没读到
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     let printed = loop {
-        let printed = events(&server.stderr.lock().unwrap().join("\n"));
+        let printed = events(&server.stderr.lock().unwrap().join("\n"), "unrecognized");
         if printed.len() >= want.len() || std::time::Instant::now() > deadline {
             break printed;
         }

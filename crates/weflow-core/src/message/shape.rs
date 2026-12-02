@@ -148,7 +148,7 @@ fn start_tag(markup: &str) -> Option<StartTag<'_>> {
 
 /// `name` 是否可以登记：以 ASCII 字母或 `_` 开头，其余是 ASCII 字母、数字或 `_-.:`，不超过 [`MAX_TAG_LEN`] 个字符、
 /// [`MAX_TAG_DIGITS`] 个数字，不以 `wxid_`、`gh_` 开头（那样的是用户名）。
-fn is_shape_tag(name: &str) -> bool {
+pub(crate) fn is_shape_tag(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     name.len() <= MAX_TAG_LEN
         && name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')

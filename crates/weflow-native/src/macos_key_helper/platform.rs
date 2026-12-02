@@ -23,6 +23,7 @@ use mach2::vm_region::{vm_region_basic_info_64, VM_REGION_BASIC_INFO_64};
 use mach2::vm_types::{integer_t, mach_vm_size_t, vm_offset_t};
 
 use super::attach;
+use super::bundle;
 use super::interrupt::interrupted;
 use super::locator;
 use super::module;
@@ -643,7 +644,7 @@ impl Drop for Hook {
 fn locate(pid: u32, task: task_t) -> Result<u64, String> {
     let executable = process::executable_path(pid)?;
     tracing::debug!("Scanner target main exec={executable}");
-    let version = module::read_version(&executable);
+    let version = bundle::read_version(&executable);
     let known_rva = module::known_rva(version.as_deref());
     tracing::debug!(
         "WeChat version {}, KNOWN_RVA=0x{known_rva:x}",

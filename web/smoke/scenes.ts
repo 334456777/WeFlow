@@ -179,6 +179,7 @@ export const scenes: Scene[] = [
   section('cache', '缓存'),
   section('web', '网页版本'),
   section('console', '命令控制台'),
+  section('unrecognized', '未识别的内容'),
   {
     name: 'states-chat',
     async run(page, shoot) {

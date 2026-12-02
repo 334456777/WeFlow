@@ -11,7 +11,7 @@ use clap::Args;
 
 use crate::commands::insight::print_insight;
 
-use super::web::{open_in_browser, serve_webui};
+use super::web::serve_webui;
 use crate::serve_api;
 use serde_json::{json, Value};
 use started::Started;
@@ -267,6 +267,7 @@ fn api_config(
         farewell: serve_api::Farewell::default(),
         insight: command.insight.then(|| hub.clone()),
         image_auto_download: prepared.auto_download,
+        unrecognized: std::sync::Arc::clone(hub.unrecognized()),
     }
 }
 
@@ -341,7 +342,8 @@ pub(crate) async fn handle_serve(command: ServeCommand, hub: &ServiceHub) -> App
     weflow_core::output::event(started.event());
     let browse = !command.no_browser && std::io::IsTerminal::is_terminal(&std::io::stderr());
     if shown.is_some() && browse {
-        open_in_browser(&page_url);
+        // 没有浏览器时，网页的地址已经在上面的事件里
+        let _ = crate::browser::open(&page_url);
     }
     warn_beyond_this_machine(bound);
     if let Some(version) = fetch {

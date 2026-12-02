@@ -451,5 +451,50 @@
       "id": "a1b2c3d4e5f60006",
       "progress": null
     }
+  ],
+  "UnrecognizedSummary": [
+    {
+      "items": []
+    },
+    {
+      "items": [
+        {
+          "kind": "localType",
+          "localType": 12345,
+          "tags": [
+            "msg",
+            "newkind"
+          ],
+          "count": 2
+        },
+        {
+          "kind": "appType",
+          "appType": 999,
+          "tags": [
+            "appmsg",
+            "msg",
+            "title",
+            "type"
+          ],
+          "count": 1
+        },
+        {
+          "kind": "missingColumn",
+          "table": "Msg_*",
+          "column": "status",
+          "count": 3
+        },
+        {
+          "kind": "oddCell",
+          "count": 1
+        }
+      ],
+      "report": {
+        "title": "未识别的内容：localType 12345、appType 999 等 4 种",
+        "body": "- WeFlow：8.1.0\n- 系统：windows x86_64\n\n| 形状 | 次数 |\n| --- | ---: |\n| `localType 12345` | 2 |\n",
+        "url": "https://github.com/334456777/WeFlow/issues/new?title=localType%2012345&body=-%20WeFlow%EF%BC%9A8.1.0",
+        "truncated": true
+      }
+    }
   ]
 }

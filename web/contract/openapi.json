@@ -2145,6 +2145,46 @@
         }
       }
     },
+    "/db/unrecognized": {
+      "get": {
+        "operationId": "api_db_unrecognized",
+        "x-weflow-command": "db unrecognized",
+        "responses": {
+          "200": {
+            "description": "Its `--json` document",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data"
+                  ],
+                  "properties": {
+                    "success": {
+                      "const": true
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/UnrecognizedSummary"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "A failure",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Failure"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/db/wxid": {
       "get": {
         "operationId": "api_db_wxid",
@@ -9424,6 +9464,10 @@
               "$ref": "#/components/schemas/UnrecognizedItem"
             },
             "description": "未识别项，按种类和值排列；都认识时为空。"
+          },
+          "report": {
+            "description": "这些未识别项的报告；没有要求（`report`）或者没有未识别项时省略。",
+            "$ref": "#/components/schemas/UnrecognizedReport"
           }
         },
         "required": [
@@ -9518,6 +9562,34 @@
         ],
         "description": "未识别项的种类。"
       },
+      "UnrecognizedReport": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string",
+            "description": "issue 的标题。"
+          },
+          "body": {
+            "type": "string",
+            "description": "报告的全文，Markdown。"
+          },
+          "url": {
+            "type": "string",
+            "description": "在 GitHub 上新建 issue 的链接，预填了标题和正文，最长约 8 KB。"
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "链接放不下报告的全文：其中的正文只有开头的部分，要由用户把全文粘贴进去。"
+          }
+        },
+        "required": [
+          "title",
+          "body",
+          "url",
+          "truncated"
+        ],
+        "description": "未识别项的报告（#1533），按程序的语言写。由用户在浏览器里看过之后自己提交，WeFlow 不发送它。"
+      },
       "DbScan": {
         "type": "object",
         "properties": {
@@ -9556,6 +9628,26 @@
           "path"
         ],
         "description": "`db scan` 找到的一个账号目录。"
+      },
+      "UnrecognizedSummary": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UnrecognizedItem"
+            },
+            "description": "未识别项，按种类和值排列；没有时为空。"
+          },
+          "report": {
+            "description": "这些未识别项的报告；没有未识别项时省略。",
+            "$ref": "#/components/schemas/UnrecognizedReport"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "description": "`weflow serve` 从启动到现在遇到的未识别项（`db unrecognized`），包括它在后台运行的命令遇到的。"
       },
       "DbKey": {
         "type": "object",

@@ -35,7 +35,8 @@ struct Scan<'a> {
 impl ServiceHub {
     /// 扫描整个账号（`db check`）：检查已知的表是否缺少要用的列，再读过每一条消息，按 `local_type` 和 app 消息的
     /// `<type>` 对照已知的类型，列出不认识的和读不出的；已知的类型不出现在结果里。
-    /// 结果另外并入 [`unrecognized`](Self::unrecognized)，不打 stderr 的那一行。
+    /// 结果另外并入 [`unrecognized`](Self::unrecognized)，不打 stderr 的那一行。回答里没有报告，
+    /// 由 [`report`](crate::unrecognized::report::report) 另外生成。
     ///
     /// # Errors
     ///
@@ -85,6 +86,7 @@ impl ServiceHub {
             tables: u64::try_from(tables.len()).unwrap_or(u64::MAX),
             messages: scan.messages.load(Ordering::Relaxed),
             items: found.snapshot(),
+            report: None,
         };
         self.unrecognized().absorb(&found);
         Ok(checked)

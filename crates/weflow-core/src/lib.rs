@@ -35,6 +35,7 @@ pub mod messages_zh;
 pub mod model_api;
 pub mod num;
 pub mod output;
+pub mod percent;
 pub mod private_files;
 pub mod process;
 pub mod push;
