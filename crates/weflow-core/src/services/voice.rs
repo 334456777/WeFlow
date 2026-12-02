@@ -2,11 +2,12 @@
 //! 封装成 24 kHz 单声道的 WAV，缓存在磁盘上。
 use std::path::PathBuf;
 
-use serde_json::{json, Value};
+use serde_json::Value;
 
 use super::*;
 use crate::chat_msg;
 use crate::message::row::unsigned_token;
+use weflow_native::media::VoiceRequest;
 
 const VOICE_SAMPLE_RATE: i32 = 24000;
 
@@ -68,6 +69,15 @@ fn voice_candidates(sender: &str, session_id: &str, my: &str) -> Vec<String> {
         }
     }
     c
+}
+
+/// 消息 `item` 的 `serverId`：整数，或者写成文字的整数（前后可以有空白）；其他写法当作没有，为 0。
+fn server_id(item: &Value) -> i64 {
+    match item.get("serverId") {
+        Some(Value::Number(n)) => n.as_i64().unwrap_or(0),
+        Some(Value::String(s)) => s.trim().parse().unwrap_or(0),
+        _ => 0,
+    }
 }
 
 impl ServiceHub {
@@ -281,7 +291,7 @@ impl ServiceHub {
         let dir = self.voice_cache_dir();
         let my = self.my_wxid_cleaned();
         let mut seen = std::collections::HashSet::new();
-        let mut pending: Vec<(String, Value)> = Vec::new();
+        let (mut keys, mut requests) = (Vec::new(), Vec::new());
         for item in messages {
             let n = |k: &str| {
                 item.get(k)
@@ -311,28 +321,23 @@ impl ServiceHub {
                 .unwrap_or("")
                 .trim()
                 .to_string();
-            let candidates = voice_candidates(&sender, session_id, &my);
-            let svr = item
-                .get("serverId")
-                .cloned()
-                .filter(|v| !v.is_null() && v != &json!(0) && v != &json!(""))
-                .unwrap_or(json!(0));
-            pending.push((key, json!({ "session_id": session_id, "create_time": create_time, "local_id": local_id, "svr_id": svr, "candidates": candidates })));
+            keys.push(key);
+            requests.push(VoiceRequest {
+                create_time,
+                local_id,
+                svr_id: server_id(item),
+                candidates: voice_candidates(&sender, session_id, &my),
+            });
         }
-        let mut prepared = seen.len() - pending.len();
-        for chunk in pending.chunks(48) {
-            let payload = Value::Array(chunk.iter().map(|(_, r)| r.clone()).collect());
-            let Ok(rows) = wcdb.voice_data_batch(&payload) else {
+        let mut prepared = seen.len() - keys.len();
+        for (keys, requests) in keys.chunks(48).zip(requests.chunks(48)) {
+            let Ok(voices) = wcdb.voice_data_batch(requests) else {
                 continue;
             };
-            // 读取层的回答与请求一一对应、顺序相同：第 i 行是 `chunk[i]` 的语音
-            let rows = rows.as_array().map(Vec::as_slice).unwrap_or(&[]);
-            for ((key, _), row) in chunk.iter().zip(rows) {
-                let hex = row.get("hex").and_then(Value::as_str).unwrap_or("").trim();
-                if hex.is_empty() {
-                    continue;
-                }
-                let Some(silk) = decode_voice_blob(hex).filter(|b| !b.is_empty()) else {
+            // 读取层的回答与请求一一对应、顺序相同
+            for (key, voice) in keys.iter().zip(voices) {
+                let silk = voice.and_then(|hex| decode_voice_blob(&hex));
+                let Some(silk) = silk.filter(|b| !b.is_empty()) else {
                     continue;
                 };
                 let Ok(wav) = Self::silk_to_wav(&silk) else {

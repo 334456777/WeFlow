@@ -20,6 +20,19 @@ pub struct SessionRow {
     pub row: MsgRow,
 }
 
+/// [`Account::voice_data_batch`] 请求的一条语音消息，各项同 [`Account::voice_data`] 的参数。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct VoiceRequest {
+    /// 消息的时间（秒）。
+    pub create_time: i64,
+    /// 消息的本地 ID。
+    pub local_id: i64,
+    /// 消息的服务器 ID；不知道时为 0。
+    pub svr_id: i64,
+    /// 这条语音可能属于的聊天的用户名；为空时接受任何聊天。
+    pub candidates: Vec<String>,
+}
+
 /// 图片消息的 `local_type`。
 const IMAGE: i64 = 3;
 /// 视频消息的 `local_type`。
@@ -887,42 +900,19 @@ impl Account {
         Ok(String::new())
     }
 
-    /// `[{ "hex": ... }]`：每个请求一项（没有找到语音时为 `{}`）。
-    ///
-    /// 回答与 `requests` 一一对应、顺序相同，行里不写请求的序号。
+    /// `requests` 中每个请求的 [`voice_data`](Self::voice_data)，一一对应、顺序相同；没有找到语音时为 `None`。
     ///
     /// # Errors
     ///
     /// 同 [`voice_data`](Self::voice_data)。
-    pub fn voice_data_batch(&self, requests: &Value) -> Result<Value> {
-        let mut out = Vec::new();
-        for req in requests.as_array().map(Vec::as_slice).unwrap_or(&[]) {
-            let svr = match &req["svr_id"] {
-                Value::Number(n) => n.as_i64().unwrap_or(0),
-                Value::String(s) => s.trim().parse().unwrap_or(0),
-                _ => 0,
-            };
-            let candidates: Vec<String> = req["candidates"]
-                .as_array()
-                .map(|a| {
-                    a.iter()
-                        .filter_map(|c| c.as_str().map(str::to_string))
-                        .collect()
-                })
-                .unwrap_or_default();
-            let hex = self.voice_data(
-                int(req, "create_time"),
-                int(req, "local_id"),
-                svr,
-                &candidates,
-            )?;
-            out.push(if hex.is_empty() {
-                json!({})
-            } else {
-                json!({ "hex": hex })
-            });
-        }
-        Ok(Value::Array(out))
+    pub fn voice_data_batch(&self, requests: &[VoiceRequest]) -> Result<Vec<Option<String>>> {
+        requests
+            .iter()
+            .map(|r| {
+                let hex = self.voice_data(r.create_time, r.local_id, r.svr_id, &r.candidates)?;
+                Ok((!hex.is_empty()).then_some(hex))
+            })
+            .collect()
     }
 
     // ── 微信的媒体索引 `hardlink/hardlink.db` ──
@@ -1719,16 +1709,26 @@ mod tests {
     #[test]
     fn voice_batch_mixes_hits_and_misses() {
         let (_dir, a) = account("vbatch");
-        let req = json!([
-            {"session_id": "wxid_bob", "create_time": T0 + 500, "local_id": 6, "svr_id": 9_000_000_000_001i64, "candidates": ["wxid_bob"]},
-            {"session_id": "wxid_bob", "create_time": T0 + 600, "local_id": 7, "svr_id": "9000000000002", "candidates": ["wxid_bob", "wxid_me"]},
-            {"session_id": "wxid_bob", "create_time": 1, "local_id": 99, "svr_id": 5, "candidates": []}
-        ]);
+        let request = |create_time, local_id, svr_id, candidates: &[&str]| VoiceRequest {
+            create_time,
+            local_id,
+            svr_id,
+            candidates: candidates.iter().map(|c| c.to_string()).collect(),
+        };
+        let requests = [
+            request(T0 + 500, 6, 9_000_000_000_001, &["wxid_bob"]),
+            request(T0 + 600, 7, 9_000_000_000_002, &["wxid_bob", "wxid_me"]),
+            request(1, 99, 5, &[]),
+        ];
         assert_eq!(
-            a.voice_data_batch(&req).unwrap(),
-            json!([{"hex": "01020304"}, {"hex": "aabbcc"}, {}])
+            a.voice_data_batch(&requests).unwrap(),
+            [
+                Some("01020304".to_string()),
+                Some("aabbcc".to_string()),
+                None
+            ]
         );
-        assert_eq!(a.voice_data_batch(&json!("nonsense")).unwrap(), json!([]));
+        assert!(a.voice_data_batch(&[]).unwrap().is_empty());
     }
 
     #[test]

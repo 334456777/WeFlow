@@ -14,9 +14,11 @@ use crate::contact::{
     distinct_usernames, ChatroomMember, Contact, ContactDetails, ContactStatus, ContactTypeCounts,
 };
 use crate::db::Account;
+use crate::media::VoiceRequest;
 use crate::msg::{MessageCursor, Order};
 use crate::msg_row::{Columns, MsgRow};
 use crate::session::Session;
+use crate::stats::{SessionTotal, SessionTypeStats, TableStats, TimeRange};
 
 /// 账号数据库的一组，供 [`Wcdb::prefetch`] 使用。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -255,17 +257,17 @@ impl Wcdb {
     }
 
     /// 会话中有消息的日期，按本地时间写成 `YYYY-MM-DD`，最早的在前（见 [`Account::message_dates`]）。
-    pub fn message_dates(&self, session_id: &str) -> Result<Value> {
+    pub fn message_dates(&self, session_id: &str) -> Result<Vec<String>> {
         self.account()?.message_dates(session_id)
     }
 
-    /// `{ username: count }`：`session_ids` 中每个会话的消息数（见 [`Account::session_message_counts`]）。
-    pub fn session_message_counts(&self, session_ids: &[String]) -> Result<Value> {
+    /// `session_ids` 中每个会话的消息数，以用户名为键（见 [`Account::session_message_counts`]）。
+    pub fn session_message_counts(&self, session_ids: &[String]) -> Result<HashMap<String, i32>> {
         self.account()?.session_message_counts(session_ids)
     }
 
-    /// `{ "YYYY-MM-DD": count }`：会话按本地日期统计的消息数（见 [`Account::session_message_date_counts`]）。
-    pub fn session_message_date_counts(&self, session_id: &str) -> Result<Value> {
+    /// 会话按本地日期统计的消息数，以日期 `YYYY-MM-DD` 为键（见 [`Account::session_message_date_counts`]）。
+    pub fn session_message_date_counts(&self, session_id: &str) -> Result<BTreeMap<String, i64>> {
         self.account()?.session_message_date_counts(session_id)
     }
 
@@ -386,7 +388,7 @@ impl Wcdb {
     }
 
     /// 数据库 `db` 中表 `table` 的第一条和最后一条消息的时间（见 [`Account::message_table_time_range`]）。
-    pub fn message_table_time_range(&self, db: &str, table: &str) -> Result<Value> {
+    pub fn message_table_time_range(&self, db: &str, table: &str) -> Result<TimeRange> {
         self.account()?.message_table_time_range(db, table)
     }
 
@@ -452,8 +454,14 @@ impl Wcdb {
         self.account()?.group_nicknames(chatroom_id)
     }
 
-    /// `session_ids` 中每个会话的消息数、发出和收到的消息数，以及最后一条的时间（见 [`Account::session_totals`]）。
-    pub fn session_totals(&self, session_ids: &[String], begin: i32, end: i32) -> Result<Value> {
+    /// `session_ids` 中有消息的会话的消息数、发出和收到的消息数，以及最后一条的时间，
+    /// 以用户名为键（见 [`Account::session_totals`]）。
+    pub fn session_totals(
+        &self,
+        session_ids: &[String],
+        begin: i32,
+        end: i32,
+    ) -> Result<HashMap<String, SessionTotal>> {
         self.account()?
             .session_totals(session_ids, i64::from(begin), i64::from(end))
     }
@@ -591,15 +599,18 @@ impl Wcdb {
             .contact_alias_map(&distinct_usernames(usernames))
     }
 
-    /// 会话的每张表一行：所在的数据库、表名、消息数，
+    /// 会话的每张表一项：所在的数据库、表名、消息数，
     /// 以及第一条和最后一条消息的时间（见 [`Account::message_table_stats`]）。
-    pub fn message_table_stats(&self, session_id: &str) -> Result<Value> {
+    pub fn message_table_stats(&self, session_id: &str) -> Result<Vec<TableStats>> {
         self.account()?.message_table_stats(session_id)
     }
 
     /// 按顺序对几个会话各做一次 [`message_table_stats`](Self::message_table_stats)，
     /// 每个数据库只列一次表，从中找出各会话的表（见 [`Account::message_table_stats_of`]）。
-    pub fn message_table_stats_of(&self, session_ids: &[String]) -> Result<Vec<Result<Value>>> {
+    pub fn message_table_stats_of(
+        &self,
+        session_ids: &[String],
+    ) -> Result<Vec<Result<Vec<TableStats>>>> {
         self.account()?.message_table_stats_of(session_ids)
     }
 
@@ -663,21 +674,25 @@ impl Wcdb {
         )
     }
 
-    /// 数组 `requests` 请求的每条语音消息的音频，
-    /// 按请求的顺序写成 `[{ "hex": … }]`（见 [`Account::voice_data_batch`]）。
-    pub fn voice_data_batch(&self, requests: &Value) -> Result<Value> {
+    /// `requests` 请求的每条语音消息的音频，写成小写十六进制，按请求的顺序；
+    /// 没有时为 `None`（见 [`Account::voice_data_batch`]）。
+    pub fn voice_data_batch(&self, requests: &[VoiceRequest]) -> Result<Vec<Option<String>>> {
         self.account()?.voice_data_batch(requests)
     }
 
-    /// 在 `options` 给出的范围内，每个会话按类型统计的消息数，以及第一条和最后一条消息的时间（见
+    /// 在 `begin` 到 `end` 之间，每个会话按类型统计的消息数，以及第一条和最后一条消息的时间，以用户名为键（见
     /// [`Account::session_message_type_stats_batch`]）。
     pub fn session_message_type_stats_batch(
         &self,
         session_ids: &[impl AsRef<str>],
-        options: &Value,
-    ) -> Result<Value> {
-        self.account()?
-            .session_message_type_stats_batch(&distinct_usernames(session_ids), options)
+        begin: i64,
+        end: i64,
+    ) -> Result<HashMap<String, SessionTypeStats>> {
+        self.account()?.session_message_type_stats_batch(
+            &distinct_usernames(session_ids),
+            begin,
+            end,
+        )
     }
 }
 
@@ -728,7 +743,6 @@ mod tests {
     #[test]
     fn the_facade_reads_rooms_emoticons_and_table_ranges_of_the_account() {
         use crate::fixture::{Fixture, DAY, T0};
-        use serde_json::json;
         let root = TestDir::new("weflow-wcdb-facade");
         let f = Fixture::standard(&root);
         let table = crate::msg::table_name_for("wxid_bob");
@@ -781,18 +795,19 @@ mod tests {
         // 消息表的时间范围：报告用 `message_table_stats` 列出的数据库和表名来查，相对 `db_storage` 的路径也可以
         let stats = w.message_table_stats("wxid_bob").unwrap();
         let first = &stats[0];
+        let range = |first, last| TimeRange {
+            first: Some(first),
+            last: Some(last),
+        };
         assert_eq!(
-            w.message_table_time_range(
-                first["db_path"].as_str().unwrap(),
-                first["table_name"].as_str().unwrap()
-            )
-            .unwrap(),
-            json!({"first_ts": T0, "last_ts": T0 + DAY})
+            w.message_table_time_range(first.db.to_str().unwrap(), &first.table)
+                .unwrap(),
+            range(T0, T0 + DAY)
         );
         assert_eq!(
             w.message_table_time_range("message/message_1.db", &table)
                 .unwrap(),
-            json!({"first_ts": T0 + 3 * DAY, "last_ts": T0 + 4 * DAY})
+            range(T0 + 3 * DAY, T0 + 4 * DAY)
         );
         assert!(w
             .message_table_time_range("../message_1.db", &table)

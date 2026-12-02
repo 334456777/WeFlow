@@ -1,12 +1,12 @@
 //! 消息的数量：每个会话的、每天的，以及有消息的日期。
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use anyhow::Result;
-use serde_json::{json, Map, Value};
+use rusqlite::Row;
 
-use super::int;
 use super::MsgTable;
+use crate::cell::{int_of, opt_text_of};
 use crate::db::Account;
 
 /// 一刻钟的秒数：换算消息的本地日期时的步长。
@@ -22,17 +22,17 @@ impl Account {
         self.count_rows(&self.message_tables(session_id)?)
     }
 
-    /// `{ username: count }`：`session_ids` 中每个会话的 [`Self::message_count`]。
+    /// `session_ids` 中每个会话的 [`Self::message_count`]，以会话的用户名为键。
     ///
     /// # Errors
     ///
     /// 某个消息库无法读取（打开、解密或查询失败）。
-    pub fn session_message_counts(&self, session_ids: &[String]) -> Result<Value> {
-        let mut out = Map::new();
-        for (id, tables) in session_ids.iter().zip(self.message_tables_of(session_ids)?) {
-            out.insert(id.clone(), json!(self.count_rows(&tables)?));
-        }
-        Ok(Value::Object(out))
+    pub fn session_message_counts(&self, session_ids: &[String]) -> Result<HashMap<String, i32>> {
+        session_ids
+            .iter()
+            .zip(self.message_tables_of(session_ids)?)
+            .map(|(id, tables)| Ok((id.clone(), self.count_rows(&tables)?)))
+            .collect()
     }
 
     /// `tables` 的行数之和，最多为 `i32::MAX`。
@@ -40,20 +40,22 @@ impl Account {
         let mut total = 0i64;
         for t in tables {
             let sql = format!("select count(*) as n from \"{}\"", t.table);
-            total += int(&self.query(&t.db, &sql, &[])?[0], "n");
+            let counts: Vec<i64> =
+                self.query_as(&t.db, &sql, &[], |_| |row: &Row<'_>| row.get(0))?;
+            total += counts.iter().sum::<i64>();
         }
         Ok(i32::try_from(total).unwrap_or(i32::MAX))
     }
 
-    /// 按本地时间每天的消息数 `{ "YYYY-MM-DD": count }`，按日期升序。
+    /// 按本地时间每天的消息数，以日期 `YYYY-MM-DD` 为键；没有消息的日期不列出。
     ///
     /// 只读取每条消息的时间：经 `leaf_scan` 读取，它只解密每页中存放时间的字节；它读不了的表改用 SQL 统计。
     ///
     /// # Errors
     ///
     /// 某个消息库无法读取（打开、解密或查询失败），包括扫描到的页的 HMAC 校验失败。
-    pub fn session_message_date_counts(&self, session_id: &str) -> Result<Value> {
-        let mut counts: std::collections::BTreeMap<String, i64> = Default::default();
+    pub fn session_message_date_counts(&self, session_id: &str) -> Result<BTreeMap<String, i64>> {
+        let mut counts: BTreeMap<String, i64> = BTreeMap::new();
         for t in self.message_tables(session_id)? {
             let days = match self.date_counts_by_scan(&t)? {
                 Some(days) => days,
@@ -63,9 +65,7 @@ impl Account {
                 *counts.entry(d).or_default() += n;
             }
         }
-        Ok(Value::Object(
-            counts.into_iter().map(|(d, n)| (d, json!(n))).collect(),
-        ))
+        Ok(counts)
     }
 
     /// 用 `leaf_scan` 读出的时间，按本地日期统计一张表中时间为正的消息：先按一刻钟计数，每一刻钟的本地日期再由
@@ -129,26 +129,23 @@ impl Account {
              group by d",
             t.table
         );
-        Ok(self
-            .query(&t.db, &sql, &[])?
-            .into_iter()
-            .filter_map(|r| Some((r["d"].as_str()?.to_string(), int(&r, "n"))))
-            .collect())
+        let days = self.query_as(&t.db, &sql, &[], |_| {
+            |row: &Row<'_>| {
+                let count = int_of(row.get_ref(1)?).unwrap_or(0);
+                Ok(opt_text_of(row.get_ref(0)?).map(|day| (day, count)))
+            }
+        })?;
+        Ok(days.into_iter().flatten().collect())
     }
 
-    /// 至少有一条消息的日期 `["YYYY-MM-DD", ...]`，按日期升序。
+    /// 至少有一条消息的日期 `YYYY-MM-DD`，按日期升序。
     ///
     /// # Errors
     ///
     /// 同 [`session_message_date_counts`](Self::session_message_date_counts)。
-    pub fn message_dates(&self, session_id: &str) -> Result<Value> {
+    pub fn message_dates(&self, session_id: &str) -> Result<Vec<String>> {
         let counts = self.session_message_date_counts(session_id)?;
-        Ok(Value::Array(
-            counts
-                .as_object()
-                .map(|o| o.keys().map(|k| json!(k)).collect())
-                .unwrap_or_default(),
-        ))
+        Ok(counts.into_keys().collect())
     }
 }
 
@@ -370,11 +367,9 @@ mod tests {
             let t = &acct.message_tables("wxid_bob").unwrap()[0];
             assert!(acct.date_counts_by_scan(t).unwrap().is_none(), "{tag}");
             let counts = acct.session_message_date_counts("wxid_bob").unwrap();
-            let by_sql: Map<String, Value> = sorted(acct.date_counts_by_sql(t).unwrap())
-                .into_iter()
-                .map(|(d, n)| (d, json!(n)))
-                .collect();
-            assert_eq!(counts, Value::Object(by_sql), "{tag}");
+            let by_sql: BTreeMap<String, i64> =
+                acct.date_counts_by_sql(t).unwrap().into_iter().collect();
+            assert_eq!(counts, by_sql, "{tag}");
         }
     }
 
@@ -430,19 +425,11 @@ mod tests {
             let (_dir, acct) = table_account(tag, "wxid_bob", sql, |_, _| {});
             let t = &acct.message_tables("wxid_bob").unwrap()[0];
             assert!(acct.date_counts_by_scan(t).unwrap().is_none(), "{tag}");
-            let by_sql: Map<String, Value> = sorted(acct.date_counts_by_sql(t).unwrap())
-                .into_iter()
-                .map(|(d, n)| (d, json!(n)))
-                .collect();
+            let by_sql: BTreeMap<String, i64> =
+                acct.date_counts_by_sql(t).unwrap().into_iter().collect();
             let counts = acct.session_message_date_counts("wxid_bob").unwrap();
-            assert_eq!(counts, Value::Object(by_sql), "{tag}");
-            let total: i64 = counts
-                .as_object()
-                .unwrap()
-                .values()
-                .map(|n| n.as_i64().unwrap())
-                .sum();
-            assert_eq!(total, 3000, "{tag}");
+            assert_eq!(counts, by_sql, "{tag}");
+            assert_eq!(counts.values().sum::<i64>(), 3000, "{tag}");
         }
     }
 
@@ -517,26 +504,23 @@ mod tests {
         let ids = vec!["room@chatroom".to_string()];
         let read = |acct: &Account| {
             (
-                acct.session_message_type_stats_batch(&ids, &json!({}))
+                acct.session_message_type_stats_batch(&ids, 0, 0).unwrap(),
+                acct.session_message_type_stats_batch(&ids, 1_705_000_000, 1_720_000_000)
                     .unwrap(),
-                acct.session_message_type_stats_batch(
-                    &ids,
-                    &json!({"begin": 1_705_000_000, "end": 1_720_000_000}),
-                )
-                .unwrap(),
             )
         };
         let scanned = read(&acct);
-        let room = &scanned.0["room@chatroom"];
-        assert_eq!(room["group_sender_count"], 3, "{room}");
-        for kind in [
-            "image_messages",
-            "voice_messages",
-            "transfer_messages",
-            "red_packet_messages",
-            "group_my_messages",
+        let room = scanned.0["room@chatroom"];
+        let group = room.group.unwrap();
+        assert_eq!(group.senders, 3, "{room:?}");
+        for n in [
+            room.image,
+            room.voice,
+            room.transfer,
+            room.red_packet,
+            group.my_messages,
         ] {
-            assert!(room[kind].as_i64().unwrap() > 0, "{kind}: {room}");
+            assert!(n > 0, "{room:?}");
         }
         crate::leaf_scan::SQL_ONLY.with(|off| off.set(true));
         let by_sql = read(&acct);
@@ -548,15 +532,9 @@ mod tests {
     fn dates_and_counts() {
         let (_dir, acct) = account("dates");
         let counts = acct.session_message_date_counts("wxid_bob").unwrap();
-        assert_eq!(counts.as_object().unwrap().len(), 5);
-        assert!(counts.as_object().unwrap().values().all(|n| *n == 1));
+        assert_eq!(counts.len(), 5);
+        assert!(counts.values().all(|n| *n == 1));
         let dates = acct.message_dates("wxid_bob").unwrap();
-        let dates: Vec<&str> = dates
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|d| d.as_str().unwrap())
-            .collect();
         assert_eq!(dates.len(), 5);
         assert!(
             dates.windows(2).all(|w| w[0] < w[1]),
@@ -565,7 +543,7 @@ mod tests {
         assert_eq!(
             acct.session_message_counts(&["wxid_bob".into(), "x".into()])
                 .unwrap(),
-            json!({"wxid_bob": 5, "x": 0})
+            HashMap::from([("wxid_bob".to_string(), 5), ("x".to_string(), 0)])
         );
     }
 
@@ -594,17 +572,16 @@ mod tests {
                 .collect();
             let (_dir, acct) = keyed_account("any-days", &rows);
             let sqlite = Connection::open_in_memory().unwrap();
-            let mut want: std::collections::BTreeMap<String, i64> = Default::default();
+            let mut want: BTreeMap<String, i64> = BTreeMap::new();
             for time in shards.iter().flatten().filter(|t| **t > 0) {
                 let day: String = sqlite
                     .query_row("select date(?1, 'unixepoch', 'localtime')", [time], |r| r.get(0))
                     .unwrap();
                 *want.entry(day).or_default() += 1;
             }
-            let days = want.keys().map(|d| json!(d)).collect::<Vec<_>>();
-            proptest::prop_assert_eq!(acct.message_dates("wxid_bob").unwrap(), Value::Array(days));
-            let counts: Map<String, Value> = want.into_iter().map(|(d, n)| (d, json!(n))).collect();
-            proptest::prop_assert_eq!(acct.session_message_date_counts("wxid_bob").unwrap(), Value::Object(counts));
+            let days: Vec<String> = want.keys().cloned().collect();
+            proptest::prop_assert_eq!(acct.message_dates("wxid_bob").unwrap(), days);
+            proptest::prop_assert_eq!(acct.session_message_date_counts("wxid_bob").unwrap(), want);
             let total: usize = shards.iter().map(Vec::len).sum();
             proptest::prop_assert_eq!(usize::try_from(acct.message_count("wxid_bob").unwrap()).unwrap(), total);
         }
@@ -631,7 +608,7 @@ mod tests {
         .unwrap();
         let acct = Account::new(dir.path(), &hex(&KEY)).unwrap();
         let sqlite = Connection::open_in_memory().unwrap();
-        let mut want = Map::new();
+        let mut want: BTreeMap<String, i64> = BTreeMap::new();
         for (_, offset, ..) in &msgs {
             let day: String = sqlite
                 .query_row(
@@ -640,13 +617,9 @@ mod tests {
                     |r| r.get(0),
                 )
                 .unwrap();
-            let n = want.entry(day).or_insert(json!(0));
-            *n = json!(n.as_i64().unwrap() + 1);
+            *want.entry(day).or_default() += 1;
         }
         assert!(want.len() >= 10);
-        assert_eq!(
-            acct.session_message_date_counts("wxid_bob").unwrap(),
-            Value::Object(want)
-        );
+        assert_eq!(acct.session_message_date_counts("wxid_bob").unwrap(), want);
     }
 }

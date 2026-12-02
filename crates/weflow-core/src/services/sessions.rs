@@ -11,6 +11,7 @@ use super::session_kind::{is_official, session_kind, SessionKind, NOT_FRIENDS};
 use super::*;
 use crate::chat_msg::{self, ChatMessage};
 use crate::contract::{Contact, ContactKind, Session};
+use weflow_native::stats::TableStats;
 use weflow_native::wcdb::Databases;
 
 fn first_str(row: &Value, keys: &[&str]) -> String {
@@ -191,9 +192,9 @@ impl ServiceHub {
             .collect();
         // 所有公众号的表在每个数据库的一次列表中找出，而不是为每个公众号搜一遍每个数据库的表结构；
         // 读不出表的会话保持原样，数据库列不出来时所有会话都保持原样
-        let stats: Vec<Option<Value>> = match wcdb.message_table_stats_of(&official) {
-            Ok(each) => each.into_iter().map(Result::ok).collect(),
-            Err(_) => vec![None; official.len()],
+        let stats: Vec<Vec<TableStats>> = match wcdb.message_table_stats_of(&official) {
+            Ok(each) => each.into_iter().map(Result::unwrap_or_default).collect(),
+            Err(_) => vec![Vec::new(); official.len()],
         };
         for (s, stats) in sessions
             .iter_mut()
@@ -201,29 +202,10 @@ impl ServiceHub {
             .zip(stats)
         {
             let name = s.username.clone();
-            let (mut total, mut latest_snapshot) = (0i64, 0i64);
-            if let Some(Value::Array(tables)) = stats {
-                for t in tables {
-                    let number = |key: &str| {
-                        t.get(key)
-                            .and_then(|v| {
-                                v.as_f64()
-                                    .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
-                            })
-                            .unwrap_or(0.0)
-                    };
-                    let c = number("count");
-                    if c.is_finite() && c > 0.0 {
-                        total += crate::num::saturating_i64(c.floor());
-                    }
-                    let l = number("last_timestamp");
-                    if l.is_finite() && crate::num::saturating_i64(l) > latest_snapshot {
-                        latest_snapshot = crate::num::saturating_i64(l.floor());
-                    }
-                }
-            }
+            let total: i64 = stats.iter().map(|t| t.count).sum();
+            let last_in_tables = stats.iter().filter_map(|t| t.times.last).max();
             // 置顶或取消置顶时 `sort_timestamp` 也会变，并没有新消息（#894），所以最新的时间不取它
-            let latest = s.last_timestamp.max(latest_snapshot);
+            let latest = s.last_timestamp.max(last_in_tables.unwrap_or(0));
             if latest > 0 {
                 s.last_timestamp = latest;
                 s.sort_timestamp = s.sort_timestamp.max(latest);
