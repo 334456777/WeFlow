@@ -1,4 +1,5 @@
-//! 合成账号上的年度报告和双人报告：一年里聊得最多的人、回复的快慢、渐渐不联系的好友，以及双方最常用的表情。
+//! 合成账号上的年度报告和双人报告：一年里聊得最多的人、回复的快慢、渐渐不联系的好友，
+//! 以及双人报告的第一次聊天、常用语和双方最常用的表情。
 //!
 //! 报告按本机的时区划分日子和年份，所以这里的消息时间都按本地时间给出，测试在哪个时区运行都一样。
 #![expect(clippy::unwrap_used, reason = "测试辅助函数用 panic 让测试失败")]
@@ -275,6 +276,175 @@ fn the_top_stickers_of_a_dual_report_take_an_address_wherever_one_is_known() {
             s.friend_top_emoji_url.as_deref()
         ),
         (Some(THEIRS), Some(1), Some("https://emoji.example/theirs"))
+    );
+}
+
+/// 双人报告只数这一年的表情：一样多时取先发的那个；消息和表情数据库里都没有地址时没有地址；
+/// 这一年没发过表情的一方没有最常用的表情。
+#[test]
+fn the_top_stickers_of_a_dual_report_count_one_year_and_keep_the_first_of_a_tie() {
+    const OLD: &str = "33333333333333333333333333333333";
+    const FIRST: &str = "44444444444444444444444444444444";
+    const SECOND: &str = "55555555555555555555555555555555";
+    let sticker = |id: i64, from: &'static str, at: i64, md5: &str| {
+        MsgSpec::text(id, from, at, &format!("<msg><emoji md5=\"{md5}\"/></msg>")).of_type(47)
+    };
+    let (new_year, summer) = (local(2023, 1, 1, 0), local(2023, 6, 1, 10));
+    let (_root, hub, _f) = common::custom_hub("report-dual-sticker-year", |f| {
+        f.session_db(&[session("wxid_pal", local(2024, 1, 1, 12))]);
+        f.message_shard(
+            0,
+            &[(
+                "wxid_pal",
+                vec![
+                    // 去年最后一小时发的三个，不算进今年
+                    sticker(1, "wxid_me", new_year - 3000, OLD),
+                    sticker(2, "wxid_me", new_year - 2000, OLD),
+                    sticker(3, "wxid_me", new_year - 1000, OLD),
+                    sticker(4, "wxid_me", summer, FIRST),
+                    MsgSpec::text(5, "wxid_pal", summer + 10, "nice"),
+                    sticker(6, "wxid_me", summer + 20, SECOND),
+                    sticker(7, "wxid_pal", local(2024, 1, 1, 12), OLD),
+                ],
+            )],
+        );
+    });
+    let s = hub.report_dual("wxid_pal", 2023, &[]).unwrap().stats;
+    assert_eq!(s.emoji_count, 2);
+    assert_eq!(
+        (
+            s.my_top_emoji_md5.as_deref(),
+            s.my_top_emoji_count,
+            s.my_top_emoji_url.as_deref()
+        ),
+        (Some(FIRST), Some(1), None)
+    );
+    assert_eq!(
+        (
+            s.friend_top_emoji_md5.as_deref(),
+            s.friend_top_emoji_count,
+            s.friend_top_emoji_url.as_deref()
+        ),
+        (None, None, None)
+    );
+}
+
+/// 双人报告的名字、头像、第一次聊天和今年的第一次聊天，以及去掉排除词后的常用语和各自独有的常用语。
+/// 账号的 wxid 带着后缀，名字和头像按裸 wxid 找到。
+#[test]
+fn a_dual_report_names_both_sides_and_shows_their_first_chats_and_phrases() {
+    const STICKER: &str = "66666666666666666666666666666666";
+    let new_year = local(2023, 1, 2, 10);
+    let (_root, hub, _f) = common::custom_hub("report-dual-first-chats", |f| {
+        f.contact_db(
+            &[
+                ContactSpec {
+                    avatar: "https://avatar.example/me",
+                    ..ContactSpec::new("wxid_me", 1, "Me")
+                },
+                ContactSpec {
+                    avatar: "https://avatar.example/pal",
+                    ..ContactSpec::new("wxid_pal", 1, "Pal")
+                },
+            ],
+            &[],
+        );
+        f.session_db(&[session("wxid_pal", new_year + 1000)]);
+        let mut messages = vec![
+            MsgSpec::text(1, "wxid_pal", local(2022, 12, 30, 9), "hello"),
+            MsgSpec::text(
+                2,
+                "wxid_me",
+                new_year,
+                &format!(
+                    "<msg><emoji md5=\"{STICKER}\" cdnurl=\"https://emoji.example/new\"/></msg>"
+                ),
+            )
+            .of_type(47),
+        ];
+        // 今年共 11 条：我说三次「收到」、两次「好的」，Pal 说两次「好的」、三次「哈哈」
+        let said = [
+            ("wxid_me", "收到"),
+            ("wxid_pal", "好的"),
+            ("wxid_me", "收到"),
+            ("wxid_pal", "哈哈"),
+            ("wxid_me", "好的"),
+            ("wxid_pal", "哈哈"),
+            ("wxid_me", "收到"),
+            ("wxid_pal", "好的"),
+            ("wxid_me", "好的"),
+            ("wxid_pal", "哈哈"),
+        ];
+        for (i, (from, text)) in (3..).zip(said) {
+            messages.push(MsgSpec::text(i, from, new_year + 60 * i, text));
+        }
+        f.message_shard(0, &[("wxid_pal", messages)]);
+    });
+    let d = hub
+        .report_dual("wxid_pal", 2023, &["哈哈".to_string()])
+        .unwrap();
+    assert_eq!(
+        (d.self_name.as_str(), d.self_avatar_url.as_deref()),
+        ("Me", Some("https://avatar.example/me"))
+    );
+    assert_eq!(
+        (d.friend_name.as_str(), d.friend_avatar_url.as_deref()),
+        ("Pal", Some("https://avatar.example/pal"))
+    );
+
+    let first = d.first_chat.unwrap();
+    assert_eq!(
+        (
+            first.content.as_str(),
+            first.is_sent_by_me,
+            first.sender_username.as_deref()
+        ),
+        ("hello", false, Some("wxid_pal"))
+    );
+    assert_eq!(d.first_chat_messages.len(), 10, "at most ten messages");
+    assert_eq!(d.first_chat_messages[0].sender_username, None);
+    assert_eq!(d.first_chat_messages[1].local_type, 47);
+
+    let year_first = d.year_first_chat.unwrap();
+    assert_eq!(
+        (
+            year_first.create_time,
+            year_first.create_time_str.as_str(),
+            year_first.is_sent_by_me,
+            year_first.friend_name.as_str(),
+            year_first.local_type,
+        ),
+        (new_year * 1000, "01/02 10:00", true, "Pal", 47)
+    );
+    assert_eq!(
+        (
+            year_first.emoji_md5.as_deref(),
+            year_first.emoji_cdn_url.as_deref()
+        ),
+        (Some(STICKER), Some("https://emoji.example/new"))
+    );
+    assert_eq!(year_first.first_three_messages.len(), 10);
+    assert_eq!(
+        year_first.first_three_messages[1].content, "收到",
+        "the year's own messages"
+    );
+
+    let phrases = |list: &[weflow_core::contract::PhraseCount]| -> Vec<(String, i64)> {
+        list.iter().map(|p| (p.phrase.clone(), p.count)).collect()
+    };
+    assert_eq!(
+        phrases(&d.top_phrases),
+        [("好的".to_string(), 4), ("收到".to_string(), 3)],
+        "the excluded word is left out"
+    );
+    assert_eq!(
+        phrases(&d.my_exclusive_phrases),
+        [("收到".to_string(), 3)],
+        "a phrase both sides say is nobody's own"
+    );
+    assert!(
+        d.friend_exclusive_phrases.is_empty(),
+        "the excluded word is not Pal's own phrase either"
     );
 }
 
