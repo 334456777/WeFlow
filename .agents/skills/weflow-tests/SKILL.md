@@ -1,6 +1,6 @@
 ---
 name: weflow-tests
-description: 给 WeFlow 的 Rust 代码写测试：选哪一层、用合成账号写端到端测试（tests/common、fixture 缺表时怎样补）、TestDir 与绑定的顺序、性质测试（proptest、property_cases、PROPTEST_CASES）、假模型服务、Kani 证明（只在 Linux 或 WSL、先 ulimit -v），以及测试辅助代码的 lint 和平台限定。写或改 Rust 测试、复现 bug、给解析或分页加性质测试、跑 Kani 时使用。
+description: 给 WeFlow 的 Rust 代码写测试：选哪一层、用合成账号写端到端测试（tests/common、fixture 缺表时怎样补）、TestDir 与绑定的顺序、性质测试（proptest、property_cases、PROPTEST_CASES）、假模型服务、Kani 证明（只在 Linux 或 WSL、先 ulimit -v）、用 cargo-fuzz 做模糊测试（fuzz/、种子语料、崩溃变成回归测试），以及测试辅助代码的 lint 和平台限定。写或改 Rust 测试、复现 bug、给解析或分页加性质测试、跑 Kani 或模糊测试时使用。
 ---
 
 # 写 Rust 测试
@@ -46,6 +46,29 @@ description: 给 WeFlow 的 Rust 代码写测试：选哪一层、用合成账�
 
   全部证明约 9 分钟；只跑一个时加 `--harness <名字>`。
 - 每个证明的输入上限写在它的注释里；`#[kani::unwind(n)]` 要比循环的最大次数多 1。加了新证明后在 Wiki [测试与基准#Kani 证明](https://github.com/334456777/WeFlow/wiki/测试与基准#kani-证明)的覆盖范围里补上。
+
+## 模糊测试
+
+[`fuzz/`](../../../fuzz/Cargo.toml) 是 cargo-fuzz 的目标，每个目标是 `fuzz_targets/` 下的一个文件，开头的 `//!` 写明输入的格式和检查的性质。
+
+- 只能在 Linux 或 macOS 上运行，Windows 上在 WSL 里运行，不在 CI 中运行。WSL 里把仓库复制到 WSL 自己的磁盘上再编译（见 [weflow-cross-platform](../weflow-cross-platform/SKILL.md#windows-上用-wsl)），命令前加 `RUSTC_WRAPPER=`。
+- `fuzz/` 是单独的工作区：命令都在 `fuzz/` 下运行，rustup 才会用 `fuzz/rust-toolchain.toml` 的 nightly（在仓库根目录运行时用的是稳定版，`-Zsanitizer` 报错）。第一次运行前 `cargo install cargo-fuzz --locked`。
+- 种子语料由 `cargo run --release --example seeds` 生成，写到 `fuzz/corpus/<目标>/seed-*`：来自基准账号的生成器和测试数据，不放真实数据。语料和崩溃的输入（`fuzz/artifacts/`）不进仓库。
+
+  ```sh
+  cd fuzz
+  cargo run --release --example seeds
+  cargo fuzz list
+  cargo fuzz run <目标> -- -max_total_time=600
+  ```
+
+  几个目标可以同时各开一个进程运行（先 `cargo fuzz build`，否则它们互相等编译的锁）。精简语料用 `cargo fuzz cmin <目标>`。
+- 默认的构建带溢出检查和调试断言，跑到第一个崩溃就停。崩溃在别处修、暂时修不了时，加 `-fork=2 -ignore_crashes=1` 继续找别的崩溃；要知道发布的构建会不会崩溃，加 `-O`（没有溢出检查，与发布的相同，用单独的 `--target-dir`）。
+- 跑出崩溃时：`cargo fuzz run <目标> artifacts/<目标>/crash-…` 复现（加 `RUST_BACKTRACE=1`），`cargo fuzz tmin <目标> <文件>` 缩小输入，再确认缩小后的输入仍在同一处崩溃。把缩小后的字节写成被测函数所在模块的普通 `#[test]`（Windows 上也能运行）再修；不属于手上工作或出在依赖里的，建 `bug` 标签的 issue，写上输入的十六进制。
+- 改了 `fuzz/` 后用稳定版的 clippy 检查，`fuzzing` 模块要设了 `cfg(fuzzing)` 才编译：`RUSTFLAGS="--cfg fuzzing" cargo +<根目录的版本> clippy --target-dir <另一个目录> --all-targets -- -D warnings`。
+- 目标只能用公开的接口；要用模块内部的函数时，加到 `weflow-native` 的 `fuzzing` 模块里转交，它只在 `cfg(fuzzing)` 下编译，普通构建的接口不变。
+- `fuzz/Cargo.toml` 的 `[patch.crates-io]` 与根目录的相同，`fuzz/Cargo.lock` 单独记录依赖的版本：根目录的补丁或依赖变了时同步改这两个文件，否则模糊测试用的是另一份依赖。
+- 内置的 C 代码（SILK SDK、SQLite、zstd）没有插桩：libFuzzer 看不到其中的覆盖，AddressSanitizer 也不检查它们的内存访问，只有让进程崩溃的输入才会报告。
 
 ## lint 和平台
 

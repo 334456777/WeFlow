@@ -10,6 +10,8 @@ pub mod db;
 pub mod entities;
 #[cfg(any(test, feature = "test-fixtures"))]
 pub mod fixture;
+#[cfg(fuzzing)]
+pub mod fuzzing;
 pub mod image_key_scan;
 mod kdf;
 mod leaf_scan;

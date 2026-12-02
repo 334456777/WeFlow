@@ -1,0 +1,5 @@
+# 语料（`examples/seeds.rs` 生成的种子和模糊测试加进去的输入）、崩溃的输入和覆盖率都只留在本机
+target
+corpus
+artifacts
+coverage

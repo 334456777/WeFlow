@@ -6,6 +6,8 @@ members = [
   "crates/weflow-cli",
   "crates/weflow-fake-model",
 ]
+# 模糊测试（#1536）是单独的工作区，用自己的 nightly 工具链和锁文件
+exclude = ["fuzz"]
 resolver = "2"
 
 [workspace.package]
@@ -23,8 +25,8 @@ missing_copy_implementations = "warn"
 missing_debug_implementations = "warn"
 # 每个公开项和每个 crate 根（包括测试、示例和构建脚本）都有文档注释（#915）
 missing_docs = "warn"
-# `cargo kani` 的证明（#501）用到的 `cfg(kani)`
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }
+# `cargo kani` 的证明（#501）用到的 `cfg(kani)`，`cargo fuzz` 的模糊测试（#1536）用到的 `cfg(fuzzing)`
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)', 'cfg(fuzzing)'] }
 # `unsafe fn` 写明调用者要保证什么；其中的每个不安全操作仍各写在自己的 `unsafe` 块里，并带 `SAFETY` 说明（#1113）
 unsafe_op_in_unsafe_fn = "warn"
 # 作用域里已有的名字不再写多余的路径限定（#1113）
