@@ -170,16 +170,18 @@ class Compare(unittest.TestCase):
             "group members g1@chatroom": (0, {"success": True, "data": {
                 "chatroomId": "g1@chatroom", "members": [{"username": "m_one"}, {"username": "m_two"}]}}),
             "chat messages g1@chatroom --limit 5000": (0, {"success": True, "data": [
-                {"localId": 4322, "localType": 1}, {"localId": 4321, "localType": 3}]}),
+                {"localId": 4322, "localType": 1, "createTime": 1700000002},
+                {"localId": 4321, "localType": 3, "createTime": 1700000001}]}),
             "group member g1@chatroom m_one": (0, {"success": True, "data": {}}),
-            "chat message g1@chatroom --local-id 4322": (0, {"success": True, "data": {}}),
-            "chat image-info g1@chatroom 4321": (0, {"success": True, "data": {}}),
+            "chat message g1@chatroom --local-id 4322 --create-time 1700000002": (0, {"success": True, "data": {}}),
+            "chat image-info g1@chatroom 4321 --create-time 1700000001": (0, {"success": True, "data": {}}),
         }
         old, new = self.binary("old", answers), self.binary("new", answers)
-        done = self.compare(old, new, "group member {group} {member}\nchat message {group} --local-id {message}\n"
-                                      "chat image-info {group} {image}\n")
+        done = self.compare(old, new, "group member {group} {member}\n"
+                                      "chat message {group} --local-id {message} --create-time {message_time}\n"
+                                      "chat image-info {group} {image} --create-time {image_time}\n")
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        for private in ("g1@chatroom", "m_one", "4321", "4322"):
+        for private in ("g1@chatroom", "m_one", "4321", "4322", "1700000001", "1700000002"):
             self.assertNotIn(private, done.stdout + done.stderr)
         # 没用到的占位符不问
         done = self.compare(old, new, "group member {group} {member}\n")
@@ -194,10 +196,11 @@ class Compare(unittest.TestCase):
             "chat messages g1@chatroom --limit 5000": (0, {"success": True, "data": []}),
         }
         old, new = self.binary("old", answers), self.binary("new", answers)
-        done = self.compare(old, new, "group member {group} {member}\nchat message {group} --local-id {message}\n"
-                                      "chat image-info {group} {image}\n")
+        done = self.compare(old, new, "group member {group} {member}\n"
+                                      "chat message {group} --local-id {message} --create-time {message_time}\n"
+                                      "chat image-info {group} {image} --create-time {image_time}\n")
         self.assertEqual(done.returncode, 1)
-        self.assertIn("{member}, {message}, {image}", done.stderr)
+        self.assertIn("{member}, {message}, {message_time}, {image}, {image_time}", done.stderr)
         self.assertNotIn("g1@chatroom", done.stdout + done.stderr)
         self.assertFalse((self.root / "new.json.log").exists())
 
