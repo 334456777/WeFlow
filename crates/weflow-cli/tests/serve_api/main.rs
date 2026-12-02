@@ -13,6 +13,9 @@
 )]
 
 mod biz;
+#[cfg(unix)]
+#[path = "../browser/mod.rs"]
+mod browser;
 mod commands;
 mod common;
 mod contract;

@@ -445,125 +445,173 @@ fn the_startup_message_gives_the_webui_address_with_the_token() {
     assert!(url.ends_with(&format!("/ui/?token={TOKEN}")), "{url}");
 }
 
+/// 启动时的 `server_started` 事件写出服务的地址、令牌是不是配置的、是否运行见解引擎（`--insight`
+/// 或配置的 `serve_insight`）和原图自动下载，以及有没有网页；有网页时还有带令牌的网页地址。
+/// 网页的版本号和正在下载的版本见 web_versions.rs，随机生成的令牌见 [`a_token_is_made_up_when_none_is_configured`]。
+#[test]
+fn the_startup_event_says_how_the_server_runs() {
+    let root = temp_root("started");
+    let server = start(&root, &["--api-token", TOKEN, "--api-only"]);
+    let url = format!("http://{}", server.addr);
+    assert!(url.starts_with("http://127.0.0.1:"), "{url}");
+    assert_eq!(
+        server.started,
+        json!({
+            "type": "server_started",
+            "url": url,
+            "tokenConfigured": true,
+            "insight": false,
+            "imageAutoDownload": false,
+            "ui": false,
+        })
+    );
+    drop(server);
+
+    let dist = webui(&root);
+    let server = start(
+        &root,
+        &[
+            "--api-token",
+            TOKEN,
+            "--insight",
+            "--ui-dir",
+            dist.to_str().unwrap(),
+        ],
+    );
+    let url = format!("http://{}", server.addr);
+    assert_eq!(
+        server.started,
+        json!({
+            "type": "server_started",
+            "url": url,
+            "tokenConfigured": true,
+            "insight": true,
+            "imageAutoDownload": false,
+            "ui": true,
+            "uiUrl": format!("{url}/ui/?token={TOKEN}"),
+        })
+    );
+    drop(server);
+
+    let (code, _, err) = run_cli(&root, &["config", "set", "serve_insight", "true"]);
+    assert_eq!(code, 0, "{err}");
+    let server = start(&root, &["--api-token", TOKEN, "--api-only"]);
+    assert_eq!(server.started["insight"], true);
+    assert_eq!(
+        server.request("GET", "/health", &[], "").json()["insight"],
+        true
+    );
+}
+
+/// 监听所有地址的服务警告它监听在本机以外，网页的地址仍用 127.0.0.1。
+/// 不在 Windows 上测：新的程序监听所有地址时，Windows 的防火墙会弹窗询问。
+#[cfg(unix)]
+#[test]
+fn a_server_on_all_addresses_warns_and_gives_its_page_on_127_0_0_1() {
+    use std::time::{Duration, Instant};
+
+    let root = temp_root("all-addresses");
+    let dist = webui(&root);
+    let server = start(
+        &root,
+        &[
+            "--api-token",
+            TOKEN,
+            "--host",
+            "0.0.0.0",
+            "--ui-dir",
+            dist.to_str().unwrap(),
+        ],
+    );
+    let url = server.started["url"].as_str().unwrap();
+    assert!(url.starts_with("http://0.0.0.0:"), "{url}");
+    let port = url.rsplit_once(':').unwrap().1;
+    assert_eq!(
+        server.started["uiUrl"],
+        format!("http://127.0.0.1:{port}/ui/?token={TOKEN}")
+    );
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !server
+        .stderr
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|line| line.contains("listens beyond this machine"))
+    {
+        assert!(
+            Instant::now() < deadline,
+            "no warning: {:?}",
+            server.stderr.lock().unwrap()
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// 在伪终端上启动 `weflow serve`（参数为 `extra`），打开浏览器的程序换成 `opener`（见 [`super::browser`]），
+/// 等到它的 `server_started` 事件。
+#[cfg(unix)]
+fn start_on_terminal(
+    root: &Path,
+    extra: &[&str],
+    opener: &super::browser::Opener,
+) -> super::common::Server {
+    use std::process::Stdio;
+    use std::time::Duration;
+
+    use super::common::{serve_command, Server};
+
+    let mut cmd = serve_command(root);
+    cmd.envs(opener.env())
+        .args(["--json", "serve", "--port", "0"])
+        .args(extra)
+        .stdout(Stdio::null());
+    let (child, events) = super::browser::spawn_on_terminal(cmd);
+    let started: Value = loop {
+        let event = events
+            .recv_timeout(Duration::from_secs(60))
+            .expect("serve started");
+        if event["type"] == "server_started" {
+            break event;
+        }
+    };
+    let addr = started["url"]
+        .as_str()
+        .unwrap()
+        .trim_start_matches("http://")
+        .to_string();
+    Server {
+        child,
+        addr,
+        home: root.to_path_buf(),
+        started,
+        stderr: std::sync::Arc::default(),
+    }
+}
+
 /// 在终端上启动的 `serve` 在默认浏览器中打开网页，地址带着令牌（#146）；带 `--no-browser` 时不打开。
-/// 打开浏览器的程序（macOS 上是 `open`，Linux 上是 `xdg-open`）换成测试自己的，它只记下要打开的地址。
-/// 服务的 stderr 是一个伪终端。不在 Windows 上测：`rundll32` 先从程序所在的文件夹和系统文件夹里找，换不掉。
 #[cfg(unix)]
 #[test]
 fn a_server_started_in_a_terminal_opens_the_webui_in_the_browser() {
-    use std::io::Read;
-    use std::os::fd::{FromRawFd, OwnedFd};
-    use std::os::unix::fs::PermissionsExt;
-    use std::process::Stdio;
     use std::time::{Duration, Instant};
 
-    use super::common::{serve_command, Server};
+    use super::browser::Opener;
     use super::stop;
 
     let root = temp_root("browser");
     let dist = webui(&root);
-    let bin = root.join("bin");
-    std::fs::create_dir_all(&bin).unwrap();
-    let opener = bin.join(if cfg!(target_os = "macos") {
-        "open"
-    } else {
-        "xdg-open"
-    });
-    std::fs::write(
-        &opener,
-        "#!/bin/sh\nprintf '%s\\n' \"$1\" >> \"$WEFLOW_TEST_OPENED\"\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(&opener, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let path = format!(
-        "{}:{}",
-        bin.display(),
-        std::env::var("PATH").unwrap_or_default()
-    );
+    let dist = dist.to_str().unwrap();
     for no_browser in [false, true] {
         let opened = root.join(format!("opened-{no_browser}.txt"));
-        let (mut master, mut slave) = (0, 0);
-        // SAFETY: `openpty` 把新打开的主设备和从设备的描述符写进两个局部变量；名字、终端设置和窗口大小都不要，
-        // 传空指针。
-        let made = unsafe {
-            libc::openpty(
-                &raw mut master,
-                &raw mut slave,
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-            )
-        };
-        assert_eq!(made, 0, "{}", std::io::Error::last_os_error());
-        // SAFETY: 两个描述符刚由 `openpty` 打开，只归这里所有，各交给一个值管理。
-        let (mut master, slave) = unsafe {
-            (
-                std::fs::File::from_raw_fd(master),
-                OwnedFd::from_raw_fd(slave),
-            )
-        };
-        let mut cmd = serve_command(&root);
-        cmd.env("PATH", &path)
-            .env("WEFLOW_TEST_OPENED", &opened)
-            .args([
-                "--json",
-                "serve",
-                "--port",
-                "0",
-                "--api-token",
-                TOKEN,
-                "--ui-dir",
-            ])
-            .arg(&dist)
-            .stdout(Stdio::null())
-            .stderr(Stdio::from(slave));
+        let opener = Opener::new(&root, opened.clone());
+        let mut extra = vec!["--api-token", TOKEN, "--ui-dir", dist];
         if no_browser {
-            cmd.arg("--no-browser");
+            extra.push("--no-browser");
         }
-        let mut child = cmd.spawn().unwrap();
-        // 这里留着的从设备的副本随命令丢弃，服务结束后读主设备才会结束
-        drop(cmd);
-        let (tx, rx) = std::sync::mpsc::channel::<String>();
-        std::thread::spawn(move || {
-            let mut text = String::new();
-            let mut buf = [0u8; 4096];
-            while let Ok(n) = master.read(&mut buf) {
-                if n == 0 {
-                    break;
-                }
-                text.push_str(&String::from_utf8_lossy(&buf[..n]));
-                while let Some(end) = text.find('\n') {
-                    let line: String = text.drain(..=end).collect();
-                    let _ = tx.send(line.trim_end().to_string());
-                }
-            }
-        });
-        let started: Value = loop {
-            let line = rx
-                .recv_timeout(Duration::from_secs(60))
-                .expect("serve started");
-            if let Ok(event) = serde_json::from_str::<Value>(&line) {
-                if event["type"] == "server_started" {
-                    break event;
-                }
-            }
-        };
-        let page = started["uiUrl"].as_str().unwrap().to_string();
+        let mut server = start_on_terminal(&root, &extra, &opener);
+        let page = server.started["uiUrl"].as_str().unwrap().to_string();
         assert!(page.ends_with(&format!("/ui/?token={TOKEN}")), "{page}");
         if no_browser {
             // 服务在开始回答请求之前就会打开浏览器；回答了之后再稍等，也没有打开
-            let server = Server {
-                child,
-                addr: page
-                    .trim_start_matches("http://")
-                    .split('/')
-                    .next()
-                    .unwrap()
-                    .to_string(),
-                home: root.to_path_buf(),
-                started,
-                stderr: std::sync::Arc::default(),
-            };
             assert_eq!(server.request("GET", "/health", &[], "").status, 200);
             std::thread::sleep(Duration::from_secs(1));
             assert!(!opened.exists(), "opened with --no-browser");
@@ -573,13 +621,57 @@ fn a_server_started_in_a_terminal_opens_the_webui_in_the_browser() {
                 assert!(Instant::now() < deadline, "the browser was not opened");
                 std::thread::sleep(Duration::from_millis(50));
             }
-            stop::end(&mut child);
+            stop::end(&mut server.child);
             assert_eq!(
                 std::fs::read_to_string(&opened).unwrap(),
                 format!("{page}\n")
             );
         }
     }
+}
+
+/// 网页只在服务的 stderr 是终端、有网页可显示、没有关掉打开浏览器时打开：stderr 是管道时、只运行命令 API 时、
+/// 配置里关掉了打开浏览器（`serve_open_browser`）时都不打开。
+#[cfg(unix)]
+#[test]
+fn the_webui_is_not_opened_off_a_terminal_without_a_page_or_when_turned_off() {
+    use std::time::Duration;
+
+    use super::browser::Opener;
+    use super::common::Server;
+
+    let root = temp_root("browser-not");
+    let dist = webui(&root);
+    let dist = dist.to_str().unwrap();
+    // 服务在开始回答请求之前就会打开浏览器；回答了之后再稍等，也没有打开
+    let not_opened = |server: &Server, opener: &Opener, case: &str| {
+        let status = server.request("GET", "/health", &[], "").status;
+        assert_eq!(status, 200, "{case}");
+        std::thread::sleep(Duration::from_secs(1));
+        assert_eq!(opener.opened(), Vec::<String>::new(), "{case}");
+    };
+
+    let opener = Opener::new(&root, root.join("opened-piped.txt"));
+    let server = start_env(
+        &root,
+        &["--api-token", TOKEN, "--ui-dir", dist],
+        &opener.env(),
+    );
+    assert_eq!(server.started["ui"], true);
+    not_opened(&server, &opener, "stderr is a pipe");
+    drop(server);
+
+    let opener = Opener::new(&root, root.join("opened-api-only.txt"));
+    let server = start_on_terminal(&root, &["--api-token", TOKEN, "--api-only"], &opener);
+    not_opened(&server, &opener, "--api-only");
+    drop(server);
+
+    let (code, _, err) = run_cli(&root, &["config", "set", "serve_open_browser", "false"]);
+    assert_eq!(code, 0, "{err}");
+    let opener = Opener::new(&root, root.join("opened-saved.txt"));
+    let server = start_on_terminal(&root, &["--api-token", TOKEN, "--ui-dir", dist], &opener);
+    assert_eq!(server.started["ui"], true);
+    not_opened(&server, &opener, "serve_open_browser false");
 }
 
 /// `serve --help` 写出令牌可以取自的环境变量名，从不写出变量里的令牌。
@@ -626,6 +718,57 @@ fn a_token_is_made_up_when_none_is_configured() {
         let r = server.request("GET", "/config/list?access_token=", &[], "");
         assert_eq!(r.status, 401, "{n}: {}", r.body);
     }
+}
+
+/// 命令行和环境变量都没有给出令牌时用配置的 `http_api_token`；各处的令牌都去掉首尾的空白（#808），
+/// 只有空白的配置同样当作没有。随机生成的令牌写在网页的地址里，用它可以调用命令 API。
+#[test]
+fn the_configured_token_applies_when_none_is_given() {
+    use super::common::Server;
+
+    let root = temp_root("saved-token");
+    let save = |value: &str| {
+        let (code, _, err) = run_cli(&root, &["config", "set", "http_api_token", value]);
+        assert_eq!(code, 0, "{value:?}: {err}");
+    };
+    let status = |server: &Server, token: &str| {
+        let auth = format!("Bearer {token}");
+        server
+            .request("GET", "/config/path", &[("Authorization", &auth)], "")
+            .status
+    };
+
+    save("  saved-token  ");
+    let server = start(&root, &["--api-only"]);
+    assert_eq!(server.started["tokenConfigured"], true);
+    assert!(server.started["generatedToken"].is_null());
+    assert_eq!(status(&server, "saved-token"), 200);
+    assert_eq!(status(&server, "other-token"), 401);
+    drop(server);
+    // 命令行和环境变量给出的令牌优先
+    let server = start(&root, &["--api-only", "--api-token", " flag-token "]);
+    assert_eq!(status(&server, "flag-token"), 200);
+    assert_eq!(status(&server, "saved-token"), 401);
+    drop(server);
+    let server = start_env(
+        &root,
+        &["--api-only"],
+        &[("WEFLOW_HTTP_TOKEN", "env-token")],
+    );
+    assert_eq!(server.started["tokenConfigured"], true);
+    assert_eq!(status(&server, "env-token"), 200);
+    assert_eq!(status(&server, "saved-token"), 401);
+    drop(server);
+
+    save("   ");
+    let dist = webui(&root);
+    let server = start(&root, &["--ui-dir", dist.to_str().unwrap()]);
+    assert_eq!(server.started["tokenConfigured"], false);
+    let generated = server.started["generatedToken"].as_str().unwrap();
+    assert_eq!(generated.len(), 32);
+    assert_eq!(status(&server, generated), 200);
+    let page = server.started["uiUrl"].as_str().unwrap();
+    assert!(page.ends_with(&format!("/ui/?token={generated}")), "{page}");
 }
 
 #[test]
