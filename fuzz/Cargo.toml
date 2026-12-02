@@ -1,4 +1,5 @@
-# 用 cargo-fuzz 对解析和解密的入口做模糊测试（#1536）：只在 Linux 和 macOS 上运行（Windows 上在 WSL 里），不进 CI。
+# 用 cargo-fuzz 对解析和解密的入口做模糊测试（#1536）：只在 Linux 和 macOS 上运行（Windows 上在 WSL 里），
+# 不在 CI 中运行，CI 只编译它（`ci.yml`）。
 # 它是单独的工作区，不属于根目录的工作区：在这个目录下运行时用自己的 nightly 工具链（`rust-toolchain.toml`），
 # 依赖的版本记在自己的 `Cargo.lock` 里。
 [package]
@@ -13,7 +14,6 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
-serde_json = { version = "1.0.140", features = ["preserve_order"] }
 weflow-core = { path = "../crates/weflow-core" }
 # 页解密的目标用测试的密钥和加密函数（`sqlcipher::testutil`）
 weflow-native = { path = "../crates/weflow-native", features = ["test-fixtures"] }
