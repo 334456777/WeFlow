@@ -1,20 +1,35 @@
-//! 双人报告。
+//! 双人报告：依次读出双方的名字和头像（[`Pair`]）、第一次聊天、数据库层的聊天统计、
+//! 逐条数出的双方最常用的表情（[`top_stickers`]）和常用语（[`Phrases`]），组成契约里的 [`DualReport`]。
 
+use std::cmp::Reverse;
 use std::collections::HashSet;
+use std::ops::ControlFlow;
 
 use chrono::{Datelike, Local, TimeZone, Timelike};
 use serde_json::{json, Value};
 
-use super::{checked_year, from_native, num, year_range};
+use super::{checked_year, from_native, num, read_batches, year_range};
 use crate::contract::{DualMessage, DualReport, DualStats, PhraseCount, YearFirstChat};
 use crate::error::{AppError, AppResult};
 use crate::message::emoji::percent_decode;
 use crate::message::xml::rx;
-use crate::num::i64_f64;
+use crate::num::{i64_f64, saturating_i32};
 use crate::services::{normalize_range, ServiceHub};
-use weflow_native::msg::Order;
-use weflow_native::msg_row::{Columns, MsgRow};
-use weflow_native::wcdb::Databases;
+use weflow_native::msg_row::MsgRow;
+use weflow_native::wcdb::{Databases, Wcdb};
+
+/// 表情消息的类型（`local_type`）。
+const STICKER_TYPE: i64 = 47;
+/// 第一次聊天和这一年的第一次聊天各列出最早的这么多条消息。
+const FIRST_MESSAGES: usize = 10;
+/// 数表情时每次从游标取的消息条数。
+const STICKER_BATCH: i32 = 500;
+/// 一方说了至少这么多次的话才可能是这一方独有的常用语。
+const EXCLUSIVE_MIN_COUNT: i64 = 2;
+/// 一句话的次数至少有这么大的比例出自一方，才是这一方独有的常用语。
+const EXCLUSIVE_SHARE: f64 = 0.75;
+/// 各自独有的常用语最多列出这么多条。
+const EXCLUSIVE_PHRASES: usize = 20;
 
 // ── 双人报告的表情辅助函数 ──
 
@@ -103,45 +118,6 @@ fn format_date_time(ms: i64) -> String {
 }
 
 impl ServiceHub {
-    fn first_messages(
-        &self,
-        wcdb: &weflow_native::wcdb::Wcdb,
-        session: &str,
-        limit: usize,
-        begin: i64,
-        end: i64,
-    ) -> Vec<MsgRow> {
-        let safe_begin = begin.max(0);
-        let safe_end = if end > 0 {
-            end
-        } else {
-            chrono::Utc::now().timestamp()
-        };
-        let Ok(cursor) = wcdb.open_message_cursor(
-            session,
-            crate::num::saturating_i32(limit.max(1)),
-            Order::OldestFirst,
-            crate::num::saturating_i32(safe_begin.max(0)),
-            crate::num::saturating_i32(safe_end.max(0)),
-            Columns::Lite,
-        ) else {
-            return Vec::new();
-        };
-        let mut rows: Vec<MsgRow> = Vec::new();
-        loop {
-            let Ok((batch, more)) = wcdb.fetch_message_batch(cursor) else {
-                break;
-            };
-            rows.extend(batch.into_iter().take(limit - rows.len()));
-            if !more || rows.len() >= limit {
-                break;
-            }
-        }
-        let _ = wcdb.close_message_cursor(cursor);
-        rows.truncate(limit);
-        rows
-    }
-
     /// 与好友 `friend` 在 `year` 年（`0` 为所有年份）的双人报告，常用语不含 `exclude_words`。
     ///
     /// # Errors
@@ -160,253 +136,329 @@ impl ServiceHub {
         // 报告先读好友的联系人信息，再读消息
         wcdb.prefetch(&[Databases::Contacts, Databases::Messages])
             .map_err(AppError::from_native)?;
-        let is_all = year == 0;
-        let (start, end) = year_range(year);
-
-        let display = |u: &str, fb: &str| -> String {
-            wcdb.display_names(&[u])
-                .ok()
-                .and_then(|m| {
-                    m.get(u)
-                        .and_then(Value::as_str)
-                        .filter(|s| !s.is_empty())
-                        .map(str::to_string)
-                })
-                .unwrap_or_else(|| fb.to_string())
-        };
-        let friend_name = display(friend, friend);
-        let mut my_name = display(&raw_wxid, &raw_wxid);
-        if my_name == raw_wxid && !cleaned.is_empty() && cleaned != raw_wxid {
-            my_name = display(&cleaned, &raw_wxid);
-        }
-        let candidates: Vec<String> = {
-            let mut seen = HashSet::new();
-            [friend.to_string(), raw_wxid.clone(), cleaned.clone()]
-                .into_iter()
-                .filter(|s| !s.is_empty() && seen.insert(s.clone()))
-                .collect()
-        };
-        let avatars = wcdb.avatar_urls(&candidates).ok();
-        let av = |k: &str| {
-            avatars
-                .as_ref()
-                .and_then(|m| m.get(k))
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string)
-        };
-        let self_avatar = av(&raw_wxid).or_else(|| av(&cleaned));
-        let friend_avatar = av(friend);
-
-        let message_view = |row: &MsgRow| -> DualMessage {
-            let create_ms = row.create_time.unwrap_or(0) * 1000;
-            let local_type = row.local_type;
-            let (md5, url) = if local_type == 47 {
-                emoji_of(&row.content)
-            } else {
-                (None, None)
-            };
-            DualMessage {
-                content: row.content.clone(),
-                is_sent_by_me: row.is_send,
-                sender_username: None,
-                create_time: create_ms,
-                create_time_str: format_date_time(create_ms),
-                local_type,
-                app_msg_kind: app_msg_kind_of(row),
-                emoji_md5: md5,
-                emoji_cdn_url: url,
-            }
-        };
+        let span = year_range(year);
+        let pair = self.dual_pair(&wcdb, friend, &raw_wxid, &cleaned);
 
         self.emit_progress("dual-report", "first messages…", 15, 100);
-        let first_rows = self.first_messages(&wcdb, friend, 10, 0, 0);
-        let first_chat = first_rows.first().map(|row| DualMessage {
-            sender_username: row.sender.clone(),
-            ..message_view(row)
-        });
-        let first_chat_messages: Vec<DualMessage> = first_rows.iter().map(&message_view).collect();
-
-        let mut year_first_chat = None;
-        if !is_all {
-            let rows = self.first_messages(&wcdb, friend, 10, start, end);
-            if let Some(first) = rows.first() {
-                let view = message_view(first);
-                year_first_chat = Some(YearFirstChat {
-                    create_time: view.create_time,
-                    create_time_str: view.create_time_str,
-                    content: view.content,
-                    is_sent_by_me: view.is_sent_by_me,
-                    friend_name: friend_name.clone(),
-                    first_three_messages: rows.iter().map(&message_view).collect(),
-                    local_type: view.local_type,
-                    app_msg_kind: view.app_msg_kind,
-                    emoji_md5: view.emoji_md5,
-                    emoji_cdn_url: view.emoji_cdn_url,
-                });
-            }
-        }
+        let (first_chat, first_chat_messages) = first_chat(&wcdb, friend);
+        // 所有年份的报告没有「这一年的第一次聊天」
+        let year_first_chat = if year == 0 {
+            None
+        } else {
+            year_first_chat(&wcdb, friend, span, &pair.friend_name)
+        };
 
         self.emit_progress("dual-report", "chat statistics…", 30, 100);
-        let (b, e) = normalize_range(start, end);
-        let mut cpp = wcdb.dual_report_stats(friend, b, e).map_err(|err| {
+        let (begin, end) = normalize_range(span.0, span.1);
+        let mut answer = wcdb.dual_report_stats(friend, begin, end).map_err(|err| {
             AppError::native(format!("failed to get dual-report statistics: {err}"))
         })?;
-        let counts = cpp
-            .get_mut("counts")
-            .map(Value::take)
-            .unwrap_or_else(|| json!({}));
-        let emoji_count = num(&counts["emoji"]);
+        let stats = dual_stats(&wcdb, friend, span, &mut answer);
+        let phrases = Phrases::from_native(&mut answer, exclude_words)?;
 
-        let (mut my_md5, mut my_url, mut my_count) = (None::<String>, None::<String>, -1i64);
-        let (mut fr_md5, mut fr_url, mut fr_count) = (None::<String>, None::<String>, -1i64);
-        // 只读数据库层只数表情的条数，双方最常用的表情在这里逐条扫描会话得出
-        if emoji_count > 0 {
-            let mut tally: Vec<(bool, String, Option<String>, i64)> = Vec::new();
-            if let Ok(cursor) = wcdb.open_message_cursor(
-                friend,
-                500,
-                Order::OldestFirst,
-                crate::num::saturating_i32(start.max(0)),
-                crate::num::saturating_i32(end.max(0)),
-                Columns::Lite,
-            ) {
-                loop {
-                    let Ok((rows, more)) = wcdb.fetch_message_batch(cursor) else {
-                        break;
-                    };
-                    for row in &rows {
-                        if row.local_type != 47 {
-                            continue;
-                        }
-                        let (Some(md5), url) = emoji_of(&row.content) else {
-                            continue;
-                        };
-                        let me = row.is_send;
-                        match tally.iter_mut().find(|t| t.0 == me && t.1 == md5) {
-                            Some(t) => {
-                                t.3 += 1;
-                                if t.2.is_none() {
-                                    t.2 = url;
-                                }
-                            }
-                            None => tally.push((me, md5, url, 1)),
-                        }
-                    }
-                    if !more {
-                        break;
-                    }
-                }
-                let _ = wcdb.close_message_cursor(cursor);
-            }
-            type TallyRow = (bool, String, Option<String>, i64);
-            let (mut my_top, mut fr_top): (Option<&TallyRow>, Option<&TallyRow>) = (None, None);
-            for t in &tally {
-                if t.0 {
-                    if my_top.is_none_or(|m| t.3 > m.3) {
-                        my_top = Some(t);
-                    }
-                } else if fr_top.is_none_or(|m| t.3 > m.3) {
-                    fr_top = Some(t);
-                }
-            }
-            if let Some(t) = my_top {
-                (my_md5, my_url, my_count) = (Some(t.1.clone()), t.2.clone(), t.3);
-            }
-            if let Some(t) = fr_top {
-                (fr_md5, fr_url, fr_count) = (Some(t.1.clone()), t.2.clone(), t.3);
+        let report = DualReport {
+            year,
+            self_name: pair.self_name,
+            self_avatar_url: pair.self_avatar,
+            friend_username: friend.to_string(),
+            friend_name: pair.friend_name,
+            friend_avatar_url: pair.friend_avatar,
+            first_chat,
+            first_chat_messages,
+            year_first_chat,
+            stats,
+            top_phrases: phrases.top,
+            my_exclusive_phrases: phrases.mine,
+            friend_exclusive_phrases: phrases.friend,
+            heatmap: from_native(&mut answer, "heatmap")?,
+            initiative: from_native(&mut answer, "initiative")?,
+            response: from_native(&mut answer, "response")?,
+            monthly: from_native(&mut answer, "monthly")?,
+            streak: from_native(&mut answer, "streak")?,
+        };
+        self.emit_progress("dual-report", "done", 100, 100);
+        Ok(report)
+    }
+
+    /// 双方的显示名和头像：依次读好友和配置的 wxid 的显示名，后者的名字就是 wxid 本身时再读裸 wxid 的；
+    /// 最后一次读出三人的头像。
+    fn dual_pair(&self, wcdb: &Wcdb, friend: &str, wxid: &str, cleaned: &str) -> Pair {
+        let name = |username: &str| {
+            self.contact_names(wcdb, &[username.to_string()])
+                .remove(username)
+        };
+        let friend_name = name(friend).unwrap_or_else(|| friend.to_string());
+        let mut self_name = name(wxid).unwrap_or_else(|| wxid.to_string());
+        if self_name == wxid && !cleaned.is_empty() && cleaned != wxid {
+            self_name = name(cleaned).unwrap_or_else(|| wxid.to_string());
+        }
+        let mut seen = HashSet::new();
+        let candidates: Vec<String> = [friend, wxid, cleaned]
+            .into_iter()
+            .filter(|s| !s.is_empty() && seen.insert(*s))
+            .map(str::to_string)
+            .collect();
+        let avatars = self.contact_avatars(wcdb, &candidates);
+        Pair {
+            self_avatar: avatars.get(wxid).or_else(|| avatars.get(cleaned)).cloned(),
+            friend_avatar: avatars.get(friend).cloned(),
+            self_name,
+            friend_name,
+        }
+    }
+}
+
+/// 双人报告的两个人：账号所有者和好友的显示名和头像。
+struct Pair {
+    self_name: String,
+    self_avatar: Option<String>,
+    friend_name: String,
+    friend_avatar: Option<String>,
+}
+
+// ── 第一次聊天 ──
+
+/// 会话 `session` 在 `begin` 到 `end`（秒；`end` 不大于 0 时到现在）之内最早的至多 [`FIRST_MESSAGES`] 条消息。
+fn first_messages(wcdb: &Wcdb, session: &str, (begin, end): (i64, i64)) -> Vec<MsgRow> {
+    let end = if end > 0 {
+        end
+    } else {
+        chrono::Utc::now().timestamp()
+    };
+    let mut rows: Vec<MsgRow> = Vec::new();
+    let size = saturating_i32(FIRST_MESSAGES);
+    read_batches(wcdb, session, size, (begin, end), |batch| {
+        rows.extend(batch.into_iter().take(FIRST_MESSAGES - rows.len()));
+        if rows.len() >= FIRST_MESSAGES {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        }
+    });
+    rows
+}
+
+/// 双人报告中的一条消息。发送者（`sender_username`）只有第一次聊天的那一条才写，这里不写。
+fn dual_message(row: &MsgRow) -> DualMessage {
+    let create_ms = row.create_time.unwrap_or(0) * 1000;
+    let (emoji_md5, emoji_cdn_url) = if row.local_type == STICKER_TYPE {
+        emoji_of(&row.content)
+    } else {
+        (None, None)
+    };
+    DualMessage {
+        content: row.content.clone(),
+        is_sent_by_me: row.is_send,
+        sender_username: None,
+        create_time: create_ms,
+        create_time_str: format_date_time(create_ms),
+        local_type: row.local_type,
+        app_msg_kind: app_msg_kind_of(row),
+        emoji_md5,
+        emoji_cdn_url,
+    }
+}
+
+/// 双方的第一次聊天：最早的那条消息（写发送者），以及最早的几条消息。
+fn first_chat(wcdb: &Wcdb, friend: &str) -> (Option<DualMessage>, Vec<DualMessage>) {
+    let rows = first_messages(wcdb, friend, (0, 0));
+    let first = rows.first().map(|row| DualMessage {
+        sender_username: row.sender.clone(),
+        ..dual_message(row)
+    });
+    (first, rows.iter().map(dual_message).collect())
+}
+
+/// 这一年（`span`）的第一次聊天，好友的名字是 `friend_name`；这一年没有消息时为 `None`。
+fn year_first_chat(
+    wcdb: &Wcdb,
+    friend: &str,
+    span: (i64, i64),
+    friend_name: &str,
+) -> Option<YearFirstChat> {
+    let rows = first_messages(wcdb, friend, span);
+    let first = dual_message(rows.first()?);
+    Some(YearFirstChat {
+        create_time: first.create_time,
+        create_time_str: first.create_time_str,
+        content: first.content,
+        is_sent_by_me: first.is_sent_by_me,
+        friend_name: friend_name.to_string(),
+        first_three_messages: rows.iter().map(dual_message).collect(),
+        local_type: first.local_type,
+        app_msg_kind: first.app_msg_kind,
+        emoji_md5: first.emoji_md5,
+        emoji_cdn_url: first.emoji_cdn_url,
+    })
+}
+
+// ── 聊天统计和最常用的表情 ──
+
+/// 聊天统计：取走数据库层回答（`answer`）中的 `counts`，加上逐条数出的双方最常用的表情（[`top_stickers`]）。
+fn dual_stats(wcdb: &Wcdb, friend: &str, span: (i64, i64), answer: &mut Value) -> DualStats {
+    let counts = answer
+        .get_mut("counts")
+        .map(Value::take)
+        .unwrap_or_else(|| json!({}));
+    let emoji_count = num(&counts["emoji"]);
+    // 只读数据库层只数表情的条数，双方最常用的表情在这里逐条扫描会话得出
+    let (mine, theirs) = if emoji_count > 0 {
+        top_stickers(wcdb, friend, span)
+    } else {
+        (None, None)
+    };
+    let (my_md5, my_url, my_count) = TopSticker::into_parts(mine.map(|t| t.or_stored_url(wcdb)));
+    let (fr_md5, fr_url, fr_count) = TopSticker::into_parts(theirs.map(|t| t.or_stored_url(wcdb)));
+    DualStats {
+        total_messages: num(&counts["total"]),
+        total_words: num(&counts["words"]),
+        image_count: num(&counts["image"]),
+        voice_count: num(&counts["voice"]),
+        emoji_count,
+        my_top_emoji_md5: my_md5,
+        my_top_emoji_url: my_url,
+        friend_top_emoji_md5: fr_md5,
+        friend_top_emoji_url: fr_url,
+        my_top_emoji_count: my_count,
+        friend_top_emoji_count: fr_count,
+    }
+}
+
+/// 逐条读会话 `friend` 在 `span` 之内的表情消息，数出账号所有者和好友各自最常用的表情；没有 md5 的表情不算。
+fn top_stickers(
+    wcdb: &Wcdb,
+    friend: &str,
+    span: (i64, i64),
+) -> (Option<TopSticker>, Option<TopSticker>) {
+    let (mut mine, mut theirs) = (StickerTally::default(), StickerTally::default());
+    read_batches(wcdb, friend, STICKER_BATCH, span, |rows| {
+        for row in rows.iter().filter(|row| row.local_type == STICKER_TYPE) {
+            if let (Some(md5), url) = emoji_of(&row.content) {
+                let tally = if row.is_send { &mut mine } else { &mut theirs };
+                tally.see(md5, url);
             }
         }
-        // 消息里没有地址的表情：用表情数据库中给它记的地址
-        let stored_url = |md5: &Option<String>| {
-            let url = wcdb.emoticon_cdn_url(md5.as_deref()?).ok()?;
-            (!url.is_empty()).then_some(url)
-        };
-        let my_url = my_url.or_else(|| stored_url(&my_md5));
-        let fr_url = fr_url.or_else(|| stored_url(&fr_md5));
-        let stats = DualStats {
-            total_messages: num(&counts["total"]),
-            total_words: num(&counts["words"]),
-            image_count: num(&counts["image"]),
-            voice_count: num(&counts["voice"]),
-            emoji_count,
-            my_top_emoji_md5: my_md5,
-            my_top_emoji_url: my_url,
-            friend_top_emoji_md5: fr_md5,
-            friend_top_emoji_url: fr_url,
-            my_top_emoji_count: (my_count >= 0).then_some(my_count),
-            friend_top_emoji_count: (fr_count >= 0).then_some(fr_count),
-        };
+        ControlFlow::Continue(())
+    });
+    (mine.top(), theirs.top())
+}
 
+/// 一方的一个表情：md5、地址和发了几次。
+struct TopSticker {
+    md5: String,
+    url: Option<String>,
+    count: i64,
+}
+
+impl TopSticker {
+    /// 消息里没有地址时，用表情数据库中给它记的地址。
+    fn or_stored_url(mut self, wcdb: &Wcdb) -> Self {
+        if self.url.is_none() {
+            self.url = wcdb
+                .emoticon_cdn_url(&self.md5)
+                .ok()
+                .filter(|url| !url.is_empty());
+        }
+        self
+    }
+
+    /// 契约里的 md5、地址和次数；没有表情时三者都为 `None`。
+    fn into_parts(top: Option<Self>) -> (Option<String>, Option<String>, Option<i64>) {
+        top.map_or((None, None, None), |t| (Some(t.md5), t.url, Some(t.count)))
+    }
+}
+
+/// 一方发的表情按 md5 计数，按第一次出现的顺序排列。
+#[derive(Default)]
+struct StickerTally(Vec<TopSticker>);
+
+impl StickerTally {
+    /// 数一个表情；先前数到的同一个表情还没有地址时，记下这一次的 `url`。
+    fn see(&mut self, md5: String, url: Option<String>) {
+        match self.0.iter_mut().find(|t| t.md5 == md5) {
+            Some(t) => {
+                t.count += 1;
+                if t.url.is_none() {
+                    t.url = url;
+                }
+            }
+            None => self.0.push(TopSticker { md5, url, count: 1 }),
+        }
+    }
+
+    /// 次数最多的表情；一样多时取先出现的。
+    fn top(self) -> Option<TopSticker> {
+        self.0
+            .into_iter()
+            .reduce(|best, t| if t.count > best.count { t } else { best })
+    }
+}
+
+// ── 常用语 ──
+
+/// 常用语：去掉排除词后双方的常用语，以及各自独有的常用语（[`exclusive`]）。
+struct Phrases {
+    top: Vec<PhraseCount>,
+    mine: Vec<PhraseCount>,
+    friend: Vec<PhraseCount>,
+}
+
+impl Phrases {
+    /// 依次取走数据库层回答（`answer`）中的 `phrases`、`myPhrases` 和 `friendPhrases`，去掉 `exclude_words`。
+    ///
+    /// # Errors
+    /// 回答中的常用语不符合契约类型时返回运行时错误。
+    fn from_native(answer: &mut Value, exclude_words: &[String]) -> AppResult<Self> {
         let exclude: HashSet<&str> = exclude_words.iter().map(String::as_str).collect();
-        let mut filter = |key: &str| -> AppResult<Vec<PhraseCount>> {
-            let list: Vec<PhraseCount> = from_native(&mut cpp, key)?.unwrap_or_default();
+        let mut kept = |key: &str| -> AppResult<Vec<PhraseCount>> {
+            let list: Vec<PhraseCount> = from_native(answer, key)?.unwrap_or_default();
             Ok(list
                 .into_iter()
                 .filter(|p| !exclude.contains(p.phrase.as_str()))
                 .collect())
         };
-        let (top_phrases, clean_my, clean_fr) = (
-            filter("phrases")?,
-            filter("myPhrases")?,
-            filter("friendPhrases")?,
-        );
-        let phrase_map = |list: &[PhraseCount]| -> Vec<(String, i64)> {
-            list.iter().map(|p| (p.phrase.clone(), p.count)).collect()
-        };
-        let (my_map, fr_map) = (phrase_map(&clean_my), phrase_map(&clean_fr));
-        let lookup = |m: &[(String, i64)], k: &str| {
-            m.iter()
-                .rev()
-                .find(|(p, _)| p == k)
-                .map(|(_, c)| *c)
-                .unwrap_or(0)
-        };
-        let exclusive = |own: &[(String, i64)], other: &[(String, i64)]| -> Vec<PhraseCount> {
-            let mut seen = HashSet::new();
-            let mut v: Vec<(String, i64)> = Vec::new();
-            for (phrase, _) in own {
-                if !seen.insert(phrase.clone()) {
-                    continue;
-                }
-                let c = lookup(own, phrase);
-                let total = c + lookup(other, phrase);
-                if c >= 2 && total > 0 && i64_f64(c) / i64_f64(total) >= 0.75 {
-                    v.push((phrase.clone(), c));
-                }
-            }
-            v.sort_by_key(|a| std::cmp::Reverse(a.1));
-            v.truncate(20);
-            v.into_iter()
-                .map(|(phrase, count)| PhraseCount { phrase, count })
-                .collect()
-        };
-        let my_excl = exclusive(&my_map, &fr_map);
-        let fr_excl = exclusive(&fr_map, &my_map);
-
-        let report = DualReport {
-            year,
-            self_name: my_name,
-            self_avatar_url: self_avatar,
-            friend_username: friend.to_string(),
-            friend_name,
-            friend_avatar_url: friend_avatar,
-            first_chat,
-            first_chat_messages,
-            year_first_chat,
-            stats,
-            top_phrases,
-            my_exclusive_phrases: my_excl,
-            friend_exclusive_phrases: fr_excl,
-            heatmap: from_native(&mut cpp, "heatmap")?,
-            initiative: from_native(&mut cpp, "initiative")?,
-            response: from_native(&mut cpp, "response")?,
-            monthly: from_native(&mut cpp, "monthly")?,
-            streak: from_native(&mut cpp, "streak")?,
-        };
-        self.emit_progress("dual-report", "done", 100, 100);
-        Ok(report)
+        let top = kept("phrases")?;
+        let mine = kept("myPhrases")?;
+        let theirs = kept("friendPhrases")?;
+        Ok(Self {
+            mine: exclusive(&mine, &theirs),
+            friend: exclusive(&theirs, &mine),
+            top,
+        })
     }
+}
+
+/// `own` 中这一方独有的常用语：说了至少 [`EXCLUSIVE_MIN_COUNT`] 次，
+/// 而且与另一方（`other`）合起来的次数中至少 [`EXCLUSIVE_SHARE`] 出自这一方；
+/// 按次数从多到少列出前 [`EXCLUSIVE_PHRASES`] 条。一份列表中有同一句话的几项时，按最后一项的次数算。
+fn exclusive(own: &[PhraseCount], other: &[PhraseCount]) -> Vec<PhraseCount> {
+    let count = |list: &[PhraseCount], phrase: &str| {
+        list.iter()
+            .rev()
+            .find(|p| p.phrase == phrase)
+            .map_or(0, |p| p.count)
+    };
+    let mut seen = HashSet::new();
+    let mut found: Vec<PhraseCount> = Vec::new();
+    for p in own {
+        if !seen.insert(p.phrase.as_str()) {
+            continue;
+        }
+        let said = count(own, &p.phrase);
+        let total = said + count(other, &p.phrase);
+        if said >= EXCLUSIVE_MIN_COUNT
+            && total > 0
+            && i64_f64(said) / i64_f64(total) >= EXCLUSIVE_SHARE
+        {
+            found.push(PhraseCount {
+                phrase: p.phrase.clone(),
+                count: said,
+            });
+        }
+    }
+    found.sort_by_key(|p| Reverse(p.count));
+    found.truncate(EXCLUSIVE_PHRASES);
+    found
 }
 
 #[cfg(test)]

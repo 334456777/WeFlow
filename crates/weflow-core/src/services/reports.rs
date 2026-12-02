@@ -1,14 +1,17 @@
 //! 年度报告（[`annual`]）和双人报告（[`dual`]）：两者共用的连接、读取和日期的辅助函数，以及可以生成报告的年份。
 
 use std::collections::HashSet;
+use std::ops::ControlFlow;
 
 use chrono::{Datelike, Local, NaiveDate, NaiveTime, TimeZone};
 use serde_json::Value;
 
 use super::session_kind::is_private_session;
 use super::*;
+use crate::num::saturating_i32;
 use weflow_native::msg::Order;
-use weflow_native::msg_row::Columns;
+use weflow_native::msg_row::{Columns, MsgRow};
+use weflow_native::wcdb::Wcdb;
 
 mod annual;
 mod dual;
@@ -138,7 +141,7 @@ impl DayStreak {
 }
 
 impl ServiceHub {
-    fn report_connect(&self) -> AppResult<(weflow_native::wcdb::Wcdb, String, String)> {
+    fn report_connect(&self) -> AppResult<(Wcdb, String, String)> {
         let profile = self.profile()?;
         let raw = profile
             .wxid
@@ -150,11 +153,7 @@ impl ServiceHub {
         Ok((wcdb, cleaned, raw))
     }
 
-    fn report_private_sessions(
-        &self,
-        wcdb: &weflow_native::wcdb::Wcdb,
-        cleaned: &str,
-    ) -> Vec<String> {
+    fn report_private_sessions(&self, wcdb: &Wcdb, cleaned: &str) -> Vec<String> {
         let rows = wcdb
             .sessions()
             .ok()
@@ -286,7 +285,7 @@ impl ServiceHub {
 
     fn aggregate_for_reports(
         &self,
-        wcdb: &weflow_native::wcdb::Wcdb,
+        wcdb: &Wcdb,
         ids: &[String],
         begin: i64,
         end: i64,
@@ -294,6 +293,39 @@ impl ServiceHub {
         let (b, e) = normalize_range(begin, end);
         wcdb.aggregate_stats(ids, b, e)
     }
+}
+
+/// 按发送时间从早到晚读会话 `sid` 在 `span`（起止秒数，`0` 为不限）之内的消息，每次从游标取 `batch` 条，
+/// 把取到的每一批交给 `see`；`see` 返回 [`ControlFlow::Break`] 时不再往下取。
+///
+/// 打不开游标时返回 `None`；取某一批失败时停在那里。
+fn read_batches(
+    wcdb: &Wcdb,
+    sid: &str,
+    batch: i32,
+    (start, end): (i64, i64),
+    mut see: impl FnMut(Vec<MsgRow>) -> ControlFlow<()>,
+) -> Option<()> {
+    let cursor = wcdb
+        .open_message_cursor(
+            sid,
+            batch,
+            Order::OldestFirst,
+            saturating_i32(start.max(0)),
+            saturating_i32(end.max(0)),
+            Columns::Lite,
+        )
+        .ok()?;
+    loop {
+        let Ok((rows, more)) = wcdb.fetch_message_batch(cursor) else {
+            break;
+        };
+        if see(rows).is_break() || !more {
+            break;
+        }
+    }
+    let _ = wcdb.close_message_cursor(cursor);
+    Some(())
 }
 
 #[cfg(test)]

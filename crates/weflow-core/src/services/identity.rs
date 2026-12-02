@@ -73,18 +73,27 @@ impl ServiceHub {
         texts(wcdb.display_names(usernames))
     }
 
-    /// [`Self::contact_names`]，以及有头像的人的头像地址。
+    /// `usernames` 中有头像的人的头像地址；读不出联系人时为空。
+    pub(super) fn contact_avatars(
+        &self,
+        wcdb: &weflow_native::wcdb::Wcdb,
+        usernames: &[String],
+    ) -> HashMap<String, String> {
+        if usernames.is_empty() {
+            return HashMap::new();
+        }
+        texts(wcdb.avatar_urls(usernames))
+    }
+
+    /// [`Self::contact_names`] 和 [`Self::contact_avatars`]。
     pub(super) fn names_and_avatars(
         &self,
         wcdb: &weflow_native::wcdb::Wcdb,
         usernames: &[String],
     ) -> (HashMap<String, String>, HashMap<String, String>) {
-        if usernames.is_empty() {
-            return (HashMap::new(), HashMap::new());
-        }
         (
-            texts(wcdb.display_names(usernames)),
-            texts(wcdb.avatar_urls(usernames)),
+            self.contact_names(wcdb, usernames),
+            self.contact_avatars(wcdb, usernames),
         )
     }
 

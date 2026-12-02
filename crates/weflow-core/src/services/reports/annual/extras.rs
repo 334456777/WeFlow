@@ -5,12 +5,12 @@
 
 use std::cmp::Reverse;
 use std::collections::HashMap;
+use std::ops::ControlFlow;
 
 use chrono::{DateTime, Datelike, Local, TimeZone, Timelike};
 use indexmap::IndexMap;
 use serde_json::Value;
-use weflow_native::msg::Order;
-use weflow_native::msg_row::{Columns, MsgRow};
+use weflow_native::msg_row::MsgRow;
 use weflow_native::quote::{reply_text, QUOTE};
 use weflow_native::wcdb::Wcdb;
 
@@ -18,8 +18,10 @@ use super::Owner;
 use crate::contract::PhraseCount;
 use crate::error::AppResult;
 use crate::message::transfer::is_same_wxid;
-use crate::num::{count_f64, i64_f64, saturating_i32, saturating_i64};
-use crate::services::reports::{fnum, from_native, num, parse_local_day, ymd, DayStreak};
+use crate::num::{count_f64, i64_f64, saturating_i64};
+use crate::services::reports::{
+    fnum, from_native, num, parse_local_day, read_batches, ymd, DayStreak,
+};
 use crate::services::{normalize_range, normalize_timestamp};
 
 /// 与上一条消息相隔超过这么多秒时开始新的一轮聊天。
@@ -309,7 +311,7 @@ pub(super) fn annual_extras(
     Ok(extras)
 }
 
-/// 按发送时间从早到晚读会话 `sid` 在 `span` 之内的消息，每次从游标取 `batch` 条。
+/// 按发送时间从早到晚读会话 `sid` 在 `span` 之内的消息（[`read_batches`]），每次从游标取 `batch` 条。
 /// 发送时间不为 0 的每条消息连同发送时间和本地时间（本地没有这个时刻时为 `None`）交给 `see`，
 /// 同时求出其中最长的连续聊天。
 ///
@@ -318,24 +320,11 @@ fn read_session(
     wcdb: &Wcdb,
     sid: &str,
     batch: i32,
-    (start, end): (i64, i64),
+    span: (i64, i64),
     mut see: impl FnMut(&MsgRow, i64, Option<DateTime<Local>>),
 ) -> Option<DayStreak> {
-    let cursor = wcdb
-        .open_message_cursor(
-            sid,
-            batch,
-            Order::OldestFirst,
-            saturating_i32(start.max(0)),
-            saturating_i32(end.max(0)),
-            Columns::Lite,
-        )
-        .ok()?;
     let mut streak = DayStreak::default();
-    loop {
-        let Ok((rows, more)) = wcdb.fetch_message_batch(cursor) else {
-            break;
-        };
+    read_batches(wcdb, sid, batch, span, |rows| {
         for row in &rows {
             let time = row.create_time.unwrap_or(0);
             if time == 0 {
@@ -347,11 +336,8 @@ fn read_session(
                 streak.see(at);
             }
         }
-        if !more {
-            break;
-        }
-    }
-    let _ = wcdb.close_message_cursor(cursor);
+        ControlFlow::Continue(())
+    })?;
     Some(streak)
 }
 
