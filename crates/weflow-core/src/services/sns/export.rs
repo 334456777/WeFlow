@@ -1,6 +1,6 @@
 //! 朋友圈的导出（`sns export`）：把时间线写成 json、html 或 arkmejson，可选同时保存媒体。
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use serde_json::{json, Map, Value};
@@ -11,7 +11,7 @@ use crate::error::{AppError, AppResult};
 use crate::fs_atomic::{copy_atomically, write_atomically};
 use crate::services::ServiceHub;
 use crate::sns::{self, CachedContact, SavedMedia};
-use weflow_native::wcdb::Databases;
+use weflow_native::wcdb::{Databases, Wcdb};
 
 /// `sns export` 写出什么。
 #[derive(Clone, Debug, Default)]
@@ -104,6 +104,181 @@ fn save_fetched(dir: &Path, stem: &str, fetched: SnsMediaFetch, is_video: bool) 
     written.then_some(name)
 }
 
+/// 导出时每次从时间线读的动态数。
+const EXPORT_PAGE: i32 = 50;
+
+/// 导出时同时下载的媒体或头像数。
+const DOWNLOADS_AT_ONCE: usize = 5;
+
+/// json 和 arkmejson 导出共有的两项：导出的时间和筛选动态的条件。
+#[derive(Debug)]
+struct ExportHeader {
+    /// 导出的时间，UTC。
+    export_time: String,
+    /// 只导出哪些 wxid、含有哪段文字的动态。
+    filters: Value,
+}
+
+/// 导出保存下来的媒体文件。
+#[derive(Debug)]
+struct ExportedMedia {
+    /// 每条动态的每个媒体保存下来的文件，与动态和它们的媒体一一对应。
+    saved: Vec<Vec<SavedMedia>>,
+    /// 保存下来的文件数。
+    count: usize,
+}
+
+impl ExportedMedia {
+    /// 还没有保存任何文件。
+    fn none(posts: &[SnsPost]) -> Self {
+        Self {
+            saved: posts
+                .iter()
+                .map(|p| vec![SavedMedia::default(); p.media.len()])
+                .collect(),
+            count: 0,
+        }
+    }
+
+    /// 记下 `task` 保存成的文件 `local`（相对导出文件夹的路径）。
+    fn record(&mut self, task: &MediaTask, local: String) {
+        self.count += 1;
+        let slot = self
+            .saved
+            .get_mut(task.post_idx)
+            .and_then(|s| s.get_mut(task.media_idx));
+        if let Some(slot) = slot {
+            match task.kind {
+                MediaKind::LivePhoto => slot.live = Some(local),
+                MediaKind::Image | MediaKind::Video => slot.file = Some(local),
+            }
+        }
+    }
+}
+
+/// 导出要保存的一个媒体文件。
+#[derive(Debug)]
+struct MediaTask {
+    /// 媒体的种类。
+    kind: MediaKind,
+    /// 它在服务器上的地址。
+    url: String,
+    /// 解密它的密钥。
+    key: Option<String>,
+    /// 它属于第几条动态。
+    post_idx: usize,
+    /// 它是这条动态的第几个媒体。
+    media_idx: usize,
+    /// 这条动态的 ID。
+    post_id: String,
+}
+
+impl MediaTask {
+    /// 保存时的文件名，不带扩展名：动态的 ID 和媒体的序号，实况照片的视频再加上 `_live`。
+    fn stem(&self) -> String {
+        let suffix = if self.kind == MediaKind::LivePhoto {
+            "_live"
+        } else {
+            ""
+        };
+        format!("{}_{}{suffix}", self.post_id, self.media_idx)
+    }
+}
+
+/// 导出保存的媒体是哪一种。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MediaKind {
+    /// 图片。
+    Image,
+    /// 视频。
+    Video,
+    /// 实况照片的视频，记在 [`SavedMedia::live`]。
+    LivePhoto,
+}
+
+impl MediaKind {
+    /// 内容类型认不出时，是否按视频以 `mp4` 为扩展名保存（[`media_extension`]）。
+    fn is_video(self) -> bool {
+        self != Self::Image
+    }
+}
+
+/// 要保存的媒体文件：每条动态的每个媒体和它的实况照片的视频，没有地址的不算。
+fn media_tasks(posts: &[SnsPost]) -> Vec<MediaTask> {
+    let mut tasks = Vec::new();
+    for (post_idx, post) in posts.iter().enumerate() {
+        for (media_idx, m) in post.media.iter().enumerate() {
+            let task = |kind: MediaKind, url: &str, key: Option<String>| MediaTask {
+                kind,
+                url: url.to_string(),
+                key,
+                post_idx,
+                media_idx,
+                post_id: post.id.clone(),
+            };
+            if !m.url.is_empty() {
+                let kind = if sns::is_video_url(&m.url) {
+                    MediaKind::Video
+                } else {
+                    MediaKind::Image
+                };
+                tasks.push(task(kind, &m.url, m.key.clone()));
+            }
+            if let Some(lp) = m.live_photo.as_ref().filter(|lp| !lp.url.is_empty()) {
+                let key = lp
+                    .key
+                    .clone()
+                    .filter(|k| !k.is_empty())
+                    .or_else(|| m.key.clone());
+                tasks.push(task(MediaKind::LivePhoto, &lp.url, key));
+            }
+        }
+    }
+    tasks
+}
+
+/// 动态的作者和他们的头像地址，每人一项，按第一次出现的顺序；没有头像地址的动态不算。
+fn unique_avatars(posts: &[SnsPost]) -> Vec<(String, String)> {
+    let mut unique: Vec<(String, String)> = Vec::new();
+    for p in posts {
+        let Some(avatar) = p.avatar_url.as_deref().filter(|a| !a.is_empty()) else {
+            continue;
+        };
+        if !unique.iter().any(|(user, _)| *user == p.username) {
+            unique.push((p.username.clone(), avatar.to_string()));
+        }
+    }
+    unique
+}
+
+/// 动态的作者，每人一项，按第一次出现的顺序。
+fn unique_usernames(posts: &[SnsPost]) -> Vec<String> {
+    let mut seen = BTreeSet::new();
+    posts
+        .iter()
+        .map(|p| p.username.as_str())
+        .filter(|u| seen.insert(u.to_string()))
+        .map(str::to_string)
+        .collect()
+}
+
+/// 建出文件夹 `dir`，连同它上面缺的各层。
+///
+/// # Errors
+/// 建不出来时返回运行时错误。
+fn create_dir(dir: &Path) -> AppResult<()> {
+    std::fs::create_dir_all(dir)
+        .map_err(|e| AppError::runtime(format!("failed to create {}: {e}", dir.display())))
+}
+
+/// 把 `data` 写成缩进的 JSON 文本。
+///
+/// # Errors
+/// 写不成 JSON 时返回运行时错误。
+fn pretty_json(data: &Value) -> AppResult<Vec<u8>> {
+    serde_json::to_vec_pretty(data).map_err(|e| AppError::runtime(format!("{e:#}")))
+}
+
 impl ServiceHub {
     /// 把时间线写成 json、html 或 arkmejson，可选同时下载媒体。
     ///
@@ -111,53 +286,15 @@ impl ServiceHub {
     /// 格式不是这三种之一时返回错误（这时什么都不创建）；朋友圈数据库读不出时返回错误（已读到的动态不写出）；
     /// 文件夹或文件写不进去时返回错误。
     pub async fn sns_export_timeline(&self, opts: &SnsExportOptions) -> AppResult<SnsExported> {
-        use futures::StreamExt;
-        let want_media = opts.export_media;
         let format = SnsExportFormat::parse(&opts.format)?;
-
-        std::fs::create_dir_all(&opts.output_dir).map_err(|e| {
-            AppError::runtime(format!(
-                "failed to create {}: {e}",
-                opts.output_dir.display()
-            ))
-        })?;
-        let usernames = &opts.usernames;
+        create_dir(&opts.output_dir)?;
         let keyword = opts.keyword.as_deref().filter(|k| !k.is_empty());
 
-        // 1. 逐页读出所有动态；各页按时间线的全序排列（先按时间、再按行 ID，从新到旧），
-        // 所以按偏移能读到每条动态，包括同一秒发的和没有时间的。导出中途新发的动态会让后面的页都后移一条，
-        // 结果是重复一条而不是漏掉一条：按行 ID（`tid`）去掉重复的。
         let wcdb = self.open_wcdb()?;
         // 导出先读动态，再从联系人中读作者的名字和头像
         wcdb.prefetch(&[Databases::Moments, Databases::Contacts])
             .map_err(AppError::from_native)?;
-        let mut posts: Vec<SnsPost> = Vec::new();
-        let mut loaded = std::collections::HashSet::new();
-        let page = 50;
-        let mut offset = 0i32;
-        self.emit_progress("sns", "loading Moments…", 0, 0);
-        loop {
-            let q = SnsTimelineQuery {
-                limit: page,
-                offset,
-                usernames: usernames.clone(),
-                keyword: keyword.map(str::to_string),
-                start: opts.start,
-                end: opts.end,
-            };
-            // 读不出的一页让导出以它的错误结束：已读到的几页不是完整的时间线
-            let batch = self.sns_timeline_with(&wcdb, &q)?;
-            if batch.is_empty() {
-                break;
-            }
-            let n = crate::num::saturating_i32(batch.len());
-            posts.extend(batch.into_iter().filter(|p| loaded.insert(p.tid.clone())));
-            self.emit_progress("sns", "loading Moments…", posts.len(), 0);
-            match offset.checked_add(n) {
-                Some(next) if n == page => offset = next,
-                _ => break,
-            }
-        }
+        let posts = self.load_export_posts(&wcdb, opts, keyword)?;
         if posts.is_empty() {
             return Ok(SnsExported {
                 file_path: PathBuf::new(),
@@ -166,264 +303,282 @@ impl ServiceHub {
             });
         }
 
-        // 2. 媒体：每条动态的每个媒体保存下来的文件
         let media_dir = opts.output_dir.join("media");
-        let mut media_count = 0usize;
-        let mut saved: Vec<Vec<SavedMedia>> = posts
-            .iter()
-            .map(|p| vec![SavedMedia::default(); p.media.len()])
-            .collect();
-        if want_media {
-            std::fs::create_dir_all(&media_dir).map_err(|e| {
-                AppError::runtime(format!("failed to create {}: {e}", media_dir.display()))
-            })?;
-            #[derive(Clone)]
-            struct Task {
-                kind: &'static str,
-                url: String,
-                key: Option<String>,
-                post_idx: usize,
-                media_idx: usize,
-                post_id: String,
-            }
-            let mut tasks = Vec::new();
-            for (pi, post) in posts.iter().enumerate() {
-                let post_id = post.id.clone();
-                for (mi, m) in post.media.iter().enumerate() {
-                    let url = m.url.clone();
-                    let key = m.key.clone();
-                    if !url.is_empty() {
-                        tasks.push(Task {
-                            kind: if sns::is_video_url(&url) {
-                                "video"
-                            } else {
-                                "image"
-                            },
-                            url: url.clone(),
-                            key: key.clone(),
-                            post_idx: pi,
-                            media_idx: mi,
-                            post_id: post_id.clone(),
-                        });
-                    }
-                    if let Some(lp) = m.live_photo.as_ref() {
-                        if !lp.url.is_empty() {
-                            tasks.push(Task {
-                                kind: "livephoto",
-                                url: lp.url.clone(),
-                                key: lp.key.clone().filter(|k| !k.is_empty()).or(key.clone()),
-                                post_idx: pi,
-                                media_idx: mi,
-                                post_id: post_id.clone(),
-                            });
-                        }
-                    }
-                }
-            }
-            let total = tasks.len();
-            let mut done = 0usize;
-            let media_dir_ref = &media_dir;
-            let results: Vec<(Task, Option<String>)> = futures::stream::iter(tasks)
-                .map(|task| async move {
-                    let is_video = task.kind == "video"
-                        || task.kind == "livephoto"
-                        || sns::is_video_url(&task.url);
-                    let suffix = if task.kind == "livephoto" {
-                        "_live"
-                    } else {
-                        ""
-                    };
-                    let stem = format!("{}_{}{}", task.post_id, task.media_idx, suffix);
-                    if let Some(name) = saved_media(media_dir_ref, &stem) {
-                        return (task, Some(format!("media/{name}")));
-                    }
-                    let saved = match self.sns_fetch_media(&task.url, task.key.as_deref()).await {
-                        Ok(fetched) => save_fetched(media_dir_ref, &stem, fetched, is_video),
-                        Err(_) => None,
-                    };
-                    (task, saved.map(|name| format!("media/{name}")))
-                })
-                .buffer_unordered(5)
-                .inspect(|_| {
-                    done += 1;
-                    self.emit_progress("sns-media", "downloading media", done, total);
-                })
-                .collect()
-                .await;
-            for (task, local) in results {
-                let Some(local) = local else { continue };
-                media_count += 1;
-                if let Some(s) = saved
-                    .get_mut(task.post_idx)
-                    .and_then(|s| s.get_mut(task.media_idx))
-                {
-                    if task.kind == "livephoto" {
-                        s.live = Some(local);
-                    } else {
-                        s.file = Some(local);
-                    }
-                }
-            }
-        }
+        let media = if opts.export_media {
+            self.save_export_media(&posts, &media_dir).await?
+        } else {
+            ExportedMedia::none(&posts)
+        };
+        let avatars = if format == SnsExportFormat::Html {
+            self.save_export_avatars(&posts, &media_dir).await?
+        } else {
+            HashMap::new()
+        };
 
-        // 2.5 头像（只用于 html）
-        let mut avatar_map: HashMap<String, String> = HashMap::new();
-        if format == SnsExportFormat::Html {
-            std::fs::create_dir_all(&media_dir).map_err(|e| {
-                AppError::runtime(format!("failed to create {}: {e}", media_dir.display()))
-            })?;
-            let mut unique: Vec<(String, String)> = Vec::new();
-            for p in &posts {
-                if let (u, Some(a)) = (
-                    p.username.as_str(),
-                    p.avatar_url.as_deref().filter(|a| !a.is_empty()),
-                ) {
-                    if !unique.iter().any(|(x, _)| x == u) {
-                        unique.push((u.to_string(), a.to_string()));
-                    }
-                }
-            }
-            let total = unique.len();
-            let media_dir_ref = &media_dir;
-            let fetched: Vec<(String, Option<String>)> = futures::stream::iter(unique)
-                .map(|(user, avatar)| async move {
-                    let stem = format!("avatar_{}", &md5_hex(user.as_bytes())[..8]);
-                    if let Some(name) = saved_media(media_dir_ref, &stem) {
-                        return (user, Some(format!("media/{name}")));
-                    }
-                    let saved = match self.sns_fetch_media(&avatar, None).await {
-                        Ok(fetched) => save_fetched(media_dir_ref, &stem, fetched, false),
-                        Err(_) => None,
-                    };
-                    (user, saved.map(|name| format!("media/{name}")))
-                })
-                .buffer_unordered(5)
-                .collect()
-                .await;
-            self.emit_progress("sns-avatar", "downloading avatars", total, total);
-            for (user, local) in fetched {
-                if let Some(l) = local {
-                    avatar_map.insert(user, l);
-                }
-            }
-        }
-
-        // 3. 输出文件：文件名用本地时间，与其他导出的页面一样；数据中的导出时间用 UTC
+        // 文件名用本地时间，与其他导出的页面一样；数据中的导出时间用 UTC
         let now_utc = chrono::Utc::now();
         let stamp = now_utc
             .with_timezone(&chrono::Local)
             .format("%Y-%m-%dT%H-%M-%S")
             .to_string();
-        let export_time = now_utc.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string();
-        let filters = json!({ "usernames": usernames, "keyword": keyword.unwrap_or("") });
-        let out_path = opts
+        let file_path = opts
             .output_dir
             .join(format!("朋友圈导出_{stamp}.{}", format.extension()));
-        match format {
-            SnsExportFormat::Json => {
-                let posts_json: Vec<Value> = posts
-                    .iter()
-                    .zip(&saved)
-                    .map(|(p, s)| export_post_json(p, s, false))
-                    .collect();
-                let data = json!({ "exportTime": export_time, "totalPosts": posts.len(), "filters": filters, "posts": posts_json });
-                let text = serde_json::to_string_pretty(&data)
-                    .map_err(|e| AppError::runtime(format!("{e:#}")))?;
-                std::fs::write(&out_path, text).map_err(|e| {
-                    AppError::runtime(format!("failed to write {}: {e}", out_path.display()))
-                })?;
-            }
-            SnsExportFormat::ArkmeJson => {
-                let mut identity_cache: HashMap<String, Option<Value>> = HashMap::new();
-                let uniq: Vec<String> = {
-                    let mut seen = std::collections::BTreeSet::new();
-                    posts
-                        .iter()
-                        .map(|p| p.username.as_str())
-                        .filter(|u| seen.insert(u.to_string()))
-                        .map(str::to_string)
-                        .collect()
-                };
-                let book = self.contact_book(&wcdb, &uniq);
-                let mut built = Vec::with_capacity(posts.len());
-                for (i, (post, saved)) in posts.iter().zip(&saved).enumerate() {
-                    let username = post.username.as_str();
-                    let author = self.contact_identity(&wcdb, &book, &mut identity_cache, username).unwrap_or_else(|| {
-                        json!({ "username": username, "wxid": username, "displayName": Some(post.nickname.as_str()).filter(|n| !n.is_empty()).unwrap_or(username) })
-                    });
-                    let (likes_detail, comments_detail) =
-                        self.arkme_interaction_details(&wcdb, &book, &mut identity_cache, post);
-                    let base = export_post_json(post, saved, true);
-                    let b = base.as_object().cloned().unwrap_or_default();
-                    let mut o = Map::new();
-                    for k in ["id", "username", "nickname"] {
-                        o.insert(k.into(), b.get(k).cloned().unwrap_or(Value::Null));
-                    }
-                    o.insert("author".into(), author);
-                    for k in [
-                        "createTime",
-                        "createTimeStr",
-                        "contentDesc",
-                        "type",
-                        "media",
-                        "likes",
-                        "comments",
-                        "location",
-                    ] {
-                        if let Some(v) = b.get(k) {
-                            o.insert(k.into(), v.clone());
-                        }
-                    }
-                    o.insert("likesDetail".into(), Value::Array(likes_detail));
-                    o.insert("commentsDetail".into(), Value::Array(comments_detail));
-                    built.push(Value::Object(o));
-                    if (i + 1) % 20 == 0 || i + 1 == posts.len() {
-                        self.emit_progress("sns-arkme", "building ArkmeJSON", i + 1, posts.len());
-                    }
-                }
-                let owner_wxid = Some(self.my_wxid_cleaned()).filter(|w| !w.is_empty());
-                let record_owner = match owner_wxid.as_deref() {
-                    Some(w) => self
-                        .contact_identity(&wcdb, &book, &mut identity_cache, w)
-                        .unwrap_or_else(|| json!({ "username": w, "wxid": w, "displayName": w })),
-                    None => json!({ "username": "", "wxid": "", "displayName": "" }),
-                };
-                let data = json!({
-                    "exportTime": export_time,
-                    "format": "arkmejson",
-                    "schemaVersion": "1.0.0",
-                    "recordOwner": record_owner,
-                    "mediaSelection": { "images": want_media, "livePhotos": want_media, "videos": want_media },
-                    "totalPosts": posts.len(),
-                    "filters": filters,
-                    "posts": built
-                });
-                let text = serde_json::to_string_pretty(&data)
-                    .map_err(|e| AppError::runtime(format!("{e:#}")))?;
-                std::fs::write(&out_path, text).map_err(|e| {
-                    AppError::runtime(format!("failed to write {}: {e}", out_path.display()))
-                })?;
-            }
-            SnsExportFormat::Html => {
-                let html = sns::generate_html(&posts, &saved, keyword, &avatar_map)
-                    .map_err(|e| AppError::runtime(format!("{e:#}")))?;
-                std::fs::write(&out_path, html).map_err(|e| {
-                    AppError::runtime(format!("failed to write {}: {e}", out_path.display()))
-                })?;
-            }
-        }
+        let header = ExportHeader {
+            export_time: now_utc.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string(),
+            filters: json!({ "usernames": opts.usernames, "keyword": keyword.unwrap_or("") }),
+        };
+        let contents = match format {
+            SnsExportFormat::Json => pretty_json(&timeline_json(&posts, &media.saved, &header))?,
+            SnsExportFormat::ArkmeJson => pretty_json(&self.arkme_json(
+                &wcdb,
+                &posts,
+                &media.saved,
+                &header,
+                opts.export_media,
+            ))?,
+            SnsExportFormat::Html => sns::generate_html(&posts, &media.saved, keyword, &avatars)
+                .map_err(|e| AppError::runtime(format!("{e:#}")))?,
+        };
+        std::fs::write(&file_path, contents).map_err(|e| {
+            AppError::runtime(format!("failed to write {}: {e}", file_path.display()))
+        })?;
         self.emit_progress("sns", "export finished", posts.len(), posts.len());
         Ok(SnsExported {
-            file_path: out_path,
+            file_path,
             post_count: posts.len(),
-            media_count,
+            media_count: media.count,
         })
+    }
+
+    /// 逐页读出要导出的所有动态。
+    ///
+    /// 各页按时间线的全序排列（先按时间、再按行 ID，从新到旧），
+    /// 所以按偏移能读到每条动态，包括同一秒发的和没有时间的。导出中途新发的动态会让后面的页都后移一条，
+    /// 结果是重复一条而不是漏掉一条：按行 ID（`tid`）去掉重复的。
+    ///
+    /// # Errors
+    /// 读不出的一页让导出以它的错误结束：已读到的几页不是完整的时间线。
+    fn load_export_posts(
+        &self,
+        wcdb: &Wcdb,
+        opts: &SnsExportOptions,
+        keyword: Option<&str>,
+    ) -> AppResult<Vec<SnsPost>> {
+        let mut q = SnsTimelineQuery {
+            limit: EXPORT_PAGE,
+            offset: 0,
+            usernames: opts.usernames.clone(),
+            keyword: keyword.map(str::to_string),
+            start: opts.start,
+            end: opts.end,
+        };
+        let mut posts: Vec<SnsPost> = Vec::new();
+        let mut loaded = HashSet::new();
+        self.emit_progress("sns", "loading Moments…", 0, 0);
+        loop {
+            let batch = self.sns_timeline_with(wcdb, &q)?;
+            if batch.is_empty() {
+                break;
+            }
+            let n = crate::num::saturating_i32(batch.len());
+            posts.extend(batch.into_iter().filter(|p| loaded.insert(p.tid.clone())));
+            self.emit_progress("sns", "loading Moments…", posts.len(), 0);
+            match q.offset.checked_add(n) {
+                Some(next) if n == EXPORT_PAGE => q.offset = next,
+                _ => break,
+            }
+        }
+        Ok(posts)
+    }
+
+    /// 把每条动态的媒体保存到 `media_dir`，每保存完一个报告一次进度。
+    ///
+    /// # Errors
+    /// `media_dir` 建不出来时返回运行时错误；取不到或写不进去的媒体不记下文件，不算错误。
+    async fn save_export_media(
+        &self,
+        posts: &[SnsPost],
+        media_dir: &Path,
+    ) -> AppResult<ExportedMedia> {
+        use futures::StreamExt;
+        create_dir(media_dir)?;
+        let tasks = media_tasks(posts);
+        let total = tasks.len();
+        let mut done = 0usize;
+        let results: Vec<(MediaTask, Option<String>)> = futures::stream::iter(tasks)
+            .map(|task| async move {
+                let local = self
+                    .export_media_file(
+                        media_dir,
+                        &task.stem(),
+                        &task.url,
+                        task.key.as_deref(),
+                        task.kind.is_video(),
+                    )
+                    .await;
+                (task, local)
+            })
+            .buffer_unordered(DOWNLOADS_AT_ONCE)
+            .inspect(|_| {
+                done += 1;
+                self.emit_progress("sns-media", "downloading media", done, total);
+            })
+            .collect()
+            .await;
+        let mut media = ExportedMedia::none(posts);
+        for (task, local) in results {
+            if let Some(local) = local {
+                media.record(&task, local);
+            }
+        }
+        Ok(media)
+    }
+
+    /// 把动态作者的头像保存到 `media_dir`（只用于 html），返回作者的 wxid 到头像文件的映射；取不到的头像不在其中。
+    ///
+    /// # Errors
+    /// `media_dir` 建不出来时返回运行时错误。
+    async fn save_export_avatars(
+        &self,
+        posts: &[SnsPost],
+        media_dir: &Path,
+    ) -> AppResult<HashMap<String, String>> {
+        use futures::StreamExt;
+        create_dir(media_dir)?;
+        let unique = unique_avatars(posts);
+        let total = unique.len();
+        let fetched: Vec<(String, Option<String>)> = futures::stream::iter(unique)
+            .map(|(user, avatar)| async move {
+                let stem = format!("avatar_{}", &md5_hex(user.as_bytes())[..8]);
+                let local = self
+                    .export_media_file(media_dir, &stem, &avatar, None, false)
+                    .await;
+                (user, local)
+            })
+            .buffer_unordered(DOWNLOADS_AT_ONCE)
+            .collect()
+            .await;
+        self.emit_progress("sns-avatar", "downloading avatars", total, total);
+        Ok(fetched
+            .into_iter()
+            .filter_map(|(user, local)| Some((user, local?)))
+            .collect())
+    }
+
+    /// 把 `url` 处的媒体保存到 `dir` 中以 `stem` 为名的文件，返回它相对导出文件夹的路径。
+    ///
+    /// 以前的导出已经保存过的不再下载；取不到或写不进去时为 `None`。`is_video` 见 [`save_fetched`]。
+    async fn export_media_file(
+        &self,
+        dir: &Path,
+        stem: &str,
+        url: &str,
+        key: Option<&str>,
+        is_video: bool,
+    ) -> Option<String> {
+        let name = match saved_media(dir, stem) {
+            Some(name) => name,
+            None => {
+                let fetched = self.sns_fetch_media(url, key).await.ok()?;
+                save_fetched(dir, stem, fetched, is_video)?
+            }
+        };
+        Some(format!("media/{name}"))
+    }
+
+    /// arkmejson 导出的内容：动态带上作者和点赞、评论的人的名字，以及这份记录属于哪个账号。
+    fn arkme_json(
+        &self,
+        wcdb: &Wcdb,
+        posts: &[SnsPost],
+        saved: &[Vec<SavedMedia>],
+        header: &ExportHeader,
+        want_media: bool,
+    ) -> Value {
+        let mut identity_cache: HashMap<String, Option<Value>> = HashMap::new();
+        let book = self.contact_book(wcdb, &unique_usernames(posts));
+        let mut built = Vec::with_capacity(posts.len());
+        for (i, (post, saved)) in posts.iter().zip(saved).enumerate() {
+            built.push(self.arkme_post(wcdb, &book, &mut identity_cache, post, saved));
+            if (i + 1) % 20 == 0 || i + 1 == posts.len() {
+                self.emit_progress("sns-arkme", "building ArkmeJSON", i + 1, posts.len());
+            }
+        }
+        let record_owner = self.arkme_record_owner(wcdb, &book, &mut identity_cache);
+        json!({
+            "exportTime": header.export_time,
+            "format": "arkmejson",
+            "schemaVersion": "1.0.0",
+            "recordOwner": record_owner,
+            "mediaSelection": { "images": want_media, "livePhotos": want_media, "videos": want_media },
+            "totalPosts": posts.len(),
+            "filters": header.filters,
+            "posts": built
+        })
+    }
+
+    /// arkmejson 导出中的一条动态：json 导出的各项，加上作者和点赞、评论的详情。
+    fn arkme_post(
+        &self,
+        wcdb: &Wcdb,
+        book: &HashMap<String, CachedContact>,
+        cache: &mut HashMap<String, Option<Value>>,
+        post: &SnsPost,
+        saved: &[SavedMedia],
+    ) -> Value {
+        let username = post.username.as_str();
+        let author = self.contact_identity(wcdb, book, cache, username).unwrap_or_else(|| {
+            json!({ "username": username, "wxid": username, "displayName": Some(post.nickname.as_str()).filter(|n| !n.is_empty()).unwrap_or(username) })
+        });
+        let (likes_detail, comments_detail) =
+            self.arkme_interaction_details(wcdb, book, cache, post);
+        let base = export_post_json(post, saved, true);
+        let b = base.as_object().cloned().unwrap_or_default();
+        let mut o = Map::new();
+        for k in ["id", "username", "nickname"] {
+            o.insert(k.into(), b.get(k).cloned().unwrap_or(Value::Null));
+        }
+        o.insert("author".into(), author);
+        for k in [
+            "createTime",
+            "createTimeStr",
+            "contentDesc",
+            "type",
+            "media",
+            "likes",
+            "comments",
+            "location",
+        ] {
+            if let Some(v) = b.get(k) {
+                o.insert(k.into(), v.clone());
+            }
+        }
+        o.insert("likesDetail".into(), Value::Array(likes_detail));
+        o.insert("commentsDetail".into(), Value::Array(comments_detail));
+        Value::Object(o)
+    }
+
+    /// arkmejson 导出的 `recordOwner`：账号自己的名字；读不到账号的 wxid 时各项为空。
+    fn arkme_record_owner(
+        &self,
+        wcdb: &Wcdb,
+        book: &HashMap<String, CachedContact>,
+        cache: &mut HashMap<String, Option<Value>>,
+    ) -> Value {
+        let owner_wxid = Some(self.my_wxid_cleaned()).filter(|w| !w.is_empty());
+        match owner_wxid.as_deref() {
+            Some(w) => self
+                .contact_identity(wcdb, book, cache, w)
+                .unwrap_or_else(|| json!({ "username": w, "wxid": w, "displayName": w })),
+            None => json!({ "username": "", "wxid": "", "displayName": "" }),
+        }
     }
 
     /// Arkme 导出用的一条动态的点赞和评论，每一项带着留下它的人的名字和头像。
     fn arkme_interaction_details(
         &self,
-        wcdb: &weflow_native::wcdb::Wcdb,
+        wcdb: &Wcdb,
         book: &HashMap<String, CachedContact>,
         cache: &mut HashMap<String, Option<Value>>,
         post: &SnsPost,
@@ -444,7 +599,7 @@ impl ServiceHub {
             (xml_likes, "xml")
         };
         let mut likes_detail = Vec::new();
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = HashSet::new();
         for like in like_candidates {
             let identity = like
                 .username
@@ -577,7 +732,7 @@ impl ServiceHub {
 
     fn contact_identity(
         &self,
-        wcdb: &weflow_native::wcdb::Wcdb,
+        wcdb: &Wcdb,
         book: &HashMap<String, CachedContact>,
         cache: &mut HashMap<String, Option<Value>>,
         username: &str,
@@ -622,6 +777,16 @@ impl ServiceHub {
         cache.insert(username.to_string(), v.clone());
         v
     }
+}
+
+/// json 导出的内容：`saved` 是每条动态的媒体保存下来的文件。
+fn timeline_json(posts: &[SnsPost], saved: &[Vec<SavedMedia>], header: &ExportHeader) -> Value {
+    let posts_json: Vec<Value> = posts
+        .iter()
+        .zip(saved)
+        .map(|(p, s)| export_post_json(p, s, false))
+        .collect();
+    json!({ "exportTime": header.export_time, "totalPosts": posts.len(), "filters": header.filters, "posts": posts_json })
 }
 
 /// 写进 JSON 和 Arkme JSON 导出的一条动态，带上它的媒体保存下来的文件 `saved`。
