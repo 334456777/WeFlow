@@ -96,6 +96,18 @@ impl Wcdb {
         Ok(())
     }
 
+    /// 见 [`Account::set_anomaly_observer`]；重新打开之后要重新设置。
+    pub fn set_anomaly_observer(
+        &mut self,
+        observer: crate::anomaly::AnomalyObserver,
+    ) -> Result<()> {
+        self.native
+            .as_mut()
+            .ok_or_else(|| anyhow!("WCDB is not connected"))?
+            .set_anomaly_observer(observer);
+        Ok(())
+    }
+
     /// 验证用 [`open_unchecked`](Self::open_unchecked) 打开的账号的密钥（解密 `session.db`）。
     ///
     /// # Errors
@@ -170,6 +182,21 @@ impl Wcdb {
     /// 见 [`Account::message_tables_by_name`]。
     pub fn message_tables_by_name(&self) -> Result<HashMap<String, Vec<crate::msg::MsgTable>>> {
         self.account()?.message_tables_by_name()
+    }
+
+    /// 见 [`Account::each_message`]。
+    pub fn each_message(
+        &self,
+        t: &crate::msg::MsgTable,
+        start: impl FnMut(),
+        each: impl FnMut(MsgRow),
+    ) -> Result<()> {
+        self.account()?.each_message(t, start, each)
+    }
+
+    /// 见 [`Account::schema_gaps`]。
+    pub fn schema_gaps(&self) -> Result<Vec<crate::schema::SchemaGap>> {
+        self.account()?.schema_gaps()
     }
 
     /// 见 [`Account::typed_before`]。

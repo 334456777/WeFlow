@@ -186,6 +186,8 @@ pub struct MsgSpec {
     pub sort_seq: Option<i64>,
     /// 消息的 `packed_info_data` 列（protobuf），其中有媒体文件的名字；没有时写 `NULL`。
     pub packed_info: Option<Vec<u8>>,
+    /// 代替 `content` 原样写进 `message_content` 的字节，如解压不出来的 zstd 数据。
+    pub raw_content: Option<Vec<u8>>,
 }
 
 impl MsgSpec {
@@ -202,7 +204,13 @@ impl MsgSpec {
             source: String::new(),
             sort_seq: None,
             packed_info: None,
+            raw_content: None,
         }
+    }
+    /// `message_content` 中原样写这些字节。
+    pub fn with_raw_content(mut self, bytes: &[u8]) -> Self {
+        self.raw_content = Some(bytes.to_vec());
+        self
     }
     /// 改用这个 `sort_seq`。
     pub fn with_sort_seq(mut self, sort_seq: i64) -> Self {
@@ -895,20 +903,32 @@ impl Fixture {
     /// 写入 `message/message_<n>.db`，其中是 `sessions` 中每个会话的消息。每次调用都重写整个文件，
     /// 不与已有的内容合并：一个分片的全部会话要在一次调用里给出。
     pub fn message_shard(&self, n: u32, sessions: &[(&str, Vec<MsgSpec>)]) {
-        self.message_db(&format!("message/message_{n}.db"), sessions);
+        self.message_db(&format!("message/message_{n}.db"), sessions, &[]);
+    }
+
+    /// 同 [`message_shard`](Self::message_shard)，但每张消息表都没有 `missing` 中的列，
+    /// 如同微信改了表结构；只能去掉没有索引的列（`status`、`source`、`packed_info_data` 等）。
+    pub fn message_shard_lacking(
+        &self,
+        n: u32,
+        sessions: &[(&str, Vec<MsgSpec>)],
+        missing: &[&str],
+    ) {
+        self.message_db(&format!("message/message_{n}.db"), sessions, missing);
     }
 
     /// 写入 `message/biz_message_<n>.db` 的 [`message_shard`](Self::message_shard)，
     /// 微信在这个数据库里保存公众号和服务通知的消息。
     pub fn biz_message_db(&self, n: u32, sessions: &[(&str, Vec<MsgSpec>)]) {
-        self.message_db(&format!("message/biz_message_{n}.db"), sessions);
+        self.message_db(&format!("message/biz_message_{n}.db"), sessions, &[]);
     }
 
-    fn message_db(&self, rel: &str, sessions: &[(&str, Vec<MsgSpec>)]) {
+    fn message_db(&self, rel: &str, sessions: &[(&str, Vec<MsgSpec>)], missing: &[&str]) {
         let sessions: Vec<(String, Vec<MsgSpec>)> = sessions
             .iter()
             .map(|(s, m)| (s.to_string(), m.clone()))
             .collect();
+        let missing: Vec<String> = missing.iter().map(|c| c.to_string()).collect();
         self.write(
             rel,
             plain_db_with(move |c: &Connection| {
@@ -928,8 +948,11 @@ impl Fixture {
                     c.execute_batch(&message_table_schema(&table)).unwrap();
                     for m in msgs {
                         let sender = if m.sender.is_empty() { 0 } else { id_of(c, m.sender) };
-                        let content: Box<dyn rusqlite::ToSql> =
-                            if m.compressed { Box::new(zstd::encode_all(m.content.as_bytes(), 1).unwrap()) } else { Box::new(m.content.clone()) };
+                        let content: Box<dyn rusqlite::ToSql> = match &m.raw_content {
+                            Some(raw) => Box::new(raw.clone()),
+                            None if m.compressed => Box::new(zstd::encode_all(m.content.as_bytes(), 1).unwrap()),
+                            None => Box::new(m.content.clone()),
+                        };
                         c.execute(
                             &format!(
                                 "insert into \"{table}\"(local_id, server_id, local_type, sort_seq, real_sender_id, create_time, status, message_content, source, \
@@ -939,6 +962,9 @@ impl Fixture {
                                     m.packed_info],
                         )
                         .unwrap();
+                    }
+                    for column in &missing {
+                        c.execute_batch(&format!("alter table \"{table}\" drop column {column}")).unwrap();
                     }
                 }
             }),

@@ -55,6 +55,7 @@ pub(super) const METHODS: &[(&str, Rule)] = &[
     ("config unset", Rule::Fixed(Delete)),
     ("config clear", Rule::Fixed(Delete)),
     ("config remove-profile", Rule::Fixed(Delete)),
+    ("db check", Rule::Fixed(Post)),
     ("db detect", Rule::Fixed(Get)),
     ("db scan", Rule::Fixed(Get)),
     ("db test", Rule::Fixed(Get)),

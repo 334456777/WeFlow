@@ -11,7 +11,9 @@ use rusqlite::types::ValueRef;
 use rusqlite::{Row, ToSql};
 use serde_json::Value;
 
+use crate::anomaly::Anomaly;
 use crate::db::{blob_to_string, Account};
+use crate::schema::{missing_columns, CONTACT};
 
 /// 不是个人的账号，不计入 `private` 的数量。
 const NOT_PRIVATE: &[&str] = &["medianote", "floatbottle", "qmessage", "qqmail", "fmessage"];
@@ -380,7 +382,13 @@ impl Account {
     ///
     /// 无法读取 `contact.db`（打开、解密或查询失败）。
     pub fn contacts(&self) -> Result<Vec<ContactDetails>> {
-        self.contact_query("select * from contact", &[], ContactDetails::reader)
+        self.contact_query("select * from contact", &[], |names| {
+            // 缺的列读作空值，查询不会失败，所以在这里报告
+            for column in missing_columns(&CONTACT, names.iter().copied()) {
+                self.observe(Anomaly::MissingColumn(CONTACT.name, column));
+            }
+            ContactDetails::reader(names)
+        })
     }
 
     /// `contact` 的全部行，保持微信保存的原样：每行是以列名为键的 JSON 对象，列和列的先后随微信的版本而不同。

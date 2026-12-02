@@ -8,7 +8,7 @@ use weflow_core::render::{field, labelled};
 use crate::cli::Commands;
 use crate::commands::cache::{cache_summary, CacheCommand, CacheSubcommand};
 use crate::commands::config::{ConfigCommand, ConfigSubcommand};
-use crate::commands::db::{DbCommand, DbSubcommand};
+use crate::commands::db::{check_summary, DbCommand, DbSubcommand};
 use crate::commands::image::{AutoDownloadSubcommand, ImageCommand, ImageSubcommand};
 use crate::commands::key::{keys_summary, KeyCommand, KeySubcommand};
 
@@ -22,6 +22,8 @@ pub(crate) enum Summary {
     /// `config set`、`unset`、`clear` 和 `remove-profile`，成功时不输出：配置文件的路径不是新信息。
     /// 键的拼写与 WeFlow 读取的某个键相近时指出那个键，`remove-profile` 没有确认时说明已取消。
     ConfigSaved,
+    /// `db check`：读了多少，以及未识别项。
+    DbCheck,
     /// `db detect`：只列出存在的数据目录。
     DbDetect,
     /// `db wxid`：找到的账号的 wxid。
@@ -65,6 +67,7 @@ impl Summary {
                     | ConfigSubcommand::RemoveProfile { .. },
             }) => Self::ConfigSaved,
             Commands::Db(DbCommand { command }) => match command {
+                DbSubcommand::Check => Self::DbCheck,
                 DbSubcommand::Detect => Self::DbDetect,
                 DbSubcommand::Wxid { .. } => Self::DbWxid,
                 _ => return None,
@@ -113,6 +116,7 @@ impl Summary {
                 ),
                 None => String::new(),
             }),
+            Self::DbCheck => check_summary(data, paint),
             Self::DbDetect => {
                 // 只列出存在的目录，标签写成保存它的设置的名字（`db_path:`）
                 let found: Vec<&str> = data["candidates"]

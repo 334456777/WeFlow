@@ -745,6 +745,7 @@ mod tests {
                 start: None,
                 end: None,
                 sender_filter: None,
+                unrecognized: None,
             };
             let cursor = wcdb
                 .open_message_cursor(
@@ -826,6 +827,7 @@ mod tests {
             start: None,
             end: None,
             sender_filter: None,
+            unrecognized: None,
         };
         let as_is: &WithFinisher<'_, Vec<ExportMsg>> = &|body| body(&mut |msgs| msgs);
         let mut changes = 0u64;

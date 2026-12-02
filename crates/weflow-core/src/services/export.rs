@@ -155,8 +155,11 @@ impl ServiceHub {
     ) -> AppResult<(weflow_native::wcdb::Wcdb, Vec<crate::message::ExportMsg>)> {
         let (wcdb, my_wxid) = self.export_open(req)?;
         // 按导出游标的顺序，与流式导出写出的顺序相同
-        let collected =
-            export_stream::collect_export_messages(&wcdb, req, &collect_options(req, &my_wxid))?;
+        let collected = export_stream::collect_export_messages(
+            &wcdb,
+            req,
+            &collect_options(req, &my_wxid, self.unrecognized()),
+        )?;
         if collected.is_empty() {
             return Err(no_messages(req));
         }
@@ -172,7 +175,7 @@ impl ServiceHub {
         out: &Path,
     ) -> AppResult<crate::contract::MessagesExported> {
         let (wcdb, my_wxid) = self.export_open(req)?;
-        let opts = collect_options(req, &my_wxid);
+        let opts = collect_options(req, &my_wxid, self.unrecognized());
         let format = req.format.to_ascii_lowercase();
         let before = file_stamp(out);
         let render_ahead =
@@ -437,6 +440,7 @@ fn again_if_keys_changed<T>(mut export: impl FnMut() -> AppResult<T>) -> AppResu
 fn collect_options<'a>(
     req: &'a MessageExportRequest,
     my_wxid: &'a str,
+    unrecognized: &'a crate::unrecognized::Unrecognized,
 ) -> crate::message::CollectOptions<'a> {
     crate::message::CollectOptions {
         session_id: &req.session_id,
@@ -444,6 +448,7 @@ fn collect_options<'a>(
         start: req.start,
         end: req.end,
         sender_filter: req.sender.as_deref(),
+        unrecognized: Some(unrecognized),
     }
 }
 

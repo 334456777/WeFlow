@@ -119,6 +119,11 @@ impl ServiceHub {
     ) -> AppResult<Vec<Session>> {
         let raw = wcdb.sessions().map_err(AppError::from_native)?;
         let rows = raw.as_array().cloned().unwrap_or_default();
+        // 每行的列都相同，看第一行就够了；缺的列在下面读作空值
+        if let Some(first) = rows.first() {
+            self.unrecognized()
+                .note_row_columns(&weflow_native::schema::SESSION_TABLE, first);
+        }
         let openim_ids: Vec<String> = rows
             .iter()
             .map(|r| first_str(r, &["username"]).trim().to_string())

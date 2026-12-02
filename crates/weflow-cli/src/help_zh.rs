@@ -184,6 +184,7 @@ const HELP: &[(&str, &str)] = &[
     ("Find WeChat data directories on this computer", "查找本机上的微信数据目录"),
     ("Scan a folder for WeChat account directories", "扫描文件夹中的微信账号目录"),
     ("Open the configured database with the key and show a short summary", "用密钥打开已配置的数据库并显示简要信息"),
+    ("Scan the whole account for message types and tables WeFlow does not recognize; the result has no chat data", "扫描整个账号，列出 WeFlow 不认识的消息类型和表结构；结果不含聊天数据"),
     ("List conversations, newest first", "列出会话，最新在前"),
     ("Maximum number of sessions; 0 means all", "最多返回的会话数；0 表示全部"),
     ("A page of a conversation's messages", "某个会话的一页消息"),

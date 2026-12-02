@@ -758,7 +758,10 @@ pub(super) fn contract(zh: bool) -> &'static Contract {
             data.insert("web use", of(generator.subschema_for::<WebChosen>()));
             data.insert("web update", of(generator.subschema_for::<WebUpdated>()));
             data.insert("web prune", of(generator.subschema_for::<WebPruned>()));
-            use weflow_core::contract::{DbKey, DbScan, ImageKeys, ImageMemKey, WeChatProcesses};
+            use weflow_core::contract::{
+                DbCheck, DbKey, DbScan, ImageKeys, ImageMemKey, WeChatProcesses,
+            };
+            data.insert("db check", of(generator.subschema_for::<DbCheck>()));
             data.insert("db scan", of(generator.subschema_for::<DbScan>()));
             data.insert("key db", of(generator.subschema_for::<DbKey>()));
             data.insert("key image", of(generator.subschema_for::<ImageKeys>()));

@@ -90,6 +90,8 @@ pub struct Account {
     read_connections: std::sync::atomic::AtomicUsize,
     /// 因快照过期而重新执行的查询数（见 [`Account::stale_reruns`]）。
     stale_reruns: std::sync::atomic::AtomicUsize,
+    /// 收到读取时遇到的 [`Anomaly`](crate::anomaly::Anomaly)（见 [`Account::set_anomaly_observer`]）。
+    pub(crate) anomaly_observer: Option<crate::anomaly::AnomalyObserver>,
 }
 
 /// 只显示数据库所在的位置，不显示密钥。
@@ -173,6 +175,7 @@ impl Account {
             my_wxid: None,
             read_connections: std::sync::atomic::AtomicUsize::new(1),
             stale_reruns: Default::default(),
+            anomaly_observer: None,
         })
     }
 
@@ -283,7 +286,11 @@ impl Account {
                         )));
                     }
                 }
-                other => return other,
+                Err(e) => {
+                    self.observe_failure(path, &e);
+                    return Err(e);
+                }
+                read => return read,
             }
         }
     }

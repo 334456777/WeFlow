@@ -982,7 +982,7 @@ impl ServiceHub {
                 if !sender.is_empty() && !matches(&sender, &mut cache) {
                     continue;
                 }
-                let msg = chat_msg::map_msg_row(row, &table_name, &my_wxid);
+                let msg = self.chat_message(row, &table_name, &my_wxid);
                 if matches(msg.sender_username.as_deref().unwrap_or(""), &mut cache) {
                     out.push(msg);
                 }
@@ -1067,7 +1067,7 @@ impl ServiceHub {
                 if !sender.is_empty() && !is_match(&sender, &mut cache) {
                     continue;
                 }
-                let msg = chat_msg::map_msg_row(row, &table_name, &my_wxid);
+                let msg = self.chat_message(row, &table_name, &my_wxid);
                 if !is_match(msg.sender_username.as_deref().unwrap_or(""), &mut cache) {
                     continue;
                 }

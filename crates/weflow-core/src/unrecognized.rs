@@ -1,0 +1,422 @@
+//! 未识别项的登记处（#1532）：读取和导出遇到不认识的消息类型、读不出的内容，或者缺少的表和列时，按形状登记并计数，
+//! 每种形状第一次出现时在 stderr 打一行（[`Announce`]）。`weflow db check` 扫描整个账号，用同样的形状列出结果。
+//!
+//! 只登记形状：`local_type` 和 `<type>` 的值、XML 中出现的标签名（见 `message::shape`）、缺少的表名和列名（取自
+//! [`weflow_native::schema`] 的清单）、种类和次数。不登记 wxid、会话名、真实的表名、消息的文字和时间，所以
+//! [`Unrecognized::snapshot`] 的内容可以直接贴到公开的 issue 里。
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex};
+
+use serde_json::{json, Value};
+use weflow_native::anomaly::{Anomaly, AnomalyObserver};
+use weflow_native::schema::{missing_in_row, KnownTable, SchemaGap};
+
+use crate::contract::{UnrecognizedItem, UnrecognizedKind};
+use crate::message::kind::{unlisted_in, Unlisted};
+use crate::message::shape::xml_shape;
+use crate::message::xml::MsgXml;
+use crate::sync::MutexExt;
+
+/// 每种形状最多记下的标签名数。
+const MAX_TAGS: usize = 64;
+
+/// 一种未识别项的形状，即登记时去重的键；顺序就是 [`Unrecognized::snapshot`] 列出的顺序。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Shape {
+    LocalType(i64),
+    AppType(i64),
+    /// 消息的基本类型（`local_type` 的低 32 位）。
+    MessageXml(i64),
+    /// 表名。
+    MissingTable(&'static str),
+    /// 表名和列名。
+    MissingColumn(&'static str, &'static str),
+    CompressedContent,
+    OddCell,
+}
+
+impl Shape {
+    fn item(self, count: u64, tags: &BTreeSet<String>) -> UnrecognizedItem {
+        let (kind, local_type, app_type, table, column) = match self {
+            Self::LocalType(t) => (UnrecognizedKind::LocalType, Some(t), None, None, None),
+            Self::AppType(t) => (UnrecognizedKind::AppType, None, Some(t), None, None),
+            Self::MessageXml(t) => (UnrecognizedKind::MessageXml, Some(t), None, None, None),
+            Self::MissingTable(table) => (
+                UnrecognizedKind::MissingTable,
+                None,
+                None,
+                Some(table),
+                None,
+            ),
+            Self::MissingColumn(table, column) => (
+                UnrecognizedKind::MissingColumn,
+                None,
+                None,
+                Some(table),
+                Some(column),
+            ),
+            Self::CompressedContent => {
+                (UnrecognizedKind::CompressedContent, None, None, None, None)
+            }
+            Self::OddCell => (UnrecognizedKind::OddCell, None, None, None, None),
+        };
+        UnrecognizedItem {
+            kind,
+            local_type,
+            app_type,
+            table: table.map(str::to_string),
+            column: column.map(str::to_string),
+            tags: tags.iter().cloned().collect(),
+            count,
+        }
+    }
+}
+
+/// 一种形状遇到的次数和见过的标签名。
+#[derive(Debug, Default)]
+struct Seen {
+    count: u64,
+    tags: BTreeSet<String>,
+}
+
+impl Seen {
+    fn add(&mut self, count: u64, tags: BTreeSet<String>) {
+        self.count = self.count.saturating_add(count);
+        let room = MAX_TAGS.saturating_sub(self.tags.len());
+        let new: Vec<String> = tags
+            .into_iter()
+            .filter(|tag| !self.tags.contains(tag))
+            .take(room)
+            .collect();
+        self.tags.extend(new);
+    }
+}
+
+/// 第一次遇到某种形状时是否在 stderr 打一行。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Announce {
+    /// 打一行：带 `--json` 时是 `unrecognized` 事件，否则是给人看的一行。
+    Stderr,
+    /// 不打，结果另外列出（如 `db check`）。
+    Quiet,
+}
+
+/// 未识别项的登记处，可以在线程之间共用。
+#[derive(Debug)]
+pub struct Unrecognized {
+    seen: Mutex<BTreeMap<Shape, Seen>>,
+    announce: Announce,
+}
+
+impl Default for Unrecognized {
+    /// 第一次遇到某种形状时在 stderr 打一行的空登记处。
+    fn default() -> Self {
+        Self::new(Announce::Stderr)
+    }
+}
+
+impl Unrecognized {
+    /// 空的登记处。
+    pub fn new(announce: Announce) -> Self {
+        Self {
+            seen: Mutex::default(),
+            announce,
+        }
+    }
+
+    /// 当前登记的全部未识别项，按种类和值排列。
+    pub fn snapshot(&self) -> Vec<UnrecognizedItem> {
+        self.seen
+            .lock_or_panic()
+            .iter()
+            .map(|(shape, seen)| shape.item(seen.count, &seen.tags))
+            .collect()
+    }
+
+    /// 是否还没有登记任何未识别项。
+    pub fn is_empty(&self) -> bool {
+        self.seen.lock_or_panic().is_empty()
+    }
+
+    /// 把数据库层遇到的 [`Anomaly`] 登记到 `registry` 的观察者，见
+    /// [`Wcdb::set_anomaly_observer`](weflow_native::wcdb::Wcdb::set_anomaly_observer)。
+    pub(crate) fn observer(registry: &Arc<Self>) -> AnomalyObserver {
+        let registry = Arc::clone(registry);
+        Arc::new(move |anomaly| {
+            let shape = match anomaly {
+                Anomaly::MissingTable(table) => Shape::MissingTable(table),
+                Anomaly::MissingColumn(table, column) => Shape::MissingColumn(table, column),
+                Anomaly::CompressedContent => Shape::CompressedContent,
+                Anomaly::OddCell => Shape::OddCell,
+            };
+            registry.note(shape, 1, BTreeSet::new());
+        })
+    }
+
+    /// 一条消息有没有认出来的（见 [`unlisted_in`]）时登记它。
+    pub(crate) fn note_message(&self, local_type: i64, x: &MsgXml<'_>) {
+        let Some(unlisted) = unlisted_in(local_type, x) else {
+            return;
+        };
+        let shape = match unlisted {
+            Unlisted::LocalType => Shape::LocalType(local_type),
+            Unlisted::AppType(t) => Shape::AppType(t),
+            Unlisted::Xml => Shape::MessageXml(local_type & 0xFFFF_FFFF),
+        };
+        let tags = xml_shape(x.content()).map_or_else(BTreeSet::new, |shape| shape.tags);
+        self.note(shape, 1, tags);
+    }
+
+    /// 登记账号的数据库缺少的一张表或一列，次数为缺它的表数。
+    pub(crate) fn note_gap(&self, gap: &SchemaGap) {
+        let shape = match gap.column {
+            Some(column) => Shape::MissingColumn(gap.table, column),
+            None => Shape::MissingTable(gap.table),
+        };
+        self.note(shape, gap.tables, BTreeSet::new());
+    }
+
+    /// 登记 `row`（`table` 用 `select *` 读出的一行）中没有的列，见 [`missing_in_row`]。
+    pub(crate) fn note_row_columns(&self, table: &KnownTable, row: &Value) {
+        for column in missing_in_row(table, row) {
+            let shape = Shape::MissingColumn(table.name, column);
+            self.note(shape, 1, BTreeSet::new());
+        }
+    }
+
+    /// 把 `other` 登记的全部项移到这里，不打 stderr 的那一行。
+    pub(crate) fn absorb(&self, other: &Self) {
+        let theirs = std::mem::take(&mut *other.seen.lock_or_panic());
+        let mut seen = self.seen.lock_or_panic();
+        for (shape, their) in theirs {
+            seen.entry(shape).or_default().add(their.count, their.tags);
+        }
+    }
+
+    /// 登记 `count` 次 `shape`，其中见到的标签名为 `tags`。
+    fn note(&self, shape: Shape, count: u64, tags: BTreeSet<String>) {
+        let first = {
+            let mut seen = self.seen.lock_or_panic();
+            let first = !seen.contains_key(&shape);
+            seen.entry(shape).or_default().add(count, tags);
+            first
+        };
+        if first && self.announce == Announce::Stderr {
+            let item = shape.item(count, &BTreeSet::new());
+            crate::output::event(json!({
+                "type": "unrecognized",
+                "message": describe(&item),
+                "item": {
+                    "kind": item.kind,
+                    "localType": item.local_type,
+                    "appType": item.app_type,
+                    "table": item.table,
+                    "column": item.column,
+                },
+            }));
+        }
+    }
+}
+
+/// 一种未识别项给人看的说明（不含次数和标签名），按程序的语言。
+pub fn describe(item: &UnrecognizedItem) -> String {
+    use crate::locale::tr;
+    let template = match item.kind {
+        UnrecognizedKind::LocalType => tr(
+            "message type {localType}, shown as \"other\"",
+            "消息类型 {localType}，显示为「其他消息」",
+        ),
+        UnrecognizedKind::AppType => tr(
+            "app message type {appType}, shown as a link",
+            "app 消息类型 {appType}，显示为「链接消息」",
+        ),
+        UnrecognizedKind::MessageXml => tr(
+            "messages of type {localType} whose XML cannot be read, shown without their fields",
+            "消息类型 {localType} 的 XML 读不出来，各字段显示为空",
+        ),
+        UnrecognizedKind::MissingTable => tr("table {table} is missing", "缺少表 {table}"),
+        UnrecognizedKind::MissingColumn => tr(
+            "table {table} has no column {column}",
+            "表 {table} 缺少列 {column}",
+        ),
+        UnrecognizedKind::CompressedContent => tr(
+            "compressed content that cannot be decompressed, read as it is stored",
+            "压缩的内容解压失败，按原样读出",
+        ),
+        UnrecognizedKind::OddCell => tr(
+            "a value of another type in an integer column, read as missing",
+            "整数列中存了其他类型的值，读作缺失",
+        ),
+    };
+    let number = |n: Option<i64>| n.map(|n| n.to_string()).unwrap_or_default();
+    template
+        .replace("{localType}", &number(item.local_type))
+        .replace("{appType}", &number(item.app_type))
+        .replace("{table}", item.table.as_deref().unwrap_or_default())
+        .replace("{column}", item.column.as_deref().unwrap_or_default())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `u` 登记的（种类，类型的值，次数）。
+    fn kinds(u: &Unrecognized) -> Vec<(UnrecognizedKind, Option<i64>, u64)> {
+        u.snapshot()
+            .into_iter()
+            .map(|i| (i.kind, i.local_type.or(i.app_type), i.count))
+            .collect()
+    }
+
+    /// 同一种形状只登记一项，次数累加，标签名合在一起；认识的消息不登记。
+    #[test]
+    fn shapes_are_counted_once_each() {
+        let u = Unrecognized::new(Announce::Quiet);
+        assert!(u.is_empty());
+        let app = |tag: &str| format!("<msg><appmsg><type>999</type><{tag}/></appmsg></msg>");
+        for (local_type, content) in [
+            (12345, String::new()),
+            (12345, "<msg><x/></msg>".into()),
+            (49, app("newone")),
+            ((999 << 32) | 49, app("another")),
+            ((5 << 32) | 49, "words".into()),
+            (3, "words".into()),
+            (1, "hello".into()),
+            (49, "<msg><appmsg><type>5</type></appmsg></msg>".into()),
+        ] {
+            u.note_message(local_type, &MsgXml::new(&content));
+        }
+        assert_eq!(
+            kinds(&u),
+            [
+                (UnrecognizedKind::LocalType, Some(12345), 2),
+                (UnrecognizedKind::AppType, Some(999), 2),
+                (UnrecognizedKind::MessageXml, Some(3), 1),
+                (UnrecognizedKind::MessageXml, Some(49), 1),
+            ]
+        );
+        let items = u.snapshot();
+        assert_eq!(items[0].tags, ["msg", "x"]);
+        assert_eq!(
+            items[1].tags,
+            ["another", "appmsg", "msg", "newone", "type"]
+        );
+        assert!(items[2].tags.is_empty());
+        assert!(!u.is_empty());
+    }
+
+    #[test]
+    fn gaps_and_rows_without_columns_are_counted_by_table() {
+        let u = Unrecognized::new(Announce::Quiet);
+        u.note_gap(&SchemaGap {
+            table: "Msg_*",
+            column: Some("status"),
+            tables: 3,
+        });
+        u.note_gap(&SchemaGap {
+            table: "Name2Id",
+            column: None,
+            tables: 1,
+        });
+        let row = json!({ "username": "wxid_bob", "type": 1, "unread_count": 0, "summary": "hi",
+                          "last_timestamp": 1, "sort_timestamp": 1 });
+        for _ in 0..2 {
+            u.note_row_columns(&weflow_native::schema::SESSION_TABLE, &row);
+        }
+        let got: Vec<(UnrecognizedKind, Option<String>, Option<String>, u64)> = u
+            .snapshot()
+            .into_iter()
+            .map(|i| (i.kind, i.table, i.column, i.count))
+            .collect();
+        let gap = |kind, table: &str, column: Option<&str>, count| {
+            let column = column.map(str::to_string);
+            (kind, Some(table.to_string()), column, count)
+        };
+        use UnrecognizedKind::{MissingColumn, MissingTable};
+        assert_eq!(
+            got,
+            [
+                gap(MissingTable, "Name2Id", None, 1),
+                gap(MissingColumn, "Msg_*", Some("status"), 3),
+                gap(MissingColumn, "SessionTable", Some("last_msg_type"), 2),
+            ]
+        );
+    }
+
+    /// 合并进来的项与原有的项相加，被合并的登记处清空。
+    #[test]
+    fn one_registry_takes_in_another() {
+        let ours = Unrecognized::new(Announce::Quiet);
+        let theirs = Unrecognized::new(Announce::Quiet);
+        ours.note_message(777, &MsgXml::new("<msg><a/></msg>"));
+        theirs.note_message(777, &MsgXml::new("<msg><b/></msg>"));
+        theirs.note_message(888, &MsgXml::new(""));
+        ours.absorb(&theirs);
+        assert_eq!(
+            kinds(&ours),
+            [
+                (UnrecognizedKind::LocalType, Some(777), 2),
+                (UnrecognizedKind::LocalType, Some(888), 1),
+            ]
+        );
+        assert_eq!(ours.snapshot()[0].tags, ["a", "b", "msg"]);
+        assert!(theirs.is_empty());
+    }
+
+    /// 几个线程同时登记，一次也不丢，标签名不超过上限。
+    #[test]
+    fn threads_share_a_registry() {
+        let u = Arc::new(Unrecognized::new(Announce::Quiet));
+        std::thread::scope(|s| {
+            for thread in 0..4 {
+                let observe = Unrecognized::observer(&u);
+                let u = &u;
+                s.spawn(move || {
+                    for i in 0..100 {
+                        let (hundreds, tens, ones) = (i / 100, i / 10 % 10, i % 10);
+                        let xml = format!("<msg><t{thread}_{hundreds}{tens}{ones}/></msg>");
+                        u.note_message(777, &MsgXml::new(&xml));
+                        observe(Anomaly::OddCell);
+                    }
+                });
+            }
+        });
+        assert_eq!(
+            kinds(&u),
+            [
+                (UnrecognizedKind::LocalType, Some(777), 400),
+                (UnrecognizedKind::OddCell, None, 400),
+            ]
+        );
+        assert_eq!(u.snapshot()[0].tags.len(), MAX_TAGS);
+    }
+
+    #[test]
+    fn every_kind_is_described_with_its_values() {
+        let item = |kind| UnrecognizedItem {
+            kind,
+            local_type: Some(12345),
+            app_type: Some(999),
+            table: Some("Msg_*".into()),
+            column: Some("status".into()),
+            tags: Vec::new(),
+            count: 1,
+        };
+        for (kind, values) in [
+            (UnrecognizedKind::LocalType, &["12345"][..]),
+            (UnrecognizedKind::AppType, &["999"]),
+            (UnrecognizedKind::MessageXml, &["12345"]),
+            (UnrecognizedKind::MissingTable, &["Msg_*"]),
+            (UnrecognizedKind::MissingColumn, &["Msg_*", "status"]),
+            (UnrecognizedKind::CompressedContent, &[]),
+            (UnrecognizedKind::OddCell, &[]),
+        ] {
+            let text = describe(&item(kind));
+            assert!(!text.contains('{'), "{text}");
+            for value in values {
+                assert!(text.contains(value), "{text}");
+            }
+        }
+    }
+}

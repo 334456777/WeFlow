@@ -12,7 +12,7 @@ use crate::sqlcipher::PageCipher;
 /// 消息的 `message_content`、`compress_content` 等列的字节读成的文字（[`crate::msg_row`] 读每条消息时的做法）：
 /// 以 zstd 帧开头时先解压，再按 UTF-8 解码。
 pub fn content_text(bytes: &[u8]) -> String {
-    crate::msg_row::bytes_to_text(bytes)
+    crate::msg_row::bytes_to_text(bytes, || {})
 }
 
 /// [`content_text`] 解压 zstd 帧时用的解压（复用每个线程的解压上下文）；不是有效的 zstd 数据时为 `None`。

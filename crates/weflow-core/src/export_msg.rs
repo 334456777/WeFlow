@@ -747,6 +747,7 @@ mod tests {
                 start: None,
                 end: None,
                 sender_filter: None,
+                unrecognized: None,
             },
         );
         let mut contacts = HashMap::new();
@@ -837,6 +838,7 @@ mod tests {
                 start: None,
                 end: None,
                 sender_filter: None,
+                unrecognized: None,
             },
         );
         let mut names = NameBook::from_map(HashMap::new());
@@ -895,6 +897,7 @@ mod tests {
                 start: None,
                 end: None,
                 sender_filter: None,
+                unrecognized: None,
             },
         );
         msgs.push({
@@ -1454,6 +1457,7 @@ mod tests {
                     start: None,
                     end: None,
                     sender_filter: None,
+                    unrecognized: None,
                 },
             );
             proptest::prop_assert_eq!(msgs.len(), messages.len());

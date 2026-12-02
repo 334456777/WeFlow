@@ -48,6 +48,7 @@ pub mod sudo_caller;
 pub mod sync;
 #[cfg(test)]
 mod test_http;
+pub mod unrecognized;
 pub mod video;
 pub mod webui;
 pub mod weibo;

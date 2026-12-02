@@ -201,6 +201,12 @@ fn human_event(event: &Value, paint: Paint) -> String {
             }
             out
         }
+        "unrecognized" => labelled(
+            tr("unrecognized:", "未识别："),
+            Role::Warning,
+            &text("message"),
+            paint,
+        ),
         "webui_ready" => field(tr("Web UI:", "网页："), &text("uiUrl")),
         // 跟在以 `failed` 结尾的进行中的行后面
         "webui_unavailable" => {

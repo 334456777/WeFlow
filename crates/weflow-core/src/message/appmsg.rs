@@ -81,6 +81,15 @@ pub(crate) fn app_type(xml_type: &str) -> Option<AppType> {
     })
 }
 
+/// 礼物的 `<type>`：表中没有它的一行，种类另外判定（[`classify_app_message`]）。
+const GIFT: &str = "115";
+
+/// `<type>` 为 `xml_type` 的 app 消息是否认得：表中有它的一行，或者是另外判定的礼物。
+pub(crate) fn is_known_app_type(xml_type: i64) -> bool {
+    let xml_type = xml_type.to_string();
+    xml_type == GIFT || app_type(&xml_type).is_some()
+}
+
 /// `local_type` 在低 32 位之上保存的 `<type>` 在表中的那一行（微信 4 把 app 消息存为 `(<type> << 32) | 49`），
 /// 供只按 `local_type` 判断的地方用（#1263）；没有保存 `<type>` 的（49 本身、不是 app 消息的）和表中没有的为 `None`。
 pub(crate) fn row_kept_in(local_type: i64) -> Option<AppType> {
@@ -298,7 +307,7 @@ fn classify_app_message(x: &MsgXml<'_>, local_type: i64) -> Option<AppMessageCla
     // 聊天窗口单独显示的几种：礼物、位置、公众号文章；导出的叫法相同（#1263）
     let kind = match kind {
         Some("finder" | "red-packet") => kind,
-        _ if xml_type == "115" => Some("gift"),
+        _ if xml_type == GIFT => Some("gift"),
         _ if !location_label(&own).is_empty() => Some("location"),
         Some("link") if is_official_article(&n, &xml_type) => Some("official-link"),
         kind => kind,

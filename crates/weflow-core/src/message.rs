@@ -13,6 +13,7 @@ pub(crate) mod link;
 pub(crate) mod media;
 pub(crate) mod quote;
 pub(crate) mod row;
+pub(crate) mod shape;
 pub(crate) mod system;
 pub mod time;
 pub mod transfer;
@@ -387,6 +388,8 @@ pub struct CollectOptions<'a> {
     pub end: Option<i64>,
     /// 只取这个发送者的消息；为空时不限。
     pub sender_filter: Option<&'a str>,
+    /// 在这里登记取出的消息中没有认出来的（#1532）；为 `None` 时不登记。
+    pub unrecognized: Option<&'a crate::unrecognized::Unrecognized>,
 }
 
 /// 导出所写的消息发送者：系统消息和拍一拍中，撤回提示为撤回者，其他为会话本身；其余消息中，账号自己发的为账号，
@@ -488,7 +491,7 @@ pub fn collect_rows(rows: Vec<MsgRow>, opts: &CollectOptions<'_>) -> Vec<ExportM
                 continue;
             }
         }
-        out.push(export_msg(row, create_time, sender));
+        out.push(export_msg(row, create_time, sender, opts.unrecognized));
     }
     out.sort_by(|a, b| {
         a.create_time
@@ -502,11 +505,16 @@ pub fn collect_rows(rows: Vec<MsgRow>, opts: &CollectOptions<'_>) -> Vec<ExportM
 pub fn export_msg_of(row: MsgRow, session_id: &str, my_wxid: &str) -> ExportMsg {
     let create_time = msg_row_timestamp(&row);
     let sender = msg_row_sender(&row, session_id, my_wxid);
-    export_msg(row, create_time, sender)
+    export_msg(row, create_time, sender, None)
 }
 
-/// 一行转换成的导出消息，发送时间和发送者（[`msg_row_sender`]）已经算好。
-fn export_msg(row: MsgRow, create_time: i64, sender_username: String) -> ExportMsg {
+/// 一行转换成的导出消息，发送时间和发送者（[`msg_row_sender`]）已经算好；没有认出来的在 `unrecognized` 登记。
+fn export_msg(
+    row: MsgRow,
+    create_time: i64,
+    sender_username: String,
+    unrecognized: Option<&crate::unrecognized::Unrecognized>,
+) -> ExportMsg {
     let MsgRow {
         local_id,
         server_id,
@@ -573,6 +581,9 @@ fn export_msg(row: MsgRow, create_time: i64, sender_username: String) -> ExportM
         if local_type != 47 {
             msg.sticker_md5 = appmsg_emoticon_md5_in(&x);
         }
+        if let Some(found) = unrecognized {
+            found.note_message(local_type, &x);
+        }
     }
     msg.content = content;
     msg
@@ -629,6 +640,7 @@ mod tests {
                 start: None,
                 end: None,
                 sender_filter: None,
+                unrecognized: None,
             },
         );
         assert_eq!(msgs.len(), 2);
@@ -643,6 +655,7 @@ mod tests {
                 start: Some(1700000050),
                 end: None,
                 sender_filter: None,
+                unrecognized: None,
             },
         );
         assert_eq!(filtered.len(), 1);
@@ -681,6 +694,7 @@ mod tests {
                 start: None,
                 end: None,
                 sender_filter: None,
+                unrecognized: None,
             },
         );
         assert_eq!(msgs.len(), contents.len());
@@ -836,6 +850,7 @@ mod tests {
                 start: None,
                 end: None,
                 sender_filter: None,
+                unrecognized: None,
             };
             let mut each: Vec<ExportMsg> = rows
                 .iter()

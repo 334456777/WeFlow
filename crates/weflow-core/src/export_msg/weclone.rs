@@ -217,6 +217,7 @@ mod tests {
                 start: None,
                 end: None,
                 sender_filter: None,
+                unrecognized: None,
             },
         );
         let csv = with_exporter(false, |ex, _| ex.render_weclone(&msgs));
