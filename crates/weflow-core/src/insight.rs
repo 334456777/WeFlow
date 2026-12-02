@@ -149,9 +149,12 @@ pub fn looks_like_xml_payload(text: &str) -> bool {
     !t.is_empty() && rx(r"(?i)^(<\?xml|<msg\b|<appmsg\b|<img\b|<emoji\b|<voip\b|<sysmsg\b|&lt;\?xml|&lt;msg\b|&lt;appmsg\b)").is_match(t)
 }
 
-/// 把 `text` 的换行统一成 `\n`，去掉 NUL 字符，把连续的多个空行合成一个，并去掉首尾空白。
+/// 去掉 `text` 中的 NUL 字符，把换行（`\n` 连同它前面的 `\r`）统一成 `\n`，把连续的多个空行合成一个，并去掉首尾空白。
+///
+/// 先去 NUL：夹在 `\r` 和 `\n` 之间的 NUL 去掉以后才看得出它们是一个换行。
 pub fn normalize_insight_text(text: &str) -> String {
-    let t = text.replace("\r\n", "\n").replace('\0', "");
+    let t = text.replace('\0', "");
+    let t = rx(r"\r+\n").replace_all(&t, "\n");
     rx(r"\n{3,}").replace_all(&t, "\n\n").trim().to_string()
 }
 
@@ -286,6 +289,34 @@ pub fn normalize_session_id_list(v: &Value) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 换行统一成 `\n`，夹着 NUL 的、有几个 `\r` 的也算；单独的 `\r` 保留。
+    #[test]
+    fn line_breaks_are_normalized_around_nul() {
+        for (text, normalized) in [
+            ("a\r\nb", "a\nb"),
+            ("a\r\0\nb", "a\nb"),
+            ("a\r\r\nb", "a\nb"),
+            ("a\n\r\n\0\n\r\nb", "a\n\nb"),
+            ("a\rb", "a\rb"),
+            ("\0 a \0", "a"),
+        ] {
+            assert_eq!(normalize_insight_text(text), normalized, "{text:?}");
+        }
+    }
+
+    proptest::proptest! {
+        #![proptest_config(crate::property_cases(256))]
+
+        /// 任意文字整理两次与整理一次相同。
+        #[test]
+        fn any_normalized_text_stays_the_same(
+            text in proptest::prop_oneof!["[\0\r\n a微]{0,16}", "(?s:.{0,16})"],
+        ) {
+            let once = normalize_insight_text(&text);
+            proptest::prop_assert_eq!(&normalize_insight_text(&once), &once);
+        }
+    }
 
     #[test]
     fn a_telegram_push_sends_the_text_as_it_is() {
