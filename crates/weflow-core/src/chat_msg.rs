@@ -7,13 +7,14 @@
 //! 两者用 `message.rs` 的同一批函数读出一行的含义：群消息的发送者前缀、引用的 `<refermsg>` 及其文字、
 //! 系统消息的 XML。这里只有聊天窗口写法不同的部分。
 
-use weflow_native::msg_row::MsgRow;
+mod row;
+
+pub use row::{map_msg_row, map_msg_rows};
+
 use weflow_native::quote::{reply_text, QUOTE};
 
 use crate::api::js_parse_int;
-use crate::message::appmsg::{
-    is_non_app_type, kind_by_keywords, kind_of_app_type, row_kept_in, without_quoted,
-};
+use crate::message::appmsg::{kind_by_keywords, kind_of_app_type, row_kept_in, without_quoted};
 use crate::message::emoji::percent_decode;
 use crate::message::system::{extract_readable_system_message_text, parse_voip_message, pat_text};
 use crate::message::transfer::is_same_wxid;
@@ -936,263 +937,11 @@ fn resolve_is_send(raw: i64, sender: Option<&str>, my_wxid: &str) -> i64 {
     }
 }
 
-/// [`chat_message`] 转换成消息的各列。
-struct RowFields {
-    content: String,
-    local_type: i64,
-    /// 保存的 `is_send`，还没有与发送者核对。
-    raw_is_send: i64,
-    /// 发送者列中的用户名（去掉首尾空白，为空时为 `None`）。
-    sender: Option<String>,
-    create_time: i64,
-    local_id: i64,
-    server_id: i64,
-    server_id_raw: String,
-    sort_seq: i64,
-}
-
-/// 把一个会话的类型化消息行转换成消息（API 和 CLI 用的模型字段）；行的所有权交给它，行的文字直接移进消息。
-pub fn map_msg_rows(rows: Vec<MsgRow>, session_id: &str, my_wxid: &str) -> Vec<ChatMessage> {
-    let table_name = weflow_native::msg::table_name_for(session_id);
-    rows.into_iter()
-        .map(|row| map_msg_row(row, &table_name, my_wxid))
-        .collect()
-}
-
-/// 转换一行，同 [`map_msg_rows`]，供逐行转换的调用方用；`table_name` 是会话的表名（`table_name_for`）。
-pub fn map_msg_row(mut row: MsgRow, table_name: &str, my_wxid: &str) -> ChatMessage {
-    let fields = typed_fields(&mut row);
-    let src = typed_source(&row, table_name);
-    chat_message(fields, row.packed_info.as_deref(), src, my_wxid)
-}
-
-/// 类型化的行的各字段，文字从行中移出；没有 `sort_seq` 的行按发送时间排序。
-fn typed_fields(row: &mut MsgRow) -> RowFields {
-    let create_time = crate::message::msg_row_timestamp(row);
-    let server_id = row.server_id.unwrap_or(0);
-    RowFields {
-        content: std::mem::take(&mut row.content),
-        local_type: row.local_type,
-        raw_is_send: i64::from(row.is_send),
-        sender: row
-            .sender
-            .take()
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty()),
-        create_time,
-        local_id: row.local_id,
-        server_id,
-        server_id_raw: if server_id > 0 {
-            server_id.to_string()
-        } else {
-            "0".into()
-        },
-        sort_seq: row.sort_seq.unwrap_or(create_time),
-    }
-}
-
-/// 行所在分片的名字和会话的表名。
-fn typed_source(row: &MsgRow, table_name: &str) -> SourceInfo {
-    SourceInfo {
-        db_name: weflow_native::msg::shard_name(row.shard),
-        table_name: table_name.to_string(),
-    }
-}
-
-/// 消息自己没有的位置字段，填上 app 消息中写的位置。
-fn fill_location(m: &mut ChatMessage, t: &Type49Info) {
-    if m.location_lat.is_none() {
-        m.location_lat = t.location_lat;
-    }
-    if m.location_lng.is_none() {
-        m.location_lng = t.location_lng;
-    }
-    if m.location_poiname.is_none() {
-        m.location_poiname.clone_from(&t.location_poiname);
-    }
-    if m.location_label.is_none() {
-        m.location_label.clone_from(&t.location_label);
-    }
-}
-
-/// 由一行的各列组成的消息；`packed_info` 是这一行的，除了文字之外只有它里面写着媒体文件的名字。
-fn chat_message(
-    fields: RowFields,
-    packed_info: Option<&[u8]>,
-    src: SourceInfo,
-    my_wxid: &str,
-) -> ChatMessage {
-    let RowFields {
-        content,
-        local_type,
-        raw_is_send: raw,
-        sender,
-        create_time,
-        local_id,
-        server_id,
-        server_id_raw,
-        sort_seq,
-    } = fields;
-    let sender_raw = sender.or_else(|| extract_sender_from_content(&content));
-    let is_send = resolve_is_send(raw, sender_raw.as_deref(), my_wxid);
-    let mut m = ChatMessage {
-        local_id,
-        server_id,
-        server_id_raw,
-        local_type,
-        create_time,
-        sort_seq,
-        is_send,
-        sender_username: sender_raw,
-        ..Default::default()
-    };
-    // 8589934592049 即 `(2000 << 32) | 49`，存成组合类型的转账
-    let app_message = (local_type == 49 || local_type == 8589934592049) && !content.is_empty();
-
-    if local_type == 47 && !content.is_empty() {
-        let e = parse_emoji_info(&content);
-        m.emoji_cdn_url = e.cdn_url;
-        m.emoji_md5 = e.md5;
-        m.cdn_thumb_url = rx(r#"(?i)thumburl\s*=\s*['"]([^'"]+)['"]"#)
-            .captures(&content)
-            .map(|c| percent_decode(&c[1].replace("&amp;", "&")));
-    } else if local_type == 3 && !content.is_empty() {
-        let md5 = first_non_empty(&[
-            extract_xml_value(&content, "md5"),
-            xml_attr(&content, "img", "md5"),
-        ]);
-        m.image_md5 = opt(md5);
-        m.aes_key = opt(xml_attr(&content, "img", "aeskey"));
-        m.encryp_ver = js_parse_int(&xml_attr(&content, "img", "encrypver"));
-        m.cdn_thumb_url = opt(xml_attr(&content, "img", "cdnthumburl"));
-        m.image_dat_name = packed_info
-            .and_then(crate::message::media::dat_name_in_packed_info)
-            .or_else(|| crate::message::media::extract_image_dat_name(&content));
-    } else if local_type == 43 {
-        m.video_md5 = packed_info.and_then(video_token_in_packed).or_else(|| {
-            video_md5_from_content(&content).and_then(|m| normalize_video_file_token(&m))
-        });
-    } else if local_type == 34 && !content.is_empty() {
-        m.voice_duration_seconds = parse_voice_duration_seconds(&content);
-    } else if local_type == 42 && !content.is_empty() {
-        m.card_username = opt(xml_attr(&content, "msg", "username"));
-        m.card_nickname = opt(attr_text(&content, "msg", "nickname"));
-        m.card_avatar_url = opt(first_non_empty(&[
-            attr_text(&content, "msg", "bigheadimgurl"),
-            attr_text(&content, "msg", "smallheadimgurl"),
-        ]));
-    } else if local_type == 48 && !content.is_empty() {
-        let lat = first_non_empty(&[
-            xml_attr(&content, "location", "x"),
-            xml_attr(&content, "location", "latitude"),
-        ]);
-        let lng = first_non_empty(&[
-            xml_attr(&content, "location", "y"),
-            xml_attr(&content, "location", "longitude"),
-        ]);
-        m.location_lat = parse_js_float(&lat);
-        m.location_lng = parse_js_float(&lng);
-        m.location_label = opt(first_non_empty(&[
-            attr_text(&content, "location", "label"),
-            xml_text(&content, "label"),
-        ]));
-        m.location_poiname = opt(first_non_empty(&[
-            attr_text(&content, "location", "poiname"),
-            xml_text(&content, "poiname"),
-        ]));
-    } else if app_message {
-        let t = parse_type49_message(&content);
-        m.quoted_content = t.quoted_content.clone();
-        m.quoted_sender = t.quoted_sender.clone();
-        m.t49 = Some(Box::new(t));
-    } else if local_type == 244813135921 || content.contains("<type>57</type>") {
-        (m.quoted_content, m.quoted_sender) = quote_of(&content);
-    }
-    // 回复某条消息的图片、语音、视频、表情或位置：被引用的内容，与导出写的预览相同（#1263）
-    if is_non_app_type(local_type) {
-        (m.quoted_content, m.quoted_sender) = quote_of(&content);
-    }
-
-    // 媒体消息和位置不是 app 消息：其中的 `<appmsg>` 是它的 `<refermsg>` 所引用的消息
-    let has_appmsg = !is_non_app_type(local_type)
-        && (content.contains("<appmsg") || content.contains("&lt;appmsg"));
-    if has_appmsg && app_message {
-        // `t49` 已经是这段内容的解析结果：只有其中写的位置还没有填到消息上
-        if let Some(t) = m.t49.take() {
-            fill_location(&mut m, &t);
-            m.t49 = Some(t);
-        }
-    } else if has_appmsg {
-        let t = parse_type49_message(&content);
-        let cur = m.t49.get_or_insert_default();
-        macro_rules! fill {
-            ($f:ident) => {
-                if cur.$f.is_none() {
-                    cur.$f = t.$f.clone();
-                }
-            };
-        }
-        fill!(xml_type);
-        fill!(link_title);
-        fill!(link_url);
-        fill!(link_thumb);
-        fill!(file_name);
-        fill!(file_size);
-        fill!(file_ext);
-        fill!(file_md5);
-        fill!(app_msg_kind);
-        fill!(app_msg_desc);
-        fill!(app_msg_app_name);
-        fill!(app_msg_source_name);
-        fill!(app_msg_source_username);
-        fill!(app_msg_thumb_url);
-        fill!(app_msg_music_url);
-        fill!(app_msg_data_url);
-        fill!(app_msg_location_label);
-        fill!(finder_nickname);
-        fill!(finder_username);
-        fill!(finder_cover_url);
-        fill!(finder_avatar);
-        fill!(finder_duration);
-        fill!(music_album_url);
-        fill!(music_url);
-        fill!(gift_image_url);
-        fill!(gift_wish);
-        fill!(gift_price);
-        fill!(chat_record_title);
-        fill!(transfer_payer_username);
-        fill!(transfer_receiver_username);
-        fill_location(&mut m, &t);
-        if m.quoted_content.is_none() {
-            m.quoted_content = t.quoted_content.clone();
-        }
-        if m.quoted_sender.is_none() {
-            m.quoted_sender = t.quoted_sender;
-        }
-    }
-    m.parsed_content = parsed_content(
-        &content,
-        local_type,
-        m.sender_username.as_deref(),
-        Some(my_wxid),
-    );
-    m.raw_content = content;
-    m.message_key = build_message_key(
-        m.local_id,
-        m.server_id,
-        m.create_time,
-        m.sort_seq,
-        m.sender_username.as_deref(),
-        m.local_type,
-        &src,
-    );
-    m
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::message::appmsg::app_type;
+    use weflow_native::msg_row::MsgRow;
 
     /// 不带账号的 wxid 读出的聊天窗口文字。
     fn parsed_content(content: &str, local_type: i64, sender: Option<&str>) -> String {
@@ -2560,5 +2309,211 @@ mod tests {
         );
         assert_eq!(m[1].is_send, 1);
         assert_eq!(m[1].sender_username, None);
+    }
+
+    /// 与 `wxid_bob` 的私聊中的一行组成的消息。
+    fn message_of(local_type: i64, content: &str) -> ChatMessage {
+        let row = MsgRow {
+            local_type,
+            content: content.into(),
+            ..MsgRow::default()
+        };
+        map_msg_rows(vec![row], "wxid_bob", "wxid_me").remove(0)
+    }
+
+    /// 表情的地址和缩略图的地址解码 `&amp;` 和百分号转义，MD5 按原样；属性为空时没有地址，没有内容时都没有。
+    #[test]
+    fn an_emoji_takes_its_addresses_and_md5_from_its_xml() {
+        let m = message_of(
+            47,
+            "<msg><emoji fromusername=\"wxid_bob\" md5=\"0A1B2C\" \
+             cdnurl=\"http://e.example/s?m=1&amp;filekey=a%2Fb%E8%A1%A8\" \
+             thumburl=\"http://t.example/t?x=1&amp;y=%20\"/></msg>",
+        );
+        assert_eq!(
+            m.emoji_cdn_url.as_deref(),
+            Some("http://e.example/s?m=1&filekey=a/b表")
+        );
+        assert_eq!(m.emoji_md5.as_deref(), Some("0A1B2C"));
+        assert_eq!(
+            m.cdn_thumb_url.as_deref(),
+            Some("http://t.example/t?x=1&y= ")
+        );
+        assert_eq!((m.quoted_content, m.quoted_sender), (None, None));
+        assert!(m.t49.is_none());
+
+        let m = message_of(
+            47,
+            "<msg><emoji md5=\"0a1b2c\" cdnurl=\"\" thumburl=\"\"/></msg>",
+        );
+        assert_eq!((m.emoji_cdn_url, m.cdn_thumb_url), (None, None));
+        assert_eq!(m.emoji_md5.as_deref(), Some("0a1b2c"));
+
+        let m = message_of(47, "");
+        assert_eq!(
+            (m.emoji_cdn_url, m.emoji_md5, m.cdn_thumb_url),
+            (None, None, None)
+        );
+    }
+
+    /// 图片、视频、语音、名片和位置各自从 XML（视频和图片的文件名先从 `packed_info`）读出自己的字段。
+    #[test]
+    fn media_cards_and_locations_take_their_own_fields() {
+        let image = "<msg><img aeskey=\"k1\" encrypver=\"2\" cdnthumburl=\"https://t\" md5=\"AB12\"/></msg>";
+        let m = message_of(3, image);
+        assert_eq!(m.image_md5.as_deref(), Some("AB12"));
+        assert_eq!(m.aes_key.as_deref(), Some("k1"));
+        assert_eq!(m.encryp_ver, Some(2));
+        assert_eq!(m.cdn_thumb_url.as_deref(), Some("https://t"));
+        assert_eq!(
+            m.image_dat_name,
+            crate::message::media::extract_image_dat_name(image)
+        );
+
+        let m = message_of(
+            43,
+            "<msg><videomsg md5=\"0123456789ABCDEF0123456789ABCDEF\"/></msg>",
+        );
+        assert_eq!(
+            m.video_md5.as_deref(),
+            Some("0123456789abcdef0123456789abcdef")
+        );
+        // 行的 `packed_info` 中写着文件名时取它，没有内容也一样
+        let packed = MsgRow {
+            local_type: 43,
+            packed_info: Some(b"\x0a\x20FEDCBA9876543210FEDCBA9876543210\x12".to_vec()),
+            ..MsgRow::default()
+        };
+        let m = map_msg_rows(vec![packed], "wxid_bob", "wxid_me").remove(0);
+        assert_eq!(
+            m.video_md5.as_deref(),
+            Some("fedcba9876543210fedcba9876543210")
+        );
+
+        let m = message_of(34, "<msg><voicemsg voicelength=\"3400\"/></msg>");
+        assert_eq!(m.voice_duration_seconds, Some(3));
+
+        let m = message_of(
+            42,
+            r#"<msg username="wxid_c" nickname="C" smallheadimgurl="https://s"/>"#,
+        );
+        assert_eq!(m.card_username.as_deref(), Some("wxid_c"));
+        assert_eq!(m.card_nickname.as_deref(), Some("C"));
+        assert_eq!(m.card_avatar_url.as_deref(), Some("https://s"));
+
+        let m = message_of(
+            48,
+            "<msg><location latitude=\"31.2\" longitude=\"121.5\" label=\"L\"/></msg>",
+        );
+        assert_eq!((m.location_lat, m.location_lng), (Some(31.2), Some(121.5)));
+        assert_eq!(m.location_label.as_deref(), Some("L"));
+        assert_eq!(m.location_poiname, None);
+
+        // 没有内容的消息只有行本身的字段
+        for local_type in [3, 34, 42, 48, 49, 8_589_934_592_049] {
+            let m = message_of(local_type, "");
+            assert_eq!(
+                serde_json::to_value(&m).unwrap(),
+                serde_json::to_value(ChatMessage {
+                    local_type,
+                    server_id_raw: "0".into(),
+                    parsed_content: message_type_label(local_type).into(),
+                    message_key: m.message_key.clone(),
+                    ..ChatMessage::default()
+                })
+                .unwrap(),
+                "{local_type}"
+            );
+        }
+    }
+
+    /// app 消息写的位置只在内容写着 `<appmsg>` 时填到消息上；`t49` 是它解析出的全部字段，包括引用和位置。
+    #[test]
+    fn an_app_message_keeps_its_whole_parse() {
+        let without_appmsg =
+            "<msg><type>17</type><location x=\"31.2\" y=\"121.5\" label=\"Bund\"/></msg>";
+        let m = message_of(49, without_appmsg);
+        let t = m.t49.as_deref().unwrap();
+        assert_eq!(t.location_lat, Some(31.2));
+        assert_eq!((m.location_lat, m.location_label), (None, None));
+
+        let m = message_of(49, REPLY);
+        let t = m.t49.as_deref().unwrap();
+        assert_eq!(
+            (t.quoted_content.as_deref(), t.quoted_sender.as_deref()),
+            (Some("原话"), Some("Bob"))
+        );
+        assert_eq!(
+            (m.quoted_content.as_deref(), m.quoted_sender.as_deref()),
+            (Some("原话"), Some("Bob"))
+        );
+
+        let m = message_of(49, APP_LOCATION);
+        let t = m.t49.as_deref().unwrap();
+        assert_eq!(
+            (t.location_lat, t.location_poiname.as_deref()),
+            (Some(31.2), Some("外滩"))
+        );
+        assert_eq!(
+            (m.location_lat, m.location_poiname.as_deref()),
+            (Some(31.2), Some("外滩"))
+        );
+    }
+
+    /// 回复「原话」的 app 消息。
+    const REPLY: &str = "<msg><appmsg><title>好看</title><type>57</type><refermsg><type>1</type>\
+        <svrid>9</svrid><displayname>Bob</displayname><content>原话</content></refermsg></appmsg></msg>";
+    /// 写着位置的 app 消息。
+    const APP_LOCATION: &str = "<msg><appmsg><title>Bund</title><type>17</type></appmsg>\
+        <location x=\"31.2\" y=\"121.5\" label=\"Bund\" poiname=\"外滩\"/></msg>";
+
+    /// 存成别的类型的回复（`(57 << 32) | 49`，或内容写着 `<type>57</type>`）引用的内容和发送者与导出写的预览相同；
+    /// 其中 `<appmsg>` 的字段放进 `t49`，引用和位置只放在消息上（#1263）。
+    #[test]
+    fn a_quote_kept_as_another_type_previews_what_it_quotes() {
+        for local_type in [QUOTE, 1, (5 << 32) | 49] {
+            let m = message_of(local_type, REPLY);
+            assert_eq!(
+                (m.quoted_content.as_deref(), m.quoted_sender.as_deref()),
+                (Some("原话"), Some("Bob")),
+                "{local_type}"
+            );
+            let t = m.t49.as_deref().unwrap();
+            assert_eq!(
+                serde_json::to_value(t).unwrap(),
+                serde_json::to_value(parse_type49_message(REPLY)).unwrap(),
+                "{local_type}"
+            );
+            assert_eq!(t.app_msg_kind.as_deref(), Some("quote"), "{local_type}");
+            assert_eq!(
+                (&t.quoted_content, &t.quoted_sender),
+                (&None, &None),
+                "{local_type}"
+            );
+        }
+        // 存为 `(<type> << 32) | 49` 的 app 消息写的位置同样只放在消息上
+        let m = message_of((17 << 32) | 49, APP_LOCATION);
+        assert_eq!(
+            (m.location_lat, m.location_poiname.as_deref()),
+            (Some(31.2), Some("外滩"))
+        );
+        let t = m.t49.as_deref().unwrap();
+        assert_eq!(t.app_msg_location_label.as_deref(), Some("Bund"));
+        assert_eq!((t.location_lat, &t.location_poiname), (None, &None));
+
+        // 没有 `<appmsg>` 的回复只有引用
+        let bare =
+            "<msg><title>好看</title><type>57</type><refermsg><type>1</type><svrid>9</svrid>\
+                    <displayname>Bob</displayname><content>原话</content></refermsg></msg>";
+        for local_type in [QUOTE, 1] {
+            let m = message_of(local_type, bare);
+            assert_eq!(
+                (m.quoted_content.clone(), m.quoted_sender.clone()),
+                quote_of(bare),
+                "{local_type}"
+            );
+            assert!(m.quoted_content.is_some(), "{local_type}");
+            assert!(m.t49.is_none(), "{local_type}");
+        }
     }
 }
