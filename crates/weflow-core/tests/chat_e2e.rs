@@ -1400,3 +1400,80 @@ fn a_negative_media_stream_offset_is_the_first_page() {
     assert_eq!(negative.items.len(), first.items.len());
     assert_eq!(negative.next_offset, first.next_offset);
 }
+
+/// 没有 `sort_seq`（null 或 0）的消息按发送时间排，最新的消息和某一时刻之后的消息都与聊天窗口的顺序相同（#1558）。
+#[test]
+fn messages_without_a_sort_seq_are_placed_by_their_send_time() {
+    let msg = |id: i64, at: i64| MsgSpec::text(id, "wxid_bob", at, "x");
+    let seq = |at: i64| at * 1000;
+    let sequenced = |id: i64, at: i64| msg(id, at).with_sort_seq(seq(at) + 1);
+    let null = |id: i64, at: i64| msg(id, at).without_sort_seq();
+    let zero = |id: i64, at: i64| msg(id, at).with_sort_seq(0);
+    // `sort_seq` 与时间不一致的两条之间夹着一条没有 `sort_seq` 的：两两比较时间和 `sort_seq` 会成环
+    let around = |middle: MsgSpec| {
+        vec![
+            msg(1, T0 + 10).with_sort_seq(seq(T0) + 1),
+            middle,
+            msg(3, T0 + 1).with_sort_seq(seq(T0) + 2),
+        ]
+    };
+    let cases = [
+        (
+            "null, later",
+            vec![sequenced(1, T0 + 1), null(2, T0 + 2)],
+            vec![1, 2],
+        ),
+        (
+            "0, later",
+            vec![sequenced(1, T0 + 1), zero(2, T0 + 2)],
+            vec![1, 2],
+        ),
+        (
+            "null, earlier",
+            vec![sequenced(1, T0 + 2), null(2, T0 + 1)],
+            vec![2, 1],
+        ),
+        (
+            "0, earlier",
+            vec![sequenced(1, T0 + 2), zero(2, T0 + 1)],
+            vec![2, 1],
+        ),
+        ("null, cycle", around(null(2, T0 + 5)), vec![1, 3, 2]),
+        ("0, cycle", around(zero(2, T0 + 5)), vec![1, 3, 2]),
+        (
+            "null and 0",
+            vec![
+                null(1, T0 + 4),
+                zero(2, T0 + 3),
+                null(3, T0 + 2),
+                zero(4, T0 + 1),
+            ],
+            vec![4, 3, 2, 1],
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (name, messages, want) in cases {
+        let (_root, hub, _f) = common::custom_hub("no-sort-seq", |f| {
+            f.session_db(&[session("wxid_bob")]);
+            f.message_shard(0, &[("wxid_bob", messages)]);
+        });
+        let window: Vec<i64> = hub
+            .messages("wxid_bob", 10, 0)
+            .unwrap()
+            .iter()
+            .rev()
+            .map(|r| r.local_id)
+            .collect();
+        assert_eq!(window, want, "{name}");
+        for (read, got) in [
+            ("latest", hub.chat_latest_messages("wxid_bob", 10)),
+            ("new", hub.chat_new_messages("wxid_bob", T0, 10)),
+        ] {
+            let got: Vec<i64> = got.unwrap().iter().map(|m| m.local_id).collect();
+            if got != want {
+                wrong.push(format!("{name}, {read}: {got:?}, not {want:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}

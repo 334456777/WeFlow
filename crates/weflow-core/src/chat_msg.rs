@@ -749,7 +749,7 @@ pub struct ChatMessage {
     pub local_type: i64,
     /// 发送时间。
     pub create_time: i64,
-    /// 消息在聊天窗口中的排序位置，通常是毫秒的发送时间加一个计数。
+    /// 消息在聊天窗口中的排序位置，通常是毫秒的发送时间加一个计数；微信没有保存时是毫秒的发送时间。
     pub sort_seq: i64,
     /// 账号自己发的为 1，收到的为 0。
     pub is_send: i64,
@@ -2218,7 +2218,8 @@ mod tests {
         let table = weflow_native::msg::table_name_for("wxid_bob");
         assert_eq!(m[0].message_key, format!("message_0:{table}:5"));
         assert!(
-            m[1].message_key.starts_with("server:message_1:77:12:12:0:"),
+            m[1].message_key
+                .starts_with("server:message_1:77:12:12000:0:"),
             "{}",
             m[1].message_key
         );
@@ -2568,5 +2569,27 @@ mod tests {
         }
         // 解码得到的控制字符同样去掉
         assert_eq!(parsed_content("a&#1;b", 10000, None), "ab");
+    }
+
+    /// 消息的 `sort_seq` 是它在聊天窗口中的位置，与游标里的相同：
+    /// 没有 `sort_seq`（null 或 0）时是毫秒的发送时间（#1558）。
+    #[test]
+    fn a_message_without_a_sort_seq_is_placed_by_its_send_time_in_milliseconds() {
+        for (sort_seq, create_time, want) in [
+            (Some(1_700_000_001_001), 1_700_000_001, 1_700_000_001_001),
+            (None, 1_700_000_002, 1_700_000_002_000),
+            (Some(0), 1_700_000_002, 1_700_000_002_000),
+        ] {
+            let row = MsgRow {
+                local_id: 1,
+                sort_seq,
+                create_time: Some(create_time),
+                ..MsgRow::default()
+            };
+            let pos = row.pos();
+            let m = map_msg_rows(vec![row], "wxid_bob", "wxid_me").remove(0);
+            assert_eq!(m.sort_seq, want, "{sort_seq:?} {create_time}");
+            assert_eq!(m.sort_seq, pos.sort_seq, "{sort_seq:?} {create_time}");
+        }
     }
 }
