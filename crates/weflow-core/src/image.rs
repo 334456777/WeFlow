@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use chrono::{Datelike, Local, TimeZone};
 
+use crate::api::sanitize_file_name;
 use crate::message::xml::rx;
 use crate::num::count_f64;
 
@@ -161,18 +162,10 @@ fn suffix_search_order(primary: &str, prefer_hd: bool) -> Vec<&str> {
     ordered
 }
 
-/// 用作文件夹名的 `s`：文件名不允许的字符换成 `_`，去掉首尾空白；什么都不剩时为 `unknown`。
-fn sanitize_dir_name(s: &str) -> String {
-    let cleaned: String = s
-        .chars()
-        .map(|c| if "<>:\"/\\|?*".contains(c) { '_' } else { c })
-        .collect();
-    let t = cleaned.trim();
-    if t.is_empty() {
-        "unknown".into()
-    } else {
-        t.to_string()
-    }
+/// 会话在缓存中的文件夹名（见 [`sanitize_file_name`]）；没有会话或名称什么都不剩时为 `unknown`。
+fn session_folder(session_id: Option<&str>) -> String {
+    const UNKNOWN: &str = "unknown";
+    sanitize_file_name(session_id.unwrap_or(UNKNOWN), UNKNOWN)
 }
 
 /// 修改时间为 `modified` 的 `.dat` 文件的缓存文件夹：这个时间在本地时区的 `YYYY-MM`；没有时用现在的时间。
@@ -283,7 +276,7 @@ pub fn cache_output_path(
     let base = lower.strip_suffix(".dat").unwrap_or(&lower).to_string();
     let normalized = normalize_dat_base(&base);
     let suffix = cache_variant_suffix_from_dat(dat_path);
-    root.join(sanitize_dir_name(session_id.unwrap_or("unknown")))
+    root.join(session_folder(session_id))
         .join(month)
         .join(format!("{normalized}{suffix}{ext}"))
 }
@@ -339,9 +332,7 @@ impl CacheCandidates {
         let lower = file_name_lower(dat_path);
         let base = lower.strip_suffix(".dat").unwrap_or(&lower);
         let normalized = normalize_dat_base(base);
-        let current = root
-            .join(sanitize_dir_name(session_id.unwrap_or("unknown")))
-            .join(month);
+        let current = root.join(session_folder(session_id)).join(month);
         let legacy = root.join(&normalized);
         Self {
             primary: cache_variant_suffix_from_dat(dat_path),
@@ -789,6 +780,27 @@ mod tests {
         assert!(out.ends_with(&format!("{MD5}_t.png")));
     }
 
+    /// 会话的文件夹总在缓存里面、名称不以空白和点结尾；没有会话或名称什么都不剩时是 `unknown`。
+    #[test]
+    fn the_session_folder_stays_inside_the_cache() {
+        let root = Path::new("/cache/Images");
+        for (session, folder) in [
+            (Some("wxid_bob"), "wxid_bob"),
+            (Some("123@chatroom"), "123@chatroom"),
+            (Some(" wxid_bob . "), "wxid_bob"),
+            (Some(".."), "unknown"),
+            (Some(" "), "unknown"),
+            (None, "unknown"),
+        ] {
+            let dat = format!("/nonexistent/{MD5}.dat");
+            let month = root.join(folder).join("2024-05");
+            let out = cache_output_path(root, &dat, "2024-05", ".png", session);
+            assert_eq!(out, month.join(format!("{MD5}.png")), "{session:?}");
+            let candidates = CacheCandidates::new(root, &dat, "2024-05", session, true);
+            assert_eq!(candidates.folders()[0].path(), month, "{session:?}");
+        }
+    }
+
     /// 一次拼一条路径得到的候选位置，每个后缀列表都用集合去重。
     fn cache_output_candidates_each(
         root: &Path,
@@ -814,9 +826,7 @@ mod tests {
         );
         let mut seen = std::collections::HashSet::new();
         suffixes.retain(|s| seen.insert(s.clone()));
-        let current = root
-            .join(sanitize_dir_name(session_id.unwrap_or("unknown")))
-            .join(month);
+        let current = root.join(session_folder(session_id)).join(month);
         let legacy = root.join(&normalized);
         let mut out = Vec::new();
         for dir in [&current, &legacy] {
@@ -1157,6 +1167,27 @@ mod tests {
         blob.extend(include_bytes!("../testdata/wxgf/full_range.hevc"));
         let (jpg, failure) = unwrap_wxgf(blob);
         assert_eq!((failure, &jpg[..3]), (None, &[0xff, 0xd8, 0xff][..]));
+    }
+
+    /// 模糊测试得到的 V3 `.dat`（第一个字节是 XOR 密钥），其中 WXGF 图片的 PPS 把 SAO 偏移的缩放位数写得远超
+    /// HEVC 的上限：报告为损坏，移位和取负不溢出（测试构建开启了溢出检查，溢出在这里会 panic，#1545）。
+    #[test]
+    fn an_sao_offset_scale_out_of_range_is_damage() {
+        const INPUT: [u8; 105] = [
+            0x5a, 0x2d, 0x22, 0x3d, 0x3c, 0x1d, 0x5a, 0x47, 0x49, 0x46, 0x59, 0x5a, 0x5a, 0x59,
+            0x5a, 0xc2, 0x53, 0x5a, 0x5a, 0x5a, 0x5b, 0x18, 0x5b, 0x5b, 0x5b, 0x3a, 0x5a, 0x5a,
+            0x59, 0x5a, 0xca, 0x5a, 0x5a, 0x59, 0x5a, 0x5a, 0x59, 0x5a, 0x44, 0xfa, 0x7e, 0xd9,
+            0x47, 0x0c, 0x03, 0x03, 0xf4, 0x16, 0xf5, 0x5b, 0x36, 0x52, 0x5a, 0x5a, 0x52, 0x5a,
+            0x5a, 0x59, 0x5a, 0x52, 0x1a, 0x5a, 0x5a, 0x5a, 0x5b, 0x1e, 0x5b, 0x9b, 0x29, 0x67,
+            0x65, 0x2f, 0x6a, 0x70, 0xcc, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82, 0x8b,
+            0xd3, 0x5a, 0x5a, 0x5b, 0x72, 0x5b, 0xf5, 0x49, 0x18, 0xec, 0x92, 0x23, 0xb6, 0x46,
+            0x2a, 0x9b, 0xb8, 0x00, 0x00, 0x3a, 0xd8,
+        ];
+        let (&xor_key, dat) = INPUT.split_first().unwrap();
+        let wxgf = crate::decrypt::decrypt_dat(dat, xor_key, None).unwrap();
+        assert!(wxgf.is_wxgf, "decrypts to a WXGF picture");
+        let (_, failure) = unwrap_wxgf(wxgf.data);
+        assert_eq!(failure, Some(crate::hevc::Unsupported::Damaged));
     }
 
     #[test]

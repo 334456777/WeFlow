@@ -10,7 +10,7 @@ use std::sync::OnceLock;
 
 use regex::Regex;
 use serde::Deserialize;
-use serde_json::Value;
+use weflow_native::contact::ContactDetails;
 
 /// `contact_region.json` 中的地区对照表。
 #[derive(Deserialize)]
@@ -41,16 +41,6 @@ fn rx(cell: &'static OnceLock<Regex>, pattern: &str) -> &'static Regex {
 
 // ── 通用的小函数 ──
 
-/// 大致与 JavaScript 的 `String(raw || '')` 相同：`null` 和 `false` 为空，字符串原样，其他值写成 JSON。
-fn value_text(v: &Value) -> String {
-    match v {
-        Value::Null => String::new(),
-        Value::String(s) => s.clone(),
-        Value::Bool(false) => String::new(),
-        other => other.to_string(),
-    }
-}
-
 /// 地区的一个部分，去掉 NUL 字符和 `-`、`null` 这类占位的值。
 fn normalize_part(raw: &str) -> String {
     let text = raw.replace('\0', "");
@@ -67,23 +57,6 @@ fn has_cjk(s: &str) -> bool {
 }
 
 // ── protobuf 的 extra_buffer ──
-
-/// 行中 `extra_buffer` 的十六进制文字解码出的字节；没有或不是十六进制时为 `None`。
-fn extra_buffer_bytes(row: &Value) -> Option<Vec<u8>> {
-    let text = value_text(row.get("extra_buffer")?);
-    let compact: String = text.split_whitespace().collect();
-    if compact.len() < 2
-        || !compact.len().is_multiple_of(2)
-        || !compact.chars().all(|c| c.is_ascii_hexdigit())
-    {
-        return None;
-    }
-    let bytes: Vec<u8> = (0..compact.len())
-        .step_by(2)
-        .filter_map(|i| u8::from_str_radix(&compact[i..i + 2], 16).ok())
-        .collect();
-    Some(bytes).filter(|b| !b.is_empty())
-}
 
 /// 从 `offset` 读一个 protobuf varint，返回它的值和之后的位置；被截断或过长时为 `None`。
 fn read_varint(buf: &[u8], mut offset: usize) -> Option<(u64, usize)> {
@@ -104,29 +77,26 @@ fn read_varint(buf: &[u8], mut offset: usize) -> Option<(u64, usize)> {
 }
 
 /// 联系人行的 `extra_buffer` 中顶层的长度前缀字段，读到第一个解析不了的为止。
-#[derive(Debug, Default)]
-struct ExtraBuffer {
-    bytes: Vec<u8>,
+#[derive(Debug)]
+struct ExtraBuffer<'row> {
+    bytes: &'row [u8],
     /// 每个字段的编号和字节范围，按顺序排列。
     fields: Vec<(u64, Range<usize>)>,
 }
 
-impl ExtraBuffer {
-    /// 解码 `row` 的 `extra_buffer`；没有时为空。
-    fn of(row: &Value) -> Self {
-        let Some(bytes) = extra_buffer_bytes(row) else {
-            return Self::default();
-        };
+impl<'row> ExtraBuffer<'row> {
+    /// 解码 `bytes`；空的没有字段。
+    fn of(bytes: &'row [u8]) -> Self {
         let mut fields = Vec::new();
         let mut offset = 0;
         while offset < bytes.len() {
-            let Some((tag, next)) = read_varint(&bytes, offset) else {
+            let Some((tag, next)) = read_varint(bytes, offset) else {
                 break;
             };
             offset = next;
             let (field_no, wire) = (tag / 8, tag & 7);
             match wire {
-                0 => match read_varint(&bytes, offset) {
+                0 => match read_varint(bytes, offset) {
                     Some((_, n)) => offset = n,
                     None => break,
                 },
@@ -137,7 +107,7 @@ impl ExtraBuffer {
                     offset += 8;
                 }
                 2 => {
-                    let Some((len, n)) = read_varint(&bytes, offset) else {
+                    let Some((len, n)) = read_varint(bytes, offset) else {
                         break;
                     };
                     let Ok(len) = usize::try_from(len) else {
@@ -178,13 +148,13 @@ impl ExtraBuffer {
 /// 联系人的一行；读标签、签名和地区时，`extra_buffer` 在第一次用到时解码，只解码一次。
 #[derive(Debug)]
 pub struct ContactRow<'row> {
-    row: &'row Value,
-    extra: OnceCell<ExtraBuffer>,
+    row: &'row ContactDetails,
+    extra: OnceCell<ExtraBuffer<'row>>,
 }
 
 impl<'row> ContactRow<'row> {
     /// 包装 `row`，`extra_buffer` 还没有解码。
-    pub fn new(row: &'row Value) -> Self {
+    pub fn new(row: &'row ContactDetails) -> Self {
         Self {
             row,
             extra: OnceCell::new(),
@@ -194,7 +164,7 @@ impl<'row> ContactRow<'row> {
     /// `extra_buffer` 中编号为 `target` 的字段（见 [`ExtraBuffer::strings`]）。
     fn extra_strings(&self, target: u64) -> impl Iterator<Item = String> + '_ {
         self.extra
-            .get_or_init(|| ExtraBuffer::of(self.row))
+            .get_or_init(|| ExtraBuffer::of(&self.row.extra_buffer))
             .strings(target)
     }
 }
@@ -236,11 +206,9 @@ impl ContactRow<'_> {
                 _ => text.to_string(),
             }
         };
-        if let Some(v) = self.row.get("description") {
-            let direct = normalize(&value_text(v));
-            if !direct.is_empty() {
-                return direct;
-            }
+        let direct = normalize(&self.row.description);
+        if !direct.is_empty() {
+            return direct;
         }
         self.extra_strings(4)
             .map(|s| normalize(&s))
@@ -432,26 +400,34 @@ impl ContactRow<'_> {
 )]
 mod tests {
     use super::*;
-    use serde_json::json;
 
-    fn extra_buffer_strings(row: &Value, target: u64) -> Vec<String> {
-        ExtraBuffer::of(row).strings(target).collect()
+    fn extra_buffer_strings(bytes: &[u8], target: u64) -> Vec<String> {
+        ExtraBuffer::of(bytes).strings(target).collect()
     }
 
-    fn contact_labels(row: &Value, label_names: &HashMap<i64, String>) -> Vec<String> {
-        ContactRow::new(row).labels(label_names)
+    /// `description` 和 `extra_buffer` 为给出的值的行。
+    fn row(description: &str, extra_buffer: Vec<u8>) -> ContactDetails {
+        ContactDetails {
+            description: description.into(),
+            extra_buffer,
+            ..ContactDetails::default()
+        }
     }
 
-    fn contact_signature(row: &Value) -> String {
+    fn contact_labels(extra_buffer: Vec<u8>, label_names: &HashMap<i64, String>) -> Vec<String> {
+        ContactRow::new(&row("", extra_buffer)).labels(label_names)
+    }
+
+    fn contact_signature(row: &ContactDetails) -> String {
         ContactRow::new(row).signature()
     }
 
-    fn contact_region(row: &Value) -> String {
-        ContactRow::new(row).region()
+    fn contact_region(extra_buffer: Vec<u8>) -> String {
+        ContactRow::new(&row("", extra_buffer)).region()
     }
 
-    /// 把（字段，文字）对编成 protobuf 字节，写成微信的行中那样的小写十六进制。
-    fn buffer(fields: &[(u64, &str)]) -> String {
+    /// 把（字段，文字）对编成 protobuf 字节。
+    fn buffer(fields: &[(u64, &str)]) -> Vec<u8> {
         let mut out = Vec::new();
         for (n, text) in fields {
             let mut tag = (n << 3) | 2;
@@ -463,27 +439,23 @@ mod tests {
             out.push(text.len() as u8);
             out.extend_from_slice(text.as_bytes());
         }
-        out.iter().map(|b| format!("{b:02x}")).collect()
+        out
     }
 
     #[test]
     fn protobuf_strings_are_read_by_field_number() {
-        let row = json!({ "extra_buffer": buffer(&[(4, "  hello  "), (5, "CN"), (4, "second"), (30, "1,2")]) });
-        assert_eq!(extra_buffer_strings(&row, 4), ["hello", "second"]);
-        assert_eq!(extra_buffer_strings(&row, 5), ["CN"]);
-        assert_eq!(extra_buffer_strings(&row, 30), ["1,2"]);
-        assert!(extra_buffer_strings(&row, 9).is_empty());
-        assert!(extra_buffer_strings(&json!({}), 4).is_empty());
-        assert!(extra_buffer_strings(&json!({ "extra_buffer": "zz" }), 4).is_empty());
+        let bytes = buffer(&[(4, "  hello  "), (5, "CN"), (4, "second"), (30, "1,2")]);
+        assert_eq!(extra_buffer_strings(&bytes, 4), ["hello", "second"]);
+        assert_eq!(extra_buffer_strings(&bytes, 5), ["CN"]);
+        assert_eq!(extra_buffer_strings(&bytes, 30), ["1,2"]);
+        assert!(extra_buffer_strings(&bytes, 9).is_empty());
+        assert!(extra_buffer_strings(&[], 4).is_empty());
         // 跳过 varint（wire type 0）和定长字段；数据被截断时停止扫描
-        let mut hex = String::from("0801"); // 字段 1，varint 值为 1
-        hex.push_str(&buffer(&[(4, "kept")]));
-        assert_eq!(
-            extra_buffer_strings(&json!({ "extra_buffer": hex }), 4),
-            ["kept"]
-        );
+        let mut bytes = vec![0x08, 0x01]; // 字段 1，varint 值为 1
+        bytes.extend(buffer(&[(4, "kept")]));
+        assert_eq!(extra_buffer_strings(&bytes, 4), ["kept"]);
         assert!(
-            extra_buffer_strings(&json!({ "extra_buffer": "2205ab" }), 4).is_empty(),
+            extra_buffer_strings(&[0x22, 0x05, 0xab], 4).is_empty(),
             "length runs past the end"
         );
     }
@@ -491,17 +463,22 @@ mod tests {
     #[test]
     fn one_decoding_of_extra_buffer_serves_labels_signature_and_region() {
         let names: HashMap<i64, String> = [(2, "Work".to_string())].into();
-        let row = json!({
-            "extra_buffer": buffer(&[(4, "hi"), (5, "CN"), (6, "Guangdong"), (7, "Shenzhen"), (30, "2")])
-        });
-        let contact = ContactRow::new(&row);
+        let extra = buffer(&[
+            (4, "hi"),
+            (5, "CN"),
+            (6, "Guangdong"),
+            (7, "Shenzhen"),
+            (30, "2"),
+        ]);
+        let buffered = row("", extra);
+        let contact = ContactRow::new(&buffered);
         assert!(contact.extra.get().is_none(), "decoded on first use");
         assert_eq!(contact.signature(), "hi");
         assert_eq!(contact.extra.get().map(|e| e.fields.len()), Some(5));
         assert_eq!(contact.labels(&names), ["Work"]);
         assert_eq!(contact.region(), "广东 深圳");
         // `description` 列中已经有签名的行，读签名时不解码它
-        let direct = json!({ "description": "s", "extra_buffer": "zz" });
+        let direct = row("s", vec![0x22]);
         let contact = ContactRow::new(&direct);
         assert_eq!(contact.signature(), "s");
         assert!(contact.extra.get().is_none());
@@ -509,21 +486,20 @@ mod tests {
 
     #[test]
     fn signature_prefers_the_description_column_then_extra_buffer() {
-        assert_eq!(contact_signature(&json!({ "description": " hi \0" })), "hi");
+        assert_eq!(contact_signature(&row(" hi \0", Vec::new())), "hi");
         assert_eq!(
-            contact_signature(
-                &json!({ "description": "-", "extra_buffer": buffer(&[(4, "from buffer")]) })
-            ),
+            contact_signature(&row("-", buffer(&[(4, "from buffer")]))),
             "from buffer"
         );
         assert_eq!(
-            contact_signature(&json!({ "extra_buffer": buffer(&[(4, "null"), (4, "second")]) })),
+            contact_signature(&row("", buffer(&[(4, "null"), (4, "second")]))),
             "second"
         );
-        assert_eq!(
-            contact_signature(&json!({ "remark": "x", "big_head_url": "http://sign" })),
-            ""
-        );
+        let unsigned = ContactDetails {
+            avatar_url: Some("http://sign".into()),
+            ..ContactDetails::default()
+        };
+        assert_eq!(contact_signature(&unsigned), "");
     }
 
     #[test]
@@ -536,27 +512,22 @@ mod tests {
         .into();
         // 按 ID 出现的顺序，重复的、0 和不认识的 ID 不列
         assert_eq!(
-            contact_labels(
-                &json!({ "extra_buffer": buffer(&[(30, "2,1,2,99,0")]) }),
-                &names
-            ),
+            contact_labels(buffer(&[(30, "2,1,2,99,0")]), &names),
             ["Work", "Family"]
         );
         assert_eq!(
-            contact_labels(&json!({ "extra_buffer": buffer(&[(30, "7")]) }), &names),
+            contact_labels(buffer(&[(30, "7")]), &names),
             Vec::<String>::new()
         );
         // 微信给没有标签的联系人写空的字段 30
-        assert!(contact_labels(&json!({ "extra_buffer": buffer(&[(30, "")]) }), &names).is_empty());
-        assert!(contact_labels(&json!({ "username": "x" }), &names).is_empty());
+        assert!(contact_labels(buffer(&[(30, "")]), &names).is_empty());
+        assert!(contact_labels(Vec::new(), &names).is_empty());
     }
 
     #[test]
     fn regions_are_translated_and_the_domestic_country_is_hidden() {
         let r = |country: &str, province: &str, city: &str| {
-            contact_region(
-                &json!({ "extra_buffer": buffer(&[(5, country), (6, province), (7, city)]) }),
-            )
+            contact_region(buffer(&[(5, country), (6, province), (7, city)]))
         };
         assert_eq!(r("CN", "Guangdong", "Shenzhen"), "广东 深圳");
         assert_eq!(r("CN", "Beijing", ""), "北京");
@@ -574,7 +545,7 @@ mod tests {
             "a bare domestic country is kept: nothing else says where"
         );
         assert_eq!(r("-", "null", "Hangzhou"), "杭州");
-        assert_eq!(contact_region(&json!({ "username": "x" })), "");
+        assert_eq!(contact_region(Vec::new()), "");
     }
 
     #[test]

@@ -3,15 +3,18 @@
 //! 每个调用都转给纯 Rust 实现的 [`Account`]（[`crate::db`]，各领域的查询在 [`crate::msg`]、[`crate::contact`]
 //! 等模块中）。
 
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, Result};
 use serde_json::Value;
 
-use crate::contact::distinct_usernames;
+use crate::contact::{
+    distinct_usernames, ChatroomMember, Contact, ContactDetails, ContactStatus, ContactTypeCounts,
+};
 use crate::db::Account;
-use crate::msg::Order;
+use crate::msg::{MessageCursor, Order};
 use crate::msg_row::{Columns, MsgRow};
 
 /// 账号数据库的一组，供 [`Wcdb::prefetch`] 使用。
@@ -177,9 +180,7 @@ impl Wcdb {
     }
 
     /// 见 [`Account::message_tables_by_name`]。
-    pub fn message_tables_by_name(
-        &self,
-    ) -> Result<std::collections::HashMap<String, Vec<crate::msg::MsgTable>>> {
+    pub fn message_tables_by_name(&self) -> Result<HashMap<String, Vec<crate::msg::MsgTable>>> {
         self.account()?.message_tables_by_name()
     }
 
@@ -285,8 +286,7 @@ impl Wcdb {
         self.account()?.message_by_server_id(session_id, svrid)
     }
 
-    /// 在会话中 `begin` 到 `end` 之间（秒；0 表示不限）的消息上打开游标，
-    /// 返回游标的 ID（见 [`Account::open_message_cursor`]）。
+    /// 在会话中 `begin` 到 `end` 之间（秒；0 表示不限）的消息上打开游标（见 [`Account::open_message_cursor`]）。
     pub fn open_message_cursor(
         &self,
         session_id: &str,
@@ -295,7 +295,7 @@ impl Wcdb {
         begin: i32,
         end: i32,
         columns: Columns,
-    ) -> Result<i64> {
+    ) -> Result<MessageCursor<'_>> {
         self.account()?
             .open_message_cursor(session_id, batch_size, order, begin, end, columns)
     }
@@ -307,7 +307,7 @@ impl Wcdb {
         batch_size: i32,
         begin: i32,
         end: i32,
-    ) -> Result<i64> {
+    ) -> Result<MessageCursor<'_>> {
         self.account()?
             .open_export_cursor(session_id, batch_size, begin, end)
     }
@@ -321,29 +321,9 @@ impl Wcdb {
         range: (i32, i32),
         columns: Columns,
         senders: crate::msg::SenderFilter<'_>,
-    ) -> Result<i64> {
+    ) -> Result<MessageCursor<'_>> {
         self.account()?
             .open_message_cursor_for_senders(session_id, batch_size, order, range, columns, senders)
-    }
-
-    /// 返回下一批行，以及是否还有剩余。
-    pub fn fetch_message_batch(&self, cursor: i64) -> Result<(Vec<MsgRow>, bool)> {
-        self.account()?.fetch_message_batch(cursor)
-    }
-
-    /// 游标的消息数和每批的大小（见 [`Account::message_cursor_len`]）。
-    pub fn message_cursor_len(&self, cursor: i64) -> Result<(usize, usize)> {
-        self.account()?.message_cursor_len(cursor)
-    }
-
-    /// 游标的第 `page` 批，不移动游标（见 [`Account::fetch_message_page`]）。
-    pub fn fetch_message_page(&self, cursor: i64, page: usize) -> Result<Vec<MsgRow>> {
-        self.account()?.fetch_message_page(cursor, page)
-    }
-
-    /// 关闭游标，释放它持有的资源（见 [`Account::close_message_cursor`]）。
-    pub fn close_message_cursor(&self, cursor: i64) -> Result<()> {
-        self.account()?.close_message_cursor(cursor)
     }
 
     /// 设置数据库为这个句柄的查询最多打开的连接数（见 [`Account::set_read_connections`]）。
@@ -360,8 +340,8 @@ impl Wcdb {
 
     // ── 会话的统计 ──
 
-    /// `usernames` 的精简联系人行：名字、微信号、头像和类型（见 [`Account::contacts_compact`]）。
-    pub fn contacts_compact(&self, usernames: &[impl AsRef<str>]) -> Result<Value> {
+    /// `usernames` 的联系人行：用户名、名字、微信号和类型（见 [`Account::contacts_compact`]）。
+    pub fn contacts_compact(&self, usernames: &[impl AsRef<str>]) -> Result<Vec<Contact>> {
         self.account()?
             .contacts_compact(&distinct_usernames(usernames))
     }
@@ -421,34 +401,43 @@ impl Wcdb {
         )
     }
 
-    /// 一个联系人的行，未知时为 `{}`（见 [`Account::contact`]）。
-    pub fn contact(&self, username: &str) -> Result<Value> {
+    /// 一个联系人的行，未知时为 `None`（见 [`Account::contact`]）。
+    pub fn contact(&self, username: &str) -> Result<Option<Contact>> {
         self.account()?.contact(username)
     }
 
+    /// 一个联系人的行，保持微信保存的原样，未知时为 `None`（见 [`Account::raw_contact`]）。
+    pub fn raw_contact(&self, username: &str) -> Result<Option<Value>> {
+        self.account()?.raw_contact(username)
+    }
+
     /// `contact` 表的全部行（见 [`Account::contacts`]）。
-    pub fn contacts(&self) -> Result<Value> {
+    pub fn contacts(&self) -> Result<Vec<ContactDetails>> {
         self.account()?.contacts()
     }
 
+    /// `contact` 表的全部行，保持微信保存的原样（见 [`Account::raw_contacts`]）。
+    pub fn raw_contacts(&self) -> Result<Vec<Value>> {
+        self.account()?.raw_contacts()
+    }
+
     /// `contact` 表中可能是公众号、`weixin…` 或 `@openim` 账号的行（见 [`Account::contacts_maybe_special`]）。
-    pub fn contacts_maybe_special(&self) -> Result<Value> {
+    pub fn contacts_maybe_special(&self) -> Result<Vec<Contact>> {
         self.account()?.contacts_maybe_special()
     }
 
-    /// `{ "private", "group", "official", "former_friend" }`：
     /// 每种联系人的个数（见 [`Account::contact_type_counts`]）。
-    pub fn contact_type_counts(&self) -> Result<Value> {
+    pub fn contact_type_counts(&self) -> Result<ContactTypeCounts> {
         self.account()?.contact_type_counts()
     }
 
     /// 群成员的用户名、昵称、备注、微信号、头像和是否为群主（见 [`Account::group_members`]）。
-    pub fn group_members(&self, chatroom_id: &str) -> Result<Value> {
+    pub fn group_members(&self, chatroom_id: &str) -> Result<Vec<ChatroomMember>> {
         self.account()?.group_members(chatroom_id)
     }
 
-    /// 群成员的 `{ username: group nickname }`（见 [`Account::group_nicknames`]）。
-    pub fn group_nicknames(&self, chatroom_id: &str) -> Result<Value> {
+    /// 群成员的群昵称，以用户名为键（见 [`Account::group_nicknames`]）。
+    pub fn group_nicknames(&self, chatroom_id: &str) -> Result<BTreeMap<String, String>> {
         self.account()?.group_nicknames(chatroom_id)
     }
 
@@ -547,9 +536,9 @@ impl Wcdb {
         )
     }
 
-    /// `usernames` 的 `{ username: name }`：
+    /// `usernames` 的显示名，以用户名为键：
     /// 依次取备注、昵称、微信号，都没有时用用户名（见 [`Account::display_names`]）。
-    pub fn display_names(&self, usernames: &[impl AsRef<str>]) -> Result<Value> {
+    pub fn display_names(&self, usernames: &[impl AsRef<str>]) -> Result<HashMap<String, String>> {
         self.account()?
             .display_names(&distinct_usernames(usernames))
     }
@@ -559,32 +548,36 @@ impl Wcdb {
         self.account()?.head_image(username)
     }
 
-    /// `usernames` 中有头像的联系人的 `{ username: url }`（见 [`Account::avatar_urls`]）。
-    pub fn avatar_urls(&self, usernames: &[impl AsRef<str>]) -> Result<Value> {
+    /// `usernames` 中有头像的联系人的头像地址，以用户名为键（见 [`Account::avatar_urls`]）。
+    pub fn avatar_urls(&self, usernames: &[impl AsRef<str>]) -> Result<HashMap<String, String>> {
         self.account()?.avatar_urls(&distinct_usernames(usernames))
     }
 
-    /// `chatroom_ids` 这些群的 `{ chatroom: count }`（见 [`Account::group_member_counts`]）。
-    pub fn group_member_counts(&self, chatroom_ids: &[impl AsRef<str>]) -> Result<Value> {
+    /// `chatroom_ids` 这些群的成员数，以群的用户名为键（见 [`Account::group_member_counts`]）。
+    pub fn group_member_counts(
+        &self,
+        chatroom_ids: &[impl AsRef<str>],
+    ) -> Result<HashMap<String, i64>> {
         self.account()?
             .group_member_counts(&distinct_usernames(chatroom_ids))
     }
 
-    /// `usernames` 的每个会话是否折叠、免打扰、置顶（见 [`Account::contact_status`]）。
-    pub fn contact_status(&self, usernames: &[impl AsRef<str>]) -> Result<Value> {
+    /// `usernames` 中认识的每个会话是否折叠、免打扰、置顶，以用户名为键（见 [`Account::contact_status`]）。
+    pub fn contact_status(
+        &self,
+        usernames: &[impl AsRef<str>],
+    ) -> Result<HashMap<String, ContactStatus>> {
         self.account()?
             .contact_status(&distinct_usernames(usernames))
     }
 
-    /// `usernames` 中有微信号的联系人的 `{ username: alias }`（见 [`Account::contact_alias_map`]）。
-    pub fn contact_alias_map(&self, usernames: &[impl AsRef<str>]) -> Result<Value> {
+    /// `usernames` 中有微信号的联系人的微信号，以用户名为键（见 [`Account::contact_alias_map`]）。
+    pub fn contact_alias_map(
+        &self,
+        usernames: &[impl AsRef<str>],
+    ) -> Result<HashMap<String, String>> {
         self.account()?
             .contact_alias_map(&distinct_usernames(usernames))
-    }
-
-    /// 群的 `{ "ext_buffer": "<hex>" }`，未知时为 `{}`（见 [`Account::chat_room_ext_buffer`]）。
-    pub fn chat_room_ext_buffer(&self, chatroom_id: &str) -> Result<Value> {
-        self.account()?.chat_room_ext_buffer(chatroom_id)
     }
 
     /// 会话的每张表一行：所在的数据库、表名、消息数，
@@ -619,7 +612,7 @@ impl Wcdb {
     }
 
     /// 微信的媒体索引中图片所在的位置，按消息的 md5 区分（见 `Account::image_hardlink_index`）。
-    pub fn image_hardlink_index(&self) -> Result<std::collections::HashMap<String, Vec<PathBuf>>> {
+    pub fn image_hardlink_index(&self) -> Result<HashMap<String, Vec<PathBuf>>> {
         self.account()?.image_hardlink_index()
     }
 
@@ -639,7 +632,7 @@ impl Wcdb {
     }
 
     /// 所有表情的说明文字，以小写的 md5 为键（见 `Account::emoticon_captions`）。
-    pub fn emoticon_captions(&self) -> Result<std::collections::HashMap<String, String>> {
+    pub fn emoticon_captions(&self) -> Result<HashMap<String, String>> {
         self.account()?.emoticon_captions()
     }
 
@@ -719,7 +712,7 @@ mod tests {
     use super::*;
     use crate::fixture::TestDir;
 
-    /// 服务层经门面读到的群成员数、群的 `ext_buffer`、表情的地址和消息表的时间范围，与合成账号中写入的相同；
+    /// 服务层经门面读到的群成员数、群昵称、表情的地址和消息表的时间范围，与合成账号中写入的相同；
     /// 句柄打开之前和关闭之后，这些调用都报告没有连接。
     #[test]
     fn the_facade_reads_rooms_emoticons_and_table_ranges_of_the_account() {
@@ -731,7 +724,7 @@ mod tests {
         let not_connected = |w: &Wcdb| {
             [
                 w.group_member_counts(&["room1@chatroom"]).err(),
-                w.chat_room_ext_buffer("room1@chatroom").err(),
+                w.group_nicknames("room1@chatroom").err(),
                 w.emoticon_cdn_url("aabbccddeeff00112233445566778899").err(),
                 w.message_table_time_range("message/message_0.db", &table)
                     .err(),
@@ -747,16 +740,17 @@ mod tests {
         assert_eq!(
             w.group_member_counts(&["room1@chatroom", " nobody@chatroom ", "room1@chatroom", ""])
                 .unwrap(),
-            json!({"room1@chatroom": 3, "nobody@chatroom": 0})
+            HashMap::from([
+                ("room1@chatroom".to_string(), 3),
+                ("nobody@chatroom".to_string(), 0)
+            ])
         );
-        // 群昵称以 protobuf 写在 `ext_buffer` 里，门面交出它的十六进制
-        let ext = w.chat_room_ext_buffer("room1@chatroom").unwrap();
-        let ext = ext["ext_buffer"].as_str().unwrap();
-        assert!(ext.contains(&crate::db::hex(b"Bob in room")), "{ext}");
+        // 群昵称以 protobuf 写在 `ext_buffer` 里
         assert_eq!(
-            w.chat_room_ext_buffer("nobody@chatroom").unwrap(),
-            json!({})
+            w.group_nicknames("room1@chatroom").unwrap(),
+            BTreeMap::from([("wxid_bob".to_string(), "Bob in room".to_string())])
         );
+        assert!(w.group_nicknames("nobody@chatroom").unwrap().is_empty());
         // md5 不区分大小写、两边的空白不算；没有 `cdn_url` 时用 `extern_url`；不认识的表情为空
         assert_eq!(
             w.emoticon_cdn_url("aabbccddeeff00112233445566778899")

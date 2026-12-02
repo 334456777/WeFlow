@@ -28,7 +28,7 @@ export const formatInfo = (id: ModelApiFormat): Format => FORMATS.find(f => f.id
 /** 基础地址为 `base` 时提问发往的地址：为空时用这种格式的官方服务；OpenAI 格式加上 `/chat/completions`，
  * Anthropic 格式加上 `/v1/messages`（已以 `/v1` 结尾时只加 `/messages`）；`base` 已经是完整地址时原样使用。 */
 export function endpointOf(format: ModelApiFormat, base: string): string {
-  const root = base.trim().replace(/\/+$/, '') || formatInfo(format).base;
+  const root = base.trimStart().replace(/[\s/]+$/, '') || formatInfo(format).base;
   if (format === 'openai') return root.endsWith('/chat/completions') ? root : root + '/chat/completions';
   for (const end of ['/v1/messages', '/v1']) if (root.endsWith(end)) return root.slice(0, -end.length) + '/v1/messages';
   return root + '/v1/messages';

@@ -26,11 +26,11 @@ fn main() -> anyhow::Result<()> {
     println!("open cursor: {:.2}s", t.elapsed().as_secs_f64());
     let (mut rows, mut bytes) = (0usize, 0usize);
     let t = Instant::now();
-    loop {
-        let (list, more) = acct.fetch_message_batch(cursor)?;
+    for list in cursor.into_batches() {
+        let list = list?;
         rows += list.len();
         bytes += list.iter().map(|r| r.content.len()).sum::<usize>();
-        if !more || list.is_empty() {
+        if list.is_empty() {
             break;
         }
     }

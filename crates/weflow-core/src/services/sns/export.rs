@@ -744,11 +744,11 @@ impl ServiceHub {
         if let Some(hit) = cache.get(username) {
             return hit.clone();
         }
-        let contact = wcdb.contact(username).ok().filter(Value::is_object);
-        let pick = |key: &str| sns::to_optional_string(contact.as_ref()?.get(key));
-        let alias = pick("alias");
-        let remark = pick("remark");
-        let nick = pick("nick_name");
+        let contact = wcdb.contact(username).ok().flatten().unwrap_or_default();
+        let pick = |text: &str| Some(text.trim().to_string()).filter(|t| !t.is_empty());
+        let alias = pick(&contact.alias);
+        let remark = pick(&contact.remark);
+        let nick = pick(&contact.nick_name);
         let display = remark
             .clone()
             .or_else(|| nick.clone())

@@ -166,6 +166,23 @@ mod tests {
         assert_eq!(seen, [Anomaly::MissingTable("SessionTable")]);
     }
 
+    /// `select *` 读联系人时，缺的列读作空值、查询不失败，每次读取各交一次。
+    #[test]
+    fn a_contact_column_that_reads_as_empty_is_observed() {
+        let root = TestDir::new("weflow-anomaly-contact");
+        let f = Fixture::new(&root, "wxid_me_ab12");
+        f.contact_db_from(
+            "create table contact(id integer, username text, local_type integer, alias text, remark text, \
+             nick_name text, quan_pin text, big_head_url text, small_head_url text, flag integer, \
+             chat_room_notify integer, extra_buffer blob, encrypt_username text);
+             insert into contact(username, nick_name) values ('wxid_bob', 'Bob'), ('wxid_eve', 'Eve');",
+        );
+        let seen = observed(&f, |acct| {
+            assert_eq!(acct.contacts().unwrap().len(), 2);
+        });
+        assert_eq!(seen, [Anomaly::MissingColumn("contact", "description")]);
+    }
+
     #[test]
     fn the_name_in_the_error_is_without_its_alias() {
         assert_eq!(

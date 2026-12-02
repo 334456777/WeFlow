@@ -16,7 +16,10 @@ use weflow_native::quote::{reply_text, QUOTE};
 use crate::api::js_parse_int;
 use crate::message::appmsg::{kind_by_keywords, kind_of_app_type, row_kept_in, without_quoted};
 use crate::message::emoji::percent_decode;
-use crate::message::system::{extract_readable_system_message_text, parse_voip_message, pat_text};
+use crate::message::system::{
+    clean_system_message, extract_readable_system_message_text, parse_voip_message, pat_text,
+    unescape_notice,
+};
 use crate::message::transfer::is_same_wxid;
 use crate::message::xml::{
     decode_text_entities, extract_xml_value, rx, strip_sender_line, strip_sender_prefix, xml_text,
@@ -139,18 +142,17 @@ pub fn summary_line(m: &ChatMessage) -> Option<String> {
 }
 
 /// 系统消息的一行：`<sysmsg>` 中的纯文字；没有时为导出从 XML 中读出的提示，即撤回提示、填上名字的模板或标题，
-/// 见 [`crate::message::system::clean_system_message`]。读之前解码实体，并去掉前面的发送者和 XML 声明。
+/// 见 [`clean_system_message`]，读之前去掉前面的发送者和 XML 声明。
+/// `content` 是没有解码过的内容，实体由这两个函数解码（#1554）。
 fn system_message_text(content: &str) -> String {
-    if content.is_empty() {
-        return "[系统消息]".into();
-    }
-    let normalized = clean_utf16(&decode_entities(content));
-    let readable = extract_readable_system_message_text(&normalized);
-    if !readable.is_empty() {
-        return readable;
-    }
-    let body = strip_sender_prefix(&normalized);
-    crate::message::system::clean_system_message(&rx(r"(?i)<\?xml[^?]*\?>").replace_all(&body, ""))
+    let readable = extract_readable_system_message_text(content);
+    let text = if readable.is_empty() {
+        let notice = strip_sender_prefix(&unescape_notice(content));
+        clean_system_message(&rx(r"(?i)<\?xml[^?]*\?>").replace_all(&notice, ""))
+    } else {
+        readable
+    };
+    clean_utf16(&text)
 }
 
 // ───────────────────────── 类型 49 ─────────────────────────
@@ -251,7 +253,7 @@ fn parsed_content(
         }
         49 => parse_type49(&raw, sender, my_wxid),
         50 => parse_voip_message(&content),
-        l if crate::message::kind::is_system_type(l) => system_message_text(&content),
+        l if crate::message::kind::is_system_type(l) => system_message_text(&raw),
         // 存为 `(<type> << 32) | 49` 的 app 消息与存为 49 的读法相同（#1180）
         l if l & 0xFFFF_FFFF == 49 && looks_app => parse_type49(&raw, sender, my_wxid),
         // 没有 `<appmsg>` 的按存下的类型写标签
@@ -2515,5 +2517,56 @@ mod tests {
             assert!(m.quoted_content.is_some(), "{local_type}");
             assert!(m.t49.is_none(), "{local_type}");
         }
+    }
+
+    /// 系统消息的文字在聊天窗口和导出中相同，实体只解码一次，CDATA 里的原样（#1554）。
+    #[test]
+    fn a_system_message_reads_the_same_in_the_window_and_the_export() {
+        let revoke = |notice: &str| {
+            format!("<sysmsg type=\"revokemsg\"><revokemsg><content>{notice}</content></revokemsg></sysmsg>")
+        };
+        for (content, said) in [
+            (
+                revoke("\"A &amp; B\" 撤回了一条消息"),
+                "\"A & B\" 撤回了一条消息",
+            ),
+            (revoke("\"A &amp;amp; B\""), "\"A &amp; B\""),
+            (revoke("<![CDATA[\"A &amp; B\"]]>"), "\"A &amp; B\""),
+            (
+                "<sysmsg><title>A &amp;amp; B</title></sysmsg>".into(),
+                "A &amp; B",
+            ),
+            ("<sysmsg><a>A &amp;amp; B</a></sysmsg>".into(), "A &amp; B"),
+            ("\"A &amp; B\" 加入了群聊".into(), "\"A & B\" 加入了群聊"),
+            ("&lt;b&gt; 加入了群聊".into(), "<b> 加入了群聊"),
+            (
+                "&lt;sysmsg&gt;&lt;title&gt;A &amp;amp; B&lt;/title&gt;&lt;/sysmsg&gt;".into(),
+                "A & B",
+            ),
+        ] {
+            assert_eq!(parsed_content(&content, 10000, None), said, "{content}");
+            assert_eq!(
+                crate::message::parse_message_content(&content, 10000, None, None, None).as_deref(),
+                Some(said),
+                "{content}"
+            );
+        }
+        for plain in ["A &amp;amp; B", "<![CDATA[A &amp; B]]>"] {
+            let content = format!("<sysmsg><plain>{plain}</plain></sysmsg>");
+            assert_eq!(
+                parsed_content(&content, 10000, None),
+                "A &amp; B",
+                "{plain}"
+            );
+        }
+        // 去掉发送者和 XML 声明，整条转义过的也一样
+        for content in [
+            "room@chatroom:\n<?xml version=\"1.0\"?><a>A &amp; B</a>",
+            "room@chatroom:\n&lt;?xml version=&quot;1.0&quot;?&gt;&lt;a&gt;A &amp;amp; B&lt;/a&gt;",
+        ] {
+            assert_eq!(parsed_content(content, 10000, None), "A & B", "{content}");
+        }
+        // 解码得到的控制字符同样去掉
+        assert_eq!(parsed_content("a&#1;b", 10000, None), "ab");
     }
 }

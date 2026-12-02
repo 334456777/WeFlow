@@ -4,8 +4,6 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use serde_json::Value;
-
 use super::image::{CacheWrites, Since};
 use super::*;
 use crate::api::{self, ApiExportedMedia, ApiMediaOptions};
@@ -338,11 +336,11 @@ impl ServiceHub {
             }
         }
         if source == api::AvatarSource::Download && !elsewhere.is_empty() {
-            let urls = wcdb.avatar_urls(&elsewhere).ok().unwrap_or(Value::Null);
+            let urls = wcdb.avatar_urls(&elsewhere).unwrap_or_default();
             let wanted: Vec<(String, String)> = elsewhere
                 .into_iter()
                 .filter_map(|user| {
-                    let url = urls.get(&user)?.as_str()?.to_string();
+                    let url = urls.get(&user)?.clone();
                     Some((user, url))
                 })
                 .collect();
@@ -1222,6 +1220,21 @@ mod tests {
             )
         );
         assert_eq!(super::media_dir(Path::new("...")).1, "media/export");
+    }
+
+    /// 导出文件名去掉扩展名后以空格和点结尾时，页面引用的名称就是磁盘上的文件夹名：
+    /// Windows 建文件夹时去掉末尾的空格，在它下面建 `images/` 时却不去掉，名称带着末尾的空格就建不出来。
+    #[test]
+    fn the_media_folder_is_named_as_the_page_refers_to_it() {
+        let root = media_dir("trailing");
+        let (dir, prefix) = super::media_dir(&root.join("Bob ..html"));
+        std::fs::create_dir_all(dir.join("images")).unwrap();
+        let names: Vec<_> = std::fs::read_dir(root.join("media"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(names, ["Bob"]);
+        assert_eq!(prefix, "media/Bob");
     }
 
     /// 头像从它的地址下载；内容不是图片、下载失败或服务器拒绝时没有头像。

@@ -787,7 +787,7 @@ dependencies = [
 [[package]]
 name = "heic-rs"
 version = "0.1.4"
-source = "git+https://github.com/334456777/heic-rs?rev=ea533996610641500e9cd038b5b55bc4a915abf3#ea533996610641500e9cd038b5b55bc4a915abf3"
+source = "git+https://github.com/334456777/heic-rs?rev=d65a571c85709125d50f139373f2852d1ef015cf#d65a571c85709125d50f139373f2852d1ef015cf"
 
 [[package]]
 name = "hmac"

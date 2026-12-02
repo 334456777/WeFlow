@@ -36,7 +36,7 @@ debug = 1
 # 与根目录 `Cargo.toml` 的 `[patch.crates-io]` 相同（那里写了原因）：补丁只作用于它所在的工作区，这里要再写一遍，
 # 改那边时同步改这里
 [patch.crates-io]
-heic-rs = { git = "https://github.com/334456777/heic-rs", rev = "ea533996610641500e9cd038b5b55bc4a915abf3" }
+heic-rs = { git = "https://github.com/334456777/heic-rs", rev = "d65a571c85709125d50f139373f2852d1ef015cf" }
 sha2 = { git = "https://github.com/334456777/hashes", rev = "e717feec478ba9f18a0942bf7bc73194284a3eb7" }
 
 # 根目录工作区的 lint 中适用于这里的几项（见根目录的 `Cargo.toml`）
