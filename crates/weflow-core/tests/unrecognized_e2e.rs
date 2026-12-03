@@ -232,6 +232,21 @@ fn a_table_without_a_column_is_listed_and_still_read() {
     assert_no_secrets(&json!(checked).to_string());
 }
 
+/// 消息库有损坏的页时报告文件损坏，不说微信在写它（#1631）。
+#[test]
+fn a_damaged_message_database_fails_the_check_as_damaged() {
+    let (_root, hub, fixture) = common::custom_hub("check-damaged", build);
+    fixture.damage("message/message_0.db", |page| page > 1);
+    let err = hub.db_check().unwrap_err();
+    assert_eq!(err.code, "native_error");
+    assert!(
+        err.message
+            .contains("message_0.db is damaged or incomplete: HMAC check failed for page ")
+            && !err.message.contains("kept changing"),
+        "{err}"
+    );
+}
+
 #[test]
 fn an_account_of_known_types_has_nothing_to_list() {
     let (_root, hub) = common::mock_hub("check-known");

@@ -303,6 +303,9 @@ const CATALOG: &[(&str, &str)] = &[
     ("cannot write {}: {}", "无法写入 {}：{}"),
     ("cannot remove {}: {}", "无法删除 {}：{}"),
     ("cannot lock {}: {}", "无法锁定 {}：{}"),
+    ("{} kept changing while it was being opened", "{} 在打开途中一直在变"),
+    ("{} kept changing while it was being read: {}", "{} 在读取途中一直在变：{}"),
+    ("{} is damaged or incomplete: {}", "{} 已损坏或不完整：{}"),
 ];
 
 /// 英文报错 `message` 的中文，填入 `{}` 匹配到的文字；没有条目时为 `None`。
@@ -488,6 +491,31 @@ mod tests {
             translate("cannot list db_storage/message: denied").as_deref(),
             Some("无法列出 db_storage/message：denied")
         );
+    }
+
+    /// 数据库文件读不出来的几种报错（#1631）：一直在变、已损坏、系统读不出来。
+    #[test]
+    fn an_unreadable_database_says_why_in_chinese() {
+        for (en, zh) in [
+            (
+                "db/a.db kept changing while it was being opened",
+                "db/a.db 在打开途中一直在变",
+            ),
+            (
+                "db/a.db kept changing while it was being read: db/a.db changed while it was being read: disk I/O error",
+                "db/a.db 在读取途中一直在变：db/a.db changed while it was being read: disk I/O error",
+            ),
+            (
+                "db/a.db is damaged or incomplete: HMAC check failed for page 7: wrong key, or the page is corrupt: disk I/O error",
+                "db/a.db 已损坏或不完整：HMAC check failed for page 7: wrong key, or the page is corrupt: disk I/O error",
+            ),
+            (
+                "cannot read db/a.db: denied: disk I/O error",
+                "无法读取 db/a.db：denied: disk I/O error",
+            ),
+        ] {
+            assert_eq!(translate(en).as_deref(), Some(zh), "{en}");
+        }
     }
 
     /// 对不存在的档案执行 `config set <profile>.<key>` 时，报错给出能给的建议：没有建议、`current_profile`、

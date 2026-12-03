@@ -26,6 +26,11 @@ use crate::sha512x4;
 use crate::shared_file::SharedFile;
 use crate::sqlcipher::{self, PageCipher, PAGE_SIZE};
 
+mod failure;
+
+pub(crate) use failure::Failing;
+use failure::ReadFailure;
+
 const VFS_NAME: &CStr = c"weflow-cipher";
 /// 快照在 VFS 中登记的名字的前缀（这些名字不是路径）。
 const NAME_PREFIX: &str = "weflow-cipher:";
@@ -113,7 +118,7 @@ impl ShmState {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 struct MainStamp {
     len: u64,
     mtime: Option<SystemTime>,
@@ -304,7 +309,8 @@ pub struct CipherFile {
     chunks: Mutex<ChunkCache>,
     guard: ChangeGuard,
     stale: AtomicBool,
-    error: Mutex<Option<String>>,
+    /// 第一次读取失败。
+    failure: Mutex<Option<ReadFailure>>,
     pages_decrypted: AtomicU64,
 }
 
@@ -453,8 +459,14 @@ impl CipherFile {
                 .map(|_| bytes)
         });
         let mut first = vec![0u8; PAGE_SIZE];
-        read_at(&file, &mut first, 0)
-            .with_context(|| format!("{} is smaller than one page", path.display()))?;
+        read_at(&file, &mut first, 0).map_err(|e| {
+            let why = if e.kind() == std::io::ErrorKind::UnexpectedEof {
+                format!("{} is smaller than one page", path.display())
+            } else {
+                format!("cannot read {}", path.display())
+            };
+            anyhow::Error::from(e).context(why)
+        })?;
         let c = match cipher {
             Some(c) => c.clone(),
             None => {
@@ -532,7 +544,7 @@ impl CipherFile {
             chunks: Mutex::default(),
             guard,
             stale: AtomicBool::new(false),
-            error: Mutex::new(None),
+            failure: Mutex::new(None),
             pages_decrypted: AtomicU64::new(0),
         }))
     }
@@ -568,9 +580,9 @@ impl CipherFile {
         })
     }
 
-    /// 第一个读取错误，重试也无济于事时用来报告。
+    /// 第一次读取失败的说明，重试也无济于事时用来报告。
     pub fn read_error(&self) -> Option<String> {
-        self.error.lock().ok().and_then(|e| e.clone())
+        self.with_failure(|failure| failure.why.clone())
     }
 
     /// 到目前为止解密过的页数。
@@ -579,12 +591,21 @@ impl CipherFile {
         self.pages_decrypted.load(Ordering::Relaxed)
     }
 
-    fn fail(&self, why: String) -> c_int {
+    /// 记下读取失败，使快照过期；返回交给 SQLite 的错误码。
+    fn fail(&self, failure: ReadFailure) -> c_int {
         self.stale.store(true, Ordering::Relaxed);
-        if let Ok(mut e) = self.error.lock() {
-            e.get_or_insert(why);
+        if let Ok(mut first) = self.failure.lock() {
+            first.get_or_insert(failure);
         }
         ffi::SQLITE_IOERR_READ
+    }
+
+    /// 记下第 `pgno` 页（加密字节为 `enc`）没有通过校验，原因是 `error`；返回读取的错误。
+    fn bad_page(&self, pgno: u32, enc: &[u8], error: &anyhow::Error) -> anyhow::Error {
+        let failure = ReadFailure::bad_page(&self.path, pgno, enc, error);
+        let why = anyhow!(failure.why.clone());
+        self.fail(failure);
+        why
     }
 
     /// 含有第 `pgno` 页的原始（加密的）块，以及块中第一页的页号；
@@ -609,13 +630,10 @@ impl CipherFile {
             .with(|file| read_at(file, &mut buf, at).map(|()| self.guard.consistent_read(file)));
         let consistent = match read {
             Ok(consistent) => consistent,
-            Err(e) => return Err(self.fail(format!("cannot read {}: {e}", self.path.display()))),
+            Err(e) => return Err(self.fail(ReadFailure::unreadable(&self.path, &e))),
         };
         if !consistent {
-            return Err(self.fail(format!(
-                "{} changed while it was being read",
-                self.path.display()
-            )));
+            return Err(self.fail(ReadFailure::newer(&self.path)));
         }
         let chunk = Arc::new(Chunk::new(buf.into()));
         if let Ok(mut cache) = self.chunks.lock() {
@@ -632,16 +650,13 @@ impl CipherFile {
         pgno: u32,
         f: impl FnOnce(&[u8]) -> T,
     ) -> Result<Option<T>> {
-        let failed = |e: anyhow::Error| {
-            let why = format!("{}: {e}", self.path.display());
-            self.fail(why.clone());
-            anyhow!(why)
-        };
         if let Some(enc) = self.wal_pages.get(&pgno) {
             if enc.iter().all(|b| *b == 0) {
                 return Ok(None);
             }
-            self.cipher.verify(pgno, enc).map_err(failed)?;
+            self.cipher
+                .verify(pgno, enc)
+                .map_err(|e| self.bad_page(pgno, enc, &e))?;
             self.pages_decrypted.fetch_add(1, Ordering::Relaxed);
             return Ok(Some(f(enc)));
         }
@@ -655,7 +670,8 @@ impl CipherFile {
         if enc.iter().all(|b| *b == 0) {
             return Ok(None);
         }
-        self.check_chunk_page(&chunk, first, pgno).map_err(failed)?;
+        self.check_chunk_page(&chunk, first, pgno)
+            .map_err(|e| self.bad_page(pgno, enc, &e))?;
         self.pages_decrypted.fetch_add(1, Ordering::Relaxed);
         Ok(Some(f(enc)))
     }
@@ -739,11 +755,9 @@ impl CipherFile {
             if let Some(raw) = raw {
                 if !together {
                     if !checked_before(raw) {
-                        if let Err(e) = self.cipher.verify(*pgno, raw.bytes()) {
-                            let why = format!("{}: {e}", self.path.display());
-                            self.fail(why.clone());
-                            return Err(anyhow!(why));
-                        }
+                        self.cipher
+                            .verify(*pgno, raw.bytes())
+                            .map_err(|e| self.bad_page(*pgno, raw.bytes(), &e))?;
                     }
                     self.pages_decrypted.fetch_add(1, Ordering::Relaxed);
                 }
@@ -780,8 +794,14 @@ impl CipherFile {
             out.copy_from_slice(&self.page1);
             return Ok(());
         }
+        // 撕裂的页（读取时正在被写入）HMAC 校验会失败：与其他变化一样处理。
+        let failed = |enc: &[u8], e: &anyhow::Error| {
+            self.fail(ReadFailure::bad_page(&self.path, pgno, enc, e))
+        };
         let decrypted = if let Some(enc) = self.wal_pages.get(&pgno) {
-            self.cipher.decrypt_page(pgno, enc, out)
+            self.cipher
+                .decrypt_page(pgno, enc, out)
+                .map_err(|e| failed(enc, &e))
         } else if pgno > self.main_pages {
             out.fill(0); // 超出主文件，也不在 WAL 中：从未写入
             return Ok(());
@@ -795,11 +815,11 @@ impl CipherFile {
             } else {
                 self.check_chunk_page(&chunk, first, pgno)
                     .and_then(|()| self.cipher.decrypt_verified_page(pgno, enc, out))
+                    .map_err(|e| failed(enc, &e))
             }
         };
         self.pages_decrypted.fetch_add(1, Ordering::Relaxed);
-        // 撕裂的页（读取时正在被写入）HMAC 校验会失败：与其他变化一样处理。
-        decrypted.map_err(|e| self.fail(format!("{}: {e}", self.path.display())))
+        decrypted
     }
 
     /// `xRead`：明文数据库中从 `offset` 开始的 `out.len()` 个字节。
@@ -1203,7 +1223,7 @@ mod tests {
         SALT,
     };
 
-    fn temp_dir(tag: &str) -> crate::fixture::TestDir {
+    pub(super) fn temp_dir(tag: &str) -> crate::fixture::TestDir {
         crate::fixture::TestDir::new(&format!("weflow-vfs-{tag}"))
     }
 
@@ -1302,7 +1322,7 @@ mod tests {
     }
 
     /// wal-index 的头（两份副本）加上 checkpoint 的信息。
-    fn shm(salt: (u32, u32), backfilled: u32, attempted: u32) -> Vec<u8> {
+    pub(super) fn shm(salt: (u32, u32), backfilled: u32, attempted: u32) -> Vec<u8> {
         let mut b = vec![0u8; 32768];
         let mut hdr = [0u8; 48];
         hdr[0..4].copy_from_slice(&3007000u32.to_ne_bytes());
@@ -1332,7 +1352,7 @@ mod tests {
     }
 
     /// 行数多的数据库，打开之后扫描时要一块一块地读主文件。
-    fn big(tag: &str) -> Vec<u8> {
+    pub(super) fn big(tag: &str) -> Vec<u8> {
         let values: Vec<String> = (0..2000)
             .map(|i| format!("{tag}{i:05}{}", "y".repeat(300)))
             .collect();
@@ -1631,7 +1651,7 @@ mod tests {
 
     /// 一个只提交一帧的 WAL，这一帧是 `plain` 的第 `pgno` 页；`damage` 先改动加密后的页，再计算帧的校验和，
     /// 所以按 SQLite 的规则这一帧照样被采用，只有页的 HMAC 能发现它不对。
-    fn wal_of_page(
+    pub(super) fn wal_of_page(
         cipher: &PageCipher,
         plain: &[u8],
         pgno: u32,
@@ -1771,6 +1791,17 @@ mod tests {
                 bytes.len()
             );
         }
+    }
+
+    /// 系统读不出第一页时报告系统的原因，不当作文件太短（这里用文件夹：Unix 上能打开、不能读取）。
+    #[test]
+    fn a_first_page_the_system_cannot_read_is_not_taken_as_a_short_file() {
+        let dir = temp_dir("folder");
+        let path = dir.join("a.db");
+        fs::create_dir(&path).unwrap();
+        let err = format!("{:#}", CipherFile::open(&path, &KEY, None).unwrap_err());
+        let start = format!("cannot read {}: ", path.display());
+        assert!(err.starts_with(&start) && !err.contains("smaller"), "{err}");
     }
 
     /// 读取期间 wal-index 读不出来：被截短（Unix 上第一个打开它的连接会把它截成 0 字节），或者两份头不一致

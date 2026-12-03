@@ -121,7 +121,11 @@ fn voices_none_of_which_can_be_read_are_an_error() {
     let whole = world.fixture.damage(MEDIA, |page| page > 1);
     let why = world.prepare(&[1, 2]).unwrap_err();
     assert_eq!(why.code, "native_error", "{why}");
-    assert!(why.message.contains("HMAC check failed"), "{why}");
+    assert!(
+        why.message
+            .contains("media_0.db is damaged or incomplete: HMAC check failed"),
+        "{why}"
+    );
     assert!(captured::take().is_empty());
 
     world.cache(&format!("{BOB}_{}_5.wav", T0 + 5));
