@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use super::ServiceHub;
-use crate::config::{clean_account_dir_name, resolve_account_dir, ProfileConfig};
+use crate::config::{account_name_in, clean_account_dir_name, resolve_account_dir, ProfileConfig};
 use crate::error::{AppError, AppResult};
 use crate::unrecognized::Unrecognized;
 
@@ -94,8 +94,10 @@ impl ServiceHub {
 
     pub(super) fn open_wcdb(&self) -> AppResult<weflow_native::wcdb::Wcdb> {
         let (account_dir, key, wxid) = self.connection_inputs()?;
+        // 数据库层识别账号自己的消息也用账号的名称：它比配置的 wxid 更能分清相似的 id（#1559）
+        let own_name = wxid.map(|wxid| account_name_in(&account_dir, &wxid));
         let mut wcdb = weflow_native::wcdb::Wcdb::new();
-        wcdb.open_unchecked(&account_dir, &key, wxid.as_deref())
+        wcdb.open_unchecked(&account_dir, &key, own_name.as_deref())
             .map_err(AppError::from_native)?;
         wcdb.set_anomaly_observer(Unrecognized::observer(&self.unrecognized))
             .map_err(AppError::from_native)?;

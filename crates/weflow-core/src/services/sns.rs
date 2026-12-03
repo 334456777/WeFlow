@@ -8,6 +8,7 @@ use md5::{Digest, Md5};
 use serde_json::{json, Value};
 
 use super::*;
+use crate::config::names_account;
 use crate::contract::{
     SnsEmojiSaved, SnsPost, SnsResourceHeaders, SnsResourceProbe, SnsStats, UserPosts,
 };
@@ -266,12 +267,13 @@ impl ServiceHub {
 
     // ── 统计 ──
 
+    /// 朋友圈表中的动态数、发布者数，以及账号（[`Self::own_account_name`]）自己的动态数（没有配置账号时为 `None`）。
     fn export_stats_from_table(
         &self,
         wcdb: &weflow_native::wcdb::Wcdb,
-        my_wxid: Option<&str>,
+        own_name: Option<&str>,
     ) -> (i64, i64, Option<i64>) {
-        match wcdb.sns_export_stats(my_wxid) {
+        match wcdb.sns_export_stats(own_name) {
             Ok(raw) if raw.is_object() => {
                 let n = |k: &str| {
                     raw.get(k)
@@ -288,14 +290,15 @@ impl ServiceHub {
                 };
                 (n("total_posts"), n("total_friends"), my)
             }
-            _ => (0, 0, my_wxid.map(|_| 0)),
+            _ => (0, 0, own_name.map(|_| 0)),
         }
     }
 
+    /// 遍历时间线数出的 [`export_stats_from_table`](Self::export_stats_from_table)。
     fn export_stats_from_timeline(
         &self,
         wcdb: &weflow_native::wcdb::Wcdb,
-        my_wxid: Option<&str>,
+        own_name: Option<&str>,
     ) -> AppResult<(i64, i64, Option<i64>)> {
         let (mut total, mut mine) = (0i64, 0i64);
         let mut users = std::collections::HashSet::new();
@@ -303,7 +306,7 @@ impl ServiceHub {
             total += 1;
             let u = row.username.trim().to_string();
             if !u.is_empty() {
-                if my_wxid == Some(u.as_str()) {
+                if own_name.is_some_and(|name| names_account(name, &u)) {
                     mine += 1;
                 }
                 users.insert(u);
@@ -312,7 +315,7 @@ impl ServiceHub {
         Ok((
             total,
             crate::num::count_i64(users.len()),
-            my_wxid.map(|_| mine),
+            own_name.map(|_| mine),
         ))
     }
 
@@ -327,7 +330,7 @@ impl ServiceHub {
     pub fn sns_export_stats(&self, freshness: Freshness) -> AppResult<SnsStats> {
         let prefer_cache = freshness == Freshness::Cached;
         let allow_fallback = !prefer_cache;
-        let my_wxid = Some(self.my_wxid_cleaned()).filter(|w| !w.trim().is_empty());
+        let own_name = Some(self.own_account_name()).filter(|name| !name.is_empty());
         let cached = self.sns_state.lock_or_panic().export_stats;
         if prefer_cache {
             if let Some((v, at)) = &cached {
@@ -338,7 +341,7 @@ impl ServiceHub {
         }
         let wcdb = self.open_wcdb()?;
         let (mut total, mut friends, mut mine) =
-            self.export_stats_from_table(&wcdb, my_wxid.as_deref());
+            self.export_stats_from_table(&wcdb, own_name.as_deref());
         let mut fallback_error: Option<String> = None;
         let mut fallback_attempted = false;
         let cooled_down = self
@@ -358,7 +361,7 @@ impl ServiceHub {
         }
         if allow_fallback && incomplete && cooled_down {
             fallback_attempted = true;
-            match self.export_stats_from_timeline(&wcdb, my_wxid.as_deref()) {
+            match self.export_stats_from_timeline(&wcdb, own_name.as_deref()) {
                 Ok((t, f, m)) => {
                     self.sns_state.lock_or_panic().last_timeline_fallback = Some(Instant::now());
                     if t > 0 {
@@ -377,7 +380,7 @@ impl ServiceHub {
         let normalized = export_stats_value(
             total.max(0),
             friends.max(0),
-            if my_wxid.is_some() {
+            if own_name.is_some() {
                 mine.map(|m| m.max(0))
             } else {
                 None

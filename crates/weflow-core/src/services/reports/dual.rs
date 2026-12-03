@@ -132,12 +132,12 @@ impl ServiceHub {
     ) -> AppResult<DualReport> {
         let year = checked_year(year)?;
         self.emit_progress("dual-report", "connecting…", 5, 100);
-        let (wcdb, cleaned, raw_wxid) = self.report_connect()?;
+        let (wcdb, wxid, own_name) = self.report_connect()?;
         // 报告先读好友的联系人信息，再读消息
         wcdb.prefetch(&[Databases::Contacts, Databases::Messages])
             .map_err(AppError::from_native)?;
         let span = year_range(year);
-        let pair = self.dual_pair(&wcdb, friend, &raw_wxid, &cleaned);
+        let pair = self.dual_pair(&wcdb, friend, &own_name, &wxid);
 
         self.emit_progress("dual-report", "first messages…", 15, 100);
         let (first_chat, first_chat_messages) = first_chat(&wcdb, friend);
@@ -180,27 +180,27 @@ impl ServiceHub {
         Ok(report)
     }
 
-    /// 双方的显示名和头像：依次读好友和配置的 wxid 的显示名，后者的名字就是 wxid 本身时再读裸 wxid 的；
-    /// 最后一次读出三人的头像。
-    fn dual_pair(&self, wcdb: &Wcdb, friend: &str, wxid: &str, cleaned: &str) -> Pair {
+    /// 双方的显示名和头像：依次读好友和账号的名称（[`Self::own_account_name`]）的显示名，
+    /// 后者没有别的名字时再读裸 wxid 的；最后一次读出三者的头像。
+    fn dual_pair(&self, wcdb: &Wcdb, friend: &str, own_name: &str, wxid: &str) -> Pair {
         let name = |username: &str| {
             self.contact_names(wcdb, &[username.to_string()])
                 .remove(username)
         };
         let friend_name = name(friend).unwrap_or_else(|| friend.to_string());
-        let mut self_name = name(wxid).unwrap_or_else(|| wxid.to_string());
-        if self_name == wxid && !cleaned.is_empty() && cleaned != wxid {
-            self_name = name(cleaned).unwrap_or_else(|| wxid.to_string());
+        let mut self_name = name(own_name).unwrap_or_else(|| own_name.to_string());
+        if self_name == own_name && !wxid.is_empty() && wxid != own_name {
+            self_name = name(wxid).unwrap_or_else(|| wxid.to_string());
         }
         let mut seen = HashSet::new();
-        let candidates: Vec<String> = [friend, wxid, cleaned]
+        let candidates: Vec<String> = [friend, own_name, wxid]
             .into_iter()
             .filter(|s| !s.is_empty() && seen.insert(*s))
             .map(str::to_string)
             .collect();
         let avatars = self.contact_avatars(wcdb, &candidates);
         Pair {
-            self_avatar: avatars.get(wxid).or_else(|| avatars.get(cleaned)).cloned(),
+            self_avatar: avatars.get(own_name).or_else(|| avatars.get(wxid)).cloned(),
             friend_avatar: avatars.get(friend).cloned(),
             self_name,
             friend_name,

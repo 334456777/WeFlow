@@ -66,7 +66,7 @@ impl Exporter<'_, '_> {
             let is_friend = crate::services::session_kind::is_friend(
                 &id,
                 contact.as_ref().map_or(0, |c| c.local_type),
-                &self.my_wxid,
+                &self.raw_my_wxid,
             );
             members.push(ArkGroupMember {
                 wxid: id,

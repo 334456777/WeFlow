@@ -3,7 +3,6 @@
 use std::path::{Path, PathBuf};
 
 use super::{export_stream, ServiceHub};
-use crate::config::clean_account_dir_name;
 use crate::error::{AppError, AppResult};
 use weflow_native::contact::ChatroomMember;
 use weflow_native::wcdb::Databases;
@@ -139,8 +138,7 @@ impl ServiceHub {
         &self,
         req: &MessageExportRequest,
     ) -> AppResult<(weflow_native::wcdb::Wcdb, String)> {
-        let (_, _, wxid) = self.connection_inputs()?;
-        let my_wxid = clean_account_dir_name(&wxid.unwrap_or_default());
+        let my_wxid = self.my_wxid_cleaned();
         check_sender(req.sender.as_deref(), &my_wxid)?;
         let wcdb = self.open_wcdb()?;
         // 导出要从联系人取发送者的名字，再读消息
@@ -260,9 +258,7 @@ impl ServiceHub {
     ) -> AppResult<ExporterParts> {
         use crate::export_msg::names::build_trusted_group_nicknames;
         use crate::export_msg::*;
-        let (_, _, wxid) = self.connection_inputs()?;
-        let raw_my_wxid = wxid.unwrap_or_default();
-        let my_wxid = clean_account_dir_name(&raw_my_wxid);
+        let my_wxid = self.my_wxid_cleaned();
         let mut names = name_book(wcdb);
         let is_group = session_id.ends_with("@chatroom");
         let (group_nicks, group_members) = if is_group {
@@ -284,7 +280,7 @@ impl ServiceHub {
                 is_group,
             },
             my_wxid: my_wxid.clone(),
-            raw_my_wxid,
+            raw_my_wxid: self.own_account_name(),
             my_display: if my_display == my_wxid {
                 String::new()
             } else {

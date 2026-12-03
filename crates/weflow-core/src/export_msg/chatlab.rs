@@ -10,10 +10,10 @@ use serde::Serialize;
 #[cfg(test)]
 use serde_json::Value;
 
+use crate::config::names_account;
 use crate::message::forward::RecordKind;
 use crate::message::kind::convert_message_type_in;
 use crate::message::link::LinkStyle;
-use crate::message::transfer::is_same_wxid;
 use crate::message::xml::{rx, MsgXml};
 use crate::message::*;
 
@@ -132,7 +132,7 @@ impl Exporter<'_, '_> {
         let raw = self.raw_my_wxid.clone();
         let my = self.my_wxid.clone();
         for m in &mut members {
-            let extra: Vec<&str> = if is_same_wxid(&m.platform_id, &my) {
+            let extra: Vec<&str> = if names_account(&raw, &m.platform_id) {
                 vec![raw.as_str(), my.as_str()]
             } else {
                 Vec::new()

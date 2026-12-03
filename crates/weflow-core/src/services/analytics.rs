@@ -227,7 +227,7 @@ impl ServiceHub {
     fn private_sessions(
         &self,
         wcdb: &weflow_native::wcdb::Wcdb,
-        cleaned_wxid: &str,
+        own_name: &str,
         excluded: Option<&HashSet<String>>,
     ) -> AppResult<Vec<String>> {
         let sessions = wcdb.sessions().map_err(AppError::from_native)?;
@@ -242,7 +242,7 @@ impl ServiceHub {
         Ok(sessions
             .into_iter()
             .map(|s| s.username)
-            .filter(|u| is_private_session(u, cleaned_wxid))
+            .filter(|u| is_private_session(u, own_name))
             .filter(|u| excluded.is_empty() || !excluded.contains(&normalize_username(u)))
             .collect())
     }
@@ -384,18 +384,16 @@ impl ServiceHub {
         }
     }
 
+    /// 打开的数据库和账号的名称（[`Self::own_account_name`]）。
     fn analytics_connect(&self) -> AppResult<(weflow_native::wcdb::Wcdb, String)> {
-        let profile = self.profile()?;
-        let wxid = profile
-            .wxid
-            .clone()
-            .filter(|w| !w.is_empty())
-            .ok_or_else(|| AppError::config("wxid is not configured"))?;
+        if self.profile()?.wxid.as_deref().is_none_or(str::is_empty) {
+            return Err(AppError::config("wxid is not configured"));
+        }
         let wcdb = self.open_wcdb()?;
         // 每项统计都先读会话列表，再读消息
         wcdb.prefetch(&[Databases::Sessions, Databases::Messages])
             .map_err(AppError::from_native)?;
-        Ok((wcdb, clean_account_dir_name(&wxid)))
+        Ok((wcdb, self.own_account_name()))
     }
 
     fn alias_map(
@@ -415,10 +413,10 @@ impl ServiceHub {
     ///
     /// 账号没有配置好（档案、wxid、数据目录或密钥）时返回配置错误，读取数据库失败时返回数据库层的错误。
     pub fn analytics_exclude_candidates(&self) -> AppResult<Vec<ExcludeCandidate>> {
-        let (wcdb, cleaned) = self.analytics_connect()?;
+        let (wcdb, own_name) = self.analytics_connect()?;
         let excluded: HashSet<String> = self.excluded_list().into_iter().collect();
         let mut usernames: Vec<String> =
-            self.private_sessions(&wcdb, &cleaned, Some(&HashSet::new()))?;
+            self.private_sessions(&wcdb, &own_name, Some(&HashSet::new()))?;
         for name in &excluded {
             if !usernames.contains(name) {
                 usernames.push(name.clone());
@@ -461,8 +459,8 @@ impl ServiceHub {
     /// 账号没有配置好（档案、wxid、数据目录或密钥）时返回配置错误，读取数据库失败时返回数据库层的错误，
     /// 没有私聊会话时返回运行时错误。
     pub fn analytics_overall_statistics(&self) -> AppResult<OverallStatistics> {
-        let (wcdb, cleaned) = self.analytics_connect()?;
-        let usernames = self.private_sessions(&wcdb, &cleaned, None)?;
+        let (wcdb, own_name) = self.analytics_connect()?;
+        let usernames = self.private_sessions(&wcdb, &own_name, None)?;
         if usernames.is_empty() {
             return Err(AppError::runtime("no message sessions found"));
         }
@@ -509,8 +507,8 @@ impl ServiceHub {
         begin: i64,
         end: i64,
     ) -> AppResult<Vec<ContactRank>> {
-        let (wcdb, cleaned) = self.analytics_connect()?;
-        let usernames = self.private_sessions(&wcdb, &cleaned, None)?;
+        let (wcdb, own_name) = self.analytics_connect()?;
+        let usernames = self.private_sessions(&wcdb, &own_name, None)?;
         if usernames.is_empty() {
             return Err(AppError::runtime("no message sessions found"));
         }
@@ -563,8 +561,8 @@ impl ServiceHub {
     ///
     /// 同 [`analytics_overall_statistics`](Self::analytics_overall_statistics)。
     pub fn analytics_time_distribution(&self) -> AppResult<TimeDistribution> {
-        let (wcdb, cleaned) = self.analytics_connect()?;
-        let usernames = self.private_sessions(&wcdb, &cleaned, None)?;
+        let (wcdb, own_name) = self.analytics_connect()?;
+        let usernames = self.private_sessions(&wcdb, &own_name, None)?;
         if usernames.is_empty() {
             return Err(AppError::runtime("no message sessions found"));
         }

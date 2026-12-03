@@ -25,21 +25,10 @@ fn round1(v: f64) -> f64 {
     (v * 10.0).round() / 10.0
 }
 
-/// 报告的账号：配置的 wxid 和它的裸 wxid。
+/// 报告的账号：名称（[`ServiceHub::own_account_name`]）和裸 wxid。
 struct Owner {
+    name: String,
     wxid: String,
-    cleaned: String,
-}
-
-impl Owner {
-    /// 在朋友圈里数自己的动态时用的 ID：有裸 wxid 时用它。
-    fn sns_id(&self) -> &str {
-        if self.cleaned.is_empty() {
-            &self.wxid
-        } else {
-            &self.cleaned
-        }
-    }
 }
 
 /// 基本统计（`annual_report_stats`，或不分月份的 `aggregate_stats`）中年度报告用到的部分。
@@ -167,8 +156,8 @@ impl ServiceHub {
     pub fn report_annual(&self, year: i32) -> AppResult<AnnualReport> {
         let year = checked_year(year)?;
         self.emit_progress("annual-report", "connecting…", 5, 100);
-        let (wcdb, cleaned, wxid) = self.report_connect()?;
-        let owner = Owner { wxid, cleaned };
+        let (wcdb, wxid, name) = self.report_connect()?;
+        let owner = Owner { name, wxid };
         // 报告依次读会话、消息、朋友圈和联系人
         wcdb.prefetch(&[
             Databases::Sessions,
@@ -177,7 +166,7 @@ impl ServiceHub {
             Databases::Contacts,
         ])
         .map_err(AppError::from_native)?;
-        let sessions = self.report_private_sessions(&wcdb, &owner.cleaned);
+        let sessions = self.report_private_sessions(&wcdb, &owner.name);
         if sessions.is_empty() {
             return Err(AppError::runtime("no message sessions found"));
         }
@@ -271,7 +260,7 @@ impl ServiceHub {
         if !is_all || stats.as_ref().is_some_and(|s| s.total_posts > 0) {
             return stats;
         }
-        let Ok(own) = wcdb.sns_export_stats(Some(owner.sns_id())) else {
+        let Ok(own) = wcdb.sns_export_stats(Some(&owner.name)) else {
             return stats;
         };
         let total_posts = num(&own["my_posts"]).max(0);
@@ -422,13 +411,12 @@ impl ServiceHub {
     }
 }
 
-/// 账号自己的头像：先按配置的 wxid 找，再按裸 wxid 找。
+/// 账号自己的头像：先按账号的名称找，再按裸 wxid 找。
 fn self_avatar(wcdb: &Wcdb, owner: &Owner) -> Option<String> {
-    let ids = vec![owner.wxid.clone(), owner.cleaned.clone()];
-    let mut avatars = wcdb.avatar_urls(&ids).ok()?;
+    let mut avatars = wcdb.avatar_urls(&[&owner.name, &owner.wxid]).ok()?;
     avatars
-        .remove(&owner.wxid)
-        .or_else(|| avatars.remove(&owner.cleaned))
+        .remove(&owner.name)
+        .or_else(|| avatars.remove(&owner.wxid))
 }
 
 /// 消息最多的三位好友；一样多时按会话的顺序。

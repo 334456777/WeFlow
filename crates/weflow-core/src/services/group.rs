@@ -10,6 +10,7 @@ use serde_json::{json, Map, Value};
 use super::session_kind::is_friend;
 use super::*;
 use crate::chat_msg;
+use crate::config::names_account;
 use crate::contract::{
     EmojiCount, GroupChat, GroupExported, GroupHours, GroupMedia, GroupMember, GroupRank,
     MediaCount, MemberAnalytics, MemberMessages, MemberStatistics, PhraseCount, RankedMember,
@@ -76,23 +77,16 @@ fn non_neg_int(v: &Value) -> i64 {
         .unwrap_or(0)
 }
 
-pub(crate) fn build_id_candidates(values: &[&str]) -> Vec<String> {
+/// `values` 中不为空、不重复的 id，去掉首尾的空白。它们是成员和联系人的 id 而不是账号目录名，不去后缀：
+/// `lily_2000` 和 `lily` 是两个人（#1559）。
+fn build_id_candidates(values: &[&str]) -> Vec<String> {
     let mut seen = HashSet::new();
-    let mut out = Vec::new();
-    for raw in values {
-        let raw = raw.trim();
-        if raw.is_empty() {
-            continue;
-        }
-        if seen.insert(raw.to_string()) {
-            out.push(raw.to_string());
-        }
-        let cleaned = clean_account_dir_name(raw);
-        if !cleaned.is_empty() && cleaned != raw && seen.insert(cleaned.clone()) {
-            out.push(cleaned);
-        }
-    }
-    out
+    values
+        .iter()
+        .map(|value| value.trim())
+        .filter(|id| !id.is_empty() && seen.insert(*id))
+        .map(str::to_string)
+        .collect()
 }
 
 /// 可以信任的成员群昵称（[`build_trusted_group_nicknames`]），只取 `candidates` 中的；
@@ -294,11 +288,9 @@ impl ServiceHub {
                 continue;
             }
             let count = non_neg_int(raw);
-            for key in build_id_candidates(&[&username]) {
-                let entry = lookup.entry(key.to_lowercase()).or_insert(0);
-                if count > *entry {
-                    *entry = count;
-                }
+            let entry = lookup.entry(username.to_lowercase()).or_insert(0);
+            if count > *entry {
+                *entry = count;
             }
         }
         lookup
@@ -347,7 +339,7 @@ impl ServiceHub {
         }
         let nicknames = wcdb.group_nicknames(chatroom_id).unwrap_or_default();
         let nick_map = trusted_nicknames(nicknames, &nick_candidates);
-        let my_wxid = self.my_wxid_cleaned();
+        let own_name = self.own_account_name();
 
         let mut data: Vec<(GroupMember, String)> = Vec::new();
         for member in &members {
@@ -355,21 +347,14 @@ impl ServiceHub {
             if wxid.is_empty() {
                 continue;
             }
-            let contact = build_id_candidates(&[&wxid])
-                .iter()
-                .find_map(|id| contact_lookup.get(&id.to_lowercase()))
-                .cloned();
+            let contact = contact_lookup.get(&wxid.to_lowercase()).cloned();
             let (nickname, remark, alias) = contact
                 .as_ref()
                 .map(|c| (c.nick_name.clone(), c.remark.clone(), c.alias.clone()))
                 .unwrap_or_default();
-            let normalized_wxid = clean_account_dir_name(&wxid);
             let c = contact.clone().unwrap_or_default();
-            let mut lookup_candidates =
+            let lookup_candidates =
                 build_id_candidates(&[&wxid, &c.username, &c.encrypt_username, &alias]);
-            if normalized_wxid == my_wxid {
-                lookup_candidates.push(my_wxid.clone());
-            }
             let group_nickname = resolve_nickname(&nick_map, &lookup_candidates);
             let display_name = names
                 .get(&wxid)
@@ -379,7 +364,7 @@ impl ServiceHub {
             let is_friend = is_friend(
                 &wxid,
                 contact.as_ref().map_or(0, |c| c.local_type),
-                &my_wxid,
+                &own_name,
             );
             let is_owner = owner.as_deref() == Some(wxid.as_str());
             let count = lookup_candidates
@@ -402,10 +387,10 @@ impl ServiceHub {
             };
             data.push((entry, display_name));
         }
-        if include_counts && !my_wxid.is_empty() {
+        if include_counts {
             if let Some((m, _)) = data
                 .iter()
-                .find(|(m, _)| clean_account_dir_name(&m.username) == my_wxid)
+                .find(|(m, _)| names_account(&own_name, &m.username))
             {
                 let _ = self.set_group_hint(chatroom_id, m.message_count);
             }
@@ -507,23 +492,18 @@ impl ServiceHub {
         let (names, _) = self.names_and_avatars(wcdb, &usernames);
         let (contacts, nick_map) =
             member_contacts_and_nicknames(wcdb, chatroom_id, &members, &usernames);
-        let my_wxid = self.my_wxid_cleaned();
         let owner = group_owner(&members);
         Ok(members
             .iter()
             .map(|m| {
                 let wxid = member_id(m);
                 let contact = contacts.get(&wxid).cloned().unwrap_or_default();
-                let normalized = clean_account_dir_name(&wxid);
-                let mut lookup = build_id_candidates(&[
+                let lookup = build_id_candidates(&[
                     &wxid,
                     &contact.username,
                     &contact.encrypt_username,
                     &contact.alias,
                 ]);
-                if normalized == my_wxid {
-                    lookup.push(my_wxid.clone());
-                }
                 let mut o = Map::new();
                 o.insert("username".into(), json!(wxid));
                 o.insert(
@@ -1323,7 +1303,6 @@ impl ServiceHub {
         let (display, _) = self.names_and_avatars(&wcdb, &usernames);
         let (contacts, nick_map) =
             member_contacts_and_nicknames(&wcdb, chatroom_id, &members, &usernames);
-        let my_wxid = self.my_wxid_cleaned();
         let mut rows: Vec<[String; 5]> = Vec::new();
         for m in &members {
             let wxid = member_id(m);
@@ -1334,11 +1313,7 @@ impl ServiceHub {
             } else {
                 fallback
             };
-            let mut cands =
-                build_id_candidates(&[&wxid, &c.username, &c.encrypt_username, &c.alias]);
-            if clean_account_dir_name(&wxid) == my_wxid {
-                cands.push(my_wxid.clone());
-            }
+            let cands = build_id_candidates(&[&wxid, &c.username, &c.encrypt_username, &c.alias]);
             rows.push([
                 nick,
                 c.remark.clone(),
@@ -1456,8 +1431,8 @@ mod tests {
     proptest::proptest! {
         #![proptest_config(crate::property_cases(256))]
 
-        /// 任意身份的候选不重不漏：每个不为空的身份去掉空白后都在其中，账号目录名另有去掉后缀的；没有别的，
-        /// 先后是第一次出现的先后；再求一遍候选，原有的都在、先后不变。
+        /// 任意身份的候选不重不漏：每个不为空的身份去掉空白后都在其中，形似账号目录名的也不去后缀（#1559）；没有别的，
+        /// 先后是第一次出现的先后。
         #[test]
         fn any_identities_give_each_candidate_once(
             values in proptest::collection::vec("( ?wxid_[ab]{1,2}(_1a2b)?|[a-c]{1,3}(_x9y8)?| ?)", 0..6),
@@ -1468,11 +1443,11 @@ mod tests {
             proptest::prop_assert_eq!(distinct.len(), candidates.len(), "{:?}", candidates);
             let want: HashSet<String> = values
                 .iter()
-                .flat_map(|v| [v.trim().to_string(), clean_account_dir_name(v)])
+                .map(|v| v.trim().to_string())
                 .filter(|v| !v.is_empty())
                 .collect();
             proptest::prop_assert_eq!(&candidates.iter().cloned().collect::<HashSet<_>>(), &want);
-            let first = |id: &str| values.iter().position(|v| v.trim() == id || clean_account_dir_name(v) == id);
+            let first = |id: &str| values.iter().position(|v| v.trim() == id);
             proptest::prop_assert!(candidates.windows(2).all(|w| first(&w[0]) <= first(&w[1])), "{:?}", candidates);
         }
     }
