@@ -7,7 +7,7 @@
 use std::fs::File;
 use std::path::Path;
 
-use super::{main_stamp, read_at, sibling};
+use super::{main_stamp, read_at, sibling, wal_index};
 use super::{CipherFile, MainStamp, ShmState, WalHead, PAGE_SIZE};
 
 /// 快照上的一次读取失败。
@@ -84,11 +84,9 @@ impl FileState {
         Self {
             main: File::open(path).ok().as_ref().and_then(main_stamp),
             wal: WalHead::read(&sibling(path, "-wal")).ok(),
-            index: File::open(sibling(path, "-shm")).ok().and_then(|shm| {
-                let mut head = [0u8; 136];
-                read_at(&shm, &mut head, 0).ok()?;
-                ShmState::parse(&head)
-            }),
+            index: wal_index::open(&sibling(path, "-shm"))
+                .ok()
+                .and_then(|(_, state)| state),
         }
     }
 }
@@ -387,6 +385,30 @@ mod tests {
         world.assert_changing(&why, "HMAC check failed for page");
     }
 
+    /// wal-index 被 checkpoint 锁着时（#1649）也看得出 checkpoint 的进度在变，进度不变的才是文件损坏。
+    #[cfg(windows)]
+    #[test]
+    fn a_locked_wal_index_that_changes_around_a_damaged_page_is_reported_as_a_change() {
+        use super::super::tests::lock;
+        use std::os::windows::fs::FileExt;
+        let world = World::new("locked-index");
+        let salt = (1, 2);
+        fs::write(&world.path, world.damaged(0x10)).unwrap();
+        fs::write(sibling(&world.path, "-wal"), world.wal(salt, 8)).unwrap();
+        let index = sibling(&world.path, "-shm");
+        fs::write(&index, shm(salt, 0, 0)).unwrap();
+        let held = lock(&index, 120..122);
+        let why = world
+            .count(|run| {
+                let now = shm(salt, run as u32, run as u32);
+                held.seek_write(&now, 0).unwrap();
+            })
+            .unwrap_err();
+        world.assert_changing(&why, "HMAC check failed for page");
+        let why = world.count(|_| ()).unwrap_err();
+        world.assert_damaged(&why, world.pages());
+    }
+
     /// 每次读取途中都有 checkpoint 越过快照：报告一直在变，与页完不完整无关。
     #[test]
     fn a_checkpoint_past_every_snapshot_is_reported_as_a_change() {
@@ -407,16 +429,11 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn a_page_the_system_cannot_read_is_reported_with_its_reason() {
-        use std::os::windows::io::AsRawHandle;
-        use windows_sys::Win32::Storage::FileSystem::LockFile;
+        use super::super::tests::lock;
         let world = World::new("locked");
         for pgno in [world.pages(), 1] {
-            let file = File::options().write(true).open(&world.path).unwrap();
             let page = PAGE_SIZE as u32;
-            let at = (pgno - 1) * page;
-            // SAFETY: 借用 `file` 期间句柄一直打开，其余的参数都是数
-            let locked = unsafe { LockFile(file.as_raw_handle(), at, 0, page, 0) };
-            assert_ne!(locked, 0, "{}", std::io::Error::last_os_error());
+            let _held = lock(&world.path, (pgno - 1) * page..pgno * page);
             let why = world.count(|_| ()).unwrap_err();
             let start = format!("cannot read {}: ", world.path.display());
             assert!(

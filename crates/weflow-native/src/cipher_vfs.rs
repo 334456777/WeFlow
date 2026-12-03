@@ -210,13 +210,12 @@ impl ChangeGuard {
             *slot = File::open(&self.shm_path).ok();
         }
         let file = slot.as_ref()?;
-        let mut buf = [0u8; 136];
         for _ in 0..3 {
-            if read_at(file, &mut buf, 0).is_err() {
+            let Ok(head) = wal_index::read_head(file) else {
                 *slot = None;
                 return None;
-            }
-            if let Some(s) = ShmState::parse(&buf) {
+            };
+            if let Some(s) = ShmState::parse(&head) {
                 return Some(s);
             }
         }
@@ -371,8 +370,8 @@ impl CipherFile {
     /// # Errors
     ///
     /// 主文件无法读取或不到一页、`raw_key` 解不开第 1 页、页数超出 SQLite 能编号的范围，
-    /// 或者 5 次尝试中 WAL 一直读不出来，或文件一直在变化（WAL 被写入或重置、checkpoint 正在进行）时返回错误。
-    /// 第 1 页正在被改写的不算解不开（#1644）。
+    /// 或者 5 次尝试中 WAL 一直读不出来、wal-index 一直被别的程序占着，或文件一直在变化（WAL 被写入或重置、
+    /// checkpoint 正在进行）时返回错误。第 1 页正在被改写的不算解不开（#1644）。
     pub fn open(path: &Path, raw_key: &[u8; 32], cipher: Option<Arc<PageCipher>>) -> Result<Self> {
         let mut cipher = cipher;
         let mut attempt = 0;
@@ -401,22 +400,19 @@ impl CipherFile {
         let file = File::open(path).with_context(|| format!("cannot read {}", path.display()))?;
         let stamp_at_open = main_stamp(&file);
         let len = stamp_at_open.map(|s| s.len).unwrap_or(0);
+        // 读不出来的 wal-index 或 WAL 可能稍后读得出来（如杀毒软件检查它时）
+        let unreadable = |path: &Path, e: &std::io::Error| {
+            ControlFlow::Continue(anyhow!(ReadFailure::unreadable(path, e).why))
+        };
         // 顺序不能变：先读 wal-index，再读 WAL，这样 WAL 的副本含有索引统计到的每一帧。
         // WAL 在读取之前先取文件戳，并保持打开，以便之后再取一次。
-        let shm = File::open(&shm_path).ok();
-        let at_open = shm.as_ref().and_then(|f| {
-            let mut b = [0u8; 136];
-            read_at(f, &mut b, 0)
-                .ok()
-                .and_then(|()| ShmState::parse(&b))
-        });
-        // 读不出来的 WAL 可能稍后读得出来（如杀毒软件检查它时）
-        let unreadable = |e: &std::io::Error| {
-            ControlFlow::Continue(anyhow!(ReadFailure::unreadable(&wal_path, e).why))
+        let (shm, at_open) = match wal_index::open(&shm_path) {
+            Ok(read) => read,
+            Err(e) => return Ok(unreadable(&shm_path, &e)),
         };
         let (wal_at_open, wal) = match WalAtOpen::read(&wal_path) {
             Ok(read) => read,
-            Err(e) => return Ok(unreadable(&e)),
+            Err(e) => return Ok(unreadable(&wal_path, &e)),
         };
         let first = first_page::read(&file).map_err(|e| {
             let why = if e.kind() == std::io::ErrorKind::UnexpectedEof {
@@ -478,7 +474,7 @@ impl CipherFile {
         // 读索引和读 WAL 之间 WAL 被重置的话，WAL 头里的盐会不同。
         let wal_stable = match WalHead::read(&wal_path) {
             Ok(head) => head == WalHead::from(wal.as_deref()),
-            Err(e) => return Ok(unreadable(&e)),
+            Err(e) => return Ok(unreadable(&wal_path, &e)),
         };
         // 正在处理快照不持有的帧的 checkpoint 可能在改写主文件的页：等它完成（第 4 次尝试起不再等）。
         // 其他情况都可以从这里开始，之后的变化由 `ChangeGuard` 监视。
@@ -1296,6 +1292,20 @@ mod tests {
         b
     }
 
+    /// 独占锁住 `path` 的这些字节，像 SQLite 在 Windows 上的写事务和 checkpoint 锁住 wal-index 的那样，
+    /// 返回的句柄关闭时解锁。锁住的字节只有经这个句柄才能读写。
+    #[cfg(windows)]
+    pub(super) fn lock(path: &Path, bytes: std::ops::Range<u32>) -> File {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Storage::FileSystem::LockFile;
+        let file = File::options().read(true).write(true).open(path).unwrap();
+        let handle = file.as_raw_handle();
+        // SAFETY: 借用 `file` 期间句柄一直打开，其余的参数都是数
+        let locked = unsafe { LockFile(handle, bytes.start, 0, bytes.len() as u32, 0) };
+        assert_ne!(locked, 0, "{}", std::io::Error::last_os_error());
+        file
+    }
+
     #[test]
     fn wal_frames_override_the_main_file() {
         let dir = temp_dir("wal");
@@ -1780,6 +1790,92 @@ mod tests {
                 why.contains("changed while it was being read"),
                 "{tag}: {why}"
             );
+        }
+    }
+
+    /// 微信的写事务和 checkpoint 锁住了 wal-index 的第 120、121 字节，Windows 上别的句柄读不出锁住的字节（#1649）：
+    /// 打开的快照照样知道有 wal-index，之后的 checkpoint 越过快照时看得出来；快照没有过期时照常读取。
+    #[cfg(windows)]
+    #[test]
+    fn a_wal_index_locked_by_a_writer_is_still_read() {
+        use std::os::windows::fs::FileExt;
+        let dir = temp_dir("shm-locked");
+        let cipher = PageCipher::derive(&KEY, &SALT);
+        let path = dir.join("a.db");
+        let plain = big("l");
+        fs::write(&path, encrypt_db(&plain, &cipher)).unwrap();
+        fs::write(sibling(&path, "-wal"), wal_page_1(&cipher, &plain, (1, 2))).unwrap();
+        let index = sibling(&path, "-shm");
+        let count = |conn: &Connection| {
+            conn.query_row("select count(v) from t", [], |r| r.get::<_, i64>(0))
+        };
+
+        // 打开时锁着；之后 checkpoint 写回快照不持有的帧，还没有反映到主文件的修改时间上
+        fs::write(&index, shm((1, 2), 1, 1)).unwrap();
+        let held = lock(&index, 120..122);
+        let (cf, conn) = open(&path);
+        drop(held);
+        fs::write(&index, shm((1, 2), 1, 5)).unwrap();
+        assert!(count(&conn).is_err());
+        assert!(cf.is_stale());
+
+        // 打开和读取时都锁着
+        fs::write(&index, shm((1, 2), 1, 1)).unwrap();
+        let held = lock(&index, 120..122);
+        let (cf, conn) = open(&path);
+        assert_eq!(rows(&conn).len(), 2000);
+        assert!(!cf.is_stale() && !cf.changed_since_open());
+        let (cf, conn) = open(&path);
+        held.seek_write(&shm((1, 2), 1, 5), 0).unwrap();
+        assert!(count(&conn).is_err());
+        assert!(cf.is_stale());
+        held.seek_write(&shm((1, 2), 1, 1), 0).unwrap();
+        drop(held);
+
+        // 打开之后才锁上
+        let (cf, conn) = open(&path);
+        let _held = lock(&index, 120..122);
+        assert_eq!(rows(&conn).len(), 2000);
+        assert!(!cf.is_stale());
+    }
+
+    /// wal-index 中要读的字节被锁着，或者整个文件被别的程序独占（#1649）：等它放开再打开，
+    /// 一直不放开就报告系统的原因，不当作没有 wal-index。
+    #[cfg(windows)]
+    #[test]
+    fn a_wal_index_that_stays_locked_is_not_taken_as_absent() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = temp_dir("shm-held");
+        let cipher = PageCipher::derive(&KEY, &SALT);
+        let path = dir.join("a.db");
+        let plain = plain_db(&["row"]);
+        fs::write(&path, encrypt_db(&plain, &cipher)).unwrap();
+        fs::write(sibling(&path, "-wal"), wal_page_1(&cipher, &plain, (1, 2))).unwrap();
+        let index = sibling(&path, "-shm");
+        fs::write(&index, shm((1, 2), 1, 1)).unwrap();
+        let locked = || lock(&index, 128..129);
+        let exclusive = || {
+            let mut options = File::options();
+            options.read(true).share_mode(0);
+            options.open(&index).unwrap()
+        };
+        let holds: [&dyn Fn() -> File; 2] = [&locked, &exclusive];
+        for hold in holds {
+            let held = hold();
+            let why = format!("{:#}", CipherFile::open(&path, &KEY, None).unwrap_err());
+            let start = format!("cannot read {}: ", index.display());
+            assert!(why.starts_with(&start) && why.len() > start.len(), "{why}");
+            drop(held);
+
+            let held = hold();
+            let released = std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                drop(held);
+            });
+            let (cf, conn) = open(&path);
+            released.join().unwrap();
+            assert!(cf.guard.at_open.is_some());
+            assert_eq!(rows(&conn), ["row"]);
         }
     }
 
