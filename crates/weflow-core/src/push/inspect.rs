@@ -5,11 +5,12 @@ use std::collections::HashSet;
 use serde_json::Value;
 
 use super::{
-    extract_revoked_message_id, is_revoke_system_message, Baseline, PushEngine, PushResult,
-    Session, Step, Visit,
+    extract_revoked_message_id, is_revoke_system_message, revokes_since, Baseline, PushEngine,
+    PushResult, Session, Step, Visit, WIDEST_REVOKE_SCAN_LIMIT,
 };
 use crate::chat_msg::ChatMessage;
 use crate::error::AppResult;
+use crate::message::kind::SYSTEM_ROW;
 use crate::read_failures::or_absent;
 
 /// 读新消息时从基线时间往前多读的秒数，覆盖时间戳的边界。
@@ -32,9 +33,10 @@ pub(super) fn read_since(baseline: i64) -> i64 {
 enum Stage {
     /// 没有基线：会话在推送开始后才出现，只推送对方发的最新几条未读消息。
     New,
-    /// 有基线，引擎还没查看过这个会话：分不清与基线同一秒的消息是不是新的，按未读数的配额推送。
+    /// 有基线，引擎还没读过这个会话（推送开始时读不出来，或者没有列出）：分不清与基线同一秒的消息是不是新的，
+    /// 按未读数的配额推送。
     Unprimed,
-    /// 有基线，查看过：与基线同一秒、还没见过的消息也是新消息。
+    /// 有基线，推送开始时或之后读过：还没见过的消息都是新消息，不论它的时间。
     Primed,
 }
 
@@ -202,6 +204,58 @@ fn merge_by_key(fetched: &[ChatMessage], revokes: &[ChatMessage]) -> Vec<ChatMes
 }
 
 impl PushEngine {
+    /// 推送开始时读一遍 `sessions` 各自最后的消息，以后不推送它们：每一轮都会读到的最后几秒的消息，
+    /// 以及扫描会读到的撤回提示（#1620）。读不出来的会话给出警告，之后按 [`Stage::Unprimed`] 处理。
+    pub(super) fn note_existing(&mut self, sessions: &[Session]) {
+        for session in sessions {
+            let id = &session.username;
+            let baseline = self.baseline.get(id).copied();
+            let Some(baseline) = baseline else { continue };
+            if !Self::should_scan_message_backed(Some(&baseline), session) {
+                continue;
+            }
+            match self.existing_messages(id, baseline.last_timestamp) {
+                Ok(messages) => {
+                    self.failures.read(Step::Messages, id);
+                    self.note_revokes(id, &messages);
+                    self.mark_seen(id, &messages);
+                }
+                Err(e) => self.warn_of_chat(Step::Messages, id, &e),
+            }
+        }
+    }
+
+    /// 会话 `session_id` 中不晚于基线时间 `baseline` 的、之后还会读到的消息：[`read_since`] 起的全部，
+    /// 以及 [`revokes_since`] 起的系统消息。晚于基线的是读取会话列表之后到的，不算已有的。
+    ///
+    /// # Errors
+    ///
+    /// 同 [`Self::messages_where`]。
+    fn existing_messages(&self, session_id: &str, baseline: i64) -> AppResult<Vec<ChatMessage>> {
+        let last = read_since(baseline);
+        let condition =
+            format!("m.create_time <= {baseline} AND (m.create_time >= {last} OR {SYSTEM_ROW})");
+        let since = revokes_since(baseline);
+        self.messages_where(session_id, since, &condition, WIDEST_REVOKE_SCAN_LIMIT)
+    }
+
+    /// 记下会话 `session_id` 的 `messages` 中的撤回提示，以后不推送它们，也不推送它们撤回的、之后才到的消息。
+    fn note_revokes<'m>(
+        &mut self,
+        session_id: &str,
+        messages: impl IntoIterator<Item = &'m ChatMessage>,
+    ) {
+        for m in messages {
+            let key = m.message_key.trim();
+            if key.is_empty() || !is_revoke_system_message(m) {
+                continue;
+            }
+            self.known_revokes.remember(session_id, key, m.create_time);
+            let revoked_id = extract_revoked_message_id(m);
+            self.remember_revoked_tokens(session_id, None, revoked_id.as_deref(), m);
+        }
+    }
+
     /// 读取会话的新消息，把要推送的事件放进 `out`。有基线时读基线时间（往前多读 [`LOOKBACK_SECONDS`]）之后的消息；
     /// 没有基线时只推送对方发的最新几条未读消息。`visit` 要扫描时另外扫描最近的撤回提示；没读出来的撤回记在其中。
     ///
@@ -244,6 +298,13 @@ impl PushEngine {
             Some(since) => self.push_recent_revokes(session, since, &fetched, visit, out),
             None => 0,
         };
+        if inspection.stage != Stage::Primed {
+            // 其余的撤回提示是会话以前的
+            let picked: HashSet<&str> = batch.iter().map(|m| m.message_key.as_str()).collect();
+            let past = fetched.iter();
+            let past = past.filter(|m| !picked.contains(m.message_key.as_str()));
+            self.note_revokes(&session.username, past);
+        }
         Ok(PushResult {
             max_fetched_timestamp: max_fetched.max(max_pushed),
             retry,
@@ -303,7 +364,7 @@ impl PushEngine {
         picked
     }
 
-    /// 按消息的时间、是否见过（`seen`）和这次撤回是否推送过（`pushed_revokes`）决定怎样处理 `session` 中键为 `key`
+    /// 按消息的时间、是否见过（`seen`）和这次撤回是否处理过（`known_revokes`）决定怎样处理 `session` 中键为 `key`
     /// 的消息 `m`。
     fn classify(
         &self,
@@ -312,20 +373,17 @@ impl PushEngine {
         m: &ChatMessage,
         key: &str,
     ) -> Pick {
-        // 时间也相同才是同一条：消息表重建之后，本地 ID 从头编起
-        let seen = self.seen.time_of(&session.username, key) == Some(m.create_time);
-        let unprimed = inspection.stage == Stage::Unprimed;
-        let before = unprimed && m.create_time < inspection.prev_ts;
-        if is_revoke_system_message(m) {
-            let pushed = self.pushed_revokes.time_of(&session.username, key);
+        let known = if is_revoke_system_message(m) {
             // 账号自己撤回的由 `build_revoke_payload` 认出；提示的 `is_send` 看不出是谁撤回的
-            return if pushed.is_some() {
-                Pick::Skip
-            } else {
-                Pick::Candidate
-            };
-        }
-        if seen || before || m.is_send == 1 {
+            let revoke = self.known_revokes.time_of(&session.username, key);
+            revoke.is_some()
+        } else {
+            // 时间也相同才是同一条：消息表重建之后，本地 ID 从头编起
+            let seen = self.seen.time_of(&session.username, key) == Some(m.create_time);
+            seen || m.is_send == 1
+        };
+        let unprimed = inspection.stage == Stage::Unprimed;
+        if known || (unprimed && m.create_time < inspection.prev_ts) {
             return Pick::Skip;
         }
         if unprimed && m.create_time == inspection.prev_ts {
@@ -381,7 +439,7 @@ impl PushEngine {
         }
         out.push(payload);
         if is_revoke_system_message(m) {
-            self.pushed_revokes
+            self.known_revokes
                 .remember(session_id, m.message_key.trim(), m.create_time);
         }
         self.bump_baseline(session_id, m);
@@ -428,7 +486,7 @@ impl PushEngine {
         let mut max_pushed = 0i64;
         for m in &revokes {
             let key = m.message_key.trim().to_string();
-            let pushed = self.pushed_revokes.time_of(&session.username, &key);
+            let pushed = self.known_revokes.time_of(&session.username, &key);
             if key.is_empty() || !is_revoke_system_message(m) || pushed.is_some() {
                 continue;
             }

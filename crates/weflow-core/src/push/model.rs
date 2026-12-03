@@ -1,11 +1,13 @@
 //! 推送的模型：任意的消息、撤回、轮次间隔和读取失败之下，每一轮推送的正好是这一轮第一次读到的消息和撤回（#1616）。
 //!
-//! 引擎查看过每个会话之后，模型里的消息和撤回才发生，而且都看得到：单独的一行不早于读新消息的起点；
-//! 写在更早的消息上的撤回提示在那条消息发出两分钟内，未读数随之减少，从上一轮到这一轮没有别的变化。
+//! 推送开始时，各会话里已有任意的消息和撤回，它们不推送（#1620）。之后的消息和撤回都看得到：
+//! 单独的一行不早于读新消息的起点；写在更早的消息上的撤回提示在那条消息发出两分钟内，未读数随之减少，
+//! 从上一轮到这一轮没有别的变化。
 //! 读不出联系人时列表里没有企业微信的会话和公众号，读不出公众号的消息库时列表里没有公众号的时间和未读数（#1615）。
 //! 公众号的未读数由消息得出，模型不管它，它的消息只在读得到的地方被撤回。
 //! 消息的服务器 ID 与会话中别的消息的本地 ID 相同，有的消息是引用别的消息的回复（#1622）。
-//! 没有基线的会话、被撤回的消息读不出来、一次读满、没有列出期间更早的消息被撤回的情形在单元测试里。
+//! 在单元测试里的情形：推送开始时就读不出来的会话，没有基线的会话，被撤回的消息读不出来，一次读满，
+//! 没有列出期间更早的消息被撤回。
 
 use std::collections::{BTreeSet, HashSet};
 use std::time::{Duration, SystemTime};
@@ -45,6 +47,8 @@ enum Event {
     Recall { ahead: i64, of: usize, early: bool },
     /// 第 `of` 条消息被撤回，提示写在它的那一行上。
     RecallOver { of: usize },
+    /// 来了一条账号自己撤回的提示。
+    OwnRecall { ahead: i64 },
     /// 在别处读过了：未读数清零。
     Read,
     /// 从会话列表中消失，或者回到列表中。
@@ -58,6 +62,33 @@ struct Step {
     events: Vec<(usize, Event)>,
     /// 这一轮读不出来的数据库。
     failing: Option<&'static str>,
+}
+
+/// 推送开始之前发生的一件事。
+#[derive(Clone, Copy, Debug)]
+enum PastKind {
+    /// 一条消息，`own` 为自己发的。
+    Message { own: bool },
+    /// 一条撤回提示，撤回的是会话的第一条消息，`early` 时是推送开始时还没到的消息。
+    Recall { early: bool },
+    /// 一条消息和写在它那一行上的撤回提示。
+    RecallOver,
+    /// 账号自己撤回的提示。
+    OwnRecall,
+}
+
+/// 一个会话在推送开始时的未读数和内容：多少秒之前、发生了什么。
+type Past = (i64, Vec<(i64, PastKind)>);
+
+fn past() -> impl Strategy<Value = Past> {
+    let ago = prop_oneof![3 => 0..4_i64, 1 => 0..200_i64];
+    let kind = prop_oneof![
+        any::<bool>().prop_map(|own| PastKind::Message { own }),
+        any::<bool>().prop_map(|early| PastKind::Recall { early }),
+        Just(PastKind::RecallOver),
+        Just(PastKind::OwnRecall),
+    ];
+    (0..4_i64, proptest::collection::vec((ago, kind), 0..4))
 }
 
 fn event() -> impl Strategy<Value = Event> {
@@ -76,6 +107,7 @@ fn event() -> impl Strategy<Value = Event> {
         3 => (ahead(), of.clone(), any::<bool>())
             .prop_map(|(ahead, of, early)| Event::Recall { ahead, of, early }),
         3 => of.prop_map(|of| Event::RecallOver { of }),
+        1 => ahead().prop_map(|ahead| Event::OwnRecall { ahead }),
         1 => Just(Event::Read),
         1 => Just(Event::Hide),
     ]
@@ -151,6 +183,17 @@ fn said(id: i64, sender: &'static str, at: i64, quoted: Option<i64>) -> MsgSpec 
     m
 }
 
+/// 消息 `m` 被撤回，提示写在它的那一行上。
+fn recall_over(m: &mut MsgSpec) {
+    m.content = "\"Bob\" 撤回了一条消息".into();
+    m.local_type = 10_000;
+}
+
+/// 账号自己撤回的提示。
+fn own_recall(id: i64, at: i64) -> MsgSpec {
+    text(id, ME, at, "You recalled a message").of_type(10_000)
+}
+
 /// 撤回提示 `m` 写明的被撤回消息的服务器 ID。
 fn named(m: &MsgSpec) -> Option<i64> {
     let rest = m.content.split_once("<newmsgid>")?.1;
@@ -161,6 +204,27 @@ impl Chat {
     fn next_id(&mut self) -> i64 {
         self.last_id += 1;
         self.last_id
+    }
+
+    /// 推送开始之前，会话 `with` 中 `at` 发生了 `kind`。
+    fn happened(&mut self, with: &'static str, at: i64, kind: PastKind) {
+        let id = self.next_id();
+        let row = match kind {
+            PastKind::Message { own } => said(id, if own { ME } else { with }, at, None),
+            PastKind::Recall { early: false } => recall(id, at, self.rows[0].server_id),
+            PastKind::Recall { early: true } => {
+                let later = self.next_id();
+                self.expected.push((later, at));
+                recall(id, at, server_id(later))
+            }
+            PastKind::RecallOver => {
+                let mut m = said(id, with, at, None);
+                recall_over(&mut m);
+                m
+            }
+            PastKind::OwnRecall => own_recall(id, at),
+        };
+        self.rows.push(row);
     }
 
     /// 对方发的、没有被撤回提示盖掉的消息中的第 `of` 条。
@@ -186,7 +250,7 @@ impl Chat {
         let pushed = first.iter().filter_map(|m| {
             if is_notice(m) {
                 let of = named(m).map_or(String::new(), |id| id.to_string());
-                Some((id, "message.revoke", of, m.create_time))
+                (m.sender != ME).then_some((id, "message.revoke", of, m.create_time))
             } else {
                 let pushes = m.sender != ME && !recalled.contains(&m.server_id);
                 pushes.then(|| (id, "message.new", m.server_id.to_string(), m.create_time))
@@ -207,19 +271,27 @@ struct Model {
 }
 
 impl Model {
-    fn new(tag: &str) -> Self {
+    /// 推送开始时，各会话中有 `past` 那些内容。
+    fn new(tag: &str, past: &[Past]) -> Self {
         let start = chrono::Utc::now().timestamp();
         let mut chats: [Chat; CHATS.len()] = Default::default();
         for (i, chat) in chats.iter_mut().enumerate() {
             chat.last_id = i64::try_from(i).unwrap() * IDS;
             let id = chat.next_id();
             chat.rows.push(said(id, CHATS[i], start - 60, None));
+            let (unread, rows) = &past[i];
+            chat.unread = *unread;
+            for (ago, kind) in rows {
+                chat.happened(CHATS[i], start - ago, *kind);
+            }
+            // 推送开始时就有的，不推送
             chat.read(CHATS[i]);
         }
         let listed = chats.iter().zip(CHATS);
-        let listed: Vec<_> = listed.map(|(c, id)| (id, 0, c.rows.clone())).collect();
-        let mut world = World::new(tag, &listed, |_| {});
-        assert!(world.round().is_empty());
+        let listed: Vec<_> = listed
+            .map(|(c, id)| (id, c.unread, c.rows.clone()))
+            .collect();
+        let world = World::new(tag, &listed, |_| {});
         Self {
             listed: world.now,
             world,
@@ -288,11 +360,14 @@ impl Model {
                 };
                 let found = m.create_time >= start;
                 if found || (drops && m.create_time >= listed - 120) {
-                    m.content = "\"Bob\" 撤回了一条消息".into();
-                    m.local_type = 10_000;
+                    recall_over(m);
                     chat.unread -= i64::from(!found);
                     return !found;
                 }
+            }
+            Event::OwnRecall { ahead } => {
+                let id = chat.next_id();
+                chat.rows.push(own_recall(id, at(ahead)));
             }
             Event::Read => chat.unread = 0,
             Event::Hide => chat.hidden = !chat.hidden,
@@ -384,9 +459,10 @@ proptest! {
     /// 之后只留着各会话最后一小段时间的记录。
     #[test]
     fn any_message_or_recall_is_pushed_exactly_once(
+        past in proptest::collection::vec(past(), CHATS.len()),
         steps in proptest::collection::vec(step(), 1..10),
     ) {
-        let mut model = Model::new("model");
+        let mut model = Model::new("model", &past);
         for (n, step) in steps.iter().enumerate() {
             let (pushed, want) = model.step(step);
             prop_assert_eq!(pushed, want, "step {}: {:?}", n, step);
@@ -408,7 +484,7 @@ proptest! {
             let kept = |recent: &Recent| recent.keys().iter().filter(|k| k.0 == CHATS[i]).count();
             let engine = &model.world.engine;
             prop_assert!(kept(&engine.seen) <= within(2));
-            prop_assert!(kept(&engine.pushed_revokes) <= within(RECENT_REVOKE_SCAN_SECONDS));
+            prop_assert!(kept(&engine.known_revokes) <= within(RECENT_REVOKE_SCAN_SECONDS));
         }
     }
 }

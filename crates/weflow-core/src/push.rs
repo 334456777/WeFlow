@@ -21,6 +21,8 @@ use crate::services::{ServiceHub, SessionList};
 use crate::sync::MutexExt;
 
 #[cfg(test)]
+mod existing;
+#[cfg(test)]
 mod incomplete;
 mod inspect;
 #[cfg(test)]
@@ -208,6 +210,11 @@ fn recent_revoke_scan_since(listed: i64, baseline: i64) -> i64 {
         .max(0)
 }
 
+/// 会话的基线时间为 `baseline` 时，之后还会读到的最早的撤回提示的时间：读新消息（[`read_since`]）或扫描的起点中较早的。
+fn revokes_since(baseline: i64) -> i64 {
+    recent_revoke_scan_since(baseline, baseline).min(read_since(baseline))
+}
+
 /// `m` 的服务器 ID，按 [`normalize_id_token`] 的写法；没有时为空。撤回提示用它指明被撤回的消息：
 /// 本地 ID 是另一套编号，内容里写着的 ID（引用的 `<svrid>`、聊天记录的 `<newmsgid>`）是别的消息的，都不算（#1622）。
 fn server_id_token(m: &ChatMessage) -> String {
@@ -256,8 +263,9 @@ pub struct PushEngine {
     lacking_since: Option<i64>,
     /// 读到过的消息的键，不论推送了没有。
     seen: Recent,
-    /// 推送过的撤回提示的键。与 `seen` 分开：提示可能写在被撤回的那一行上，键与那条消息相同。
-    pushed_revokes: Recent,
+    /// 推送过的，以及推送开始时（会话出现时）就有的撤回提示的键。
+    /// 与 `seen` 分开：提示可能写在被撤回的那一行上，键与那条消息相同。
+    known_revokes: Recent,
     /// 被撤回的消息的 ID，时间是撤回提示的。
     recently_revoked: Recent,
     seen_primed: HashSet<String>,
@@ -295,7 +303,7 @@ impl PushEngine {
             listed_at: None,
             lacking_since: None,
             seen: Recent::default(),
-            pushed_revokes: Recent::default(),
+            known_revokes: Recent::default(),
             recently_revoked: Recent::default(),
             seen_primed: HashSet::new(),
             pending: HashMap::new(),
@@ -359,11 +367,12 @@ impl PushEngine {
         }
     }
 
-    /// 以在 `now`（Unix 秒）读到的 `list` 为基线。
+    /// 以在 `now`（Unix 秒）读到的 `list` 和各会话已有的消息为基线。
     fn start(&mut self, list: &Listed, now: i64) {
         self.listed_at = Some(now);
         self.lacking_since = list.may_lack_chats.then_some(now);
         self.set_baseline(&list.sessions, now);
+        self.note_existing(&list.sessions);
         self.baseline_ready = true;
     }
 
@@ -413,7 +422,7 @@ impl PushEngine {
         }
     }
 
-    /// 读取会话列表作为基线，之后的新消息从这里算起；读不了时返回 `false`。
+    /// 读取会话列表和各会话最后的消息作为基线，之后的新消息从这里算起；读不了会话列表时返回 `false`。
     pub fn bootstrap(&mut self) -> bool {
         match self.sessions() {
             Some(list) => {
@@ -557,8 +566,7 @@ impl PushEngine {
     }
 
     /// 忘掉从这一轮起不会再读到的消息。会话的基线只往后走，所以早于读新消息的起点（[`read_since`]）的不会再读到；
-    /// 撤回提示还要早于扫描的起点，它不早于基线往前 [`RECENT_REVOKE_SCAN_SECONDS`] 秒和留着要扫描的。
-    /// 没有基线的会话都不忘。
+    /// 撤回提示还要早于 [`revokes_since`] 和留着要扫描的。没有基线的会话都不忘。
     fn forget_out_of_reach(&mut self) {
         let (baseline, pending) = (&self.baseline, &self.pending);
         let reach = |id: &str, since: fn(i64) -> i64| {
@@ -567,10 +575,10 @@ impl PushEngine {
         self.seen.forget_before(|id| reach(id, read_since));
         let scanned = |id: &str| {
             let left = pending.get(id).and_then(|p| p.revokes_since);
-            let since = reach(id, |baseline| recent_revoke_scan_since(baseline, baseline));
+            let since = reach(id, revokes_since);
             left.map_or(since, |left| left.min(since))
         };
-        self.pushed_revokes.forget_before(scanned);
+        self.known_revokes.forget_before(scanned);
         self.recently_revoked.forget_before(scanned);
     }
 
