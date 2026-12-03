@@ -6,13 +6,10 @@
 
 use std::collections::BTreeSet;
 
-use super::xml::{sender_prefix_len, unescape_whole};
+use super::xml::{sender_prefix_len, unescape_whole, OTHER_MESSAGES};
 
 /// 微信的消息 XML 的根元素；别的根（如用户打的 HTML）不看。
 const ROOTS: [&str; 3] = ["msg", "sysmsg", "voipmsg"];
-
-/// 里面是别的消息的元素：被引用的消息、拍一拍和聊天记录，它们的内容不属于这条消息的形状。
-const OTHER_MESSAGES: [&str; 3] = ["refermsg", "patmsg", "recorditem"];
 
 /// 元素嵌套的最大层数，更深的不看。
 const MAX_DEPTH: usize = 64;

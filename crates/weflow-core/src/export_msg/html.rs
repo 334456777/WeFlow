@@ -415,11 +415,11 @@ impl Exporter<'_, '_> {
         m.k = kind as u8;
         match kind {
             Kind::Voice => {
-                m.d = voice_seconds(&msg.content).or(Some(1));
+                m.d = voice_seconds(x.own()).or(Some(1));
             }
             Kind::Video => {
                 if m.d.is_none() {
-                    m.d = extract_xml_attribute(x.once(), "videomsg", "playlength")
+                    m.d = extract_xml_attribute(x.own(), "videomsg", "playlength")
                         .trim()
                         .parse()
                         .ok()
@@ -463,8 +463,7 @@ impl Exporter<'_, '_> {
             m.x = Some(self.html_message_text(msg, x));
             return m;
         };
-        let n = x.once();
-        let tag = |name: &str| opt(xml_text(n, name));
+        let tag = |name: &str| opt(xml_text(x.own(), name));
         let title = tag("title");
         let kind = meta.get("appMsgKind").and_then(Value::as_str).unwrap_or("");
         let app_type = meta.get("appMsgType").and_then(Value::as_str).unwrap_or("");

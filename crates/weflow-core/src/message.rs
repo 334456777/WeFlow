@@ -11,6 +11,8 @@ pub(crate) mod forward;
 pub(crate) mod kind;
 pub(crate) mod link;
 pub(crate) mod media;
+#[cfg(test)]
+mod own_tests;
 pub(crate) mod quote;
 pub(crate) mod row;
 pub(crate) mod shape;
@@ -19,14 +21,12 @@ pub mod time;
 pub mod transfer;
 pub(crate) mod xml;
 
-use emoji::{
-    appmsg_emoticon_md5_in, extract_emoji_md5, extract_emoji_url, format_emoji_semantic_text,
-};
+use emoji::{appmsg_emoticon_md5_in, emoji_md5, emoji_url, format_emoji_semantic_text};
 use forward::{format_forward_chat_record_content, parse_chat_history};
 use kind::Told;
 use media::{
     dat_name_in_packed_info, extract_file_app_message_meta_in, extract_image_dat_name,
-    extract_image_md5, extract_location_meta, extract_video_md5, location_text,
+    extract_location_meta, image_md5, location_text, video_md5,
 };
 use quote::build_quoted_reply_text;
 use row::unsigned_token;
@@ -35,7 +35,7 @@ use time::{normalize_timestamp_seconds, parse_compact_datetime};
 use transfer::{is_same_wxid, transfer_text};
 use xml::{
     decode_html_entities, decode_html_entities_cow, extract_xml_value, rx, strip_sender_line,
-    strip_sender_prefix, xml_text, MsgXml,
+    strip_sender_prefix, without_quoted, xml_text, MsgXml,
 };
 
 // ───────────────────────────── 导出的消息 ─────────────────────────────
@@ -182,7 +182,9 @@ fn decode_numeric_entities(text: &str) -> String {
 ///
 /// `<des>` 只有截断的预览，完整的正文在 `<recorditem>` 里：`datatype="1"` 的条目是一段文字，各有一个 `<datadesc>`；
 /// `datatype="2"` 的条目是图片。条目中没有文字时依次用标题和 `<des>`。
-fn note_text(normalized: &str, title: &str) -> String {
+fn note_text(x: &MsgXml<'_>, title: &str) -> String {
+    let normalized = without_quoted(x.once());
+    let normalized = normalized.as_ref();
     // `<recorditem>` 里的记录在 CDATA 里或原样放着，转义过的先解开这一层
     let record = extract_xml_value(normalized, "recorditem");
     let record = if normalized.contains("<dataitem") {
@@ -211,7 +213,7 @@ fn note_text(normalized: &str, title: &str) -> String {
     } else if !title.is_empty() {
         title.to_string()
     } else {
-        xml_text(normalized, "des")
+        xml_text(x.own(), "des")
     };
     if body.is_empty() {
         "[笔记]".into()
@@ -261,7 +263,7 @@ pub fn parse_message_content_in(
         42 => Some("[名片]".into()),
         43 => Some("[视频]".into()),
         47 => Some(format_emoji_semantic_text(emoji_caption)),
-        48 => Some(location_text(content)),
+        48 => Some(location_text(x.own())),
         50 => Some(parse_voip_message(content)),
         t if kind::is_system_type(t) => Some(clean_system_message(content)),
         // 拍一拍的标题带转义的实体：与聊天窗口一样由 `pat_text` 先解码整条内容的实体，再取 `<title>`（#1196）
@@ -269,7 +271,7 @@ pub fn parse_message_content_in(
         244813135921 => match x.quoted_display() {
             Some(d) => Some(build_quoted_reply_text(d)),
             None => {
-                let t = xml_text(content, "title");
+                let t = xml_text(x.own(), "title");
                 Some(if t.is_empty() {
                     "[引用消息]".into()
                 } else {
@@ -308,7 +310,7 @@ pub(crate) fn app_message_text_as(
     form: TextForm,
 ) -> String {
     app_row_text_as(x, local_type, my_wxid, sender_wxid, form).unwrap_or_else(|| {
-        let title = xml_text(x.once(), "title");
+        let title = xml_text(x.own(), "title");
         if title.is_empty() {
             "[消息]".into()
         } else {
@@ -326,7 +328,7 @@ pub(crate) fn other_message_text_as(x: &MsgXml<'_>, form: TextForm) -> Option<St
     let content = strip_sender_prefix(x.once());
     let titled = form == TextForm::Line || !x.app_type_twice().is_empty();
     if titled && content.trim_start().starts_with('<') {
-        let title = xml_text(&content, "title");
+        let title = xml_text(x.own(), "title");
         if !title.is_empty() {
             return Some(title);
         }
@@ -345,20 +347,19 @@ fn app_row_text_as(
     sender_wxid: Option<&str>,
     form: TextForm,
 ) -> Option<String> {
-    let normalized = x.once();
+    let own = x.own();
     let kind = appmsg::app_message_kind_in(x, local_type);
     if kind == Some("location") {
-        let place = appmsg::location_label(&appmsg::without_quoted(normalized));
-        return Some(format!("[位置] {place}"));
+        return Some(format!("[位置] {}", appmsg::location_label(own)));
     }
     let (ty, row) = match appmsg::own_row(x) {
-        Some(own) => own,
+        Some(row) => row,
         None => {
             let ty = kind.and_then(appmsg::type_of_kind)?;
             (ty, appmsg::app_type(ty)?)
         }
     };
-    let title = xml_text(normalized, "title");
+    let title = xml_text(own, "title");
     let with_title = |title: &str| {
         if title.is_empty() {
             row.tag.to_string()
@@ -367,19 +368,19 @@ fn app_row_text_as(
         }
     };
     Some(match ty {
-        "2000" => transfer_text(normalized, my_wxid, sender_wxid),
+        "2000" => transfer_text(own, my_wxid, sender_wxid),
         "8" => row.tag.into(),
         "24" | "19" if form == TextForm::Line => with_title(&title),
-        "24" => note_text(normalized, &title),
-        "87" => with_title(&xml_text(normalized, "textannouncement")),
+        "24" => note_text(x, &title),
+        "87" => with_title(&xml_text(own, "textannouncement")),
         // 标题就是全文，不带标签
         "1" if title.is_empty() => row.tag.into(),
         "1" => title,
         "3" | "76" | "92" => {
-            let song = xml_text(normalized, "songname");
+            let song = xml_text(own, "songname");
             with_title(if song.is_empty() { &title } else { &song })
         }
-        "19" => format_forward_chat_record_content(normalized),
+        "19" => format_forward_chat_record_content(x.once()),
         "57" => match x.quoted_display().filter(|_| form == TextForm::Full) {
             Some(d) => build_quoted_reply_text(d),
             None if title.is_empty() => row.tag.into(),
@@ -562,33 +563,31 @@ fn export_msg(
         ..Default::default()
     };
 
-    if local_type == 48 && !content.is_empty() {
-        if let Some((lat, lng, poi, label)) = extract_location_meta(&content, local_type) {
-            msg.location_lat = lat;
-            msg.location_lng = lng;
-            msg.location_poiname = poi;
-            msg.location_label = label;
-        }
-    }
-    if local_type == 47 && !content.is_empty() {
-        msg.emoji_cdn_url = extract_emoji_url(&content);
-        msg.emoji_md5 = extract_emoji_md5(&content);
-    }
-    if local_type == 3 {
-        msg.image_dat_name = packed_info
-            .as_deref()
-            .and_then(dat_name_in_packed_info)
-            .or_else(|| extract_image_dat_name(&content));
-        if !content.is_empty() {
-            msg.image_md5 = extract_image_md5(&content);
-        }
-    }
-    if local_type == 43 && !content.is_empty() {
-        msg.video_md5 = extract_video_md5(&content);
-    }
     {
         // 只解析一次，下面各项共用
         let x = MsgXml::new(&content);
+        if local_type == 48 {
+            if let Some((lat, lng, poi, label)) = extract_location_meta(x.own(), local_type) {
+                msg.location_lat = lat;
+                msg.location_lng = lng;
+                msg.location_poiname = poi;
+                msg.location_label = label;
+            }
+        }
+        if local_type == 47 {
+            msg.emoji_cdn_url = emoji_url(x.own());
+            msg.emoji_md5 = emoji_md5(x.own());
+        }
+        if local_type == 3 {
+            msg.image_dat_name = packed_info
+                .as_deref()
+                .and_then(dat_name_in_packed_info)
+                .or_else(|| extract_image_dat_name(x.own()));
+            msg.image_md5 = image_md5(x.own());
+        }
+        if local_type == 43 {
+            msg.video_md5 = video_md5(x.own());
+        }
         // 文字、图片等不是 app 消息，它们的内容里写着的 `<appmsg>` 不算（#1549）
         let maybe_app = !kind::is_listed_type(local_type);
         let app_like = maybe_app

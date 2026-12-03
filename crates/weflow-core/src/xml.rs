@@ -256,7 +256,7 @@ pub fn tag_inner<'a>(xml: &'a str, tag: &str) -> Option<&'a str> {
     Some(&xml[start..end])
 }
 
-/// `xml` 最外层的第一个 `<tag>` 元素的文字：在别的元素里面的不算，CDATA 段和注释里写的也不算。
+/// `xml` 最外层的第一个 `<tag>` 元素的文字：在别的元素里面的不算，CDATA 段、注释和属性值里写的也不算。
 /// `tag` 必须是 ASCII。它之前的标签不配对、或者没有最外层的 `<tag>` 时为 `None`。
 pub fn child_inner<'a>(xml: &'a str, tag: &str) -> Option<&'a str> {
     let mut depth = 0_usize;
@@ -271,9 +271,13 @@ pub fn child_inner<'a>(xml: &'a str, tag: &str) -> Option<&'a str> {
             at = lt + markup.find("-->")? + 3;
             continue;
         }
-        let gt = markup.find('>')?;
-        let name = &markup[1..gt];
-        at = lt + gt + 1;
+        let gt = if markup.starts_with("</") {
+            lt + markup.find('>')?
+        } else {
+            open_tag_end(xml, lt + 1)?
+        };
+        let name = &xml[lt + 1..gt];
+        at = gt + 1;
         if name.starts_with('/') {
             depth = depth.checked_sub(1)?;
         } else if !name.ends_with('/') && !name.starts_with(['?', '!']) {
@@ -304,8 +308,8 @@ pub fn element_inner<'a>(xml: &'a str, open: &str, close: &str) -> Option<&'a st
     Some(&xml[gt + 1..end])
 }
 
-/// 去掉 `s` 中从 `open` 到其后第一个 `close` 的每一段，`open`、`close` 为 ASCII（如 `<refermsg`、`</refermsg>`，
-/// 此例相当于 `Regex::new("(?is)<refermsg.*?</refermsg>").replace_all(s, "")`）；没有可去掉的时不复制。
+/// 去掉 `s` 中从 `open` 到其后第一个 `close` 的每一段，`open`、`close` 为 ASCII（如 `<![CDATA[`、`]]>`，
+/// 此例相当于 `Regex::new(r"(?is)<!\[CDATA\[.*?\]\]>").replace_all(s, "")`）；没有可去掉的时不复制。
 pub fn remove_blocks<'a>(s: &'a str, open: &str, close: &str) -> Cow<'a, str> {
     let Some(mut p) = find_ci(s, 0, open) else {
         return Cow::Borrowed(s);
@@ -408,35 +412,83 @@ fn word_ends_at(s: &str, i: usize) -> bool {
 /// 单引号、双引号都可以，值里的 `>`、另一种引号和 `名字=` 都是值的一部分。没有用引号写值的名字、
 /// 前面没有空白的名字，以及不属于任何属性的 `=` 和引号都跳过；引号没有闭合时到此为止。
 pub fn attributes(text: &str) -> impl Iterator<Item = (&str, &str)> + '_ {
-    let h = text.as_bytes();
-    let mut i = 0;
-    std::iter::from_fn(move || loop {
-        let start = skip_ws(text, i);
-        let spaced = start > i;
-        let len = text[start..]
+    Attributes { text, at: 0 }
+}
+
+/// `text` 开头的属性名的长度：到空白、`=`、`>` 或引号为止。
+fn attribute_name_len(text: &str) -> usize {
+    // 微信的属性名都是 ASCII：逐个字节看，遇到别的字符才逐个字符看
+    let ends = |b: u8| matches!(b, b'\t'..=b'\r' | b' ' | b'=' | b'>' | b'"' | b'\'');
+    match text.bytes().position(|b| !b.is_ascii() || ends(b)) {
+        None => text.len(),
+        Some(i) if text.as_bytes()[i].is_ascii() => i,
+        Some(_) => text
             .find(|c: char| c.is_whitespace() || matches!(c, '=' | '>' | '"' | '\''))
-            .unwrap_or(text.len() - start);
-        if len == 0 {
-            if matches!(h.get(start), None | Some(b'>')) {
-                return None;
+            .unwrap_or(text.len()),
+    }
+}
+
+/// [`attributes`] 的迭代器。
+struct Attributes<'a> {
+    text: &'a str,
+    /// 读到的位置；读完之后是引号外的第一个 `>`，引号没有闭合或没有 `>` 时是 `text` 的末尾。
+    at: usize,
+}
+
+impl<'a> Iterator for Attributes<'a> {
+    type Item = (&'a str, &'a str);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let text = self.text;
+        let h = text.as_bytes();
+        loop {
+            let start = skip_ws(text, self.at);
+            let spaced = start > self.at;
+            let len = attribute_name_len(&text[start..]);
+            if len == 0 {
+                self.at = start;
+                if matches!(h.get(start), None | Some(b'>')) {
+                    return None;
+                }
+                self.at += 1;
+                continue;
             }
-            i = start + 1;
-            continue;
+            let end = start + len;
+            self.at = end;
+            let Some(open) = assignment_end(text, end) else {
+                continue;
+            };
+            let Some(&quote @ (b'"' | b'\'')) = h.get(open) else {
+                continue;
+            };
+            let Some(len) = memchr::memchr(quote, &h[open + 1..]) else {
+                self.at = text.len();
+                return None;
+            };
+            let close = open + 1 + len;
+            self.at = close + 1;
+            if spaced {
+                return Some((&text[start..end], &text[open + 1..close]));
+            }
         }
-        let end = start + len;
-        i = end;
-        let Some(open) = assignment_end(text, end) else {
-            continue;
-        };
-        let Some(&quote @ (b'"' | b'\'')) = h.get(open) else {
-            continue;
-        };
-        let close = open + 1 + memchr::memchr(quote, &h[open + 1..])?;
-        i = close + 1;
-        if spaced {
-            return Some((&text[start..end], &text[open + 1..close]));
-        }
-    })
+    }
+}
+
+/// 开始标签的 `>` 的偏移，`after` 在标签名之后：引号外的第一个 `>`，即 [`attributes`] 读到的末尾；
+/// 引号外没有 `>`（如引号没有闭合）时为第一个 `>`。
+fn open_tag_end(xml: &str, after: usize) -> Option<usize> {
+    let h = xml.as_bytes();
+    let first = after + memchr::memchr(b'>', &h[after..])?;
+    if memchr::memchr2(b'"', b'\'', &h[after..first]).is_none() {
+        return Some(first);
+    }
+    let mut attributes = Attributes {
+        text: &xml[after..],
+        at: 0,
+    };
+    while attributes.next().is_some() {}
+    let end = after + attributes.at;
+    Some(if end < h.len() { end } else { first })
 }
 
 /// 第一个有属性 `attr` 的 `<tag>` 的这个属性的原文，按完整的名字读（[`attributes`]，ASCII 大小写不敏感）：
@@ -462,58 +514,6 @@ pub fn exact_attribute<'a>(xml: &'a str, tag: &str, attr: &str) -> Option<&'a st
     None
 }
 
-/// 十六进制的属性值：`open` 是 `<img` 这样的 ASCII 前缀，`attr` 是 ASCII，`attr` 前面必须是空白；
-/// `open` 为 `<img`、`attr` 为 `md5` 时相当于 `(?i)<img[^>]*\smd5\s*=\s*['"]([a-fA-F0-9]+)['"]`。
-/// 与正则一样，第一个 `>` 之前的最后一个匹配胜出，因为 `[^>]*` 是贪婪的。
-pub fn spaced_hex_attribute<'a>(xml: &'a str, open: &str, attr: &str) -> Option<&'a str> {
-    let h = xml.as_bytes();
-    let mut from = 0;
-    while let Some(p) = find_ci(xml, from, open) {
-        from = p + 1;
-        let lo = p + open.len();
-        let gt = memchr::memchr(b'>', &h[lo..]).map_or(h.len(), |r| lo + r);
-        let value = find_all_ci(&xml[..gt], lo, attr)
-            .filter(|&a| {
-                xml[lo..a]
-                    .chars()
-                    .next_back()
-                    .is_some_and(char::is_whitespace)
-            })
-            .filter_map(|a| {
-                let quote = assignment_end(xml, a + attr.len())?;
-                if !matches!(h.get(quote), Some(b'\'' | b'"')) {
-                    return None;
-                }
-                let start = quote + 1;
-                let end = start
-                    + h[start..]
-                        .iter()
-                        .take_while(|b| b.is_ascii_hexdigit())
-                        .count();
-                (end > start && matches!(h.get(end), Some(b'\'' | b'"'))).then(|| &xml[start..end])
-            })
-            .last();
-        if value.is_some() {
-            return value;
-        }
-    }
-    None
-}
-
-/// `(?i)<tag>([^<]+)</tag>`：第一个只含文字的 `<tag>` 的文字。`tag` 必须是 ASCII。
-pub fn text_inner<'a>(xml: &'a str, tag: &str) -> Option<&'a str> {
-    let (h, name) = (xml.as_bytes(), tag.as_bytes());
-    let mut from = 0;
-    while let Some((_, start)) = find_tag(h, from, name, false) {
-        from = start;
-        let end = memchr::memchr(b'<', &h[start..]).map_or(h.len(), |r| start + r);
-        if end > start && is_close_at(h, end, name) {
-            return Some(&xml[start..end]);
-        }
-    }
-    None
-}
-
 /// 像 `captures_iter` 一样反复匹配 `(?is)<tag>(.*?)</tag>`：每个元素的文字。`tag` 必须是 ASCII。
 pub fn tag_inners<'a>(xml: &'a str, tag: &'a str) -> impl Iterator<Item = &'a str> + 'a {
     let (h, name) = (xml.as_bytes(), tag.as_bytes());
@@ -526,8 +526,8 @@ pub fn tag_inners<'a>(xml: &'a str, tag: &'a str) -> impl Iterator<Item = &'a st
     })
 }
 
-/// 像 `captures_iter` 一样反复匹配 `(?is)<name\b([^>]*)>(.*?)</name>`：每个元素的属性文字和内容。
-/// `name` 必须是 ASCII，并以单词字符结尾。
+/// 像 `captures_iter` 一样反复匹配 `(?is)<name\b([^>]*)>(.*?)</name>`：每个元素的属性文字和内容；
+/// 与正则不同的是开始标签到引号外的第一个 `>` 为止（#1627）。`name` 必须是 ASCII，并以单词字符结尾。
 pub fn elements<'a>(xml: &'a str, name: &'a str) -> impl Iterator<Item = (&'a str, &'a str)> + 'a {
     let (h, tag) = (xml.as_bytes(), name.as_bytes());
     let mut from = 0;
@@ -539,17 +539,29 @@ pub fn elements<'a>(xml: &'a str, name: &'a str) -> impl Iterator<Item = (&'a st
             continue;
         }
         // 这个开始标签之后没有 `>` 或结束标签时，后面的开始标签也不会有
-        let gt = after + memchr::memchr(b'>', &h[after..])?;
+        let gt = open_tag_end(xml, after)?;
         let (end, close_end) = find_tag(h, gt + 1, tag, true)?;
         from = close_end;
         return Some((&xml[after..gt], &xml[gt + 1..end]));
     })
 }
 
+const CDATA: &[u8] = b"<![CDATA[";
+
+/// 从 `at` 处的 [`CDATA`] 开始的一段 CDATA 之后的偏移。没有 `]]>`、或者在它之前又有一个 [`CDATA`] 时为 `None`：
+/// CDATA 不能嵌套，这样的一段不当作 CDATA。
+fn cdata_end(h: &[u8], at: usize) -> Option<usize> {
+    let from = at + CDATA.len();
+    let next = memchr::memmem::find(&h[from..], CDATA).map_or(h.len(), |n| from + n);
+    let len = memchr::memmem::find(&h[from..next], b"]]>")?;
+    Some(from + len + b"]]>".len())
+}
+
 /// `from` 及以后下一个 `name` 元素的位置 `(start, gt, end, close_end)`：它的 `<`、结束开始标签的 `>`、
-/// 它的结束标签，以及结束标签之后的偏移。与 [`elements`] 不同，含有同名元素的元素到它自己的结束标签为止：
-/// 里面的每个开始标签深一层（自闭合的不算），每个结束标签浅一层。结束标签不配对的元素与 [`elements`] 一样，
-/// 到其后第一个结束标签为止。
+/// 它的结束标签，以及结束标签之后的偏移。与 [`elements`] 不同，自闭合的元素不算，
+/// 含有同名元素的元素到它自己的结束标签为止：里面的每个开始标签深一层（自闭合的不算），每个结束标签浅一层，
+/// CDATA 段里写的都不算。
+/// 结束标签不配对的元素与 [`elements`] 一样，到其后第一个结束标签为止。
 fn outer_element_at(
     xml: &str,
     mut from: usize,
@@ -563,29 +575,32 @@ fn outer_element_at(
             from = p + 1;
             continue;
         }
-        let gt = after + memchr::memchr(b'>', &h[after..])?;
-        let mut first_close = None;
+        let gt = open_tag_end(xml, after)?;
+        if h[gt - 1] == b'/' {
+            from = gt + 1;
+            continue;
+        }
         let mut depth = 1usize;
         let mut i = gt + 1;
         while let Some(r) = memchr::memchr(b'<', &h[i..]) {
             let q = i + r;
             if is_close_at(h, q, tag) {
                 let close_end = q + 3 + tag.len();
-                first_close.get_or_insert((q, close_end));
                 depth -= 1;
                 if depth == 0 {
                     return Some((p, gt, q, close_end));
                 }
                 i = close_end;
+            } else if h[q..].starts_with(CDATA) {
+                i = cdata_end(h, q).unwrap_or(q + CDATA.len());
             } else if h
                 .get(q + 1..q + 1 + tag.len())
                 .is_some_and(|w| w.eq_ignore_ascii_case(tag))
                 && word_ends_at(xml, q + 1 + tag.len())
             {
-                let Some(r) = memchr::memchr(b'>', &h[q..]) else {
+                let Some(inner_gt) = open_tag_end(xml, q + 1 + tag.len()) else {
                     break;
                 };
-                let inner_gt = q + r;
                 if h[inner_gt - 1] != b'/' {
                     depth += 1;
                 }
@@ -594,7 +609,7 @@ fn outer_element_at(
                 i = q + 1;
             }
         }
-        let (end, close_end) = first_close?;
+        let (end, close_end) = find_tag(h, gt + 1, tag, true)?;
         return Some((p, gt, end, close_end));
     }
 }
@@ -614,17 +629,22 @@ pub fn outer_elements<'a>(
     })
 }
 
-/// 去掉最外层的 `name` 元素（连同嵌在其中的元素）后的 `xml`。
+/// 去掉最外层的 `name` 元素（连同嵌在其中的元素）后的 `xml`；没有可去掉的时不复制。
 pub fn without_outer_elements<'a>(xml: &'a str, name: &str) -> Cow<'a, str> {
     let tag = name.as_bytes();
-    let mut kept = String::new();
-    let mut from = 0;
+    // 多数消息没有这个元素：结束标签可以按一对字节搜索，比逐个找开始标签快
+    if find_tag(xml.as_bytes(), 0, tag, true).is_none() {
+        return Cow::Borrowed(xml);
+    }
+    let Some((start, _, _, close_end)) = outer_element_at(xml, 0, tag) else {
+        return Cow::Borrowed(xml);
+    };
+    let mut kept = String::with_capacity(xml.len() - (close_end - start));
+    kept.push_str(&xml[..start]);
+    let mut from = close_end;
     while let Some((start, _, _, close_end)) = outer_element_at(xml, from, tag) {
         kept.push_str(&xml[from..start]);
         from = close_end;
-    }
-    if from == 0 {
-        return Cow::Borrowed(xml);
     }
     kept.push_str(&xml[from..]);
     Cow::Owned(kept)
@@ -782,15 +802,18 @@ mod tests {
                 "<items>z</items>",
                 "<item/>",
                 "<ITEM k=\"v\" />",
+                "<item k=\"</item>\"/>",
                 "&lt;item&gt;",
                 "<![CDATA[c]]>",
+                "<![CDATA[</item>]]>",
+                "<![CDATA[<item>]]>",
             ][..],
         )
         .prop_map(str::to_string);
         leaf.prop_recursive(3, 16, 4, |inner| {
             (
                 prop::sample::select(&["item", "Item"][..]),
-                prop::sample::select(&["", " a=\"1\"", "\n"][..]),
+                prop::sample::select(&["", " a=\"1\"", " a='x>\"/' b=\"it's />\"", "\n"][..]),
                 prop::collection::vec(inner, 0..4),
             )
                 .prop_map(|(name, attrs, body)| {
@@ -802,11 +825,14 @@ mod tests {
     proptest::proptest! {
         #![proptest_config(crate::property_cases(256))]
 
-        /// 任意元素序列，不论其中嵌套多少层同名元素，读出的正是最外层的几个，各带自己的属性和完整的内容（#1174）；
-        /// 去掉它们之后剩下的正是它们之间的文字。
+        /// 任意元素序列，不论其中嵌套多少层同名元素、属性的值里有没有 `>` 和另一种引号，读出的正是最外层的几个，
+        /// 各带自己的属性和完整的内容（#1174、#1627）；去掉它们之后剩下的正是它们之间的文字。
         #[test]
         fn any_outer_elements_come_back_whole(
-            parts in proptest::collection::vec(("[a-z中 ]{0,3}", "( k='[a-z]{1,3}')?", nested()), 0..5),
+            parts in proptest::collection::vec(
+                ("([a-z中 ]|<item/>){0,3}", "( k='[a-z>/\"]{1,3}'){0,2}( j=\"[a-z>/']{1,3}\")?", nested()),
+                0..5,
+            ),
             rest in "[a-z中 ]{0,3}",
         ) {
             let mut xml = String::new();
@@ -821,7 +847,23 @@ mod tests {
             proptest::prop_assert_eq!(outer_elements(&xml, "item").collect::<Vec<_>>(), want, "{}", xml);
             proptest::prop_assert_eq!(outer_elements(&xml, "ITEM").count(), parts.len());
             proptest::prop_assert_eq!(without_outer_elements(&xml, "item"), between);
-            proptest::prop_assert!(!has_open(&without_outer_elements(&xml, "item"), "item"));
+        }
+
+        /// 任意元素序列，没有嵌套时不论属性的值里有没有 `>` 和另一种引号，[`elements`] 读出的都是各自的属性和内容
+        /// （#1627）。
+        #[test]
+        fn any_elements_come_back_with_their_attributes(
+            parts in proptest::collection::vec(
+                ("[a-z中 ]{0,3}", "( k='[a-z>/\"]{0,4}'){0,2}( j = \"[a-z>/']{0,4}\")?/?", "[a-z中]{0,3}"),
+                0..5,
+            ),
+        ) {
+            let xml: String = parts
+                .iter()
+                .map(|(text, attrs, body)| format!("{text}<it{attrs}>{body}</it>"))
+                .collect();
+            let want: Vec<(&str, &str)> = parts.iter().map(|(_, a, b)| (a.as_str(), b.as_str())).collect();
+            proptest::prop_assert_eq!(elements(&xml, "it").collect::<Vec<_>>(), want, "{}", xml);
         }
 
         /// 去掉任意几块之后，剩下的正是各块之外的文字，再去一遍不变。
@@ -906,6 +948,62 @@ mod tests {
             outer_elements(flat, "item").collect::<Vec<_>>(),
             elements(flat, "item").collect::<Vec<_>>()
         );
+    }
+
+    /// 开始标签到引号外的第一个 `>` 为止；引号没有闭合、不属于任何属性的，到第一个 `>` 为止（#1627）。
+    #[test]
+    fn an_open_tag_ends_at_the_first_bracket_outside_quotes() {
+        for (attrs, body) in [
+            ("", "x"),
+            (" a=\"1\"", "x"),
+            (" a=\"1>2\" b='3>\"4'", "x"),
+            (" a = \"1>2\"/", "x"),
+            // 没有闭合的引号
+            (" a=\"1", "2 x"),
+            (" a='1", "x"),
+            // 不属于任何属性的引号
+            (" it's", "x'"),
+            (" \"1", "2\" x"),
+        ] {
+            let xml = format!("<i{attrs}>{body}</i>");
+            assert_eq!(elements(&xml, "i").next(), Some((attrs, body)), "{xml}");
+            if !attrs.ends_with('/') {
+                assert_eq!(
+                    outer_elements(&xml, "i").next(),
+                    Some((attrs, body)),
+                    "{xml}"
+                );
+            }
+        }
+        assert_eq!(elements("<i a=\"1>2\"", "i").next(), None);
+        assert_eq!(outer_elements("<i a=\"1>2\"", "i").next(), None);
+    }
+
+    /// 最外层的元素不在 CDATA 里结束；没有结尾或又套了一个的 CDATA 按标签看（#1627）。自闭合的元素不算。
+    #[test]
+    fn an_outer_element_does_not_end_inside_cdata() {
+        for body in [
+            "<![CDATA[</i>]]>",
+            "<![CDATA[<i>]]>",
+            "<c><![CDATA[a</i>b<i>c]]></c><i>d</i>",
+            // 没有结尾
+            "<c><![CDATA[a</c>",
+            // 又套了一个：里面的元素仍然配对
+            "<![CDATA[<a><i><b><![CDATA[x]]></b></i></a>]]>",
+        ] {
+            let xml = format!("<l>a<i>{body}</i>b</l>");
+            assert_eq!(
+                outer_elements(&xml, "i").collect::<Vec<_>>(),
+                [("", body)],
+                "{xml}"
+            );
+            assert_eq!(without_outer_elements(&xml, "i"), "<l>ab</l>", "{xml}");
+        }
+        assert_eq!(
+            outer_elements("<i/><i a=\"1\"/><i a=\"2\">x</i>", "i").collect::<Vec<_>>(),
+            [(" a=\"2\"", "x")]
+        );
+        assert_eq!(without_outer_elements("a<i/>b", "i"), "a<i/>b");
     }
 
     const SAMPLES: &[&str] = &[
@@ -1068,6 +1166,9 @@ mod tests {
                 Some("5"),
             ),
             ("<type><![CDATA[5]]></type>", Some("<![CDATA[5]]>")),
+            // 属性值里的 `>` 不是标签的结尾
+            ("<a b=\"/>\"><type>1</type></a><type>5</type>", Some("5")),
+            ("<a b='>'/><type>5</type>", Some("5")),
             ("<a><type>1</type></a>", None),
             ("</a><type>5</type>", None),
             ("<a><type>5</type>", None),

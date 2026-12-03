@@ -1,10 +1,7 @@
 //! 链接卡片：标题、地址和文字。
 
 use super::appmsg::kind_of_app_type;
-use super::xml::{
-    extract_app_message_type, extract_xml_value, normalize_app_message_content, rx,
-    strip_sender_prefix, xml_text,
-};
+use super::xml::{extract_xml_value, rx, strip_sender_prefix, xml_text, MsgXml};
 
 /// 链接消息的卡片。
 pub struct LinkCard {
@@ -51,17 +48,21 @@ pub(super) fn normalize_http_link_url(raw: &str) -> String {
 /// 标题依次取 `<title>`、`<des>` 和地址，去掉发送者前缀。没有能打开的地址时为 `None`；文字、图片等不是 app 消息，
 /// 也为 `None`。
 pub fn extract_html_link_card(content: &str, local_type: i64) -> Option<LinkCard> {
-    if content.is_empty() || super::kind::is_listed_type(local_type) {
+    link_card_in(&MsgXml::new(content), local_type)
+}
+
+/// 用消息已有的 [`MsgXml`] 求 [`extract_html_link_card`]，都从消息自己的 XML 中读（#1627）。
+pub(super) fn link_card_in(x: &MsgXml<'_>, local_type: i64) -> Option<LinkCard> {
+    if x.content().is_empty() || super::kind::is_listed_type(local_type) {
         return None;
     }
-    let normalized = normalize_app_message_content(content);
-    let is_app = local_type == 49 || normalized.contains("<appmsg") || normalized.contains("<msg>");
-    if !is_app {
+    let own = x.own();
+    if local_type != 49 && !own.contains("<appmsg") && !own.contains("<msg>") {
         return None;
     }
     // 表中算作链接的 `<type>`（4、5、49）都有卡片，与种类的判定一致（#1191）
-    let sub = extract_app_message_type(&normalized);
-    if !sub.is_empty() && kind_of_app_type(&sub) != Some("link") {
+    let sub = x.app_type_twice();
+    if !sub.is_empty() && kind_of_app_type(sub) != Some("link") {
         return None;
     }
     let url = [
@@ -76,11 +77,11 @@ pub fn extract_html_link_card(content: &str, local_type: i64) -> Option<LinkCard
         "weburl",
     ]
     .iter()
-    .map(|k| normalize_http_link_url(&extract_xml_value(&normalized, k)))
+    .map(|k| normalize_http_link_url(&extract_xml_value(own, k)))
     .find(|u| !u.is_empty())?;
-    let mut title = xml_text(&normalized, "title");
+    let mut title = xml_text(own, "title");
     if title.is_empty() {
-        title = xml_text(&normalized, "des");
+        title = xml_text(own, "des");
     }
     if title.is_empty() {
         title = url.clone();

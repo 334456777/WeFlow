@@ -1971,15 +1971,8 @@ impl ServiceHub {
     ) -> AppResult<crate::contract::ImageInfo> {
         let (payload, content) = self.image_payload_and_content(session_id, msg_id, create_time)?;
         let files = self.dat_files(&payload, Since::now()).found;
-        let attr = |name: &str| -> Option<u64> {
-            let re = crate::message::xml::rx(&format!(r#"\s{name}\s*=\s*"(\d+)""#));
-            re.captures(&content)?
-                .get(1)?
-                .as_str()
-                .parse()
-                .ok()
-                .filter(|n| *n > 0)
-        };
+        let x = crate::message::xml::MsgXml::new(&content);
+        let written = |attribute: &str| crate::message::media::written_size(x.own(), attribute);
         let size = |path: &Option<String>| {
             path.as_ref()
                 .and_then(|p| std::fs::metadata(p).ok())
@@ -1989,8 +1982,8 @@ impl ServiceHub {
             thumb: files.thumb.is_some(),
             normal: files.base.is_some(),
             hd: files.hd.is_some(),
-            normal_bytes: attr("length").or_else(|| size(&files.base)),
-            hd_bytes: attr("hdlength").or_else(|| size(&files.hd)),
+            normal_bytes: written("length").or_else(|| size(&files.base)),
+            hd_bytes: written("hdlength").or_else(|| size(&files.hd)),
         })
     }
 
@@ -2165,20 +2158,16 @@ impl ServiceHub {
         let my = self.my_wxid_cleaned();
         let msg =
             crate::chat_msg::map_msg_row(row, &weflow_native::msg::table_name_for(session_id), &my);
-        let raw_md5 = msg
-            .image_md5
-            .clone()
-            .filter(|m| !m.is_empty())
-            .or_else(|| crate::message::media::extract_image_md5(&msg.raw_content));
+        let md5 = msg.image_md5.clone();
         let dat_name = msg.image_dat_name.clone().filter(|m| !m.is_empty());
-        if raw_md5.is_none() && dat_name.is_none() {
+        if md5.is_none() && dat_name.is_none() {
             return Err(AppError::runtime(
                 "image has no md5 / datName, cannot locate the original file",
             ));
         }
         let payload = ImagePayload {
             session_id: Some(session_id.to_string()),
-            image_md5: raw_md5,
+            image_md5: md5,
             image_dat_name: dat_name,
             create_time: Some(msg.create_time).filter(|t| *t != 0),
             prefer_file_path: true,

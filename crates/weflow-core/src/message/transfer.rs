@@ -1,6 +1,6 @@
 //! 转账：文字和收付双方。
 
-use super::xml::{extract_xml_value, normalize_app_message_content, xml_text};
+use super::xml::{extract_xml_value, xml_text, MsgXml};
 
 /// 两个标识是否为同一个人，按只读数据库层的规则（[`weflow_native::db::same_identity`]）。
 ///
@@ -12,22 +12,22 @@ pub fn is_same_wxid(lhs: &str, rhs: &str) -> bool {
 
 /// 转账文字开头的方向：`[转账]` 或 `[转账收款]`。取自 `paysubtype`（1 为转账，3 为收款）；
 /// 没有时按发送者是收款方还是付款方判断，再按本账号；都判断不出时为 `[转账]`。
+/// `own` 是消息自己的 XML（[`MsgXml::own`]）。
 pub(super) fn get_transfer_prefix(
-    content: &str,
+    own: &str,
     my_wxid: Option<&str>,
     sender_wxid: Option<&str>,
 ) -> &'static str {
-    let normalized = normalize_app_message_content(content);
-    if normalized.is_empty() {
+    if own.is_empty() {
         return "[转账]";
     }
-    match extract_xml_value(&normalized, "paysubtype").as_str() {
+    match extract_xml_value(own, "paysubtype").as_str() {
         "3" => return "[转账收款]",
         "1" => return "[转账]",
         _ => {}
     }
-    let payer = extract_xml_value(&normalized, "payer_username");
-    let receiver = extract_xml_value(&normalized, "receiver_username");
+    let payer = extract_xml_value(own, "payer_username");
+    let receiver = extract_xml_value(own, "receiver_username");
     if let Some(sender) = sender_wxid.filter(|s| !s.is_empty()) {
         let is_payer = is_same_wxid(sender, &payer);
         let is_receiver = is_same_wxid(sender, &receiver);
@@ -50,16 +50,11 @@ pub(super) fn get_transfer_prefix(
 }
 
 /// 转账的文字，导出与聊天窗口相同（#1185）：方向（[`get_transfer_prefix`]），
-/// 然后是金额（`<feedesc>`）和备注（`<pay_memo>`）；没有金额时只写方向。
-pub(crate) fn transfer_text(
-    content: &str,
-    my_wxid: Option<&str>,
-    sender_wxid: Option<&str>,
-) -> String {
-    let normalized = normalize_app_message_content(content);
-    let feedesc = xml_text(&normalized, "feedesc");
-    let memo = xml_text(&normalized, "pay_memo");
-    let prefix = get_transfer_prefix(&normalized, my_wxid, sender_wxid);
+/// 然后是金额（`<feedesc>`）和备注（`<pay_memo>`）；没有金额时只写方向。`own` 是消息自己的 XML（[`MsgXml::own`]）。
+pub(crate) fn transfer_text(own: &str, my_wxid: Option<&str>, sender_wxid: Option<&str>) -> String {
+    let feedesc = xml_text(own, "feedesc");
+    let memo = xml_text(own, "pay_memo");
+    let prefix = get_transfer_prefix(own, my_wxid, sender_wxid);
     match (feedesc.is_empty(), memo.is_empty()) {
         (true, _) => prefix.to_string(),
         (false, true) => format!("{prefix} {feedesc}"),
@@ -84,16 +79,14 @@ pub fn append_transfer_desc(content: &str, desc: &str) -> String {
 
 /// 转账消息的付款方和收款方的用户名；XML 中缺少其中一个，或 `<type>` 不是 2000 时为 `None`。
 pub fn transfer_parties(content: &str) -> Option<(String, String)> {
-    let normalized = normalize_app_message_content(content);
-    if normalized.is_empty() {
-        return None;
-    }
-    let xml_type = extract_xml_value(&normalized, "type");
+    let x = MsgXml::new(content);
+    let own = x.own();
+    let xml_type = extract_xml_value(own, "type");
     if !xml_type.is_empty() && xml_type != "2000" {
         return None;
     }
-    let payer = extract_xml_value(&normalized, "payer_username");
-    let receiver = extract_xml_value(&normalized, "receiver_username");
+    let payer = extract_xml_value(own, "payer_username");
+    let receiver = extract_xml_value(own, "receiver_username");
     if payer.is_empty() || receiver.is_empty() {
         return None;
     }

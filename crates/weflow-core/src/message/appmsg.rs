@@ -3,7 +3,7 @@
 use serde_json::{json, Map, Value};
 
 use super::kind::is_listed_type;
-use super::link::{extract_html_link_card, normalize_http_link_url};
+use super::link::{link_card_in, normalize_http_link_url};
 use super::parse_duration_seconds;
 use super::xml::{
     extract_xml_value, normalize_app_message_content, rx, xml_attr_or_text, xml_attr_text,
@@ -18,18 +18,16 @@ fn extract_finder_feed_desc(content: &str) -> String {
         .unwrap_or_default()
 }
 
-/// `n` 中 `tags` 里第一个有文字的元素的文字，解码成给人读的形式（[`xml_text`]，#1199）。
-fn first_non_empty(n: &str, tags: &[&str]) -> String {
+/// `own` 中 `tags` 里第一个有文字的元素的文字，解码成给人读的形式（[`xml_text`]，#1199）。
+fn first_non_empty(own: &str, tags: &[&str]) -> String {
     tags.iter()
-        .map(|t| xml_text(n, t))
+        .map(|t| xml_text(own, t))
         .find(|v| !v.is_empty())
         .unwrap_or_default()
 }
 
 /// [`extract_arkme_app_message_meta_in`] 在读取各字段之前求出的判定。
 struct AppMessageClass {
-    /// 规范化后的内容。
-    n: String,
     /// app 消息的 `<type>`，没有时为空。
     xml_type: String,
     is_finder: bool,
@@ -92,7 +90,7 @@ pub(crate) fn app_type(xml_type: &str) -> Option<AppType> {
 pub(crate) fn own_row<'x>(x: &'x MsgXml<'_>) -> Option<(&'x str, AppType)> {
     let own = x.app_type_twice();
     let row = app_type(own)?;
-    (row.kind != Some("text") || x.once().contains("<appmsg")).then_some((own, row))
+    (row.kind != Some("text") || x.own().contains("<appmsg")).then_some((own, row))
 }
 
 /// 礼物的 `<type>`：表中没有它的一行，种类另外判定（[`classify_app_message`]）。
@@ -145,13 +143,7 @@ pub(crate) fn kind_of_app_type(xml_type: &str) -> Option<&'static str> {
     app_type(xml_type).and_then(|row| row.kind)
 }
 
-/// 去掉被引用消息后的 app 消息 XML：回复的 `<refermsg>` 里是被引用消息的 XML，其中的词说明的是被引用的消息，
-/// 不是回复本身。
-pub(crate) fn without_quoted(xml: &str) -> std::borrow::Cow<'_, str> {
-    crate::xml::remove_blocks(xml, "<refermsg", "</refermsg>")
-}
-
-/// `<type>` 没有给出种类的 app 消息，按它自己的 XML（`own`，[`without_quoted`]）推断种类：有 `<finderFeed>`，
+/// `<type>` 没有给出种类的 app 消息，按它自己的 XML（`own`，[`MsgXml::own`]）推断种类：有 `<finderFeed>`，
 /// 或 `<finderUsername>`、`<finderObjectID>` 不为空的是视频号；`<nativeurl>` 是微信打开红包的地址的是红包；
 /// `<musicurl>` 或 `<playurl>` 不为空的是音乐。`<dataurl>` 不算音乐的标志，链接和文件也有它，而且常常为空；
 /// 空的视频号元素（`<finderGuarantee>`、`<finderUsername></finderUsername>`）也不算视频号的标志，表情和小程序的
@@ -181,7 +173,7 @@ pub(crate) fn kind_by_keywords(own: &str) -> Option<&'static str> {
     None
 }
 
-/// app 消息自己的 XML（`own`，[`without_quoted`]）中的地点：依次取 `<location>` 的 `label`、`poiname` 属性，
+/// 消息自己的 XML（`own`，[`MsgXml::own`]）中的地点：依次取 `<location>` 的 `label`、`poiname` 属性，
 /// 再取 `<label>`、`<poiname>` 元素；没有地点时为空字符串。
 pub(crate) fn location_label(own: &str) -> String {
     [
@@ -197,11 +189,11 @@ pub(crate) fn location_label(own: &str) -> String {
 
 /// 链接（`<type>` 5 或 49）是否为公众号文章：来源是公众号（`sourceusername` 为 `gh_…`）、应用名含「公众号」，
 /// 或者有来源名（`sourcename`）。
-fn is_official_article(n: &str, xml_type: &str) -> bool {
+fn is_official_article(own: &str, xml_type: &str) -> bool {
     matches!(xml_type, "5" | "49")
-        && (xml_text(n, "sourceusername").starts_with("gh_")
-            || xml_text(n, "appname").contains("公众号")
-            || !xml_text(n, "sourcename").is_empty())
+        && (xml_text(own, "sourceusername").starts_with("gh_")
+            || xml_text(own, "appname").contains("公众号")
+            || !xml_text(own, "sourcename").is_empty())
 }
 
 /// `kind` 是否为链接，包括公众号文章。
@@ -315,17 +307,16 @@ fn classify_app_message(x: &MsgXml<'_>, local_type: i64) -> Option<AppMessageCla
     if local_type & 0xFFFF_FFFF != 49 && x.readable_system_once(local_type) {
         return None;
     }
-    let n = x.once().to_string();
-    let looks_app = local_type == 49 || local_type == 244813135921 || n.contains("<appmsg");
-    let has_refer = n.contains("<refermsg>");
+    let own = x.own();
+    let looks_app = local_type == 49 || local_type == 244813135921 || own.contains("<appmsg");
+    let has_refer = x.has_refer();
     let replies = has_refer || local_type == 244813135921;
     let xml_type = x.app_type_twice().to_string();
-    let own = without_quoted(&n);
     // 先看消息自己的 `<type>`；类型没有给出种类时才看它自己的 XML 里的词（#1165）
     let kind = match kind_of_app_type(&xml_type) {
         Some("link") if replies => Some("quote"),
         Some(kind) => Some(kind),
-        None => match kind_by_keywords(&own) {
+        None => match kind_by_keywords(own) {
             Some(kind) => Some(kind),
             None if replies => Some("quote"),
             None if looks_app => Some("card"),
@@ -336,8 +327,8 @@ fn classify_app_message(x: &MsgXml<'_>, local_type: i64) -> Option<AppMessageCla
     let kind = match kind {
         Some("finder" | "red-packet") => kind,
         _ if xml_type == GIFT => Some("gift"),
-        _ if !location_label(&own).is_empty() => Some("location"),
-        Some("link") if is_official_article(&n, &xml_type) => Some("official-link"),
+        _ if !location_label(own).is_empty() => Some("location"),
+        Some("link") if is_official_article(own, &xml_type) => Some("official-link"),
         kind => kind,
     };
     let is_finder = kind == Some("finder");
@@ -346,7 +337,6 @@ fn classify_app_message(x: &MsgXml<'_>, local_type: i64) -> Option<AppMessageCla
         return None;
     }
     Some(AppMessageClass {
-        n,
         xml_type,
         is_finder,
         is_music,
@@ -361,12 +351,12 @@ fn app_message_fields(
     x: &MsgXml<'_>,
 ) -> Option<Map<String, Value>> {
     let AppMessageClass {
-        n,
         xml_type,
         is_finder,
         is_music,
         kind,
     } = class;
+    let own = x.own();
     let mut meta = Map::new();
     if !xml_type.is_empty() {
         put(&mut meta, "appMsgType", xml_type);
@@ -376,12 +366,12 @@ fn app_message_fields(
     if let Some(k) = kind {
         put(&mut meta, "appMsgKind", k.into());
     }
-    let desc = first_non_empty(&n, &["des", "desc"]);
-    let app_name = xml_text(&n, "appname");
-    let source_name = first_non_empty(&n, &["sourcename", "sourcedisplayname"]);
-    let source_user = xml_text(&n, "sourceusername");
+    let desc = first_non_empty(own, &["des", "desc"]);
+    let app_name = xml_text(own, "appname");
+    let source_name = first_non_empty(own, &["sourcename", "sourcedisplayname"]);
+    let source_user = xml_text(own, "sourceusername");
     let thumb = first_non_empty(
-        &n,
+        own,
         &[
             "thumburl",
             "cdnthumburl",
@@ -401,14 +391,14 @@ fn app_message_fields(
         put_quote(&mut meta, x);
     }
     if is_link_kind(kind) {
-        let card = extract_html_link_card(&n, local_type);
+        let card = link_card_in(x, local_type);
         let url = card
             .as_ref()
             .map(|c| c.url.clone())
             .filter(|u| !u.is_empty())
             .unwrap_or_else(|| {
                 normalize_http_link_url(&first_non_empty(
-                    &n,
+                    own,
                     &["url", "shareurl", "shorturl", "dataurl"],
                 ))
             });
@@ -422,34 +412,37 @@ fn app_message_fields(
         put(
             &mut meta,
             "musicTitle",
-            first_non_empty(&n, &["songname", "title"]),
+            first_non_empty(own, &["songname", "title"]),
         );
         put(
             &mut meta,
             "musicUrl",
             // 不取 `<songalbumurl>`：它是封面，写在 `musicAlbumUrl`（#1170）
-            first_non_empty(&n, &["musicurl", "playurl"]),
+            first_non_empty(own, &["musicurl", "playurl"]),
         );
         put(
             &mut meta,
             "musicDataUrl",
-            first_non_empty(&n, &["dataurl", "lowurl"]),
+            first_non_empty(own, &["dataurl", "lowurl"]),
         );
-        put(&mut meta, "musicAlbumUrl", xml_text(&n, "songalbumurl"));
+        put(&mut meta, "musicAlbumUrl", xml_text(own, "songalbumurl"));
         put(
             &mut meta,
             "musicCoverUrl",
-            first_non_empty(&n, &["thumburl", "cdnthumburl", "coverurl", "cover"]),
+            first_non_empty(own, &["thumburl", "cdnthumburl", "coverurl", "cover"]),
         );
         put(
             &mut meta,
             "musicSinger",
             // 微信的音乐分享（3、76、92）大多没有前三个，歌手在 `<mvSingerName>` 里
-            first_non_empty(&n, &["singername", "artist", "albumartist", "mvSingerName"]),
+            first_non_empty(
+                own,
+                &["singername", "artist", "albumartist", "mvSingerName"],
+            ),
         );
         put(&mut meta, "musicAppName", app_name);
-        put(&mut meta, "musicSourceName", xml_text(&n, "sourcename"));
-        let dur = first_non_empty(&n, &["playlength", "play_length", "duration"]);
+        put(&mut meta, "musicSourceName", xml_text(own, "sourcename"));
+        let dur = first_non_empty(own, &["playlength", "play_length", "duration"]);
         if let Some(d) = parse_duration_seconds(&dur) {
             meta.insert("musicDuration".into(), json!(d));
         }
@@ -457,8 +450,8 @@ fn app_message_fields(
     if !is_finder {
         return if meta.is_empty() { None } else { Some(meta) };
     }
-    let raw_title = xml_text(&n, "title");
-    let feed_desc = extract_finder_feed_desc(&n);
+    let raw_title = xml_text(own, "title");
+    let feed_desc = extract_finder_feed_desc(own);
     let finder_title = if raw_title.is_empty() || raw_title.contains("不支持") {
         feed_desc
     } else {
@@ -468,25 +461,25 @@ fn app_message_fields(
     put(
         &mut meta,
         "finderDesc",
-        first_non_empty(&n, &["des", "desc"]),
+        first_non_empty(own, &["des", "desc"]),
     );
     put(
         &mut meta,
         "finderUsername",
-        first_non_empty(&n, &["finderusername", "finder_username", "finderuser"]),
+        first_non_empty(own, &["finderusername", "finder_username", "finderuser"]),
     );
     put(
         &mut meta,
         "finderNickname",
-        first_non_empty(&n, &["findernickname", "finder_nickname"]),
+        first_non_empty(own, &["findernickname", "finder_nickname"]),
     );
     put(
         &mut meta,
         "finderCoverUrl",
-        first_non_empty(&n, &["thumbUrl", "coverUrl", "thumburl", "coverurl"]),
+        first_non_empty(own, &["thumbUrl", "coverUrl", "thumburl", "coverurl"]),
     );
-    put(&mut meta, "finderAvatar", xml_text(&n, "avatar"));
-    let dur = first_non_empty(&n, &["videoPlayDuration", "duration"]);
+    put(&mut meta, "finderAvatar", xml_text(own, "avatar"));
+    let dur = first_non_empty(own, &["videoPlayDuration", "duration"]);
     if let Some(d) = parse_duration_seconds(&dur) {
         meta.insert("finderDuration".into(), json!(d));
     }
@@ -494,20 +487,30 @@ fn app_message_fields(
         &mut meta,
         "finderObjectId",
         first_non_empty(
-            &n,
+            own,
             &["finderobjectid", "finder_objectid", "objectid", "object_id"],
         ),
     );
     put(
         &mut meta,
         "finderUrl",
-        first_non_empty(&n, &["url", "shareurl"]),
+        first_non_empty(own, &["url", "shareurl"]),
     );
     if meta.is_empty() {
         None
     } else {
         Some(meta)
     }
+}
+
+/// 名片上头像的地址：依次取 `<msg>` 的 `bigheadimgurl`、`smallheadimgurl`、`headimgurl`、`avatar` 中第一个不为空的，
+/// 各项取属性，没有时取同名元素；都没有时为空字符串。聊天窗口和导出都用它（#1626）。
+pub(crate) fn card_avatar(xml: &str) -> String {
+    ["bigheadimgurl", "smallheadimgurl", "headimgurl", "avatar"]
+        .iter()
+        .map(|name| xml_attr_or_text(xml, "msg", name))
+        .find(|url| !url.is_empty())
+        .unwrap_or_default()
 }
 
 /// 名片消息（`local_type` 42）的 Arkme 元数据：`cardKind` 为 `contact-card`，以及名片上的用户名、昵称、备注、
@@ -545,10 +548,7 @@ pub fn extract_arkme_contact_card_meta(
     put("contactCardProvince", read("province"));
     put("contactCardCity", read("city"));
     put("contactCardSignature", first(&["sign", "signature"]));
-    put(
-        "contactCardAvatar",
-        first(&["smallheadimgurl", "bigheadimgurl", "headimgurl", "avatar"]),
-    );
+    put("contactCardAvatar", card_avatar(&n));
     let sex = read("sex");
     if let Ok(g) = sex.trim().parse::<i64>() {
         if g >= 0 {
@@ -730,7 +730,7 @@ mod tests {
                 ("contactCardProvince", &["province"]),
                 ("contactCardCity", &["city"]),
                 ("contactCardSignature", &["sign"]),
-                ("contactCardAvatar", &["smallheadimgurl", "bigheadimgurl", "headimgurl"]),
+                ("contactCardAvatar", &["bigheadimgurl", "smallheadimgurl", "headimgurl"]),
             ];
             let said: HashMap<&str, String> =
                 NAMES.into_iter().zip(values.iter().map(|(text, look, _)| format!("{text}{look}"))).collect();
@@ -1003,11 +1003,11 @@ mod tests {
         ];
         for [a, b, c] in [[0, 1, 2], [2, 1, 0], [1, 2, 0]] {
             let xml = format!("<msg {} {} {}/>", heads[a], heads[b], heads[c]);
-            assert_eq!(avatar(&xml), Some(json!("https://s")), "{xml}");
-            // 没有小头像时取大头像，再没有时取 `headimgurl`
-            let xml = xml.replace("https://s", "");
             assert_eq!(avatar(&xml), Some(json!("https://b")), "{xml}");
+            // 没有大头像时取小头像，再没有时取 `headimgurl`
             let xml = xml.replace("https://b", "");
+            assert_eq!(avatar(&xml), Some(json!("https://s")), "{xml}");
+            let xml = xml.replace("https://s", "");
             assert_eq!(avatar(&xml), Some(json!("https://h")), "{xml}");
         }
         assert_eq!(avatar(r#"<msg oldheadimgurl="https://o"/>"#), None);

@@ -722,7 +722,7 @@ fn plain_message_text(msg: &ExportMsg) -> Option<String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::names::ContactInfo;
     use super::*;
     use serde_json::{json, Map, Value};
@@ -804,6 +804,28 @@ mod tests {
             },
         );
         (msgs, contacts)
+    }
+
+    /// 写出的文件是文字的格式。
+    pub(crate) const TEXT_FORMATS: [&str; 8] = [
+        "txt",
+        "sql",
+        "weclone",
+        "json",
+        "arkme-json",
+        "chatlab",
+        "chatlab-jsonl",
+        "html",
+    ];
+
+    /// 把 `rows` 按文字格式 `format` 写出的内容。
+    pub(crate) fn written(format: &str, rows: &[ExportMsg]) -> String {
+        let dir = TestDir::new("weflow-written");
+        let out = dir.join("out");
+        with_exporter(false, |ex, _| {
+            place(ex.write_streamed(format, &out, &mut rows.iter().cloned()))
+        });
+        fs::read_to_string(&out).unwrap()
     }
 
     /// 用 `fixture` 的消息和联系人建导出器，交给 `f`；`group` 为真时导出同 ID 的群聊。

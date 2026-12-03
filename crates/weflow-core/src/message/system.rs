@@ -3,7 +3,7 @@
 use super::transfer::is_same_wxid;
 use super::xml::{
     decode_text_entities, extract_xml_value, normalize_app_message_content, own_xml, rx,
-    sender_prefix_len, strip_sender_prefix, unescape_whole, xml_text,
+    sender_prefix_len, strip_sender_prefix, unescape_whole, without_quoted, xml_text,
 };
 use crate::chat_msg::clean_utf16;
 
@@ -218,9 +218,17 @@ fn text_without_tags(xml: &str) -> String {
 }
 
 /// 拍一拍（`(62 << 32) | 49`）的文字，聊天窗口与导出相同（#1196）：把保存的整条消息 `content` 的实体解码一次，
-/// 再取 `<title>`；没有标题时取「拍了拍」那一句，都没有时为「拍一拍」。
+/// 再取 `<title>`；没有标题时取「拍了拍」那一句，都没有时为「拍一拍」。它所引用的消息的标题不算（#1627）。
 pub(crate) fn pat_text(content: &str) -> String {
-    clean_pat_message(&clean_utf16(&crate::xml::decode_entities(content)))
+    use std::borrow::Cow;
+    let decoded = match unescape_whole(content) {
+        // 整条转义过的，这一次解码就是解开这一层
+        Cow::Owned(unescaped) => without_quoted(&unescaped).into_owned(),
+        Cow::Borrowed(content) => {
+            crate::xml::decode_entities(&without_quoted(content)).into_owned()
+        }
+    };
+    clean_pat_message(&clean_utf16(&decoded))
 }
 
 /// 对已经解码了实体的内容求 [`pat_text`]。
@@ -275,10 +283,12 @@ fn pat_sentence(content: &str) -> Option<String> {
 fn fill_template_links(template: &str, source: &str) -> String {
     let mut text = template.to_string();
     for (attributes, body) in crate::xml::elements(source, "link") {
-        let Some(name) = rx(r#"(?i)\bname\s*=\s*"([^"]+)""#).captures(attributes) else {
+        let name = crate::xml::attributes(attributes)
+            .find(|(attribute, _)| attribute.eq_ignore_ascii_case("name"));
+        let Some((_, name)) = name.filter(|(_, name)| !name.is_empty()) else {
             continue;
         };
-        let placeholder = format!("${}$", &name[1]);
+        let placeholder = format!("${name}$");
         if !text.contains(&placeholder) {
             continue;
         }
@@ -774,6 +784,27 @@ mod tests {
         );
         for local_type in [10000, 10002] {
             assert!(MsgXml::new("x").readable_system_once(local_type));
+        }
+    }
+
+    /// 模板的 link 按完整的属性名 `name` 找，别的属性的值里有 `>`、引号和 `name=` 也一样（#1627）。
+    #[test]
+    fn a_template_link_is_found_by_its_whole_name() {
+        for attributes in [
+            r#"name="who" type="link_profile""#,
+            r#"type="a>b" name="who""#,
+            r#"nickname="x" name = 'who'"#,
+            r#"type=' name="x"' name="who""#,
+        ] {
+            let xml = format!(
+                "<sysmsg><template><![CDATA[$who$加入了群聊]]></template><link_list><link {attributes}><memberlist>\
+                 <member><nickname><![CDATA[Alice]]></nickname></member></memberlist></link></link_list></sysmsg>"
+            );
+            assert_eq!(
+                clean_system_message(&xml),
+                "Alice加入了群聊",
+                "{attributes}"
+            );
         }
     }
 

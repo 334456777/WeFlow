@@ -62,7 +62,7 @@ export interface ParsedMessage {
   quotedContent?: string;
   /** 被引用的人的名字。 */
   quotedSender?: string;
-  /** 图片的 MD5，取自它的 XML。 */
+  /** 图片的 MD5（小写），取自它的 XML。 */
   imageMd5?: string;
   /** 图片的 `.dat` 文件名，取自行的 `packed_info` 或 XML。 */
   imageDatName?: string;
@@ -72,7 +72,7 @@ export interface ParsedMessage {
   voiceDurationSeconds?: number;
   /** 图片在微信服务器上的 AES 密钥（`<img aeskey>`）。 */
   aesKey?: string;
-  /** 图片的 `encrypver`。 */
+  /** 图片的加密版本（`<img encryver>`）。 */
   encrypVer?: number;
   /** 图片或表情的缩略图在微信服务器上的地址。 */
   cdnThumbUrl?: string;
@@ -716,7 +716,7 @@ export interface ChatMessage {
   quotedContent?: string;
   /** 被引用的人的名字。 */
   quotedSender?: string;
-  /** 图片的 MD5，取自它的 XML。 */
+  /** 图片的 MD5（小写），取自它的 XML。 */
   imageMd5?: string;
   /** 图片的 `.dat` 文件名，取自行的 `packed_info` 或 XML。 */
   imageDatName?: string;
@@ -726,7 +726,7 @@ export interface ChatMessage {
   voiceDurationSeconds?: number;
   /** 图片在微信服务器上的 AES 密钥（`<img aeskey>`）。 */
   aesKey?: string;
-  /** 图片的 `encrypver`。 */
+  /** 图片的加密版本（`<img encryver>`）。 */
   encrypVer?: number;
   /** 图片或表情的缩略图在微信服务器上的地址。 */
   cdnThumbUrl?: string;

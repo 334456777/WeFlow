@@ -4661,7 +4661,7 @@
           },
           "imageMd5": {
             "type": "string",
-            "description": "图片的 MD5，取自它的 XML。"
+            "description": "图片的 MD5（小写），取自它的 XML。"
           },
           "imageDatName": {
             "type": "string",
@@ -4683,7 +4683,7 @@
           "encrypVer": {
             "type": "integer",
             "format": "int64",
-            "description": "图片的 `encrypver`。"
+            "description": "图片的加密版本（`<img encryver>`）。"
           },
           "cdnThumbUrl": {
             "type": "string",
@@ -6215,7 +6215,7 @@
           },
           "imageMd5": {
             "type": "string",
-            "description": "图片的 MD5，取自它的 XML。"
+            "description": "图片的 MD5（小写），取自它的 XML。"
           },
           "imageDatName": {
             "type": "string",
@@ -6237,7 +6237,7 @@
           "encrypVer": {
             "type": "integer",
             "format": "int64",
-            "description": "图片的 `encrypver`。"
+            "description": "图片的加密版本（`<img encryver>`）。"
           },
           "cdnThumbUrl": {
             "type": "string",
