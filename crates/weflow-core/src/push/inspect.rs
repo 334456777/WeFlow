@@ -373,14 +373,12 @@ impl PushEngine {
         m: &ChatMessage,
         key: &str,
     ) -> Pick {
+        let (id, at) = (&session.username, m.create_time);
         let known = if is_revoke_system_message(m) {
             // 账号自己撤回的由 `build_revoke_payload` 认出；提示的 `is_send` 看不出是谁撤回的
-            let revoke = self.known_revokes.time_of(&session.username, key);
-            revoke.is_some()
+            self.known_revokes.knows(id, key, at)
         } else {
-            // 时间也相同才是同一条：消息表重建之后，本地 ID 从头编起
-            let seen = self.seen.time_of(&session.username, key) == Some(m.create_time);
-            seen || m.is_send == 1
+            self.seen.knows(id, key, at) || m.is_send == 1
         };
         let unprimed = inspection.stage == Stage::Unprimed;
         if known || (unprimed && m.create_time < inspection.prev_ts) {
@@ -485,9 +483,11 @@ impl PushEngine {
         let merged = merge_by_key(fetched, &revokes);
         let mut max_pushed = 0i64;
         for m in &revokes {
-            let key = m.message_key.trim().to_string();
-            let pushed = self.known_revokes.time_of(&session.username, &key);
-            if key.is_empty() || !is_revoke_system_message(m) || pushed.is_some() {
+            let key = m.message_key.trim();
+            let known = self
+                .known_revokes
+                .knows(&session.username, key, m.create_time);
+            if key.is_empty() || !is_revoke_system_message(m) || known {
                 continue;
             }
             let Some(payload) = self.build_revoke_payload(session, m, &merged, visit) else {

@@ -25,6 +25,12 @@ impl Recent {
         self.0.get(session)?.get(key).copied()
     }
 
+    /// 会话 `session` 的 `key` 是否记下过、消息的时间是 `at`。时间也相同才是同一条：消息表重建之后，
+    /// 本地 ID 从头编起，另一条消息可以用同一个键（#1635）。
+    pub(super) fn knows(&self, session: &str, key: &str, at: i64) -> bool {
+        self.time_of(session, key) == Some(at)
+    }
+
     /// 忘掉每个会话 `id` 早于 `since(id)`（不小于 0）的记录。没有时间或时间为负的消息按 0 算：只在从 0 读起时读得到。
     pub(super) fn forget_before(&mut self, since: impl Fn(&str) -> i64) {
         self.0.retain(|session, keys| {
@@ -62,6 +68,7 @@ mod tests {
 
         recent.remember("a", "old", 98);
         assert_eq!(recent.time_of("a", "old"), Some(98));
+        assert!(recent.knows("a", "old", 98) && !recent.knows("a", "old", 99));
         recent.forget_before(|id| if id == "a" { 99 } else { 0 });
         assert_eq!(recent.time_of("a", "old"), None);
         assert_eq!(recent.time_of("a", "new"), Some(100));

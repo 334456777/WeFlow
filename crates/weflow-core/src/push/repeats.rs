@@ -180,3 +180,46 @@ fn a_new_message_under_the_id_of_an_earlier_one_is_pushed() {
     assert_eq!(world.round(), ["one"]);
     assert!(world.round().is_empty());
 }
+
+/// 消息表重建之后，与之前推送过的撤回提示本地 ID 相同的撤回提示照常推送一次，不论是读新消息读到的，
+/// 还是扫描到的（#1635）。
+#[test]
+fn a_new_recall_under_the_id_of_an_earlier_one_is_pushed() {
+    const AGAIN: &str = "对方撤回了一条消息，rawid：8888，内容为“未知内容”";
+    let now = now();
+    for (case, at) in [now - 10, now - 60].into_iter().enumerate() {
+        let old = text(1, BOB, now - 90, "old");
+        let mut world = world(&format!("recall-id-again-{case}"), &old);
+        let all = vec![old, recall(2, now - 20, 9_999)];
+        write(&world.fixture, &[(BOB, 2, all)]);
+        assert_eq!(world.round(), [RECALLED], "case {case}");
+        // 早于读新消息的起点的，从未读数的减少看出来
+        let rebuilt = vec![recall(2, at, 8_888), text(3, BOB, now - 5, "last")];
+        write(&world.fixture, &[(BOB, 1, rebuilt)]);
+        let mut pushed = world.round();
+        pushed.sort();
+        assert_eq!(pushed, ["last", AGAIN], "case {case}");
+        for _ in 0..3 {
+            assert!(world.round().is_empty(), "case {case}");
+            assert!(world.age(Duration::from_secs(30)));
+        }
+    }
+}
+
+/// 时间在 2038 年之后（超出 32 位）的撤回提示也只推送一次，写在被撤回的那一行上的也一样（#1635）。
+#[test]
+fn a_recall_dated_past_32_bits_is_pushed_once() {
+    let old = text(1, BOB, now() - 60, "old");
+    let mut world = world("recall-far", &old);
+    let one = text(2, BOB, 4_000_000_000, "one");
+    let far = recall(3, 3_000_000_000, 9_999);
+    let mut all = vec![old, far, one.clone()];
+    write(&world.fixture, &[(BOB, 1, all.clone())]);
+    assert_eq!(world.round(), [RECALLED, "one"]);
+    all[2] = recalled_over(&one);
+    write(&world.fixture, &[(BOB, 0, all)]);
+    assert_eq!(world.round(), [RECALLED_OVER]);
+    for _ in 0..2 {
+        assert!(world.round().is_empty());
+    }
+}

@@ -23,6 +23,7 @@ use emoji::{
     appmsg_emoticon_md5_in, extract_emoji_md5, extract_emoji_url, format_emoji_semantic_text,
 };
 use forward::{format_forward_chat_record_content, parse_chat_history};
+use kind::Told;
 use media::{
     dat_name_in_packed_info, extract_file_app_message_meta_in, extract_image_dat_name,
     extract_image_md5, extract_location_meta, extract_video_md5, location_text,
@@ -252,7 +253,7 @@ pub fn parse_message_content_in(
     if content.is_empty() {
         return None;
     }
-    let normalized = x.once();
+    let app_text = || app_message_text_as(x, local_type, my_wxid, sender_wxid, TextForm::Full);
     match local_type {
         1 => Some(strip_sender_line(content, sender_wxid)),
         3 => Some("[图片]".into()),
@@ -277,33 +278,12 @@ pub fn parse_message_content_in(
             }
         },
         // app 消息：不论 `local_type` 是否在高位保存 `<type>`（微信 4 存为 `(<type> << 32) | 49`），文字都相同（#1180）
-        l if l & 0xFFFF_FFFF == 49 => Some(
-            app_message_text(x, local_type, my_wxid, sender_wxid).unwrap_or_else(|| {
-                let title = xml_text(normalized, "title");
-                if title.is_empty() {
-                    "[消息]".into()
-                } else {
-                    title
-                }
-            }),
-        ),
-        _ => {
-            if !x.app_type_twice().is_empty() {
-                if let Some(text) = app_message_text(x, local_type, my_wxid, sender_wxid) {
-                    return Some(text);
-                }
-                let title = xml_text(content, "title");
-                if !title.is_empty() {
-                    return Some(title);
-                }
-            }
-            let s = strip_sender_prefix(normalized);
-            if s.is_empty() {
-                None
-            } else {
-                Some(s)
-            }
-        }
+        l if l & 0xFFFF_FFFF == 49 => Some(app_text()),
+        l => match kind::told_by_content(l, x) {
+            Told::System => Some(clean_system_message(content)),
+            Told::App => Some(app_text()),
+            Told::Other => other_message_text_as(x, TextForm::Full),
+        },
     }
 }
 
@@ -316,20 +296,49 @@ pub(crate) enum TextForm {
     Line,
 }
 
-/// 按 [`TextForm::Full`] 求 [`app_message_text_as`]。
-fn app_message_text(
+/// app 消息的文字。种类（[`appmsg::app_message_kind_in`]）为 `location` 时写 `[位置] <地点>`；其余按它自己的
+/// `<type>` 在 [`appmsg::app_type`] 表中的那一行写，用那一行的标签，`<type>` 不在表中时按种类在表中的那一行；
+/// `<type>` 和种类在表中都没有对应的行时写标题，没有标题时为 `[消息]`。
+/// 聊天窗口和导出都读它，聊天窗口用 [`TextForm::Line`]（#1263）。
+pub(crate) fn app_message_text_as(
     x: &MsgXml<'_>,
     local_type: i64,
     my_wxid: Option<&str>,
     sender_wxid: Option<&str>,
-) -> Option<String> {
-    app_message_text_as(x, local_type, my_wxid, sender_wxid, TextForm::Full)
+    form: TextForm,
+) -> String {
+    app_row_text_as(x, local_type, my_wxid, sender_wxid, form).unwrap_or_else(|| {
+        let title = xml_text(x.once(), "title");
+        if title.is_empty() {
+            "[消息]".into()
+        } else {
+            title
+        }
+    })
 }
 
-/// app 消息的文字。种类（[`appmsg::app_message_kind_in`]）为 `location` 时写 `[位置] <地点>`；其余按它自己的
-/// `<type>` 在 [`appmsg::app_type`] 表中的那一行写，用那一行的标签，`<type>` 不在表中时按种类在表中的那一行。
-/// 聊天窗口和导出都读它，聊天窗口用 [`TextForm::Line`]（#1263）。`<type>` 和种类在表中都没有对应的行时为 `None`。
-pub(crate) fn app_message_text_as(
+/// 聊天窗口的一行最多写多少个字符的内容。
+const LONGEST_LINE: usize = 200;
+
+/// 不认识的 `local_type`、内容也判不出来（[`Told::Other`]）的消息的文字。导出写去掉发送者的内容，内容是写着
+/// `<type>` 的 XML 时写标题；聊天窗口对任何 XML 都写标题，没有标题时写内容，太长时为 `[消息]`。没有文字时为 `None`。
+pub(crate) fn other_message_text_as(x: &MsgXml<'_>, form: TextForm) -> Option<String> {
+    let content = strip_sender_prefix(x.once());
+    let titled = form == TextForm::Line || !x.app_type_twice().is_empty();
+    if titled && content.trim_start().starts_with('<') {
+        let title = xml_text(&content, "title");
+        if !title.is_empty() {
+            return Some(title);
+        }
+    }
+    if form == TextForm::Line && content.chars().count() > LONGEST_LINE {
+        return Some("[消息]".into());
+    }
+    (!content.is_empty()).then_some(content)
+}
+
+/// app 消息按它在表中的那一行写的文字，见 [`app_message_text_as`]；没有对应的行时为 `None`。
+fn app_row_text_as(
     x: &MsgXml<'_>,
     local_type: i64,
     my_wxid: Option<&str>,

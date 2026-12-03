@@ -2,9 +2,7 @@
 
 use super::{app_xml_type, coordinates, opt, quote_of};
 use crate::api::js_parse_int;
-use crate::message::appmsg::{
-    app_message_kind, kind_by_keywords, kind_of_app_type, location_label, without_quoted,
-};
+use crate::message::appmsg::{kind_by_keywords, kind_of_app_type, location_label, without_quoted};
 use crate::message::xml::{rx, xml_attr_text, xml_text};
 
 /// app 消息（类型 49）和其他几种消息的 XML 中的信息，取聊天窗口显示的那些。只输出找到的字段。
@@ -123,24 +121,19 @@ pub struct Type49Info {
     pub chat_record_title: Option<String>,
 }
 
-/// 从 app 消息的 XML 中读出 [`Type49Info`]。
-pub(super) fn parse_type49_message(content: &str) -> Type49Info {
-    if content.is_empty() {
-        return Type49Info::default();
-    }
+/// 从 app 消息的 XML 中读出 [`Type49Info`]；`kind` 是它的种类，与导出判出的是同一个（`app_message_kind`，#1263）。
+pub(super) fn parse_type49_message(content: &str, kind: &str) -> Type49Info {
     let xml_type = app_xml_type(content);
-    // 与导出判出的是同一个种类（#1263）
-    let kind = app_message_kind(content, 49);
     let mut r = if xml_type.is_empty() {
         // 没有 `<type>`：只有按 XML 里的词判定的种类和引用
         Type49Info {
-            app_msg_kind: kind.map(Into::into),
+            app_msg_kind: Some(kind.into()),
             ..Type49Info::default()
         }
     } else {
-        typed_fields(content, xml_type, kind.unwrap_or("card"))
+        typed_fields(content, xml_type, kind)
     };
-    if r.app_msg_kind.as_deref() == Some("quote") {
+    if kind == "quote" {
         (r.quoted_content, r.quoted_sender) = quote_of(content);
     }
     r
