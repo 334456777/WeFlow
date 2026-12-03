@@ -707,6 +707,89 @@ fn comments_and_likes_show_decoded_entities_in_the_timeline_and_every_export() {
     assert_eq!(post["commentsDetail"][1]["refNickname"], "A&B");
 }
 
+/// Arkme JSON 中点赞和评论的人：联系人表里有的写出全部名字，没有的用动态里写的昵称，再没有就用 wxid；
+/// 同一个人的同一个点赞只写一次（#1597）。
+#[test]
+fn arkmejson_names_everyone_who_liked_commented_or_was_replied_to() {
+    use weflow_native::fixture::{ContactSpec, SnsPostSpec, T0};
+    const COMMENTS: &str = "<comment_user_list>\
+        <user_comment><comment_id>1</comment_id><username>wxid_carol</username><nickname>C in post</nickname><content>hi</content><ref_comment_id>0</ref_comment_id></user_comment>\
+        <user_comment><comment_id>2</comment_id><username>wxid_bob</username><nickname></nickname><content>re</content><ref_comment_id>1</ref_comment_id><ref_username>wxid_carol</ref_username></user_comment>\
+        <user_comment><comment_id>3</comment_id><username>wxid_stranger</username><nickname></nickname><content>who</content><ref_comment_id>9</ref_comment_id><ref_username>wxid_gone</ref_username><refNickname>Gone</refNickname></user_comment>\
+        <user_comment><comment_id>4</comment_id><nickname>No id</nickname><content>anon</content></user_comment>\
+        </comment_user_list>";
+    let (root, hub, _f) = common::custom_hub("sns-arkme-names", |f| {
+        f.session_db(&[]);
+        f.contact_db(
+            &[
+                ContactSpec {
+                    remark: "Bobby",
+                    alias: "bob_wechat",
+                    ..ContactSpec::new("wxid_bob", 1, "Bob")
+                },
+                ContactSpec {
+                    alias: "carol_wechat",
+                    ..ContactSpec::new("wxid_carol", 1, "Carol")
+                },
+            ],
+            &[],
+        );
+        f.sns_db(&[SnsPostSpec {
+            tid: 2003,
+            user: "wxid_stranger",
+            create_time: T0 + 500,
+            desc: "names",
+            kind: 1,
+            media: 0,
+            likes: &[
+                ("wxid_bob", ""),
+                ("wxid_bob", ""),
+                ("wxid_carol", "C in post"),
+                ("wxid_stranger", ""),
+                ("", "No id"),
+            ],
+            extra: COMMENTS,
+        }]);
+    });
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let file = rt
+        .block_on(hub.sns_export_timeline(&SnsExportOptions {
+            output_dir: root.join("out"),
+            format: "arkmejson".into(),
+            ..Default::default()
+        }))
+        .unwrap()
+        .file_path;
+    let ark: Value = serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
+    // 比较写出的文字：字段的先后也算
+    let lines = |key: &str| -> Vec<String> {
+        let list = ark["posts"][0][key].as_array().unwrap();
+        list.iter().map(Value::to_string).collect()
+    };
+    assert_eq!(
+        ark["posts"][0]["author"].to_string(),
+        r#"{"username":"wxid_stranger","wxid":"wxid_stranger","displayName":"wxid_stranger"}"#
+    );
+    assert_eq!(
+        lines("likesDetail"),
+        [
+            r#"{"nickname":"Bobby","username":"wxid_bob","wxid":"wxid_bob","alias":"bob_wechat","wechatId":"bob_wechat","remark":"Bobby","nickName":"Bob","displayName":"Bobby","source":"xml"}"#,
+            r#"{"nickname":"C in post","username":"wxid_carol","wxid":"wxid_carol","alias":"carol_wechat","wechatId":"carol_wechat","nickName":"Carol","displayName":"Carol","source":"xml"}"#,
+            r#"{"nickname":"wxid_stranger","username":"wxid_stranger","wxid":"wxid_stranger","displayName":"wxid_stranger","source":"xml"}"#,
+            r#"{"nickname":"No id","displayName":"No id","source":"xml"}"#,
+        ]
+    );
+    assert_eq!(
+        lines("commentsDetail"),
+        [
+            r#"{"id":"1","nickname":"C in post","username":"wxid_carol","wxid":"wxid_carol","alias":"carol_wechat","wechatId":"carol_wechat","nickName":"Carol","displayName":"Carol","content":"hi","refCommentId":"","source":"xml"}"#,
+            r#"{"id":"2","nickname":"Bobby","username":"wxid_bob","wxid":"wxid_bob","alias":"bob_wechat","wechatId":"bob_wechat","remark":"Bobby","nickName":"Bob","displayName":"Bobby","content":"re","refCommentId":"1","refNickname":"C in post","refUsername":"wxid_carol","refWxid":"wxid_carol","refAlias":"carol_wechat","refWechatId":"carol_wechat","refNickName":"Carol","refDisplayName":"Carol","source":"xml"}"#,
+            r#"{"id":"3","nickname":"wxid_stranger","username":"wxid_stranger","wxid":"wxid_stranger","displayName":"wxid_stranger","content":"who","refCommentId":"9","refNickname":"Gone","refUsername":"wxid_gone","refWxid":"wxid_gone","refDisplayName":"wxid_gone","source":"xml"}"#,
+            r#"{"id":"4","nickname":"No id","displayName":"No id","content":"anon","refCommentId":"","source":"xml"}"#,
+        ]
+    );
+}
+
 /// 没有 `comment_id` 的评论在 Arkme JSON 的 `commentsDetail` 里只出现一次，每次读取得到的 ID 相同（#1454）。
 #[test]
 fn comments_without_an_id_are_exported_once_with_the_same_id() {
