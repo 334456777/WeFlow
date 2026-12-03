@@ -293,6 +293,20 @@ fn images_placed_before_the_epoch_are_listed_where_the_chat_has_them() {
         }
         assert_eq!(got, in_order, "pages of {limit}");
     }
+    // 给了时间范围的任何一端，发送时间为负的不列出（#1633）
+    for (begin, end) in [(0, T0 + 100), (1, 0)] {
+        let sent = ["wxid_amy#5", "wxid_bob#1", "wxid_bob#2", "wxid_amy#4"];
+        let page = hub
+            .chat_resources(&ResourceQuery {
+                begin,
+                end,
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(listed(&page), sent, "{begin} to {end}");
+        let stream = hub.chat_media_stream(None, "image", begin, end, 0, 0);
+        assert_eq!(listed(&json!(stream.unwrap())), sent, "{begin} to {end}");
+    }
     for limit in 0..=6 {
         let stream = hub.chat_media_stream(None, "image", 0, 0, limit, 0);
         let shown = match usize::try_from(limit).unwrap() {

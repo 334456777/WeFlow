@@ -14,6 +14,7 @@ use serde_json::Value;
 use crate::cell::{opt_text_of, text_of};
 use crate::db::Account;
 use crate::msg::MsgTable;
+use crate::msg_row::range_sql;
 
 const VOICE: i64 = 34;
 const IMAGE: i64 = 3;
@@ -337,18 +338,6 @@ struct TimeGroup {
     last: i64,
 }
 
-/// 正的边界写成 `and create_time >= b and create_time <= e`（`0` 表示不限）。
-fn range_sql(begin: i64, end: i64) -> String {
-    let mut s = String::new();
-    if begin > 0 {
-        s.push_str(&format!(" and create_time >= {begin}"));
-    }
-    if end > 0 {
-        s.push_str(&format!(" and create_time <= {end}"));
-    }
-    s
-}
-
 fn local(expr: &str) -> String {
     format!("strftime('{expr}', create_time, 'unixepoch', 'localtime')")
 }
@@ -460,7 +449,7 @@ impl Account {
         begin: i64,
         end: i64,
     ) -> Result<HashMap<String, SessionTotal>> {
-        let range = range_sql(begin, end);
+        let range = range_sql("create_time", begin, end);
         let mut sessions = HashMap::new();
         let tables = self.message_tables_of(session_ids)?;
         let mine = self.my_ids_of(tables.iter().flatten())?;
@@ -659,7 +648,10 @@ impl Account {
         )?;
         match scanned {
             Some(groups) => Ok(groups),
-            None => self.time_groups_by_sql(t, mine, &range_sql(range.0, range.1)),
+            None => {
+                let range = range_sql("create_time", range.0, range.1);
+                self.time_groups_by_sql(t, mine, &range)
+            }
         }
     }
 
@@ -912,13 +904,13 @@ impl Account {
         if let Some(counted) = scanned {
             return Ok(counted);
         }
-        let range = range_sql(range.0, range.1);
+        let sent = range_sql("create_time", range.0, range.1);
         let sql = format!(
             "select count(*) as total, coalesce(sum(local_type = {VOICE}), 0) as voice, coalesce(sum(local_type = {IMAGE}), 0) as image, \
              coalesce(sum(local_type = {VIDEO}), 0) as video, coalesce(sum(local_type = {EMOJI}), 0) as emoji, \
              coalesce(sum(local_type = {CALL}), 0) as call, coalesce(sum(local_type = {TRANSFER}), 0) as transfer, \
              coalesce(sum(local_type = {RED_PACKET}), 0) as red, min(create_time) as mn, max(create_time) as mx, \
-             coalesce(sum(real_sender_id in ({mine})), 0) as mine from \"{table}\" where create_time > 0{range}",
+             coalesce(sum(real_sender_id in ({mine})), 0) as mine from \"{table}\" where create_time > 0{sent}",
             table = t.table
         );
         let rows = self.query_as(&t.db, &sql, &[], |_| {
@@ -938,7 +930,7 @@ impl Account {
         })?;
         let counts = rows.into_iter().next().unwrap_or_default();
         let names = if named {
-            self.named_senders(t, &range)?
+            self.named_senders(t, range)?
         } else {
             Vec::new()
         };
@@ -946,12 +938,12 @@ impl Account {
     }
 
     /// 一张表中每个发送者的用户名；略过 `Name2Id` 里没有的发送者。
-    fn named_senders(&self, t: &MsgTable, range: &str) -> Result<Vec<String>> {
+    fn named_senders(&self, t: &MsgTable, range: (i64, i64)) -> Result<Vec<String>> {
         let sql = format!(
             "select n.user_name from \"{}\" m join Name2Id n on n.rowid = m.real_sender_id \
              where m.create_time > 0{} group by n.user_name",
             t.table,
-            range.replace("create_time", "m.create_time")
+            range_sql("m.create_time", range.0, range.1)
         );
         let names = self.query_as(&t.db, &sql, &[], |_| {
             |row: &Row<'_>| Ok(opt_text_of(row.get_ref(0)?))
@@ -990,14 +982,13 @@ impl Account {
         if let Some(groups) = scanned {
             return Ok(groups);
         }
-        let range = range_sql(range.0, range.1);
+        let range = range_sql("m.create_time", range.0, range.1);
         let sql = format!(
             "select n.user_name as u, coalesce(nullif(m.local_type, 0), 1) as t, {h} as h, count(*) as n \
              from \"{table}\" m left join Name2Id n on n.rowid = m.real_sender_id \
              where m.create_time > 0{range} group by m.real_sender_id, t, h",
             h = local("%H").replace("create_time", "m.create_time"),
             table = t.table,
-            range = range.replace("create_time", "m.create_time"),
         );
         self.query_as(&t.db, &sql, &[], |_| {
             |row: &Row<'_>| {

@@ -216,15 +216,11 @@ impl Account {
             // 所以只凭排序键找出它跳过的最后一条消息，再从那里往后翻页。
             match self.offset_position(&tables, offset, limit)? {
                 OffsetPosition::At(pos) => {
-                    let page = self.page_from(
+                    return self.page_from(
                         &tables,
                         i32::try_from(limit).unwrap_or(i32::MAX),
                         PageFrom::Before(pos),
-                    )?;
-                    // 页中有时间不是整数的行时，SQLite 与排序键对它排序不同，改用 `newest_rows`
-                    if page.iter().all(|r| r.create_time.is_some()) {
-                        return Ok(page);
-                    }
+                    );
                 }
                 OffsetPosition::Past => return Ok(Vec::new()),
                 OffsetPosition::Unusual => {}
