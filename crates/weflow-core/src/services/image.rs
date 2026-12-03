@@ -17,6 +17,10 @@ use crate::fs_atomic::{temporary_sibling, write_atomically};
 use crate::image::{self as img};
 use crate::sync::MutexExt;
 
+mod index;
+
+use index::LinkedImages;
+
 /// 图片服务在调用之间保留的状态。
 #[derive(Default)]
 pub struct ImageState {
@@ -57,16 +61,6 @@ impl Since {
 /// 一个文件夹的内容列表（没有这个文件夹时为 `None`），以及最近一次确认它仍是最新的时刻。
 struct Listed {
     listing: Option<Arc<DirListing>>,
-    checked: Instant,
-}
-
-/// 整个读出的微信媒体索引（`hardlink.db`）中的图片行，以及读取时它的数据库文件的状态：
-/// 数据库或它的 WAL 有变化时重新读取。
-struct LinkedImages {
-    account_dir: PathBuf,
-    stamp: [Option<(Option<SystemTime>, u64)>; 2],
-    by_md5: Arc<HashMap<String, Vec<PathBuf>>>,
-    /// 最近一次确认 `stamp` 仍是最新的时刻。
     checked: Instant,
 }
 
@@ -950,55 +944,6 @@ impl ServiceHub {
             })
             .map(|p| p.to_string_lossy().into_owned())
             .collect()
-    }
-
-    /// 以 md5 为键的微信图片媒体索引；自上次读取后数据库有变化时才重新读，是否有变化在 `since` 之后最多检查一次。
-    /// 没有数据库密钥时读不了，为空。
-    fn linked_image_index(
-        &self,
-        account_dir: &Path,
-        since: Since,
-    ) -> Arc<HashMap<String, Vec<PathBuf>>> {
-        if let Some(cached) = self
-            .image_state
-            .lock_or_panic()
-            .linked_images
-            .as_ref()
-            .filter(|c| c.account_dir == account_dir && since.covers(c.checked))
-        {
-            return cached.by_md5.clone();
-        }
-        let checked = Instant::now();
-        let db = account_dir.join("db_storage/hardlink/hardlink.db");
-        let stamp = [db.clone(), db.with_extension("db-wal")].map(|path| {
-            std::fs::metadata(path)
-                .ok()
-                .map(|m| (m.modified().ok(), m.len()))
-        });
-        if let Some(cached) = self
-            .image_state
-            .lock_or_panic()
-            .linked_images
-            .as_mut()
-            .filter(|c| c.account_dir == account_dir && c.stamp == stamp)
-        {
-            cached.checked = checked;
-            return cached.by_md5.clone();
-        }
-        // 与文件夹一样，读取时不持有锁
-        let by_md5 = Arc::new(
-            self.open_wcdb()
-                .ok()
-                .and_then(|wcdb| wcdb.image_hardlink_index().ok())
-                .unwrap_or_default(),
-        );
-        self.image_state.lock_or_panic().linked_images = Some(LinkedImages {
-            account_dir: account_dir.to_path_buf(),
-            stamp,
-            by_md5: by_md5.clone(),
-            checked,
-        });
-        by_md5
     }
 
     /// 列表中最好的 `.dat` 文件：`Img` 文件夹中的高清版，没有时为 `<md5>.dat`，再没有时为 `_t` 缩略图。
