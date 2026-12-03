@@ -60,7 +60,7 @@ pub(crate) fn report_text(report: &UnrecognizedReport, paint: Paint) -> String {
     let heading = |text: &str| format!("\n{}\n\n", paint.paint(Role::Strong, text));
     let mut out = heading(tr(
         "Report, without chat data; read it before you submit it:",
-        "以下是报告（不含聊天数据），提交之前可以先看一遍：",
+        "以下是不含聊天数据的报告，提交之前可以先看一遍：",
     ));
     out.push_str(&report.body);
     out.push_str(&heading(tr(
