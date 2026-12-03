@@ -6,17 +6,20 @@ use std::collections::HashSet;
 use std::ops::ControlFlow;
 
 use chrono::{Datelike, Local, TimeZone, Timelike};
-use serde_json::{json, Value};
 
-use super::{checked_year, from_native, num, read_batches, year_range};
-use crate::contract::{DualMessage, DualReport, DualStats, PhraseCount, YearFirstChat};
+use super::{checked_year, read_batches, year_range};
+use crate::contract::{
+    DualInitiative, DualMessage, DualReport, DualResponse, DualStats, DualStreak, PhraseCount,
+    YearFirstChat,
+};
 use crate::error::{AppError, AppResult};
 use crate::message::emoji::percent_decode;
 use crate::message::xml::rx;
-use crate::num::{i64_f64, saturating_i32};
+use crate::num::{count_i64, i64_f64, saturating_i32};
 use crate::services::identity::read_or_absent;
 use crate::services::{normalize_range, ServiceHub};
 use weflow_native::msg_row::MsgRow;
+use weflow_native::report::{DualReportStats, Phrase};
 use weflow_native::wcdb::{Databases, Wcdb};
 
 /// 表情消息的类型（`local_type`）。
@@ -123,8 +126,7 @@ impl ServiceHub {
     ///
     /// # Errors
     /// `year` 既不是 `0`（所有年份）也不是 1970 到 2100 之间的年份时返回 `invalid_arguments`；
-    /// 账号没有配置好时返回配置错误，读取数据库或统计失败时返回数据库层的错误；
-    /// 数据库层的回答不符合契约类型时返回运行时错误。
+    /// 账号没有配置好时返回配置错误，读取数据库或统计失败时返回数据库层的错误。
     pub fn report_dual(
         &self,
         friend: &str,
@@ -151,11 +153,16 @@ impl ServiceHub {
 
         self.emit_progress("dual-report", "chat statistics…", 30, 100);
         let (begin, end) = normalize_range(span.0, span.1);
-        let mut answer = wcdb.dual_report_stats(friend, begin, end).map_err(|err| {
+        let counted = wcdb.dual_report_stats(friend, begin, end).map_err(|err| {
             AppError::native(format!("failed to get dual-report statistics: {err}"))
         })?;
-        let stats = dual_stats(&wcdb, friend, span, &mut answer)?;
-        let phrases = Phrases::from_native(&mut answer, exclude_words)?;
+        let stats = dual_stats(&wcdb, friend, span, &counted)?;
+        let phrases = Phrases::new(
+            counted.phrases,
+            counted.my_phrases,
+            counted.friend_phrases,
+            exclude_words,
+        );
 
         let report = DualReport {
             year,
@@ -171,11 +178,23 @@ impl ServiceHub {
             top_phrases: phrases.top,
             my_exclusive_phrases: phrases.mine,
             friend_exclusive_phrases: phrases.friend,
-            heatmap: from_native(&mut answer, "heatmap")?,
-            initiative: from_native(&mut answer, "initiative")?,
-            response: from_native(&mut answer, "response")?,
-            monthly: from_native(&mut answer, "monthly")?,
-            streak: from_native(&mut answer, "streak")?,
+            heatmap: Some(counted.heatmap.map(Vec::from).into()),
+            initiative: Some(DualInitiative {
+                initiated: counted.initiated,
+                received: counted.received,
+            }),
+            response: counted.response.map(|r| DualResponse {
+                avg: r.average,
+                fastest: r.fastest,
+                slowest: r.slowest,
+                count: count_i64(r.count),
+            }),
+            monthly: Some(counted.monthly.into_iter().collect()),
+            streak: counted.streak.map(|s| DualStreak {
+                days: s.days,
+                start_date: s.start,
+                end_date: s.end,
+            }),
         };
         self.emit_progress("dual-report", "done", 100, 100);
         Ok(report)
@@ -309,7 +328,7 @@ fn year_first_chat(
 
 // ── 聊天统计和最常用的表情 ──
 
-/// 聊天统计：取走数据库层回答（`answer`）中的 `counts`，加上逐条数出的双方最常用的表情（[`top_stickers`]）。
+/// 聊天统计：数据库层的计数（`counted`），加上逐条数出的双方最常用的表情（[`top_stickers`]）。
 ///
 /// # Errors
 /// 读不出消息或表情时返回数据库层的错误。
@@ -317,15 +336,10 @@ fn dual_stats(
     wcdb: &Wcdb,
     friend: &str,
     span: (i64, i64),
-    answer: &mut Value,
+    counted: &DualReportStats,
 ) -> AppResult<DualStats> {
-    let counts = answer
-        .get_mut("counts")
-        .map(Value::take)
-        .unwrap_or_else(|| json!({}));
-    let emoji_count = num(&counts["emoji"]);
     // 只读数据库层只数表情的条数，双方最常用的表情在这里逐条扫描会话得出
-    let (mine, theirs) = if emoji_count > 0 {
+    let (mine, theirs) = if counted.emojis > 0 {
         top_stickers(wcdb, friend, span)?
     } else {
         (None, None)
@@ -334,11 +348,11 @@ fn dual_stats(
     let (my_md5, my_url, my_count) = TopSticker::into_parts(stored(mine)?);
     let (fr_md5, fr_url, fr_count) = TopSticker::into_parts(stored(theirs)?);
     Ok(DualStats {
-        total_messages: num(&counts["total"]),
-        total_words: num(&counts["words"]),
-        image_count: num(&counts["image"]),
-        voice_count: num(&counts["voice"]),
-        emoji_count,
+        total_messages: count_i64(counted.total),
+        total_words: counted.words,
+        image_count: counted.images,
+        voice_count: counted.voices,
+        emoji_count: counted.emojis,
         my_top_emoji_md5: my_md5,
         my_top_emoji_url: my_url,
         friend_top_emoji_md5: fr_md5,
@@ -432,27 +446,26 @@ struct Phrases {
 }
 
 impl Phrases {
-    /// 依次取走数据库层回答（`answer`）中的 `phrases`、`myPhrases` 和 `friendPhrases`，去掉 `exclude_words`。
-    ///
-    /// # Errors
-    /// 回答中的常用语不符合契约类型时返回运行时错误。
-    fn from_native(answer: &mut Value, exclude_words: &[String]) -> AppResult<Self> {
+    /// 双方的（`top`）、账号所有者的（`mine`）和好友的（`theirs`）常用语，去掉 `exclude_words`。
+    fn new(
+        top: Vec<Phrase>,
+        mine: Vec<Phrase>,
+        theirs: Vec<Phrase>,
+        exclude_words: &[String],
+    ) -> Self {
         let exclude: HashSet<&str> = exclude_words.iter().map(String::as_str).collect();
-        let mut kept = |key: &str| -> AppResult<Vec<PhraseCount>> {
-            let list: Vec<PhraseCount> = from_native(answer, key)?.unwrap_or_default();
-            Ok(list
-                .into_iter()
-                .filter(|p| !exclude.contains(p.phrase.as_str()))
-                .collect())
+        let kept = |list: Vec<Phrase>| -> Vec<PhraseCount> {
+            list.into_iter()
+                .filter(|p| !exclude.contains(p.text.as_str()))
+                .map(PhraseCount::from)
+                .collect()
         };
-        let top = kept("phrases")?;
-        let mine = kept("myPhrases")?;
-        let theirs = kept("friendPhrases")?;
-        Ok(Self {
+        let (mine, theirs) = (kept(mine), kept(theirs));
+        Self {
             mine: exclusive(&mine, &theirs),
             friend: exclusive(&theirs, &mine),
-            top,
-        })
+            top: kept(top),
+        }
     }
 }
 

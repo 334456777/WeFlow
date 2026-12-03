@@ -309,8 +309,8 @@ mod tests {
             )
         };
         let scanned = read(&acct);
-        assert!(scanned.0["total"].as_i64().unwrap() > 5000);
-        assert!(scanned.0["sent"].as_i64().unwrap() > 0);
+        assert!(scanned.0.total > 5000);
+        assert!(scanned.0.sent > 0);
         crate::leaf_scan::SQL_ONLY.with(|off| off.set(true));
         let by_sql = read(&acct);
         crate::leaf_scan::SQL_ONLY.with(|off| off.set(false));
@@ -347,7 +347,7 @@ mod tests {
             )
         };
         let scanned = read(&acct);
-        assert!(!scanned.0["topPhrases"].as_array().unwrap().is_empty());
+        assert!(!scanned.0.phrases.is_empty());
         crate::leaf_scan::SQL_ONLY.with(|off| off.set(true));
         let by_sql = read(&acct);
         crate::leaf_scan::SQL_ONLY.with(|off| off.set(false));

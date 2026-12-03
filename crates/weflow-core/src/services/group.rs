@@ -4,7 +4,6 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 
-use indexmap::IndexMap;
 use serde_json::{json, Map, Value};
 
 use super::identity::read_or_absent;
@@ -24,6 +23,7 @@ use crate::message::xml::rx;
 use weflow_native::contact::{ChatroomMember, Contact};
 use weflow_native::msg::{MessageCursor, Order};
 use weflow_native::msg_row::{Columns, MsgRow};
+use weflow_native::stats::GroupStats;
 use weflow_native::wcdb::Databases;
 
 /// `group member-messages` 一页的消息数：`limit` 超出这个范围时为用法错误。
@@ -68,14 +68,6 @@ fn pick_str(row: &Value, key: &str) -> String {
         Some(Value::String(s)) => s.trim().to_string(),
         Some(other) => other.to_string().trim().to_string(),
     }
-}
-
-fn non_neg_int(v: &Value) -> i64 {
-    v.as_f64()
-        .or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
-        .filter(|n: &f64| n.is_finite())
-        .map(|n| crate::num::saturating_i64(n.floor().max(0.0)))
-        .unwrap_or(0)
 }
 
 /// `values` 中不为空、不重复的 id，去掉首尾的空白。它们是成员和联系人的 id 而不是账号目录名，不去后缀：
@@ -265,35 +257,15 @@ impl ServiceHub {
     ) -> HashMap<String, i64> {
         let mut lookup = HashMap::new();
         let (b, e) = normalize_range(0, 0);
-        let Ok(data) = wcdb.group_stats(chatroom_id, b, e) else {
+        let Ok(stats) = wcdb.group_stats(chatroom_id, b, e) else {
             return lookup;
         };
-        let Some(senders) = data
-            .pointer(&format!(
-                "/sessions/{}/senders",
-                escape_pointer(chatroom_id)
-            ))
-            .and_then(Value::as_object)
-        else {
-            return lookup;
-        };
-        let id_map = data
-            .get("idMap")
-            .and_then(Value::as_object)
-            .cloned()
-            .unwrap_or_default();
-        for (sender_id, raw) in senders {
-            let username = id_map
-                .get(sender_id)
-                .and_then(Value::as_str)
-                .unwrap_or(sender_id)
-                .trim()
-                .to_string();
+        for (username, count) in stats.senders {
+            let username = username.trim().to_lowercase();
             if username.is_empty() {
                 continue;
             }
-            let count = non_neg_int(raw);
-            let entry = lookup.entry(username.to_lowercase()).or_insert(0);
+            let entry = lookup.entry(username).or_insert(0);
             if count > *entry {
                 *entry = count;
             }
@@ -550,7 +522,7 @@ impl ServiceHub {
         chatroom_id: &str,
         start: i64,
         end: i64,
-    ) -> AppResult<Value> {
+    ) -> AppResult<GroupStats> {
         let (b, e) = normalize_range(start, end);
         wcdb.group_stats(chatroom_id, b, e)
             .map_err(AppError::from_native)
@@ -572,35 +544,8 @@ impl ServiceHub {
         // 排行先数消息，再从联系人中取发送者的名字
         wcdb.prefetch(&[Databases::Messages, Databases::Contacts])
             .map_err(AppError::from_native)?;
-        let d = self.group_stats_data(&wcdb, chatroom_id, start, end)?;
-        let Some(senders) = d
-            .pointer(&format!(
-                "/sessions/{}/senders",
-                escape_pointer(chatroom_id)
-            ))
-            .and_then(Value::as_object)
-        else {
-            return Ok(Vec::new());
-        };
-        let id_map = d
-            .get("idMap")
-            .and_then(Value::as_object)
-            .cloned()
-            .unwrap_or_default();
-        let mut rankings: Vec<(String, i64)> = senders
-            .iter()
-            .map(|(id, c)| {
-                (
-                    id_map
-                        .get(id)
-                        .and_then(Value::as_str)
-                        .unwrap_or(id)
-                        .to_string(),
-                    c.as_i64()
-                        .unwrap_or_else(|| crate::num::saturating_i64(c.as_f64().unwrap_or(0.0))),
-                )
-            })
-            .collect();
+        let stats = self.group_stats_data(&wcdb, chatroom_id, start, end)?;
+        let mut rankings: Vec<(String, i64)> = stats.senders.into_iter().collect();
         rankings.sort_by_key(|a| std::cmp::Reverse(a.1));
         if limit > 0 {
             rankings.truncate(limit);
@@ -636,21 +581,15 @@ impl ServiceHub {
         end: i64,
     ) -> AppResult<GroupHours> {
         let wcdb = self.open_wcdb()?;
-        let d = self.group_stats_data(&wcdb, chatroom_id, start, end)?;
-        let hourly = d.get("hourly");
-        let mut dist = IndexMap::new();
-        for i in 0..24 {
-            let v = hourly
-                .and_then(|h| h.get(i.to_string()))
-                .and_then(|v| {
-                    v.as_i64()
-                        .or_else(|| v.as_f64().map(crate::num::saturating_i64))
-                })
-                .unwrap_or(0);
-            dist.insert(i.to_string(), v);
-        }
+        let stats = self.group_stats_data(&wcdb, chatroom_id, start, end)?;
+        let hourly_distribution = (0..24)
+            .map(|hour| {
+                let n = stats.hourly.get(&hour).copied().unwrap_or(0);
+                (hour.to_string(), n)
+            })
+            .collect();
         Ok(GroupHours {
-            hourly_distribution: dist,
+            hourly_distribution,
         })
     }
 
@@ -666,12 +605,7 @@ impl ServiceHub {
         end: i64,
     ) -> AppResult<GroupMedia> {
         let wcdb = self.open_wcdb()?;
-        let d = self.group_stats_data(&wcdb, chatroom_id, start, end)?;
-        let raw = d
-            .get("typeCounts")
-            .and_then(Value::as_object)
-            .cloned()
-            .unwrap_or_default();
+        let stats = self.group_stats_data(&wcdb, chatroom_id, start, end)?;
         let main_types = [1i64, 3, 34, 43, 47, 49];
         // 种类名随服务端的语言（#1389）
         let names = [
@@ -684,8 +618,7 @@ impl ServiceHub {
         ];
         let mut counts: HashMap<i64, i64> = HashMap::new();
         let mut others = 0i64;
-        for (k, c) in raw {
-            let t = crate::api::js_parse_int(&k).unwrap_or(0);
+        for (t, c) in stats.types {
             // 保存为 `(<type> << 32) | 49` 的 app 消息按它的 `<type>` 在子类型表中的种类计数（#1263）：
             // 链接和文件算作 49，表情算作 47
             let t = match crate::message::appmsg::row_kept_in(t) {
@@ -696,9 +629,6 @@ impl ServiceHub {
                 None if t & 0xFFFF_FFFF == 49 => 49,
                 None => t,
             };
-            let c = c
-                .as_i64()
-                .unwrap_or_else(|| crate::num::saturating_i64(c.as_f64().unwrap_or(0.0)));
             if main_types.contains(&t) {
                 *counts.entry(t).or_insert(0) += c;
             } else {
@@ -1444,11 +1374,6 @@ fn cut_cells(rows: &[[String; 5]]) -> usize {
         .flatten()
         .filter(|cell| !crate::export::fits_cell(cell))
         .count()
-}
-
-/// 按 JSON 指针（JSON Pointer）的规则转义路径中的一段。
-fn escape_pointer(s: &str) -> String {
-    s.replace('~', "~0").replace('/', "~1")
 }
 
 #[cfg(test)]

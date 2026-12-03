@@ -6,6 +6,7 @@ use std::path::Path;
 use anyhow::{Context, Result};
 use serde_json::{json, Value};
 
+use crate::contract::Footprint;
 use crate::export_msg::sql_escape;
 use crate::locale::{self, Lang};
 
@@ -13,7 +14,7 @@ use crate::locale::{self, Lang};
 ///
 /// 返回列名，以及每个私聊片段、每条 @ 账号所有者的消息各一行，从早到晚排列。`names` 按用户名给出会话和发送者的名字。
 pub fn footprint_timeline(
-    data: &Value,
+    data: &Footprint,
     names: &std::collections::HashMap<String, String>,
 ) -> (Vec<&'static str>, Vec<Vec<Value>>) {
     let zh = locale::current() == Lang::Zh;
@@ -50,55 +51,47 @@ pub fn footprint_timeline(
             .unwrap_or_else(|| id.to_string())
     };
     let row = |values: [Value; 9]| -> Vec<Value> { values.into() };
-    let text = |v: &Value, key: &str| v[key].as_str().unwrap_or("").to_string();
     let mut rows: Vec<(i64, Vec<Value>)> = Vec::new();
-    for s in data["private_segments"].as_array().into_iter().flatten() {
-        let id = text(s, "session_id");
-        let at = s["start_ts"].as_i64().unwrap_or(0);
-        let yes = s["replied"].as_bool().unwrap_or(false);
-        let yes = match (zh, yes) {
+    for s in &data.private_segments {
+        let yes = match (zh, s.replied) {
             (true, true) => "是",
             (true, false) => "否",
             (false, true) => "yes",
             (false, false) => "no",
         };
         rows.push((
-            at,
+            s.start_ts,
             row([
-                json!(format_timestamp(at)),
+                json!(format_timestamp(s.start_ts)),
                 json!(if zh { "私聊" } else { "private chat" }),
-                json!(name(&id)),
+                json!(name(&s.session_id)),
                 json!(""),
-                s["incoming_count"].clone(),
-                s["outgoing_count"].clone(),
+                json!(s.incoming_count),
+                json!(s.outgoing_count),
                 json!(yes),
                 json!(""),
-                json!(id),
+                json!(s.session_id),
             ]),
         ));
     }
-    for m in data["mentions"].as_array().into_iter().flatten() {
-        let id = text(m, "session_id");
-        let from = text(m, "sender_username");
-        let at = m["create_time"].as_i64().unwrap_or(0);
+    for m in &data.mentions {
         // 群消息存储为 `<sender>:\n<text>`，这里去掉发送者的前缀
-        let body = text(m, "message_content");
-        let body = body
-            .strip_prefix(&format!("{from}:\n"))
-            .unwrap_or(&body)
-            .to_string();
+        let body = m
+            .message_content
+            .strip_prefix(&format!("{}:\n", m.sender_username))
+            .unwrap_or(&m.message_content);
         rows.push((
-            at,
+            m.create_time,
             row([
-                json!(format_timestamp(at)),
+                json!(format_timestamp(m.create_time)),
                 json!(if zh { "@我" } else { "mention" }),
-                json!(name(&id)),
-                json!(name(&from)),
+                json!(name(&m.session_id)),
+                json!(name(&m.sender_username)),
                 json!(""),
                 json!(""),
                 json!(""),
                 json!(body),
-                json!(id),
+                json!(m.session_id),
             ]),
         ));
     }
@@ -477,15 +470,33 @@ mod tests {
 
     #[test]
     fn the_footprint_timeline_has_a_row_per_segment_and_mention_oldest_first() {
-        let data = json!({
-            "private_segments": [
-                { "session_id": "wxid_bob", "start_ts": 1_700_000_300, "incoming_count": 2, "outgoing_count": 0, "replied": false },
-                { "session_id": "wxid_bob", "start_ts": 1_700_000_000, "incoming_count": 1, "outgoing_count": 1, "replied": true },
-            ],
-            "mentions": [
-                { "session_id": "room@chatroom", "sender_username": "wxid_amy", "create_time": 1_700_000_100,
-                  "message_content": "wxid_amy:\n@me look" },
-            ],
+        use weflow_native::report;
+        let segment = |start, incoming, outgoing| report::FootprintSegment {
+            username: "wxid_bob".into(),
+            index: 1,
+            start,
+            end: start,
+            exchange: report::Exchange {
+                incoming,
+                outgoing,
+                ..report::Exchange::default()
+            },
+            first_local_id: 1,
+        };
+        let data = Footprint::from(report::Footprint {
+            people: report::FootprintPeople::default(),
+            private_sessions: Vec::new(),
+            private_segments: vec![segment(1_700_000_300, 2, 0), segment(1_700_000_000, 1, 1)],
+            mentions: vec![report::FootprintMention {
+                room: "room@chatroom".into(),
+                local_id: 1,
+                create_time: 1_700_000_100,
+                sender: "wxid_amy".into(),
+                content: "wxid_amy:\n@me look".into(),
+                source: String::new(),
+            }],
+            mention_groups: Vec::new(),
+            diagnostics: report::FootprintDiagnostics::default(),
         });
         let names = std::collections::HashMap::from([
             ("wxid_bob".to_string(), "Bob".to_string()),

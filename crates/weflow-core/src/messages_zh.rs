@@ -188,8 +188,6 @@ const CATALOG: &[(&str, &str)] = &[
     ("the statistics stopped before they were counted", "统计在完成前中止"),
     ("message reader thread panicked", "读取消息的线程异常退出"),
     ("the message readers stopped before the end of the conversation", "读取消息的线程在读完会话前停止"),
-    ("the footprint: {}", "无法读取足迹：{}"),
-    ("the native {}: {}", "无法读取原生层返回的 {0}：{1}"),
     ("Windows database-key extraction requires x64", "在 Windows 上获取数据库密钥需要 x64"),
     ("Linux database-key extraction requires x64", "在 Linux 上获取数据库密钥需要 x64"),
     ("database-key extraction is not available on this platform", "这个平台不支持获取数据库密钥"),

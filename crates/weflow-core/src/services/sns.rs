@@ -209,17 +209,12 @@ impl ServiceHub {
     /// 账号没有配置好时返回配置错误，读取数据库失败时返回数据库层的错误。
     pub fn sns_usernames_list(&self) -> AppResult<Vec<String>> {
         let wcdb = self.open_wcdb()?;
-        let raw = wcdb.sns_usernames().map_err(AppError::from_native)?;
-        let direct: Vec<String> = raw
-            .as_array()
-            .map(|a| {
-                a.iter()
-                    .filter_map(|u| u.as_str())
-                    .map(|u| u.trim().to_string())
-                    .filter(|u| !u.is_empty())
-                    .collect()
-            })
-            .unwrap_or_default();
+        let usernames = wcdb.sns_usernames().map_err(AppError::from_native)?;
+        let direct: Vec<String> = usernames
+            .iter()
+            .map(|u| u.trim().to_string())
+            .filter(|u| !u.is_empty())
+            .collect();
         if !direct.is_empty() {
             return Ok(direct);
         }
@@ -280,25 +275,14 @@ impl ServiceHub {
         wcdb: &weflow_native::wcdb::Wcdb,
         own_name: Option<&str>,
     ) -> (i64, i64, Option<i64>) {
-        match wcdb.sns_export_stats(own_name) {
-            Ok(raw) if raw.is_object() => {
-                let n = |k: &str| {
-                    raw.get(k)
-                        .and_then(|v| {
-                            v.as_i64()
-                                .or_else(|| v.as_f64().map(crate::num::saturating_i64))
-                                .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
-                        })
-                        .unwrap_or(0)
-                };
-                let my = match raw.get("my_posts") {
-                    None | Some(Value::Null) => None,
-                    Some(_) => Some(n("my_posts")),
-                };
-                (n("total_posts"), n("total_friends"), my)
-            }
-            _ => (0, 0, own_name.map(|_| 0)),
-        }
+        let Ok(counts) = wcdb.sns_export_stats(own_name) else {
+            return (0, 0, own_name.map(|_| 0));
+        };
+        (
+            crate::num::count_i64(counts.posts),
+            crate::num::count_i64(counts.posters),
+            counts.mine.map(crate::num::count_i64),
+        )
     }
 
     /// 遍历时间线数出的 [`export_stats_from_table`](Self::export_stats_from_table)。
@@ -423,17 +407,7 @@ impl ServiceHub {
             }
         }
         let wcdb = self.open_wcdb()?;
-        let res = wcdb
-            .sns_post_counts()
-            .map_err(AppError::from_native)
-            .map(|v| {
-                v.as_object()
-                    .into_iter()
-                    .flatten()
-                    .map(|(u, n)| (u.clone(), n.as_i64().unwrap_or(0)))
-                    .collect::<BTreeMap<String, i64>>()
-            });
-        match res {
+        match wcdb.sns_post_counts().map_err(AppError::from_native) {
             Ok(counts) => {
                 self.sns_state.lock_or_panic().user_counts = Some((counts.clone(), Instant::now()));
                 Ok(counts)
