@@ -1,9 +1,11 @@
 //! 图片、视频、文件和位置：文件名、MD5，以及它们的 XML 中的信息。
+//!
+//! 参数 `own` 都是消息自己的 XML（[`MsgXml::own`]）：它引用的消息也可能是图片、视频等（#1627）。
 
 use super::emoji::{extract_loose_hex_md5, normalize_md5, percent_decode};
 use super::xml::{
-    extract_xml_attribute, extract_xml_value, last_hex_token, normalize_app_message_content, rx,
-    strip_cdata, unescape_whole, xml_attr_or_text, xml_text, MsgXml,
+    extract_xml_attribute, extract_xml_value, last_hex_token, rx, strip_cdata, xml_attr_or_text,
+    xml_text, MsgXml,
 };
 use crate::sns::parse_float;
 
@@ -48,17 +50,17 @@ pub(super) fn normalize_image_dat_name_token(value: &str) -> Option<String> {
 
 /// 图片消息的 XML 中 `.dat` 文件的名字：取元素 `<imgname>`、`<cdnmidimgurl>`、`<cdnthumburl>` 和 `<img>`
 /// 的同名属性中第一个不为空的，再按 [`normalize_image_dat_name_token`] 取出。
-pub(crate) fn extract_image_dat_name(content: &str) -> Option<String> {
-    if content.is_empty() {
+pub(crate) fn extract_image_dat_name(own: &str) -> Option<String> {
+    if own.is_empty() {
         return None;
     }
     let candidates = [
-        extract_xml_value(content, "imgname"),
-        extract_xml_value(content, "cdnmidimgurl"),
-        extract_xml_value(content, "cdnthumburl"),
-        extract_xml_attribute(content, "img", "imgname"),
-        extract_xml_attribute(content, "img", "cdnmidimgurl"),
-        extract_xml_attribute(content, "img", "cdnthumburl"),
+        extract_xml_value(own, "imgname"),
+        extract_xml_value(own, "cdnmidimgurl"),
+        extract_xml_value(own, "cdnthumburl"),
+        extract_xml_attribute(own, "img", "imgname"),
+        extract_xml_attribute(own, "img", "cdnmidimgurl"),
+        extract_xml_attribute(own, "img", "cdnthumburl"),
     ];
     let pick = candidates
         .into_iter()
@@ -107,34 +109,39 @@ fn hex_dat_name(text: &str) -> Option<String> {
 
 /// `<tag>` 的属性 `names` 中第一个是 MD5 的（[`normalize_md5`]，按完整的属性名读），都不是时取第一个是 MD5 的
 /// `<md5>` 元素；都没有时为 `None`。
-fn md5_in(content: &str, tag: &str, names: &[&str]) -> Option<String> {
-    let xml = unescape_whole(content);
+fn md5_in(own: &str, tag: &str, names: &[&str]) -> Option<String> {
     names
         .iter()
-        .filter_map(|name| crate::xml::exact_attribute(&xml, tag, name))
+        .filter_map(|name| crate::xml::exact_attribute(own, tag, name))
         .find_map(normalize_md5)
         .or_else(|| {
-            crate::xml::tag_inners(&xml, "md5").find_map(|inner| normalize_md5(&strip_cdata(inner)))
+            crate::xml::tag_inners(own, "md5").find_map(|inner| normalize_md5(&strip_cdata(inner)))
         })
 }
 
 /// 图片消息的 MD5（32 位十六进制，小写）：`<img>` 的 `md5` 属性，没有时取 `<md5>` 元素。
 /// 聊天窗口、导出和查找文件都用它（#1626）。
-pub(crate) fn image_md5(content: &str) -> Option<String> {
-    md5_in(content, "img", &["md5"])
+pub(crate) fn image_md5(own: &str) -> Option<String> {
+    md5_in(own, "img", &["md5"])
 }
 
 /// 视频消息的 MD5（32 位十六进制，小写）：`<videomsg>` 的 `md5` 属性，没有时（自己发的视频）取 `rawmd5` 属性，
 /// 再没有时取 `<md5>` 元素。聊天窗口、导出和查找文件都用它（#1626）。
-pub(crate) fn video_md5(content: &str) -> Option<String> {
-    md5_in(content, "videomsg", &["md5", "rawmd5"])
+pub(crate) fn video_md5(own: &str) -> Option<String> {
+    md5_in(own, "videomsg", &["md5", "rawmd5"])
+}
+
+/// 图片消息的 `<img>` 中写的大小（字节）：属性 `length` 是图片的，`hdlength` 是高清原图的；
+/// 没有或不是正整数时为 `None`。
+pub(crate) fn written_size(own: &str, attribute: &str) -> Option<u64> {
+    let bytes = crate::xml::exact_attribute(own, "img", attribute)?;
+    bytes.parse().ok().filter(|n| *n > 0)
 }
 
 /// 语音消息的时长（秒）：`<voicemsg>` 的 `voicelength`，单位是毫秒，四舍五入到秒，不到一秒的算一秒；
 /// 没有或不是正整数时为 `None`。同一个标签的 `length` 是字节数，不是时长。聊天窗口和 HTML 导出都用它（#1587）。
-pub(crate) fn voice_seconds(content: &str) -> Option<i64> {
-    let xml = unescape_whole(content);
-    let length = crate::xml::exact_attribute(&xml, "voicemsg", "voicelength")?;
+pub(crate) fn voice_seconds(own: &str) -> Option<i64> {
+    let length = crate::xml::exact_attribute(own, "voicemsg", "voicelength")?;
     let ms: i64 = length.trim().parse().ok().filter(|ms| *ms > 0)?;
     Some((ms.saturating_add(500) / 1000).max(1))
 }
@@ -150,8 +157,8 @@ pub(super) struct FileMeta {
 
 /// 从 app 消息的 [`MsgXml`] 中读出它带的文件（[`FileMeta`]）；不像 app 消息或没有 `<type>` 时为 `None`。
 pub(super) fn extract_file_app_message_meta_in(x: &MsgXml<'_>) -> Option<FileMeta> {
-    let normalized = x.once();
-    if normalized.is_empty() || (!normalized.contains("<appmsg") && !normalized.contains("<msg>")) {
+    let own = x.own();
+    if own.is_empty() || (!own.contains("<appmsg") && !own.contains("<msg>")) {
         return None;
     }
     let xml_type = x.app_type_twice().to_string();
@@ -160,19 +167,19 @@ pub(super) fn extract_file_app_message_meta_in(x: &MsgXml<'_>) -> Option<FileMet
     }
     let first = |keys: &[&str]| {
         keys.iter()
-            .map(|k| xml_text(normalized, k))
+            .map(|k| xml_text(own, k))
             .find(|v| !v.is_empty())
             .unwrap_or_default()
     };
     let raw_name = first(&["filename", "title"]);
-    let raw_ext = xml_text(normalized, "fileext");
+    let raw_ext = xml_text(own, "fileext");
     let raw_size = first(&["totallen", "datasize", "filesize"]);
-    let mut raw_md5 = extract_xml_value(normalized, "md5");
+    let mut raw_md5 = extract_xml_value(own, "md5");
     if raw_md5.is_empty() {
-        raw_md5 = extract_xml_attribute(normalized, "appattach", "md5");
+        raw_md5 = extract_xml_attribute(own, "appattach", "md5");
     }
     if raw_md5.is_empty() {
-        raw_md5 = extract_loose_hex_md5(normalized).unwrap_or_default();
+        raw_md5 = extract_loose_hex_md5(own).unwrap_or_default();
     }
     let size = raw_size.trim().parse::<i64>().ok().filter(|n| *n > 0);
     // `xml_text` 已经解码过实体（#1199）
@@ -192,11 +199,11 @@ pub(super) fn extract_file_app_message_meta_in(x: &MsgXml<'_>) -> Option<FileMet
 
 /// `<location>` 的坐标（纬度，经度）的原文：`x`、`y` 属性，没有时为 `latitude`、`longitude`，都没有时为空。
 /// `x`、`y` 这样短的名字容易是别的属性名的结尾，所以按完整的名字读（#1557）。
-fn raw_coordinates(xml: &str) -> (&str, &str) {
+fn raw_coordinates(own: &str) -> (&str, &str) {
     let first = |names: [&str; 2]| {
         names
             .into_iter()
-            .filter_map(|name| crate::xml::exact_attribute(xml, "location", name))
+            .filter_map(|name| crate::xml::exact_attribute(own, "location", name))
             .find(|value| !value.is_empty())
             .unwrap_or_default()
     };
@@ -205,15 +212,15 @@ fn raw_coordinates(xml: &str) -> (&str, &str) {
 
 /// `<location>` 的（纬度，经度）：[`raw_coordinates`] 开头的数字（[`parse_float`]），读不出时为 `None`。
 /// 聊天窗口和导出都用它（#1626）。
-pub(crate) fn coordinates(xml: &str) -> (Option<f64>, Option<f64>) {
-    let (lat, lng) = raw_coordinates(xml);
+pub(crate) fn coordinates(own: &str) -> (Option<f64>, Option<f64>) {
+    let (lat, lng) = raw_coordinates(own);
     (parse_float(lat), parse_float(lng))
 }
 
 /// `<location>` 的地点名称（`poiname`）和标签（`label`）：取属性，没有时取同名元素，都没有时为空。
 /// 聊天窗口和导出都用它（#1587）。
-pub(crate) fn location_names(xml: &str) -> (String, String) {
-    let read = |name: &str| xml_attr_or_text(xml, "location", name);
+pub(crate) fn location_names(own: &str) -> (String, String) {
+    let read = |name: &str| xml_attr_or_text(own, "location", name);
     (read("poiname"), read("label"))
 }
 
@@ -222,13 +229,12 @@ type LocationMeta = (Option<f64>, Option<f64>, Option<String>, Option<String>);
 
 /// 位置消息（`local_type` 48）的坐标（[`coordinates`]）、地点名称和标签（[`location_names`]）；
 /// 四项都没有时为 `None`。
-pub(super) fn extract_location_meta(content: &str, local_type: i64) -> Option<LocationMeta> {
-    if content.is_empty() || local_type != 48 {
+pub(super) fn extract_location_meta(own: &str, local_type: i64) -> Option<LocationMeta> {
+    if own.is_empty() || local_type != 48 {
         return None;
     }
-    let n = normalize_app_message_content(content);
-    let (lat, lng) = coordinates(&n);
-    let (poiname, label) = location_names(&n);
+    let (lat, lng) = coordinates(own);
+    let (poiname, label) = location_names(own);
     let poi = if poiname.is_empty() {
         None
     } else {
@@ -243,10 +249,9 @@ pub(super) fn extract_location_meta(content: &str, local_type: i64) -> Option<Lo
 
 /// 位置消息的文字 `[位置] <地点名称> <标签> (<纬度>,<经度>)`：没有的部分不写，标签与地点名称相同时只写一次；
 /// 都没有时为 `[位置]`。
-pub(super) fn location_text(content: &str) -> String {
-    let n = normalize_app_message_content(content);
-    let (poiname, label) = location_names(&n);
-    let (lat, lng) = raw_coordinates(&n);
+pub(super) fn location_text(own: &str) -> String {
+    let (poiname, label) = location_names(own);
+    let (lat, lng) = raw_coordinates(own);
     let mut parts: Vec<String> = Vec::new();
     if !poiname.is_empty() {
         parts.push(poiname.clone());
@@ -465,7 +470,32 @@ mod tests {
         ] {
             assert_eq!(voice_seconds(xml), want, "{xml}");
             let escaped = samples::Form::Named.write(xml);
-            assert_eq!(voice_seconds(&escaped), want, "{escaped}");
+            assert_eq!(
+                voice_seconds(MsgXml::new(&escaped).own()),
+                want,
+                "{escaped}"
+            );
+        }
+    }
+
+    /// 图片的大小按完整的属性名读自己的 `<img>`，没有或不是正整数时没有（#1627）。
+    #[test]
+    fn an_image_s_size_is_its_own() {
+        for (xml, normal, hd) in [
+            (
+                r#"<msg><img cdnthumblength="3" length="10" hdlength='20'/></msg>"#,
+                Some(10),
+                Some(20),
+            ),
+            (r#"<msg><img length="0" hdlength=""/></msg>"#, None, None),
+            (
+                r#"<msg><videomsg length="7"/><img md5="x"/></msg>"#,
+                None,
+                None,
+            ),
+        ] {
+            assert_eq!(written_size(xml, "length"), normal, "{xml}");
+            assert_eq!(written_size(xml, "hdlength"), hd, "{xml}");
         }
     }
 

@@ -1971,15 +1971,8 @@ impl ServiceHub {
     ) -> AppResult<crate::contract::ImageInfo> {
         let (payload, content) = self.image_payload_and_content(session_id, msg_id, create_time)?;
         let files = self.dat_files(&payload, Since::now()).found;
-        let attr = |name: &str| -> Option<u64> {
-            let re = crate::message::xml::rx(&format!(r#"\s{name}\s*=\s*"(\d+)""#));
-            re.captures(&content)?
-                .get(1)?
-                .as_str()
-                .parse()
-                .ok()
-                .filter(|n| *n > 0)
-        };
+        let x = crate::message::xml::MsgXml::new(&content);
+        let written = |attribute: &str| crate::message::media::written_size(x.own(), attribute);
         let size = |path: &Option<String>| {
             path.as_ref()
                 .and_then(|p| std::fs::metadata(p).ok())
@@ -1989,8 +1982,8 @@ impl ServiceHub {
             thumb: files.thumb.is_some(),
             normal: files.base.is_some(),
             hd: files.hd.is_some(),
-            normal_bytes: attr("length").or_else(|| size(&files.base)),
-            hd_bytes: attr("hdlength").or_else(|| size(&files.hd)),
+            normal_bytes: written("length").or_else(|| size(&files.base)),
+            hd_bytes: written("hdlength").or_else(|| size(&files.hd)),
         })
     }
 

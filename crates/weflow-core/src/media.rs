@@ -5,7 +5,8 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 
-use crate::message::emoji::{extract_emoji_md5, extract_emoji_url};
+use crate::message::emoji::{emoji_md5, emoji_url};
+use crate::message::xml::MsgXml;
 
 /// 下载的表情保存时用的扩展名：各种图片格式，其他回答为 `.bin`。
 const CACHED_EXTENSIONS: [&str; 6] = [".gif", ".png", ".webp", ".jpg", ".jpeg", ".bin"];
@@ -31,10 +32,11 @@ pub fn extract_emoji_urls(messages: &[weflow_native::msg_row::MsgRow]) -> Vec<Em
 
 /// 从表情消息的 XML 中取出地址和 md5；没有地址时为 `None`。
 fn emoji_meta(content: &str) -> Option<EmojiMeta> {
-    let cdn_url = extract_emoji_url(content)
+    let x = MsgXml::new(content);
+    let cdn_url = emoji_url(x.own())
         .map(|url| url.trim().to_string())
         .filter(|url| !url.is_empty())?;
-    let md5 = extract_emoji_md5(content).unwrap_or_else(|| simple_hash(&cdn_url));
+    let md5 = emoji_md5(x.own()).unwrap_or_else(|| simple_hash(&cdn_url));
     Some(EmojiMeta { cdn_url, md5 })
 }
 

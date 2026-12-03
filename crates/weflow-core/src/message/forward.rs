@@ -1,8 +1,8 @@
 //! 合并转发的聊天记录：其中的条目和文字。
 
 use super::xml::{
-    decode_html_entities_cow, extract_app_message_type, extract_xml_value,
-    normalize_app_message_content, rx, unescape_whole, xml_text,
+    decode_html_entities_cow, extract_app_message_type, extract_xml_value, rx, unescape_whole,
+    without_quoted, xml_text,
 };
 use super::ForwardRecord;
 use std::collections::HashSet;
@@ -75,9 +75,10 @@ fn new_items(
 }
 
 /// 聊天记录（`<type>` 19 或带 `<recorditem>` 的消息）中的条目：读每个 `<recorditem>`，`dataid` 相同的只算一条；
-/// 都没有读到时直接在内容中找 `<dataitem>`。没有条目时为 `None`。
+/// 都没有读到时直接在内容中找 `<dataitem>`；它所引用的聊天记录的条目不算（#1627）。没有条目时为 `None`。
 pub(super) fn parse_chat_history(content: &str) -> Option<Vec<ForwardRecord>> {
     let normalized = unescape_whole(content);
+    let normalized = without_quoted(&normalized);
     let app_type = extract_app_message_type(&normalized);
     if app_type != "19" && !normalized.contains("<recorditem") {
         return None;
@@ -251,9 +252,10 @@ fn build_forward_lines(record: &ForwardRecord, depth: usize) -> Vec<String> {
 }
 
 /// 聊天记录消息的导出文字：第一行是 `[转发的聊天记录]` 加标题（依次取 `<nickname>`、`<title>`、`<des>`、
-/// `<displayname>`，不取条目里的），下面每个条目一行。
+/// `<displayname>`，不取条目里和它所引用的消息里的），下面每个条目一行。
 pub(super) fn format_forward_chat_record_content(content: &str) -> String {
-    let normalized = normalize_app_message_content(content);
+    let normalized = unescape_whole(content);
+    let normalized = without_quoted(&normalized);
     let own = crate::xml::without_outer_elements(&normalized, "datalist");
     let name = ["nickname", "title", "des", "displayname"]
         .iter()
@@ -276,6 +278,27 @@ pub(super) fn format_forward_chat_record_content(content: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 条目的属性读到引号外的第一个 `>` 为止（#1627）。
+    #[test]
+    fn an_item_s_attributes_may_hold_a_bracket() {
+        let item = |id: &str| {
+            format!(
+                "<dataitem htmlid=\"a>b\" datatype=\"2\" dataid='{id}>'><sourcename>Bob</sourcename>\
+                 <datatitle>t</datatitle></dataitem>"
+            )
+        };
+        let xml = format!(
+            "<msg><appmsg><title>记录</title><type>19</type><recorditem><recordinfo><datalist>{}{}{}</datalist>\
+             </recordinfo></recorditem></appmsg></msg>",
+            item("1"),
+            item("2"),
+            item("1")
+        );
+        let items = parse_chat_history(&xml).unwrap();
+        assert_eq!(items.len(), 2, "{items:?}");
+        assert!(items.iter().all(|i| i.datatype == 2), "{items:?}");
+    }
     use crate::message::kind::convert_message_type_in;
     use crate::message::xml::{samples, MsgXml};
 

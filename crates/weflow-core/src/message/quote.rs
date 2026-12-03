@@ -5,9 +5,8 @@ use std::borrow::Cow;
 use super::kind::{is_listed_type, is_system_type};
 use super::system::clean_system_message;
 use super::xml::{
-    decode_html_entities_cow, decode_text_entities, extract_app_message_type, extract_xml_value,
-    looks_like_wxid, sanitize_quoted_content, strip_sender_prefix, unescape_whole, xml_text,
-    MsgXml,
+    decode_html_entities_cow, decode_text_entities, extract_xml_value, looks_like_wxid,
+    sanitize_quoted_content, strip_sender_prefix, unescape_whole, xml_text, MsgXml,
 };
 
 /// 回复中被引用的消息，各项取自 `<refermsg>`，没有时为 `None`。
@@ -45,6 +44,12 @@ pub(crate) fn refermsg_xml(normalized: &str) -> Option<String> {
         return None;
     }
     Some(normalized[start..end + "</refermsg>".len()].to_string())
+}
+
+/// `<refermsg>` 块除了被引用的内容（`<content>`）的部分：内容没有转义时是被引用消息的 XML，它也可能是回复，
+/// 有自己的 `<type>`、`<displayname>` 等（#1627）。
+pub(super) fn refer_fields(refer: &str) -> Cow<'_, str> {
+    crate::xml::without_outer_elements(refer, "content")
 }
 
 /// 回复选中的部分引用：`full` 中从 `<start>` 到 `<end>` 的一段（含两端），没有时按 `<startindex>`、`<endindex>`
@@ -140,15 +145,15 @@ fn quoted_value(xml: &str, tag: &str) -> String {
 }
 
 /// `<refermsg>` 块中被引用的文字：回复选了其中一部分时取那一部分（按 `<start>`、`<end>`，下标，
-/// 或 `<selectedcontent>` 等元素，写在块里或它的 `<msgsource>` 里），否则取全部。
-pub(crate) fn extract_preferred_quoted_text(refer_xml: &str) -> String {
+/// 或 `<selectedcontent>` 等元素，写在块里或它的 `<msgsource>` 里），否则取全部。`fields` 是块的 [`refer_fields`]。
+fn extract_preferred_quoted_text(refer_xml: &str, fields: &str) -> String {
     if refer_xml.is_empty() {
         return String::new();
     }
     // `<msgsource>` 是转义过的 XML，解开这一层才看得到其中的元素
-    let msgsource = extract_xml_value(refer_xml, "msgsource");
+    let msgsource = extract_xml_value(fields, "msgsource");
     let msgsource = decode_html_entities_cow(&msgsource);
-    let sources = [refer_xml, msgsource.as_ref()];
+    let sources = [fields, msgsource.as_ref()];
     let full = clean_quoted_text(&quoted_value(refer_xml, "content"));
     let partial = sources
         .iter()
@@ -186,13 +191,14 @@ pub(crate) fn extract_preferred_quoted_text(refer_xml: &str) -> String {
 /// 与这些消息自己的判定相同（[`is_listed_type`]）。
 pub(super) fn quote_info_of(refer: impl AsRef<str>) -> QuoteInfo {
     let refer = refer.as_ref();
-    let mut sender = xml_text(refer, "displayname");
+    let fields = refer_fields(refer);
+    let mut sender = xml_text(&fields, "displayname");
     if !sender.is_empty() && looks_like_wxid(&sender) {
         sender.clear();
     }
     let refer_content = extract_xml_value(refer, "content");
-    let refer_type = extract_xml_value(refer, "type");
-    let svrid = extract_xml_value(refer, "svrid");
+    let refer_type = extract_xml_value(&fields, "type");
+    let svrid = extract_xml_value(&fields, "svrid");
     let quoted_type = refer_type.parse().ok();
     let quotes_system = match quoted_type {
         Some(listed) if is_listed_type(listed) => is_system_type(listed),
@@ -206,7 +212,7 @@ pub(super) fn quote_info_of(refer: impl AsRef<str>) -> QuoteInfo {
         text_or_xml_preview(system_quote_text(content), &refer_content)
     } else {
         match quoted_type {
-            Some(1) => extract_preferred_quoted_text(refer),
+            Some(1) => extract_preferred_quoted_text(refer, &fields),
             Some(3) => "[图片]".into(),
             Some(34) => "[语音消息]".into(),
             Some(43) => "[视频]".into(),
@@ -274,6 +280,8 @@ fn quoted_xml(refer_content: &str) -> Option<String> {
 
 /// 被引用的 XML（[`quoted_xml`]）的可读预览（被引用的是另一条回复、文件、图片、笔记等）。
 fn quoted_xml_preview(xml: &str) -> String {
+    let x = MsgXml::new(xml);
+    let xml = x.own();
     let title = on_one_line(&xml_text(xml, "title"));
     if xml.contains("<appmsg") {
         let with_title = |label: &str| {
@@ -283,7 +291,7 @@ fn quoted_xml_preview(xml: &str) -> String {
                 format!("{label} {title}")
             }
         };
-        return match extract_app_message_type(xml).as_str() {
+        return match x.app_type_twice() {
             "57" => {
                 if title.is_empty() {
                     "[引用消息]".into()
@@ -636,16 +644,21 @@ mod tests {
         }
     }
 
+    /// `<refermsg>` 块 `refer` 中被引用的文字。
+    fn preferred(refer: &str) -> String {
+        extract_preferred_quoted_text(refer, &refer_fields(refer))
+    }
+
     #[test]
     fn partial_quote_uses_indexes() {
         let xml = "<refermsg><type>1</type><content>abcdefg</content><startindex>1</startindex><endindex>3</endindex></refermsg>";
-        assert_eq!(extract_preferred_quoted_text(xml), "bcd");
+        assert_eq!(preferred(xml), "bcd");
     }
 
     #[test]
     fn partial_quote_between_start_and_end_characters() {
         let quote = |content: &str, start: &str, end: &str| {
-            extract_preferred_quoted_text(&format!(
+            preferred(&format!(
                 "<refermsg><type>1</type><content>{content}</content><start>{start}</start><end>{end}</end></refermsg>"
             ))
         };
@@ -666,6 +679,50 @@ mod tests {
         );
         let d = MsgXml::new(&xml).quoted_display().cloned().unwrap();
         (d.quoted_preview, d.quoted_sender)
+    }
+
+    /// 被引用的消息原样放着、它又是一条回复时，回复写的类型、发送者和服务器 ID 是它自己的 `<refermsg>` 的，
+    /// 没有就没有，不取更里面一层的（#1627）。
+    #[test]
+    fn the_quoted_message_is_named_by_the_reply_s_own_refermsg() {
+        let inner = "<refermsg><type>1</type><svrid>99</svrid><fromusr>wxid_x</fromusr><chatusr>wxid_x</chatusr>\
+                     <displayname>X</displayname><content>更早</content><selectedcontent>更</selectedcontent></refermsg>";
+        let quoted =
+            format!("<msg><appmsg><title>原文</title><type>57</type>{inner}</appmsg></msg>");
+        for content in [
+            quoted.clone(),
+            format!("<![CDATA[{quoted}]]>"),
+            samples::Form::Named.write(&quoted),
+        ] {
+            let reply = |before: &str, after: &str| {
+                format!(
+                    "<msg><appmsg><title>好</title><type>57</type><refermsg>{before}<content>{content}</content>{after}\
+                     </refermsg></appmsg></msg>"
+                )
+            };
+            let xml = reply("<type>49</type>", "");
+            let x = MsgXml::new(&xml);
+            let info = x.quote_twice();
+            assert_eq!(info.quote_type.as_deref(), Some("49"), "{xml}");
+            assert_eq!((&info.sender, &info.svrid), (&None, &None), "{xml}");
+            assert_eq!(x.reply_to_message_id(49), None, "{xml}");
+            assert_eq!(x.quoted_sender_username(), None, "{xml}");
+            assert_eq!(info.content.as_deref(), Some("原文"), "{xml}");
+            // 写在内容后面的也是它自己的
+            let xml = reply(
+                "",
+                "<type>49</type><svrid>7</svrid><chatusr>wxid_b</chatusr><displayname>B</displayname>",
+            );
+            let x = MsgXml::new(&xml);
+            let info = x.quote_twice();
+            assert_eq!(info.sender.as_deref(), Some("B"), "{xml}");
+            assert_eq!(info.svrid.as_deref(), Some("7"), "{xml}");
+            assert_eq!(
+                x.quoted_sender_username().as_deref(),
+                Some("wxid_b"),
+                "{xml}"
+            );
+        }
     }
 
     /// 被引用者的名字解码一次实体，CDATA 里的原样（#1554）。

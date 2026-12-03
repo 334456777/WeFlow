@@ -8,7 +8,7 @@ use regex::Regex;
 
 use super::quote::QuoteInfo;
 use super::quote::QuotedDisplay;
-use super::quote::{format_quoted_reference_preview, quote_info_of, refermsg_xml};
+use super::quote::{format_quoted_reference_preview, quote_info_of, refer_fields, refermsg_xml};
 use super::row::unsigned_token;
 use super::system::has_sysmsg;
 
@@ -197,11 +197,14 @@ fn normalized_may_contain(content: &str, word: &str) -> bool {
     content.contains(word)
 }
 
-/// 导出读取的一条消息的 XML：几个函数都要从内容求出的几项（规范化后的文字、`<appmsg>` 类型、是否为系统消息、
-/// 引用）在第一次被问到时求出，之后共用，都从规范化的内容 [`once`](Self::once) 中读。
+/// 一条消息的 XML：几个函数都要从内容求出的几项（规范化后的文字、消息自己的部分、`<appmsg>` 类型、是否为系统消息、
+/// 引用）在第一次被问到时求出，之后共用。消息自己的各项都从它自己的 XML（[`own`](Self::own)）中读，
+/// 引用从规范化的内容 [`once`](Self::once) 中读。
 pub struct MsgXml<'a> {
     content: &'a str,
     once: std::cell::OnceCell<std::borrow::Cow<'a, str>>,
+    /// 消息自己的 XML；与 `once` 相同时为 `None`。
+    own: std::cell::OnceCell<Option<String>>,
     app_type: std::cell::OnceCell<String>,
     /// `<refermsg>` 块。
     refer: std::cell::OnceCell<Option<String>>,
@@ -224,6 +227,7 @@ impl<'a> MsgXml<'a> {
         Self {
             content,
             once: Default::default(),
+            own: Default::default(),
             app_type: Default::default(),
             refer: Default::default(),
             quote: Default::default(),
@@ -254,9 +258,21 @@ impl<'a> MsgXml<'a> {
         self.once.get_or_init(|| unescape_whole(self.content))
     }
 
+    /// 消息自己的 XML（[`own_xml`]）：消息的各项都从这里读，不会取到它带着的别的消息的（#1627）。
+    pub(crate) fn own(&self) -> &str {
+        let once = self.once();
+        self.own
+            .get_or_init(|| match own_xml(once) {
+                std::borrow::Cow::Borrowed(_) => None,
+                std::borrow::Cow::Owned(own) => Some(own),
+            })
+            .as_deref()
+            .unwrap_or(once)
+    }
+
     /// 消息自己的 `<appmsg><type>`（[`app_type_in`]）。
     pub(crate) fn app_type_twice(&self) -> &str {
-        self.app_type.get_or_init(|| app_type_in(self.once()))
+        self.app_type.get_or_init(|| app_type_in(self.own()))
     }
 
     /// 消息是否为文字可读的系统消息：类型是系统消息（[`is_system_type`](super::kind::is_system_type)），
@@ -266,17 +282,24 @@ impl<'a> MsgXml<'a> {
             || (!super::kind::is_listed_type(local_type) && has_sysmsg(self.once()))
     }
 
-    /// `<refermsg>` 块；原文中没有 `refermsg` 这个词就没有（见 [`normalized_may_contain`]）。
+    /// 消息自己的 `<refermsg>` 块，不是聊天记录的条目里的；原文中没有 `refermsg` 这个词就没有
+    /// （见 [`normalized_may_contain`]）。
     fn refer(&self) -> Option<&str> {
         self.refer
             .get_or_init(|| {
                 if normalized_may_contain(self.content, "refermsg") {
-                    refermsg_xml(self.once())
+                    refermsg_xml(&without_records(self.once()))
                 } else {
                     None
                 }
             })
             .as_deref()
+    }
+
+    /// 消息自己是否有 `<refermsg>`，不看它完不完整；聊天记录的条目里的不算。
+    pub(super) fn has_refer(&self) -> bool {
+        let has = |xml: &str| xml.contains("<refermsg>");
+        has(self.once()) && has(&without_records(self.once()))
     }
 
     /// 内容中的引用：被引用的是谁、说了什么。
@@ -295,11 +318,11 @@ impl<'a> MsgXml<'a> {
                 let quoted_preview = info.content.clone().unwrap_or_else(|| {
                     format_quoted_reference_preview(
                         &extract_xml_value(refer, "content"),
-                        &extract_xml_value(refer, "type"),
+                        info.quote_type.as_deref().unwrap_or_default(),
                     )
                 });
                 Some(QuotedDisplay {
-                    reply_text: strip_sender_prefix(&xml_text(self.once(), "title")),
+                    reply_text: strip_sender_prefix(&xml_text(self.own(), "title")),
                     quoted_sender: info.sender.clone(),
                     quoted_preview,
                 })
@@ -312,14 +335,14 @@ impl<'a> MsgXml<'a> {
         if !super::appmsg::can_reply(local_type) {
             return None;
         }
-        unsigned_token(&extract_xml_value(self.refer()?, "svrid"))
+        unsigned_token(&extract_xml_value(&refer_fields(self.refer()?), "svrid"))
     }
 
     /// 内容所引用的消息的发送者 wxid：取 `<chatusr>`，没有时取 `<fromusr>`，`<fromusr>` 是群时为 `None`。
     pub fn quoted_sender_username(&self) -> Option<String> {
-        let refer = self.refer()?;
-        let chat = extract_xml_value(refer, "chatusr");
-        let from = extract_xml_value(refer, "fromusr");
+        let refer = refer_fields(self.refer()?);
+        let chat = extract_xml_value(&refer, "chatusr");
+        let from = extract_xml_value(&refer, "fromusr");
         if !chat.trim().is_empty() {
             return Some(chat.trim().to_string());
         }
@@ -391,20 +414,19 @@ fn sender_prefix(content: &str) -> Option<(&str, usize)> {
 
 /// 消息自己的 `<appmsg><type>`（先规范化内容），读法见 [`app_type_in`]；没有时为空字符串。
 pub(super) fn extract_app_message_type(content: &str) -> String {
-    app_type_in(&unescape_whole(content))
+    MsgXml::new(content).app_type_twice().to_string()
 }
 
-/// 消息自己的 XML：规范化后的 `normalized` 去掉回复的 `<refermsg>`、拍一拍的 `<patmsg>` 和聊天记录的 `<recorditem>`。
-/// 它们里面是别的消息，各有自己的 `<type>`（#1241），其中的系统消息还有 `<sysmsg>`（#1571）。
+/// 里面是别的消息的元素：回复的 `<refermsg>`、拍一拍的 `<patmsg>` 和聊天记录的 `<recorditem>`。
+pub(super) const OTHER_MESSAGES: [&str; 3] = ["refermsg", "patmsg", "recorditem"];
+
+/// 消息自己的 XML：规范化后的 `normalized` 去掉 [`OTHER_MESSAGES`]，它们里面的消息各有自己的 `<type>`（#1241）、
+/// `<sysmsg>`（#1571）、标题和地址等（#1627）。
 pub(super) fn own_xml(normalized: &str) -> std::borrow::Cow<'_, str> {
     use std::borrow::Cow;
     let mut own = Cow::Borrowed(normalized);
-    for (open, close) in [
-        ("<refermsg", "</refermsg>"),
-        ("<patmsg", "</patmsg>"),
-        ("<recorditem", "</recorditem>"),
-    ] {
-        let removed = match crate::xml::remove_blocks(&own, open, close) {
+    for tag in OTHER_MESSAGES {
+        let removed = match crate::xml::without_outer_elements(&own, tag) {
             Cow::Owned(removed) => Some(removed),
             Cow::Borrowed(_) => None,
         };
@@ -415,29 +437,36 @@ pub(super) fn own_xml(normalized: &str) -> std::borrow::Cow<'_, str> {
     own
 }
 
-/// 已有规范化后的 `normalized` 时的 [`extract_app_message_type`]。
-fn app_type_in(normalized: &str) -> String {
-    // 被引用消息的 `</appmsg>` 会让 `<appmsg>` 提前结束，所以只在消息自己的 XML 里找
-    let own = own_xml(normalized);
+/// 规范化后的 `normalized` 去掉回复所引用的消息（`<refermsg>`），聊天记录的条目还在。
+pub(super) fn without_quoted(normalized: &str) -> std::borrow::Cow<'_, str> {
+    crate::xml::without_outer_elements(normalized, "refermsg")
+}
+
+/// 规范化后的 `normalized` 去掉聊天记录的条目（`<recorditem>`），所引用的消息还在。
+fn without_records(normalized: &str) -> std::borrow::Cow<'_, str> {
+    crate::xml::without_outer_elements(normalized, "recorditem")
+}
+
+/// 已有消息自己的 XML（[`own_xml`]）`own` 时的 [`extract_app_message_type`]。
+fn app_type_in(own: &str) -> String {
     // 相当于 `(?is)<appmsg.*?>(.*?)</appmsg>`，再取其中的 `<type>`，微信写成 CDATA 的也算：先取不在别的元素里的，
     // 「听一听」的分享等在自己的 `<type>` 之前还有别的元素里的 `<type>`；标签不配对时取第一个
-    if let Some(c) = crate::xml::element_inner(&own, "<appmsg", "</appmsg>") {
+    if let Some(c) = crate::xml::element_inner(own, "<appmsg", "</appmsg>") {
         if let Some(t) =
             crate::xml::child_inner(c, "type").or_else(|| crate::xml::tag_inner(c, "type"))
         {
             return strip_cdata(t);
         }
     }
-    if !normalized.contains("<appmsg") && !normalized.contains("<msg>") {
+    if !own.contains("<appmsg") && !own.contains("<msg>") {
         return String::new();
     }
-    // 正则要有 `<type>` 才能匹配，而只有这几个字母的 ASCII 大小写折叠成它们：图片、语音和表情都没有 `<type>`；
-    // 这里同样只读消息自己的 XML，因为被引用的消息有自己的 `<type>`（#1263）
-    if crate::xml::find_ci(&own, 0, "<type>").is_none() {
+    // 正则要有 `<type>` 才能匹配，而只有这几个字母的 ASCII 大小写折叠成它们：图片、语音和表情都没有 `<type>`
+    if crate::xml::find_ci(own, 0, "<type>").is_none() {
         return String::new();
     }
     rx(r"(?i)<type>(\d+)</type>")
-        .captures(&own)
+        .captures(own)
         .map(|c| c[1].to_string())
         .unwrap_or_default()
 }
@@ -833,7 +862,7 @@ mod tests {
 
     /// XML 扫描函数所替代的正则，留作参考实现，扫描函数的结果必须与它们一致。
     mod regex_reference {
-        use super::super::{last_hex_token, normalize_app_message_content, rx};
+        use super::super::{last_hex_token, normalize_app_message_content, own_xml, rx};
         use crate::message::emoji::{normalize_md5, percent_decode};
 
         pub fn strip_sender_prefix(content: &str) -> String {
@@ -852,18 +881,6 @@ mod tests {
         pub fn is_readable_system_message(content: &str) -> bool {
             let normalized = normalize_app_message_content(content);
             rx(r"(?i)<sysmsg\b").is_match(&own_xml(&strip_sender_prefix(&normalized)))
-        }
-
-        fn own_xml(normalized: &str) -> String {
-            let mut own = normalized.to_string();
-            for block in [
-                r"(?is)<refermsg.*?</refermsg>",
-                r"(?is)<patmsg.*?</patmsg>",
-                r"(?is)<recorditem.*?</recorditem>",
-            ] {
-                own = rx(block).replace_all(&own, "").to_string();
-            }
-            own
         }
 
         pub fn sysmsg_body(content: &str) -> Option<String> {
@@ -901,11 +918,11 @@ mod tests {
                         .to_string();
                 }
             }
-            if !normalized.contains("<appmsg") && !normalized.contains("<msg>") {
+            if !own.contains("<appmsg") && !own.contains("<msg>") {
                 return String::new();
             }
             rx(r"(?i)<type>(\d+)</type>")
-                .captures(&normalized)
+                .captures(&own)
                 .map(|c| c[1].to_string())
                 .unwrap_or_default()
         }
@@ -1185,12 +1202,14 @@ mod tests {
                 regex_reference::is_readable_system_message(&s),
                 "{s:?}"
             );
+            // 正则在第一个 `>` 结束开始标签，不看引号，所以比较没有引号的
+            let unquoted = s.replace(['"', '\''], "");
             assert_eq!(
-                crate::xml::elements(&s, "sysmsg")
+                crate::xml::elements(&unquoted, "sysmsg")
                     .next()
                     .map(|(_, b)| b.to_string()),
-                regex_reference::sysmsg_body(&s),
-                "{s:?}"
+                regex_reference::sysmsg_body(&unquoted),
+                "{unquoted:?}"
             );
             assert_eq!(
                 extract_loose_hex_md5(&s),
@@ -1201,12 +1220,12 @@ mod tests {
                 it.map(|(a, b)| format!("{a}|{b}")).collect()
             };
             assert_eq!(
-                pairs(&mut crate::xml::elements(&s, "dataitem")),
+                pairs(&mut crate::xml::elements(&unquoted, "dataitem")),
                 rx(r"(?is)<dataitem\b([^>]*)>(.*?)</dataitem>")
-                    .captures_iter(&s)
+                    .captures_iter(&unquoted)
                     .map(|c| format!("{}|{}", &c[1], &c[2]))
                     .collect::<Vec<_>>(),
-                "{s:?}"
+                "{unquoted:?}"
             );
             assert_eq!(
                 crate::xml::tag_inners(&s, "recorditem").collect::<Vec<_>>(),
@@ -1327,26 +1346,25 @@ mod tests {
         "<des>x</des>",
     ];
 
-    /// 性质测试用的 app 消息中的一块，其中是别的消息的 XML，有它自己的 `<type>`：
-    /// 引用（被引用的 XML 转义过或没有）、拍一拍、聊天记录。
+    /// 性质测试用的 app 消息中的一块，其中是别的消息的 XML，有它自己的 `<type>`，可能又带着一块：
+    /// 引用（被引用的 XML 转义过、放在 CDATA 里，或者原样放着）、拍一拍、聊天记录。
     fn foreign_block() -> impl proptest::strategy::Strategy<Value = String> {
         use proptest::prelude::*;
-        let inner = (1..3000_u32, any::<bool>()).prop_map(|(ty, escaped)| {
-            let xml = format!("<msg><appmsg><title>x</title><type>{ty}</type></appmsg></msg>");
-            if escaped {
-                samples::Form::Named.write(&xml)
-            } else {
-                xml
-            }
+        let tags = || prop::sample::select(&["refermsg", "patmsg", "patMsg", "recorditem"][..]);
+        let kept = prop::option::of(prop::sample::select(
+            &[samples::Form::Named, samples::Form::Cdata][..],
+        ));
+        let inner = (1..3000_u32, kept, prop::option::of(tags())).prop_map(|(ty, kept, nested)| {
+            let nested = nested.map_or(String::new(), |tag| {
+                format!("<{tag}><type>9</type></{tag}>")
+            });
+            let xml =
+                format!("<msg><appmsg><title>x</title>{nested}<type>{ty}</type></appmsg></msg>");
+            kept.map_or_else(|| xml.clone(), |form| form.write(&xml))
         });
-        (
-            prop::sample::select(&["refermsg", "patmsg", "patMsg", "recorditem"][..]),
-            inner,
-            0..100_u32,
-        )
-            .prop_map(|(tag, inner, ty)| {
-                format!("<{tag}><type>{ty}</type><content>{inner}</content></{tag}>")
-            })
+        (tags(), inner, 0..100_u32).prop_map(|(tag, inner, ty)| {
+            format!("<{tag}><type>{ty}</type><content>{inner}</content></{tag}>")
+        })
     }
 
     proptest::proptest! {
@@ -1481,6 +1499,25 @@ mod tests {
             proptest::prop_assert_eq!(extract_app_message_type(&xml), want.as_str(), "{}", xml);
             let x = MsgXml::new(&xml);
             proptest::prop_assert_eq!(x.app_type_twice(), want.as_str(), "{}", xml);
+        }
+
+        /// 任意消息去掉任意几块别的消息的 XML 之后，剩下的正是它自己的部分；没有这样的块时不复制（#1627）。
+        #[test]
+        fn any_message_s_own_xml_is_what_is_around_the_other_messages(
+            parts in proptest::collection::vec(("(<[a-c]>[a-z中]{0,2}</[a-c]>|<refermsg/>){0,2}", foreign_block()), 0..4),
+            rest in "[a-z中<>/ ]{0,4}",
+        ) {
+            let mut xml = String::new();
+            let mut own = String::new();
+            for (around, block) in &parts {
+                xml.push_str(&format!("{around}{block}"));
+                own.push_str(around);
+            }
+            xml.push_str(&rest);
+            own.push_str(&rest);
+            let got = own_xml(&xml);
+            proptest::prop_assert_eq!(&got, &own, "{}", xml);
+            proptest::prop_assert_eq!(matches!(got, std::borrow::Cow::Borrowed(_)), parts.is_empty());
         }
 
         /// 任意名字和任意文字：写着发送者的一行从文字前面整行去掉，文字一个字也不少；只有这一行写的是消息的发送者

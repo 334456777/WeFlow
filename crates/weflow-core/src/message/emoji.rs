@@ -1,6 +1,6 @@
 //! 表情：地址、MD5 和描述，以及地址的百分号解码。
 
-use super::xml::{extract_xml_value, unescape_whole, xml_attr_or_text, MsgXml};
+use super::xml::{extract_xml_value, xml_attr_or_text, MsgXml};
 
 /// 去掉首尾空白、转成小写的 32 位十六进制 MD5；不是时为 `None`。
 pub(super) fn normalize_md5(value: &str) -> Option<String> {
@@ -87,30 +87,40 @@ fn first_hex32_each(s: &str) -> Option<&str> {
     None
 }
 
-/// 表情消息的一项：`<emoji>` 的属性 `name`，没有或为空时取 `<name>` 元素；实体解码一次，去掉首尾空白。
-/// 都没有时为 `None`。
-fn emoji_field(content: &str, name: &str) -> Option<String> {
-    let text = xml_attr_or_text(&unescape_whole(content), "emoji", name);
+/// 表情消息自己的 XML（[`MsgXml::own`]）`own` 中的一项：`<emoji>` 的属性 `name`，没有或为空时取 `<name>` 元素；
+/// 实体解码一次，去掉首尾空白。都没有时为 `None`。
+fn emoji_field(own: &str, name: &str) -> Option<String> {
+    let text = xml_attr_or_text(own, "emoji", name);
     let text = text.trim();
     (!text.is_empty()).then(|| text.to_string())
 }
 
 /// 表情消息的地址（`cdnurl`），解码百分号转义；没有时为 `None`。聊天窗口、导出、表情下载和双人报告都用它（#1587）。
 pub fn extract_emoji_url(content: &str) -> Option<String> {
-    emoji_field(content, "cdnurl").map(|url| percent_decode(&url))
+    emoji_url(MsgXml::new(content).own())
 }
 
-/// 表情消息中缩略图的地址（`thumburl`），解码百分号转义；没有时为 `None`。
-pub(crate) fn extract_emoji_thumb_url(content: &str) -> Option<String> {
-    emoji_field(content, "thumburl").map(|url| percent_decode(&url))
+/// 用表情消息自己的 XML（[`MsgXml::own`]）`own` 求 [`extract_emoji_url`]。
+pub(crate) fn emoji_url(own: &str) -> Option<String> {
+    emoji_field(own, "cdnurl").map(|url| percent_decode(&url))
 }
 
-/// 表情消息的 MD5（小写）：`md5` 一项；它不是 32 位十六进制时按 `extract_loose_hex_md5` 在全文中找，仍找不到时为
-/// `None`，这样的表情按地址下载，文件不用 MD5 命名。聊天窗口、导出、表情下载和双人报告都用它（#1587）。
+/// 表情消息自己的 XML（[`MsgXml::own`]）`own` 中缩略图的地址（`thumburl`），解码百分号转义；没有时为 `None`。
+pub(crate) fn emoji_thumb_url(own: &str) -> Option<String> {
+    emoji_field(own, "thumburl").map(|url| percent_decode(&url))
+}
+
+/// 表情消息的 MD5（小写）：`md5` 一项；它不是 32 位十六进制时按 `extract_loose_hex_md5` 在消息自己的 XML 中找，
+/// 仍找不到时为 `None`，这样的表情按地址下载，文件不用 MD5 命名。聊天窗口、导出、表情下载和双人报告都用它（#1587）。
 pub fn extract_emoji_md5(content: &str) -> Option<String> {
-    emoji_field(content, "md5")
+    emoji_md5(MsgXml::new(content).own())
+}
+
+/// 用表情消息自己的 XML（[`MsgXml::own`]）`own` 求 [`extract_emoji_md5`]。
+pub(crate) fn emoji_md5(own: &str) -> Option<String> {
+    emoji_field(own, "md5")
         .and_then(|md5| normalize_md5(&md5))
-        .or_else(|| extract_loose_hex_md5(content))
+        .or_else(|| extract_loose_hex_md5(own))
 }
 
 /// 解码 `s` 中的 `%XX` 转义；解码结果不是 UTF-8 时原样返回 `s`。
@@ -155,7 +165,7 @@ pub(super) fn appmsg_emoticon_md5_in(x: &MsgXml<'_>) -> Option<String> {
     if x.app_type_twice() != "8" {
         return None;
     }
-    let md5 = extract_xml_value(x.once(), "emoticonmd5").to_ascii_lowercase();
+    let md5 = extract_xml_value(x.own(), "emoticonmd5").to_ascii_lowercase();
     (md5.len() == 32 && md5.chars().all(|c| c.is_ascii_hexdigit())).then_some(md5)
 }
 
@@ -246,7 +256,7 @@ mod tests {
             }
             proptest::prop_assert_eq!(extract_emoji_md5(&xml), Some(said["md5"].to_lowercase()), "{}", xml);
             proptest::prop_assert_eq!(extract_emoji_url(&xml), Some(said["cdnurl"].clone()), "{}", xml);
-            proptest::prop_assert_eq!(extract_emoji_thumb_url(&xml), Some(said["thumburl"].clone()), "{}", xml);
+            proptest::prop_assert_eq!(emoji_thumb_url(MsgXml::new(&xml).own()), Some(said["thumburl"].clone()), "{}", xml);
         }
     }
 
@@ -279,7 +289,10 @@ mod tests {
         }
         let xml = r#"<emoji tpcdnurl="http://t" cdnurl="http://e/a'b" cdnthumburl="http://c" thumburl="http://s"/>"#;
         assert_eq!(extract_emoji_url(xml).as_deref(), Some("http://e/a'b"));
-        assert_eq!(extract_emoji_thumb_url(xml).as_deref(), Some("http://s"));
+        assert_eq!(
+            emoji_thumb_url(MsgXml::new(xml).own()).as_deref(),
+            Some("http://s")
+        );
     }
 
     /// 没有 `md5` 属性、或者它不是 32 位十六进制时，取 `<md5>` 元素，再取全文中像 MD5 的一段；都没有时没有 MD5。
@@ -328,7 +341,7 @@ mod tests {
             "<msg><emoji cdnurl=\" \"></emoji>text</msg>",
         ] {
             assert_eq!(extract_emoji_url(xml), None, "{xml:?}");
-            assert_eq!(extract_emoji_thumb_url(xml), None, "{xml:?}");
+            assert_eq!(emoji_thumb_url(MsgXml::new(xml).own()), None, "{xml:?}");
         }
     }
 

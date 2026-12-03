@@ -1,10 +1,10 @@
 //! app 消息的 XML 中聊天窗口显示的信息（[`Type49Info`]）。
 
-use super::{app_xml_type, opt, quote_of};
+use super::{opt, quote_of};
 use crate::api::js_parse_int;
-use crate::message::appmsg::{kind_by_keywords, kind_of_app_type, location_label, without_quoted};
+use crate::message::appmsg::{kind_by_keywords, kind_of_app_type, location_label};
 use crate::message::media::coordinates;
-use crate::message::xml::{rx, xml_attr_text, xml_text};
+use crate::message::xml::{rx, xml_attr_text, xml_text, MsgXml};
 
 /// app 消息（类型 49）和其他几种消息的 XML 中的信息，取聊天窗口显示的那些。只输出找到的字段。
 #[derive(Default, Clone, Debug, serde::Serialize, schemars::JsonSchema)]
@@ -123,8 +123,9 @@ pub struct Type49Info {
 }
 
 /// 从 app 消息的 XML 中读出 [`Type49Info`]；`kind` 是它的种类，与导出判出的是同一个（`app_message_kind`，#1263）。
-pub(super) fn parse_type49_message(content: &str, kind: &str) -> Type49Info {
-    let xml_type = app_xml_type(content);
+/// 除了引用，各项都从消息自己的 XML 中读（#1627）。
+pub(super) fn parse_type49_message(x: &MsgXml<'_>, kind: &str) -> Type49Info {
+    let xml_type = x.app_type_twice();
     let mut r = if xml_type.is_empty() {
         // 没有 `<type>`：只有按 XML 里的词判定的种类和引用
         Type49Info {
@@ -132,30 +133,28 @@ pub(super) fn parse_type49_message(content: &str, kind: &str) -> Type49Info {
             ..Type49Info::default()
         }
     } else {
-        typed_fields(content, xml_type, kind)
+        typed_fields(x.own(), xml_type, kind)
     };
     if kind == "quote" {
-        (r.quoted_content, r.quoted_sender) = quote_of(content);
+        (r.quoted_content, r.quoted_sender) = quote_of(x);
     }
     r
 }
 
-/// `<type>` 为 `xml_type`、种类为 `kind` 的 app 消息的字段，不含引用。
-fn typed_fields(content: &str, xml_type: String, kind: &str) -> Type49Info {
-    let x = AppXml(content);
-    // 消息本身的，不是回复所引用的消息的（#1165）
-    let own = without_quoted(content);
-    let mut r = common_fields(&x, &own);
-    // 与导出用同一张表；类型没有给出种类时，同样看消息自己的 XML 里的词（#1165、#1241）
-    match kind_of_app_type(&xml_type).or_else(|| kind_by_keywords(&own)) {
+/// `<type>` 为 `xml_type`、种类为 `kind` 的 app 消息的字段，不含引用；`own` 是它自己的 XML（[`MsgXml::own`]）。
+fn typed_fields(own: &str, xml_type: &str, kind: &str) -> Type49Info {
+    let x = AppXml(own);
+    let mut r = common_fields(&x);
+    // 与导出用同一张表；类型没有给出种类时，同样看 XML 里的词（#1165、#1241）
+    match kind_of_app_type(xml_type).or_else(|| kind_by_keywords(own)) {
         Some("finder") => fill_finder(&mut r, &x),
         Some("music") => fill_song(&mut r, &x),
         _ => {}
     }
     if r.app_msg_location_label.is_some() {
-        fill_location(&mut r, content);
+        fill_location(&mut r, own);
     }
-    match xml_type.as_str() {
+    match xml_type {
         "6" => fill_file(&mut r, &x),
         "19" => {
             let title = r.link_title.clone();
@@ -165,12 +164,12 @@ fn typed_fields(content: &str, xml_type: String, kind: &str) -> Type49Info {
         "2000" => fill_transfer(&mut r, &x),
         _ => {}
     }
-    r.xml_type = Some(xml_type);
+    r.xml_type = Some(xml_type.into());
     r.app_msg_kind = Some(kind.into());
     r
 }
 
-/// app 消息的 XML，读出的是给人读的文字，实体已解码（#1199）。
+/// app 消息自己的 XML，读出的是给人读的文字，实体已解码（#1199）。
 struct AppXml<'a>(&'a str);
 
 impl AppXml<'_> {
@@ -185,8 +184,8 @@ impl AppXml<'_> {
     }
 }
 
-/// 各种类都有的字段；`own` 是去掉被引用消息后的 XML。
-fn common_fields(x: &AppXml<'_>, own: &str) -> Type49Info {
+/// 各种类都有的字段。
+fn common_fields(x: &AppXml<'_>) -> Type49Info {
     let thumb_url = x.first(&["thumburl", "cdnthumburl", "cover", "coverurl", "thumb_url"]);
     Type49Info {
         link_title: x.text("title"),
@@ -200,7 +199,7 @@ fn common_fields(x: &AppXml<'_>, own: &str) -> Type49Info {
         // 只取歌曲本身的地址：`<songalbumurl>` 是封面，放在 `musicAlbumUrl`（#1170）
         app_msg_music_url: x.first(&["musicurl", "playurl"]),
         app_msg_data_url: x.first(&["dataurl", "lowurl"]),
-        app_msg_location_label: opt(location_label(own)),
+        app_msg_location_label: opt(location_label(x.0)),
         finder_username: x.first(&["finderusername", "finder_username", "finderuser"]),
         finder_nickname: x.first(&["findernickname", "finder_nickname"]),
         ..Type49Info::default()
@@ -225,11 +224,11 @@ fn fill_song(r: &mut Type49Info, x: &AppXml<'_>) {
 }
 
 /// 位置的坐标、地点名称和标签。
-fn fill_location(r: &mut Type49Info, content: &str) {
-    (r.location_lat, r.location_lng) = coordinates(content);
-    r.location_poiname = opt(xml_attr_text(content, "location", "poiname"))
-        .or_else(|| r.app_msg_location_label.clone());
-    r.location_label = opt(xml_attr_text(content, "location", "label"));
+fn fill_location(r: &mut Type49Info, own: &str) {
+    (r.location_lat, r.location_lng) = coordinates(own);
+    r.location_poiname =
+        opt(xml_attr_text(own, "location", "poiname")).or_else(|| r.app_msg_location_label.clone());
+    r.location_label = opt(xml_attr_text(own, "location", "label"));
 }
 
 /// 文件的名字、大小、扩展名和 MD5。

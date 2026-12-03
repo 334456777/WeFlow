@@ -108,11 +108,12 @@ impl Exporter<'_, '_> {
             "image" => msg.image_dat_name.clone().unwrap_or_default(),
             "sticker" => msg.emoji_cdn_url.clone().unwrap_or_default(),
             "file" => {
-                let f = xml_text(&msg.content, "filename");
-                if f.is_empty() {
-                    xml_text(&msg.content, "title")
+                let x = MsgXml::new(&msg.content);
+                let name = xml_text(x.own(), "filename");
+                if name.is_empty() {
+                    xml_text(x.own(), "title")
                 } else {
-                    f
+                    name
                 }
             }
             _ => String::new(),

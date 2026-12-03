@@ -9,6 +9,7 @@ use std::sync::OnceLock;
 use base64::Engine;
 
 use crate::chat_msg::normalize_video_file_token;
+use crate::message::xml::MsgXml;
 
 /// 视频的封面和缩略图以什么形式给出。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -326,7 +327,7 @@ pub fn video_files(video_base_dir: &Path, md5: &str, month: &str) -> Option<Vide
 /// 视频消息的内容中写的 md5（小写），规则与聊天窗口、导出的相同（`message/media.rs` 的 `video_md5`，#1626）：
 /// 依次取 `<videomsg>` 的 `md5`、`rawmd5` 属性和 `<md5>` 元素，不是 32 位十六进制的不算。没有时为 `None`。
 pub fn parse_video_md5(content: &str) -> Option<String> {
-    crate::message::media::video_md5(content)
+    crate::message::media::video_md5(MsgXml::new(content).own())
 }
 
 #[cfg(test)]

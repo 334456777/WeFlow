@@ -9,8 +9,9 @@ use crate::entities::decode_entities;
 pub const QUOTE: i64 = 244_813_135_921;
 
 /// 从引用消息的 `content` 取出回复的文字：XML 里第一个 `<title>`（不区分 ASCII 大小写）的内容，去掉 CDATA 标记、
-/// 解码实体、去掉制表符和换行符以外的控制字符，再去掉首尾空白；没有 `<title>` 时为空。只解码标题的内容，
-/// 所以回复里转义过的 `</title>` 属于回复的文字；整段 XML 都被转义时（解码前没有 `<title>`）先解开这一层。
+/// 解码实体、去掉制表符和换行符以外的控制字符，再去掉首尾空白；没有 `<title>` 时为空，
+/// 被引用的消息（`<refermsg>`）的标题不算。只解码标题的内容，所以回复里转义过的 `</title>` 属于回复的文字；
+/// 整段 XML 都被转义时（解码前没有 `<title>`）先解开这一层。
 pub fn reply_text(content: &str) -> String {
     let unescaped;
     let raw = match title(content) {
@@ -25,11 +26,19 @@ pub fn reply_text(content: &str) -> String {
         .to_string()
 }
 
-/// 第一个 `<title>` 与其后第一个 `</title>` 之间的文字，标签不区分 ASCII 大小写。
+/// `<refermsg>` 之外第一个 `<title>` 与其后第一个 `</title>` 之间的文字，标签不区分 ASCII 大小写。
 fn title(xml: &str) -> Option<&str> {
     const OPEN: &str = "<title>";
     const CLOSE: &str = "</title>";
-    let start = find_tag(xml, 0, OPEN)? + OPEN.len();
+    const REFER_OPEN: &str = "<refermsg";
+    const REFER_CLOSE: &str = "</refermsg>";
+    let first = find_tag(xml, 0, OPEN)?;
+    let open = match find_tag(&xml[..first], 0, REFER_OPEN) {
+        None => first,
+        // 被引用的消息也可能是回复，它的 `<refermsg>` 原样放在里面，所以到最后一个结束标签为止
+        Some(_) => find_tag(xml, xml.rfind(REFER_CLOSE)?, OPEN)?,
+    };
+    let start = open + OPEN.len();
     let end = find_tag(xml, start, CLOSE)?;
     Some(&xml[start..end])
 }
@@ -94,12 +103,12 @@ mod tests {
             "好的"
         );
         // 第一个标题是回复，不是被引用的消息的标题
-        assert_eq!(
-            reply_text(
-                "<appmsg><title>回复</title><refermsg><title>原文</title></refermsg></appmsg>"
-            ),
-            "回复"
-        );
+        for content in [
+            "<appmsg><title>回复</title><refermsg><title>原文</title></refermsg></appmsg>",
+            "<appmsg><refermsg><title>原文</title></refermsg><title>回复</title></appmsg>",
+        ] {
+            assert_eq!(reply_text(content), "回复", "{content}");
+        }
     }
 
     #[test]
@@ -115,6 +124,13 @@ mod tests {
         for content in [
             "<msg><appmsg><type>57</type><refermsg><content>hi</content></refermsg></appmsg></msg>",
             "<msg><appmsg><title>unclosed</appmsg></msg>",
+            // 被引用的消息的标题不是回复，不论它怎样写（#1627）
+            "<msg><appmsg><title/><refermsg><content>&lt;msg&gt;&lt;title&gt;原文&lt;/title&gt;&lt;/msg&gt;</content>\
+             </refermsg></appmsg></msg>",
+            "<appmsg><refermsg><content><![CDATA[<title>原文</title>]]></content></refermsg></appmsg>",
+            "<appmsg><refermsg><content><title>原文</title><refermsg><title>更早</title></refermsg></content></refermsg>\
+             </appmsg>",
+            "<appmsg><refermsg><content><title>原文</title>",
             "",
             "<",
             "中文<titl",

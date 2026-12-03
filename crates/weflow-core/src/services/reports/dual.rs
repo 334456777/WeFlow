@@ -13,7 +13,8 @@ use crate::contract::{
     YearFirstChat,
 };
 use crate::error::{AppError, AppResult};
-use crate::message::emoji::{extract_emoji_md5, extract_emoji_thumb_url, extract_emoji_url};
+use crate::message::emoji::{emoji_md5, emoji_thumb_url, emoji_url};
+use crate::message::xml::MsgXml;
 use crate::num::{count_i64, i64_f64, saturating_i32};
 use crate::services::identity::read_or_absent;
 use crate::services::{normalize_range, ServiceHub};
@@ -38,8 +39,12 @@ const EXCLUSIVE_PHRASES: usize = 20;
 
 /// 表情消息的 md5 和地址；没有自己的地址时为缩略图的地址。
 fn emoji_of(content: &str) -> (Option<String>, Option<String>) {
-    let url = extract_emoji_url(content).or_else(|| extract_emoji_thumb_url(content));
-    (extract_emoji_md5(content), url)
+    let x = MsgXml::new(content);
+    let own = x.own();
+    (
+        emoji_md5(own),
+        emoji_url(own).or_else(|| emoji_thumb_url(own)),
+    )
 }
 
 /// app 消息的种类（`appMsgKind`）：报告与聊天窗口一样按它称呼消息的种类（#1263）。不是 app 消息时为 `None`。

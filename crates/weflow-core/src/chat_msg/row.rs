@@ -9,13 +9,13 @@ use super::{
     video_token_in_packed, ChatMessage, SourceInfo,
 };
 use crate::api::js_parse_int;
-use crate::message::appmsg::{app_message_kind, card_avatar, is_non_app_type};
-use crate::message::emoji::{extract_emoji_md5, extract_emoji_thumb_url, extract_emoji_url};
+use crate::message::appmsg::{app_message_kind_in, card_avatar, is_non_app_type};
+use crate::message::emoji::{emoji_md5, emoji_thumb_url, emoji_url};
 use crate::message::media::{
     coordinates, dat_name_in_packed_info, extract_image_dat_name, image_md5, location_names,
     video_md5, voice_seconds,
 };
-use crate::message::xml::{extract_xml_attribute, unescape_whole, xml_attr_or_text};
+use crate::message::xml::{extract_xml_attribute, xml_attr_or_text, MsgXml};
 
 /// [`chat_message`] 转换成消息的各列。
 struct RowFields {
@@ -127,11 +127,12 @@ fn chat_message(
         sender_username: sender_raw,
         ..Default::default()
     };
+    let x = MsgXml::new(&content);
     // 8589934592049 即 `(2000 << 32) | 49`，存成组合类型的转账
     if (local_type == 49 || local_type == 8589934592049) && !content.is_empty() {
-        fill_app_message(&mut m, &content);
+        fill_app_message(&mut m, &x);
     } else {
-        fill_by_local_type(&mut m, &content, packed_info);
+        fill_by_local_type(&mut m, &x, packed_info);
     }
     m.parsed_content = parsed_content(
         &content,
@@ -159,92 +160,89 @@ fn mentions_appmsg(content: &str) -> bool {
 
 /// app 消息：[`parse_type49_message`] 读出的字段整个放进 `t49`，其中的引用也填到消息上；
 /// 内容中有 `<appmsg>` 时，其中写的位置也填到消息上。
-fn fill_app_message(m: &mut ChatMessage, content: &str) {
-    let t = parse_type49_message(content, app_message_kind(content, 49).unwrap_or("card"));
+fn fill_app_message(m: &mut ChatMessage, x: &MsgXml<'_>) {
+    let t = parse_type49_message(x, app_message_kind_in(x, 49).unwrap_or("card"));
     m.quoted_content = t.quoted_content.clone();
     m.quoted_sender = t.quoted_sender.clone();
-    if mentions_appmsg(content) {
+    if mentions_appmsg(x.content()) {
         fill_location(m, &t);
     }
     m.t49 = Some(Box::new(t));
 }
 
 /// 不是存为 49 的消息：按 `local_type` 读出这种消息自己的字段，再读它引用的内容，或者内容判出的 app 消息的字段。
-fn fill_by_local_type(m: &mut ChatMessage, content: &str, packed_info: Option<&[u8]>) {
-    let has_content = !content.is_empty();
+fn fill_by_local_type(m: &mut ChatMessage, x: &MsgXml<'_>, packed_info: Option<&[u8]>) {
+    let has_content = !x.content().is_empty();
     match m.local_type {
-        47 if has_content => fill_emoji(m, content),
-        3 if has_content => fill_image(m, content, packed_info),
-        43 => m.video_md5 = video_file_token(content, packed_info),
-        34 if has_content => m.voice_duration_seconds = voice_seconds(content),
-        42 if has_content => fill_card(m, content),
-        48 if has_content => fill_location_message(m, content),
-        QUOTE => fill_quote(m, content),
+        47 if has_content => fill_emoji(m, x.own()),
+        3 if has_content => fill_image(m, x.own(), packed_info),
+        43 => m.video_md5 = video_file_token(x.own(), packed_info),
+        34 if has_content => m.voice_duration_seconds = voice_seconds(x.own()),
+        42 if has_content => fill_card(m, x.once()),
+        48 if has_content => fill_location_message(m, x.own()),
+        QUOTE => fill_quote(m, x),
         _ => {}
     }
     // 回复某条消息的图片、语音、视频、表情或位置：被引用的内容，与导出写的预览相同（#1263）。
     // 它们不是 app 消息，其中的 `<appmsg>` 是它的 `<refermsg>` 所引用的消息
     if is_non_app_type(m.local_type) {
-        fill_quote(m, content);
-    } else if let Some(kind) = app_message_kind(content, m.local_type) {
-        fill_from_appmsg(m, content, kind);
+        fill_quote(m, x);
+    } else if let Some(kind) = app_message_kind_in(x, m.local_type) {
+        fill_from_appmsg(m, x, kind);
     }
 }
 
 /// 表情的地址、MD5 和缩略图的地址，读法与导出相同（#1587）。
-fn fill_emoji(m: &mut ChatMessage, content: &str) {
-    m.emoji_cdn_url = extract_emoji_url(content);
-    m.emoji_md5 = extract_emoji_md5(content);
-    m.cdn_thumb_url = extract_emoji_thumb_url(content);
+fn fill_emoji(m: &mut ChatMessage, own: &str) {
+    m.emoji_cdn_url = emoji_url(own);
+    m.emoji_md5 = emoji_md5(own);
+    m.cdn_thumb_url = emoji_thumb_url(own);
 }
 
 /// 图片的 MD5、AES 密钥、`encryver`、缩略图的地址和 `.dat` 文件名（先从 `packed_info` 中找）。
-fn fill_image(m: &mut ChatMessage, content: &str, packed_info: Option<&[u8]>) {
-    let xml = unescape_whole(content);
-    let read = |name: &str| extract_xml_attribute(&xml, "img", name);
-    m.image_md5 = image_md5(&xml);
+fn fill_image(m: &mut ChatMessage, own: &str, packed_info: Option<&[u8]>) {
+    let read = |name: &str| extract_xml_attribute(own, "img", name);
+    m.image_md5 = image_md5(own);
     m.aes_key = opt(read("aeskey"));
     m.encryp_ver = js_parse_int(&read("encryver"));
     m.cdn_thumb_url = opt(read("cdnthumburl"));
     m.image_dat_name = packed_info
         .and_then(dat_name_in_packed_info)
-        .or_else(|| extract_image_dat_name(&xml));
+        .or_else(|| extract_image_dat_name(own));
 }
 
 /// 视频文件的标识：先从 `packed_info` 中找，没有时取 XML 中的 MD5。
-fn video_file_token(content: &str, packed_info: Option<&[u8]>) -> Option<String> {
+fn video_file_token(own: &str, packed_info: Option<&[u8]>) -> Option<String> {
     packed_info
         .and_then(video_token_in_packed)
-        .or_else(|| video_md5(content))
+        .or_else(|| video_md5(own))
 }
 
 /// 名片分享的用户名、昵称和头像的地址。
-fn fill_card(m: &mut ChatMessage, content: &str) {
-    let xml = unescape_whole(content);
-    let read = |name: &str| xml_attr_or_text(&xml, "msg", name);
+fn fill_card(m: &mut ChatMessage, xml: &str) {
+    let read = |name: &str| xml_attr_or_text(xml, "msg", name);
     m.card_username = opt(read("username"));
     m.card_nickname = opt(read("nickname"));
-    m.card_avatar_url = opt(card_avatar(&xml));
+    m.card_avatar_url = opt(card_avatar(xml));
 }
 
 /// 位置消息的经纬度、标签和地点名称。
-fn fill_location_message(m: &mut ChatMessage, content: &str) {
-    let xml = unescape_whole(content);
-    (m.location_lat, m.location_lng) = coordinates(&xml);
-    let (poiname, label) = location_names(&xml);
+fn fill_location_message(m: &mut ChatMessage, own: &str) {
+    (m.location_lat, m.location_lng) = coordinates(own);
+    let (poiname, label) = location_names(own);
     (m.location_poiname, m.location_label) = (opt(poiname), opt(label));
 }
 
 /// 回复所引用的内容和发送者，即导出写在回复后面的预览（#1263）。
-fn fill_quote(m: &mut ChatMessage, content: &str) {
-    (m.quoted_content, m.quoted_sender) = quote_of(content);
+fn fill_quote(m: &mut ChatMessage, x: &MsgXml<'_>) {
+    (m.quoted_content, m.quoted_sender) = quote_of(x);
 }
 
 /// 不是存为 49、内容判出了种类 `kind` 的消息（存为 `(<type> << 32) | 49` 的 app 消息，或不认识的类型，#1593）：
 /// [`parse_type49_message`] 读出的引用填到消息上，内容中有 `<appmsg>` 时位置也填上，其余的字段放进 `t49`。
-fn fill_from_appmsg(m: &mut ChatMessage, content: &str, kind: &str) {
-    let t = parse_type49_message(content, kind);
-    if mentions_appmsg(content) {
+fn fill_from_appmsg(m: &mut ChatMessage, x: &MsgXml<'_>, kind: &str) {
+    let t = parse_type49_message(x, kind);
+    if mentions_appmsg(x.content()) {
         fill_location(m, &t);
     }
     m.quoted_content = m.quoted_content.take().or(t.quoted_content);

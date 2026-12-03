@@ -21,7 +21,7 @@ use crate::message::system::{
     clean_system_message, extract_readable_system_message_text, parse_voip_message, pat_text,
 };
 use crate::message::transfer::is_same_wxid;
-use crate::message::xml::{rx, strip_sender_line, strip_sender_prefix, unescape_whole};
+use crate::message::xml::{rx, strip_sender_line, strip_sender_prefix, unescape_whole, MsgXml};
 use crate::message::{app_message_text_as, other_message_text_as, TextForm};
 use crate::xml::decode_entities;
 
@@ -130,17 +130,10 @@ fn system_message_text(content: &str) -> String {
 
 // ───────────────────────── 类型 49 ─────────────────────────
 
-/// app 消息自己的 `<type>`，读法与导出相同（#1241）。
-fn app_xml_type(content: &str) -> String {
-    crate::message::xml::MsgXml::new(content)
-        .app_type_twice()
-        .to_string()
-}
-
 /// 聊天窗口给 app 消息显示的一行：导出的文字（[`app_message_text_as`]）的 [`TextForm::Line`] 写法，
 /// 所以回复写它本身的文字，聊天记录和笔记写标题（#1263）；`sender` 和 `my_wxid` 用来判断转账的方向（#1185）。
 fn parse_type49(content: &str, sender: Option<&str>, my_wxid: Option<&str>) -> String {
-    let x = crate::message::xml::MsgXml::new(content);
+    let x = MsgXml::new(content);
     app_message_text_as(&x, 49, my_wxid, sender, TextForm::Line)
 }
 
@@ -188,7 +181,7 @@ fn parsed_content(
         // 导出的标签，不带聊天窗口不读的表情描述（#1263）
         47 => crate::message::emoji::format_emoji_semantic_text(None),
         48 => {
-            let label = location_label(&unescape_whole(&raw));
+            let label = location_label(MsgXml::new(&raw).own());
             if label.is_empty() {
                 "[位置]".into()
             } else {
@@ -209,7 +202,7 @@ fn parsed_content(
         }
         // 不认识的类型是什么由内容判出，与导出的文字和类型名相同（#1593）
         l => {
-            let x = crate::message::xml::MsgXml::new(&raw);
+            let x = MsgXml::new(&raw);
             match told_by_content(l, &x) {
                 Told::System => system_message_text(&raw),
                 Told::App => app_message_text_as(&x, l, my_wxid, sender, TextForm::Line),
@@ -221,8 +214,7 @@ fn parsed_content(
 }
 
 /// 回复所引用的内容和发送者 `(content, sender)`：即导出写在回复后面的预览（#1263）。
-fn quote_of(content: &str) -> (Option<String>, Option<String>) {
-    let x = crate::message::xml::MsgXml::new(content);
+fn quote_of(x: &MsgXml<'_>) -> (Option<String>, Option<String>) {
     match x.quoted_display() {
         Some(d) => (Some(d.quoted_preview.clone()), d.quoted_sender.clone()),
         None => (None, None),
@@ -505,7 +497,7 @@ fn resolve_is_send(raw: i64, sender: Option<&str>, my_wxid: &str) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::message::appmsg::{app_type, kind_by_keywords, kind_of_app_type, without_quoted};
+    use crate::message::appmsg::{app_type, kind_by_keywords, kind_of_app_type};
     use crate::message::emoji::percent_decode;
     use crate::message::xml::samples;
     use weflow_native::msg_row::MsgRow;
@@ -517,8 +509,9 @@ mod tests {
 
     /// 存为 49 的 app 消息的信息。
     fn parse_type49_message(content: &str) -> Type49Info {
-        let kind = crate::message::appmsg::app_message_kind(content, 49).unwrap();
-        app::parse_type49_message(content, kind)
+        let x = MsgXml::new(content);
+        let kind = crate::message::appmsg::app_message_kind_in(&x, 49).unwrap();
+        app::parse_type49_message(&x, kind)
     }
 
     #[test]
@@ -621,7 +614,7 @@ mod tests {
                 let kind = crate::message::appmsg::app_message_kind(&xml, local_type);
                 assert_eq!(kind, Some("quote"), "{quoted} as {local_type}");
                 let meta = crate::message::appmsg::extract_arkme_app_message_meta_in(
-                    &crate::message::xml::MsgXml::new(&xml),
+                    &MsgXml::new(&xml),
                     local_type,
                 )
                 .unwrap();
@@ -667,7 +660,7 @@ mod tests {
             let xml = format!(
                 "<msg><appmsg><title>T</title><type>{ty}</type><url>https://a</url></appmsg></msg>"
             );
-            let x = crate::message::xml::MsgXml::new(&xml);
+            let x = MsgXml::new(&xml);
             let kept_as = (n << 32) | 49;
             let Some(row) = app_type(ty) else {
                 let [as_49, as_kept] = [49, kept_as].map(|local_type| {
@@ -829,7 +822,7 @@ mod tests {
         ) {
             use proptest::prop_assert_eq;
             let xml = app_xml(ty, &words, quoted.as_ref());
-            let x = crate::message::xml::MsgXml::new(&xml);
+            let x = MsgXml::new(&xml);
             let kind = crate::message::appmsg::app_message_kind(&xml, 49);
             let chat_kind = parse_type49_message(&xml).app_msg_kind;
             prop_assert_eq!(chat_kind.as_deref(), kind, "{}", xml);
@@ -1384,7 +1377,7 @@ mod tests {
         // 被引用消息里的词不算
         for quoted in [FINDER, MUSIC, RED_PACKET] {
             let own = format!("<appmsg><title>好看</title><refermsg><content>{quoted}</content></refermsg></appmsg>");
-            assert_eq!(kind_by_keywords(&without_quoted(&own)), None, "{quoted}");
+            assert_eq!(kind_by_keywords(MsgXml::new(&own).own()), None, "{quoted}");
         }
         // 聊天窗口的文字也不受影响：回复一段视频号视频，两者都没有 `<type>`
         let video = "<msg><appmsg><title>一段视频</title><finderFeed><finderusername>v2_x@finder</finderusername>\
@@ -1425,10 +1418,7 @@ mod tests {
                     "{ty} as {local_type}"
                 );
                 assert_eq!(
-                    crate::message::kind::message_type_name_in(
-                        local_type,
-                        &crate::message::xml::MsgXml::new(&xml)
-                    ),
+                    crate::message::kind::message_type_name_in(local_type, &MsgXml::new(&xml)),
                     "音乐消息",
                     "{ty} as {local_type}"
                 );
@@ -1448,11 +1438,9 @@ mod tests {
             // 歌曲的地址从不是封面（#1170）：它没有自己的播放地址，所以聊天窗口取音频文件，导出没有这一项
             assert_eq!(window.app_msg_music_url, None, "{ty}");
             assert_eq!(window.music_url.as_deref(), Some("https://m/a.mp3"), "{ty}");
-            let meta = crate::message::appmsg::extract_arkme_app_message_meta_in(
-                &crate::message::xml::MsgXml::new(&xml),
-                49,
-            )
-            .unwrap();
+            let meta =
+                crate::message::appmsg::extract_arkme_app_message_meta_in(&MsgXml::new(&xml), 49)
+                    .unwrap();
             assert!(!meta.contains_key("musicUrl"), "{ty}: {meta:?}");
             assert_eq!(meta["musicDataUrl"], "https://m/a.mp3", "{ty}");
             assert_eq!(meta["musicAlbumUrl"], "https://m/c.jpg", "{ty}");
@@ -1462,7 +1450,7 @@ mod tests {
             assert_eq!(window.app_msg_music_url.as_deref(), Some("https://m/play"));
             assert_eq!(window.music_url.as_deref(), Some("https://m/play"));
             let meta = crate::message::appmsg::extract_arkme_app_message_meta_in(
-                &crate::message::xml::MsgXml::new(&playable),
+                &MsgXml::new(&playable),
                 49,
             )
             .unwrap();
@@ -1832,12 +1820,10 @@ mod tests {
         let xml = "<msg><appmsg><title>好看</title><type>57</type><refermsg><type>1</type><svrid>9</svrid>\
                    <content>原话&lt;refermsg&gt;&lt;svrid&gt;7&lt;/svrid&gt;&lt;/refermsg&gt;</content>\
                    <displayname>Me Nick</displayname></refermsg></appmsg></msg>";
-        let (_, sender) = quote_of(xml);
+        let (_, sender) = quote_of(&MsgXml::new(xml));
         assert_eq!(sender.as_deref(), Some("Me Nick"));
         assert_eq!(
-            crate::message::xml::MsgXml::new(xml)
-                .reply_to_message_id(QUOTE)
-                .as_deref(),
+            MsgXml::new(xml).reply_to_message_id(QUOTE).as_deref(),
             Some("9")
         );
     }
@@ -1933,7 +1919,7 @@ mod tests {
                 None
             );
             let meta = crate::message::appmsg::extract_arkme_app_message_meta_in(
-                &crate::message::xml::MsgXml::new(&content),
+                &MsgXml::new(&content),
                 local_type,
             )
             .unwrap();
@@ -2194,7 +2180,7 @@ mod tests {
             let m = message_of(local_type, bare);
             assert_eq!(
                 (m.quoted_content.clone(), m.quoted_sender.clone()),
-                quote_of(bare),
+                quote_of(&MsgXml::new(bare)),
                 "{local_type}"
             );
             assert!(m.quoted_content.is_some(), "{local_type}");
@@ -2321,7 +2307,7 @@ mod tests {
             ] {
                 for local_type in [12345, 2, (7 << 32) | 1] {
                     let at = format!("{content} as {local_type}");
-                    let x = crate::message::xml::MsgXml::new(&content);
+                    let x = MsgXml::new(&content);
                     assert_eq!(
                         (
                             parsed_content(&content, local_type, None).as_str(),
@@ -2407,7 +2393,7 @@ mod tests {
                 crate::message::parse_message_content(&content, as_type, None, None, None)
                     .unwrap_or_default()
             };
-            let x = crate::message::xml::MsgXml::new(&content);
+            let x = MsgXml::new(&content);
             let name = crate::message::kind::message_type_name_in(local_type, &x);
             let kind = app_message_kind(&content, local_type);
             let (line, text) = (parsed_content(&content, local_type, None), export(local_type));
@@ -2553,7 +2539,7 @@ mod tests {
                 escaped(&xml),
                 format!("wxid_bob:\n{}", escaped(&xml)),
             ] {
-                let x = crate::message::xml::MsgXml::new(&content);
+                let x = MsgXml::new(&content);
                 assert_eq!(
                     crate::message::parse_message_content(&content, local_type, None, None, None)
                         .as_deref(),
