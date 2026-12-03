@@ -1,4 +1,4 @@
-//! 反复进行的读取（消息推送的每一轮、见解的每次检查）读不出来时：账号里没有要读的数据按没有处理，
+//! 反复进行的读取（会话列表、消息推送的每一轮、见解的每次检查）读不出来时：账号里没有要读的数据按没有处理，
 //! 其他原因的失败给出警告，同一个原因连续出现时只提示一次（#1612）。
 
 use std::collections::{HashMap, HashSet};
@@ -8,7 +8,7 @@ use crate::error::AppResult;
 use crate::message::xml::rx;
 
 /// 服务读到的 `result`：账号里没有要读的数据（数据库文件、表或列不存在）时为默认值，其他失败照样是错误，
-/// 判断同导出、报告和统计直接读数据库层的 `services::identity::read_or_absent`。
+/// 不当作没有（#1534、#1591）。直接读数据库层的用 `services::identity::read_or_absent`。
 ///
 /// # Errors
 ///
@@ -57,6 +57,28 @@ impl<S: Copy + Eq + Hash> ReadFailures<S> {
         });
     }
 
+    /// 记下步骤 `step` 读了一遍：读不出来的会话和原因是 `failed`，其余的都读出来了。
+    /// 返回要提示的原因：其中上一遍没有的，各一次。
+    pub(crate) fn read_all_but<'w>(
+        &mut self,
+        step: S,
+        failed: impl IntoIterator<Item = (&'w str, &'w str)>,
+    ) -> Vec<&'w str> {
+        let mut now: HashMap<(S, String), HashSet<String>> = HashMap::new();
+        let mut untold = Vec::new();
+        for (session, why) in failed {
+            let key = (step, cause(why));
+            let told = self.0.contains_key(&key) || now.contains_key(&key);
+            now.entry(key).or_default().insert(session.to_string());
+            if !told {
+                untold.push(why);
+            }
+        }
+        self.0.retain(|(at, _), _| *at != step);
+        self.0.extend(now);
+        untold
+    }
+
     /// 只留下 `listed` 认得的会话：不在了的会话不会再读。
     pub(crate) fn retain(&mut self, listed: impl Fn(&str) -> bool) {
         self.0.retain(|_, sessions| {
@@ -96,6 +118,28 @@ mod tests {
         failures.retain(|s| s != "a");
         assert!(failures.failed("messages", "b", &page("message_0.db", 7)));
         assert!(!failures.failed("messages", "c", &page("message_1.db", 12)));
+    }
+
+    /// 一遍读完，每个原因只在上一遍没有时提示一次，不论这一遍是哪几个会话、按什么顺序；别的步骤不受影响。
+    #[test]
+    fn a_pass_tells_the_reasons_the_last_one_did_not_have() {
+        let mut failures = ReadFailures::default();
+        let (io, hmac) = ("disk I/O error", "HMAC check failed for page 7");
+        assert!(failures.failed("other", "a", io));
+        assert_eq!(
+            failures.read_all_but("step", [("a", hmac), ("b", "HMAC check failed for page 9")]),
+            [hmac]
+        );
+        assert_eq!(
+            failures.read_all_but("step", [("a", io), ("b", hmac)]),
+            [io]
+        );
+        assert!(failures
+            .read_all_but("step", [("b", io), ("c", hmac)])
+            .is_empty());
+        assert!(failures.read_all_but("step", []).is_empty());
+        assert_eq!(failures.read_all_but("step", [("a", io)]), [io]);
+        assert!(!failures.failed("other", "b", io));
     }
 
     /// 账号里没有的数据按没有处理，其他失败照样是错误。

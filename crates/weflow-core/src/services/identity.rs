@@ -5,6 +5,7 @@ use std::path::PathBuf;
 
 use super::*;
 use crate::config::{account_name, account_wxid};
+use crate::read_failures::or_absent;
 use crate::sns::CachedContact;
 
 impl ServiceHub {
@@ -175,17 +176,13 @@ impl ServiceHub {
     }
 }
 
-/// 导出、报告和统计读到的 `result`：账号里没有要读的数据（数据库文件、表或列不存在）时为默认值，其他失败照样是错误，
-/// 不当作没有（#1534、#1591）。
+/// 从数据库层读到的 `result` 的 [`or_absent`]。
 ///
 /// # Errors
 ///
 /// 数据库读不出来时返回数据库层的错误。
 pub(super) fn read_or_absent<T: Default>(result: anyhow::Result<T>) -> AppResult<T> {
-    match result {
-        Err(e) if weflow_native::anomaly::is_missing(&e) => Ok(T::default()),
-        read => read.map_err(AppError::from_native),
-    }
+    or_absent(result.map_err(AppError::from_native))
 }
 
 /// 显示名和头像地址合成的每个用户名一项。

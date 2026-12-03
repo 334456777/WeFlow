@@ -7,6 +7,7 @@ use weflow_native::msg_row::MsgRow;
 
 use crate::config::{clean_account_dir_name, AppContext, ConfigStore, ServeSettings};
 use crate::error::{AppError, AppResult};
+use crate::read_failures::ReadFailures;
 
 mod account;
 mod analytics;
@@ -38,6 +39,7 @@ pub use export_media::Avatars;
 pub use group::MEMBER_MESSAGES_LIMIT;
 pub use key::interrupt_key_db;
 pub(crate) use key::running_wechat_version;
+pub(crate) use sessions::SessionList;
 pub use sns::{SnsExportOptions, SnsMediaFetch, SnsProxyResult, SnsTimelineQuery};
 
 /// 读取能否用 WeFlow 保存的上一次的回答，还是必须重新查询数据库。
@@ -74,6 +76,8 @@ pub struct ServiceHub {
     analytics_counting: std::sync::Arc<analytics::Counting>,
     image_state: std::sync::Arc<std::sync::Mutex<image::ImageState>>,
     insight_state: std::sync::Arc<std::sync::Mutex<insight::InsightState>>,
+    /// 会话列表读不出来、警告过的。
+    session_failures: std::sync::Arc<std::sync::Mutex<ReadFailures<sessions::Part>>>,
     /// 读取和导出遇到的未识别项（#1532）。
     unrecognized: std::sync::Arc<crate::unrecognized::Unrecognized>,
 }
@@ -99,6 +103,7 @@ impl ServiceHub {
             analytics_counting: Default::default(),
             image_state: Default::default(),
             insight_state: Default::default(),
+            session_failures: Default::default(),
             unrecognized: Default::default(),
         }
     }

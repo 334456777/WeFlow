@@ -291,6 +291,43 @@ async fn a_chat_list_that_cannot_be_read_skips_the_check() {
     assert_not_warned();
 }
 
+/// 读不出联系人时，会话列表只缺引擎不选的企业微信和公众号的会话（#1615）：静默扫描和活动分析照常检查，
+/// 列表给出一次警告；读出来之后不重复写。
+#[tokio::test]
+async fn chats_are_checked_when_the_contacts_cannot_be_read() {
+    let blacklist = |p: &mut crate::config::ProfileConfig| {
+        for (key, value) in [
+            ("ai_insight_filter_mode", json!("blacklist")),
+            ("ai_insight_filter_list", json!([])),
+        ] {
+            p.extra.insert(key.into(), value);
+        }
+    };
+    let contacts = "contact/contact.db";
+    let world = World::new("contacts-silence", silent(), blacklist);
+    let whole = world.damage(contacts);
+    assert_eq!(world.hub.insight_silence_scan(&mut |_| {}).await, 2);
+    assert_eq!(world.hub.insight_silence_scan(&mut |_| {}).await, 0);
+    assert_warned("Reading the contacts failed; ");
+    world.fixture.overwrite(contacts, &whole);
+    assert_eq!(world.hub.insight_silence_scan(&mut |_| {}).await, 0);
+    assert_not_warned();
+
+    let world = World::new("contacts-activity", later(), blacklist);
+    let whole = world.damage(contacts);
+    let mut written = Vec::new();
+    for round in 0..4 {
+        if round == 2 {
+            world.fixture.overwrite(contacts, &whole);
+        }
+        let mut keep = |r: &ins::InsightRecord| written.push(r.session_id.clone());
+        world.hub.insight_analyze_activity(&mut keep).await;
+    }
+    written.sort();
+    assert_eq!(written, [BOB, CAROL]);
+    assert_warned("Reading the contacts failed; ");
+}
+
 /// 名单中读不出来的会话跳过，接着检查其余的，同一个原因只警告一次，别的库读不出来时另外警告；
 /// 读出来之后它的新消息照常触发见解。
 #[tokio::test]

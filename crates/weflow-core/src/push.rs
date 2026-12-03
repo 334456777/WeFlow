@@ -14,9 +14,11 @@ use crate::insight::fill;
 use crate::locale::tr;
 use crate::message::xml::rx;
 use crate::read_failures::{or_absent, ReadFailures};
-use crate::services::ServiceHub;
+use crate::services::{ServiceHub, SessionList};
 use crate::sync::MutexExt;
 
+#[cfg(test)]
+mod incomplete;
 mod inspect;
 #[cfg(test)]
 mod model;
@@ -46,7 +48,8 @@ const WIDEST_REVOKE_SCAN_LIMIT: usize = 1_000;
 #[derive(Clone, Copy, Debug, Default)]
 struct Baseline {
     last_timestamp: i64,
-    unread_count: i64,
+    /// 没有读出来过时为 `None`：第一次读出来的未读数没有可比的。
+    unread_count: Option<i64>,
 }
 
 /// 推送读取数据库的一步，各步的失败分别提示。
@@ -93,8 +96,10 @@ struct PushResult {
 #[derive(Clone, Debug)]
 struct Session {
     username: String,
-    last_timestamp: i64,
-    unread_count: i64,
+    /// 读不出来时为 `None`。
+    last_timestamp: Option<i64>,
+    /// 读不出来时为 `None`。
+    unread_count: Option<i64>,
     last_msg_type: i64,
     summary: String,
     display_name: String,
@@ -103,16 +108,34 @@ struct Session {
 }
 
 impl Session {
-    fn from_listed(s: &crate::contract::Session) -> Self {
+    /// `list` 中的 `s`。
+    fn from_listed(s: &crate::contract::Session, list: &SessionList) -> Self {
         Self {
             username: s.username.trim().to_string(),
-            last_timestamp: s.last_timestamp,
-            unread_count: s.unread_count,
+            last_timestamp: list.last_timestamp(s),
+            unread_count: list.unread_count(s),
             last_msg_type: s.last_msg_type,
             summary: s.summary.clone(),
             display_name: s.display_name.clone(),
             avatar_url: s.avatar_url.clone().filter(|a| !a.is_empty()),
             last_sender_display_name: s.last_sender_display_name.clone().filter(|a| !a.is_empty()),
+        }
+    }
+}
+
+/// 一轮读到的会话列表。
+struct Listed {
+    sessions: Vec<Session>,
+    /// 读不出联系人，可能没有列出 [`SessionList::depends_on_contacts`] 的会话。
+    may_lack_chats: bool,
+}
+
+impl From<SessionList> for Listed {
+    fn from(list: SessionList) -> Self {
+        let sessions = list.sessions.iter();
+        Self {
+            sessions: sessions.map(|s| Session::from_listed(s, &list)).collect(),
+            may_lack_chats: list.may_lack_chats(),
         }
     }
 }
@@ -253,6 +276,9 @@ pub struct PushEngine {
     baseline: HashMap<String, Baseline>,
     /// 上一次读到会话列表的时间（Unix 秒）。
     listed_at: Option<i64>,
+    /// 读不出联系人、会话列表可能缺少会话时，在那之前读到会话列表的时间（Unix 秒）；
+    /// 推送开始时就读不出来的，是开始的时间。
+    lacking_since: Option<i64>,
     /// 读到过的消息的键，不论推送了没有。
     seen: Recent,
     /// 推送过的撤回提示的键。与 `seen` 分开：提示可能写在被撤回的那一行上，键与那条消息相同。
@@ -292,6 +318,7 @@ impl PushEngine {
             hub,
             baseline: HashMap::new(),
             listed_at: None,
+            lacking_since: None,
             seen: Recent::default(),
             pushed_revokes: Recent::default(),
             recently_revoked: Recent::default(),
@@ -327,11 +354,11 @@ impl PushEngine {
     }
 
     /// 当前的会话列表；读不出来时为 `None`，给出警告（账号还没有配置好或没有会话表时不警告）。
-    fn sessions(&mut self) -> Option<Vec<Session>> {
-        match self.hub.chat_sessions_list() {
-            Ok(sessions) => {
+    fn sessions(&mut self) -> Option<Listed> {
+        match self.hub.session_list() {
+            Ok(list) => {
                 self.failures.read(Step::Sessions, "");
-                Some(sessions.iter().map(Session::from_listed).collect())
+                Some(list.into())
             }
             Err(e) => {
                 if e.code != "config_error" && !e.missing {
@@ -357,25 +384,29 @@ impl PushEngine {
         }
     }
 
-    /// 以 `sessions` 为基线：每个会话取它的最后时间与上一次基线中较晚的；第一次出现、又没有最后时间的会话用现在的时间。
-    fn set_baseline(&mut self, sessions: &[Session]) {
+    /// 以在 `now`（Unix 秒）读到的 `list` 为基线。
+    fn start(&mut self, list: &Listed, now: i64) {
+        self.listed_at = Some(now);
+        self.lacking_since = list.may_lack_chats.then_some(now);
+        self.set_baseline(&list.sessions, now);
+        self.baseline_ready = true;
+    }
+
+    /// 以 `sessions` 为基线：每个会话取它的最后时间与上一次基线中较晚的；第一次出现、又没有最后时间
+    /// （或读不出来）的会话用现在的时间 `now`。
+    fn set_baseline(&mut self, sessions: &[Session], now: i64) {
         let previous = std::mem::take(&mut self.baseline);
-        let now = chrono::Utc::now().timestamp();
         for s in sessions {
             if s.username.is_empty() {
                 continue;
             }
             let prev = previous.get(&s.username);
-            let initial = if s.last_timestamp > 0 {
-                s.last_timestamp
-            } else {
-                now
-            };
+            let last = s.last_timestamp.unwrap_or(0);
+            let initial = if last > 0 { last } else { now };
             self.baseline.insert(
                 s.username.clone(),
                 Baseline {
-                    last_timestamp: s
-                        .last_timestamp
+                    last_timestamp: last
                         .max(prev.map_or(0, |p| p.last_timestamp))
                         .max(if prev.is_some() { 0 } else { initial }),
                     unread_count: s.unread_count,
@@ -384,13 +415,34 @@ impl PushEngine {
         }
     }
 
+    /// 给没有基线、却不是在上一轮之后才有的会话补上基线，它在那之后的消息才是新消息：之前因为读不出联系人没有列出的，
+    /// 从那时（[`lacking_since`](Self::lacking_since)）起；读不出时间或未读数的，从上一次读到会话列表起。
+    /// 没有基线就读过、没读出来的不补。
+    fn add_baselines(&mut self, sessions: &[Session], round: Round) {
+        for s in sessions {
+            let id = &s.username;
+            if id.is_empty() || self.baseline.contains_key(id) || self.pending.contains_key(id) {
+                continue;
+            }
+            let unknown = s.last_timestamp.is_none() || s.unread_count.is_none();
+            let since = match self.lacking_since {
+                Some(since) if SessionList::depends_on_contacts(id) => since,
+                _ if unknown => round.listed,
+                _ => continue,
+            };
+            let baseline = Baseline {
+                last_timestamp: since,
+                unread_count: None,
+            };
+            self.baseline.insert(id.clone(), baseline);
+        }
+    }
+
     /// 读取会话列表作为基线，之后的新消息从这里算起；读不了时返回 `false`。
     pub fn bootstrap(&mut self) -> bool {
         match self.sessions() {
-            Some(s) => {
-                self.listed_at = Some(chrono::Utc::now().timestamp());
-                self.set_baseline(&s);
-                self.baseline_ready = true;
+            Some(list) => {
+                self.start(&list, chrono::Utc::now().timestamp());
                 true
             }
             None => false,
@@ -398,18 +450,20 @@ impl PushEngine {
     }
 
     /// 摘要的变化是否说明要查看这个会话的新消息：没有基线时要有未读数和最后时间；有基线时最后时间变新、未读数变化，
-    /// 或者摘要显示撤回。折叠的会话夹（`placeholder_foldgroup`）不看。
+    /// 或者摘要显示撤回，读不出时间或未读数时也查看，不知道它们变了没有。折叠的会话夹（`placeholder_foldgroup`）不看。
     fn should_inspect(&self, prev: Option<&Baseline>, s: &Session) -> bool {
         if s.username.is_empty() || s.username.to_lowercase().contains("placeholder_foldgroup") {
             return false;
         }
+        let (last, unread) = (s.last_timestamp, s.unread_count);
         let Some(prev) = prev else {
-            return s.unread_count > 0 && s.last_timestamp > 0;
+            return unread.is_some_and(|n| n > 0) && last.is_some_and(|t| t > 0);
         };
-        if is_revoke_session_summary(s) && s.last_timestamp >= prev.last_timestamp {
+        if is_revoke_session_summary(s) && last.is_some_and(|t| t >= prev.last_timestamp) {
             return true;
         }
-        s.last_timestamp > prev.last_timestamp || s.unread_count != prev.unread_count
+        last.is_none_or(|t| t > prev.last_timestamp)
+            || unread.is_none_or(|n| prev.unread_count != Some(n))
     }
 
     /// 摘要没变时扫描是否也读这个会话的最新消息：每个会话（包括私聊）都读。摘要可能漏掉消息，
@@ -418,7 +472,7 @@ impl PushEngine {
         if s.username.is_empty() || s.username.to_lowercase().contains("placeholder_foldgroup") {
             return false;
         }
-        prev.is_some() || s.last_timestamp > 0
+        prev.is_some() || s.last_timestamp.is_some_and(|t| t > 0)
     }
 
     /// 一轮检查，返回要广播的事件内容。`scan_message_backed` 时，摘要没变的会话也读最新消息。
@@ -431,20 +485,27 @@ impl PushEngine {
     /// 在时间 `now`（Unix 秒）的 [`Self::flush`]。
     fn flush_at(&mut self, scan_message_backed: bool, now: i64) -> Vec<Value> {
         let mut out = Vec::new();
-        let Some(sessions) = self.sessions() else {
+        let Some(list) = self.sessions() else {
             return out;
         };
+        if !self.baseline_ready {
+            self.start(&list, now);
+            return out;
+        }
+        let Listed {
+            sessions,
+            may_lack_chats,
+        } = list;
         let listed = self.listed_at.replace(now).unwrap_or(now);
         let round = Round {
             now,
             // 系统时间往回调过时，上一次可能比现在晚
             listed: listed.min(now),
         };
-        if !self.baseline_ready {
-            self.set_baseline(&sessions);
-            self.baseline_ready = true;
-            return out;
+        if may_lack_chats {
+            self.lacking_since.get_or_insert(round.listed);
         }
+        self.add_baselines(&sessions, round);
         self.forget_out_of_reach();
         let previous = self.baseline.clone();
         let mut candidate_ids: HashSet<String> = HashSet::new();
@@ -466,15 +527,16 @@ impl PushEngine {
                 .or_else(|| self.baseline.get(&s.username))
                 .copied();
             let was = self.pending.remove(&s.username).unwrap_or_default();
-            let mut visit = Visit::new(s, prev.as_ref(), was, round);
+            let mut visit = Visit::new(s, prev.as_ref(), was, self.round_of(s, round));
             match self.push_session_messages(s, prev.as_ref(), &mut visit, &mut out) {
                 Ok(result) => {
-                    self.update_inspected_baseline(s, previous.get(&s.username), &result);
+                    let prev = previous.get(&s.username);
+                    self.update_inspected_baseline(s, prev, &result, visit.unread);
                 }
                 // 基线不动，读出来之后从那里读起
                 Err(e) => {
                     self.warn_of_chat(Step::Messages, &s.username, &e);
-                    visit.leave_messages(s);
+                    visit.leave_messages();
                 }
             }
             if let Some(left) = visit.left() {
@@ -486,18 +548,37 @@ impl PushEngine {
                 continue;
             }
             let prev = previous.get(&s.username);
+            let last = s.last_timestamp.unwrap_or(0);
             self.baseline.insert(
                 s.username.clone(),
                 Baseline {
-                    last_timestamp: s.last_timestamp.max(prev.map_or(0, |p| p.last_timestamp)),
-                    unread_count: s.unread_count,
+                    last_timestamp: last.max(prev.map_or(0, |p| p.last_timestamp)),
+                    unread_count: s.unread_count.or(prev.and_then(|p| p.unread_count)),
                 },
             );
         }
         let listed: HashSet<&str> = sessions.iter().map(|s| s.username.as_str()).collect();
-        self.pending.retain(|id, _| listed.contains(id.as_str()));
-        self.failures.retain(|id| listed.contains(id));
+        // 读不出联系人时没有列出的，不知道还在不在
+        let may_be_listed = |id: &str| {
+            listed.contains(id) || (may_lack_chats && SessionList::depends_on_contacts(id))
+        };
+        self.pending.retain(|id, _| may_be_listed(id));
+        self.failures.retain(may_be_listed);
+        if !may_lack_chats {
+            self.lacking_since = None;
+        }
         out
+    }
+
+    /// 查看 `s` 的一轮：会话列表之前因为读不出联系人而可能缺少它时，上一次是在那之前。
+    fn round_of(&self, s: &Session, round: Round) -> Round {
+        let since = self
+            .lacking_since
+            .filter(|_| SessionList::depends_on_contacts(&s.username));
+        Round {
+            listed: since.map_or(round.listed, |since| since.min(round.listed)),
+            ..round
+        }
     }
 
     /// 忘掉从这一轮起不会再读到的消息。会话的基线只往后走，所以早于读新消息的起点（[`read_since`]）的不会再读到；
@@ -518,12 +599,14 @@ impl PushEngine {
         self.recently_revoked.forget_before(scanned);
     }
 
-    /// 查看过会话之后更新它的基线：要下一轮再查时保留上一次的基线，否则取上一次、当前和读到的最新时间中最晚的。
+    /// 查看过会话之后更新它的基线：要下一轮再查时保留上一次的基线，否则取上一次、当前和读到的最新时间中最晚的，
+    /// 以及未读数 `unread`（[`Visit::unread`]）。
     fn update_inspected_baseline(
         &mut self,
         s: &Session,
         prev: Option<&Baseline>,
         result: &PushResult,
+        unread: Option<i64>,
     ) {
         if s.username.is_empty() {
             return;
@@ -547,9 +630,9 @@ impl PushEngine {
             Baseline {
                 last_timestamp: next_ts,
                 unread_count: if result.retry {
-                    prev.map_or(0, |p| p.unread_count)
+                    prev.and_then(|p| p.unread_count)
                 } else {
-                    s.unread_count
+                    unread
                 },
             },
         );
@@ -1376,8 +1459,8 @@ mod tests {
     fn a_scan_reads_private_chats_whose_summary_did_not_change() {
         let session = |username: &str| Session {
             username: username.into(),
-            last_timestamp: 100,
-            unread_count: 0,
+            last_timestamp: Some(100),
+            unread_count: Some(0),
             last_msg_type: 1,
             summary: "hi".into(),
             display_name: String::new(),
@@ -1386,7 +1469,7 @@ mod tests {
         };
         let prev = Baseline {
             last_timestamp: 100,
-            unread_count: 0,
+            unread_count: Some(0),
         };
         for username in ["wxid_bob", "bob", "a@chatroom", "gh_x"] {
             assert!(
@@ -1414,7 +1497,7 @@ mod tests {
             PEER.into(),
             Baseline {
                 last_timestamp: 100,
-                unread_count: 0,
+                unread_count: Some(0),
             },
         );
         engine
@@ -1567,7 +1650,7 @@ mod tests {
             ROOM.into(),
             Baseline {
                 last_timestamp: 100,
-                unread_count: 0,
+                unread_count: Some(0),
             },
         );
         let pushed = engine.flush(false);
@@ -1625,7 +1708,7 @@ mod tests {
             ROOM.into(),
             Baseline {
                 last_timestamp: 100,
-                unread_count: 0,
+                unread_count: Some(0),
             },
         );
         let pushed = engine.flush(false);
@@ -1660,7 +1743,7 @@ mod tests {
             ROOM.into(),
             Baseline {
                 last_timestamp: 100,
-                unread_count: 0,
+                unread_count: Some(0),
             },
         );
         let pushed = engine.flush(false);
@@ -1724,7 +1807,7 @@ mod tests {
                 ROOM.into(),
                 Baseline {
                     last_timestamp: 100,
-                    unread_count: 0,
+                    unread_count: Some(0),
                 },
             );
             let pushed = engine.flush(false);
@@ -1811,7 +1894,7 @@ mod tests {
             PEER.into(),
             Baseline {
                 last_timestamp: now - 50,
-                unread_count: 2,
+                unread_count: Some(2),
             },
         );
         let pushed = engine.flush(false);
@@ -1822,7 +1905,7 @@ mod tests {
                 "对方撤回了一条消息，rawid：9999，内容为“未知内容”"
             )]
         );
-        assert_eq!(engine.baseline[PEER].unread_count, 1);
+        assert_eq!(engine.baseline[PEER].unread_count, Some(1));
         assert!(engine.flush(false).is_empty(), "pushed once");
     }
 
@@ -1866,7 +1949,7 @@ mod tests {
                 PEER.into(),
                 Baseline {
                     last_timestamp: 100,
-                    unread_count: 0,
+                    unread_count: Some(0),
                 },
             );
             assert_eq!(!engine.flush(false).is_empty(), pushed, "{mode} {list:?}");
@@ -1990,7 +2073,7 @@ mod tests {
                 PEER.into(),
                 Baseline {
                     last_timestamp: 100,
-                    unread_count: 0,
+                    unread_count: Some(0),
                 },
             );
             let first = engine.flush(false);
@@ -2040,7 +2123,7 @@ mod tests {
                 PEER.into(),
                 Baseline {
                     last_timestamp: 100,
-                    unread_count: 0,
+                    unread_count: Some(0),
                 },
             );
             let first = engine.flush(false);
@@ -2048,7 +2131,7 @@ mod tests {
             assert_eq!(texts, pushed, "case {i}");
             let after = engine.baseline[PEER];
             assert_eq!(
-                (after.last_timestamp, after.unread_count),
+                (after.last_timestamp, after.unread_count.unwrap()),
                 baseline,
                 "case {i}"
             );
@@ -2163,7 +2246,7 @@ mod tests {
             PEER.into(),
             Baseline {
                 last_timestamp: now - 60,
-                unread_count: 3,
+                unread_count: Some(3),
             },
         );
         assert_eq!(

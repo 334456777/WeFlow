@@ -10,9 +10,18 @@ use crate::output::captured;
 pub(super) const ME: &str = "wxid_me_ab12";
 pub(super) const BOB: &str = "wxid_bob";
 pub(super) const CAROL: &str = "wxid_carol";
-/// 会话都在的消息库。
+/// 企业微信联系人：它的会话按联系人的类型列出。
+pub(super) const CORP: &str = "corp@openim";
+/// 公众号：会话表里没有它，它的会话由联系人列出，时间和未读数由消息得出。
+pub(super) const NEWS: &str = "gh_news";
+/// 其他会话所在的消息库。
 pub(super) const MESSAGES: &str = "message/message_0.db";
+/// [`CORP`] 所在的消息库。
+pub(super) const CORP_MESSAGES: &str = "message/message_1.db";
+/// [`NEWS`] 所在的消息库。
+pub(super) const NEWS_MESSAGES: &str = "message/biz_message_0.db";
 pub(super) const SESSIONS: &str = "session/session.db";
+pub(super) const CONTACTS: &str = "contact/contact.db";
 
 /// 合成账号和推送它的引擎。
 pub(super) struct World {
@@ -32,14 +41,8 @@ impl World {
     ) -> Self {
         let root = TestDir::new(&format!("weflow-push-{tag}"));
         let fixture = Fixture::new(&root.path().join("data"), ME);
-        fixture.contact_db(
-            &[
-                ContactSpec::new(ME, 1, "Me"),
-                ContactSpec::new(BOB, 1, "Bob"),
-                ContactSpec::new(CAROL, 1, "Carol"),
-            ],
-            &[],
-        );
+        let ids: Vec<&str> = chats.iter().map(|chat| chat.0).collect();
+        know(&fixture, &ids);
         write(&fixture, chats);
         let ctx = crate::config::AppContext {
             home_dir: root.path().join("home"),
@@ -62,6 +65,12 @@ impl World {
             now: chrono::Utc::now().timestamp(),
             root,
         }
+    }
+
+    /// 换一个刚启动的引擎，以账号现在的内容为基线。
+    pub(super) fn restart(&mut self) {
+        self.engine = PushEngine::new(self.engine.hub.clone());
+        assert!(self.engine.bootstrap());
     }
 
     /// 弄坏 `rel` 处除第一页以外的每一页，返回原来的内容。
@@ -91,17 +100,41 @@ impl World {
     }
 }
 
+/// 写入联系人：账号自己、Bob、Carol，以及 `ids` 中的企业微信联系人和公众号。
+pub(super) fn know(f: &Fixture, ids: &[&str]) {
+    let mut contacts = vec![
+        ContactSpec::new(ME, 1, "Me"),
+        ContactSpec::new(BOB, 1, "Bob"),
+        ContactSpec::new(CAROL, 1, "Carol"),
+    ];
+    for (id, local_type, name) in [(CORP, 5, "Corp"), (NEWS, 1, "News")] {
+        if ids.contains(&id) {
+            contacts.push(ContactSpec::new(id, local_type, name));
+        }
+    }
+    f.contact_db(&contacts, &[]);
+}
+
 /// 写入会话列表和各会话的消息。
 pub(super) fn write(f: &Fixture, chats: &[(&'static str, i64, Vec<MsgSpec>)]) {
     list(f, chats);
-    let messages: Vec<_> = chats.iter().map(|chat| (chat.0, chat.2.clone())).collect();
-    f.message_shard(0, &messages);
+    let mut others = Vec::new();
+    for (id, _, messages) in chats {
+        let chat = (*id, messages.clone());
+        match *id {
+            CORP => f.message_shard(1, &[chat]),
+            NEWS => f.biz_message_db(0, &[chat]),
+            _ => others.push(chat),
+        }
+    }
+    f.message_shard(0, &others);
 }
 
-/// 写入会话列表。
+/// 写入会话列表，[`NEWS`] 不在其中。
 pub(super) fn list(f: &Fixture, chats: &[(&'static str, i64, Vec<MsgSpec>)]) {
     let sessions: Vec<SessionSpec<'_>> = chats
         .iter()
+        .filter(|chat| chat.0 != NEWS)
         .map(|(id, unread, messages)| SessionSpec {
             username: id,
             summary: messages.last().map_or("", |m| m.content.as_str()),

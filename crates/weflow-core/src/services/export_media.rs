@@ -1035,10 +1035,8 @@ impl ServiceHub {
         let sessions: Vec<String> = match session {
             Some(s) => vec![s.to_string()],
             None => {
-                // 会话列表供显示用，读不出联系人时照样列出，只是没有由联系人得出的公众号等会话：
-                // 导出不能悄悄少这些会话（#1534）
-                read_or_absent(wcdb.contacts_maybe_special())?;
-                let sessions = self.sessions_with(&wcdb)?;
+                // 读不出联系人时，会话列表照样列出其余的会话，导出不能悄悄少会话（#1534）
+                let sessions = self.sessions_with(&wcdb)?.complete()?;
                 sessions.into_iter().map(|s| s.username).collect()
             }
         };
