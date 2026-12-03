@@ -1,7 +1,7 @@
 //! 汇总几种 app 消息（`<type>`）的 XML 里哪些元素有值，判断一种不在类型表里的消息（`weflow db check` 列出的）是什么。
 //! 用法：`app_type_probe <config.json> <type>...`
 //!
-//! 打印一个 JSON 对象，每种 `<type>` 一项：条数，`local_type` 是 49 还是 `(<type> << 32) | 49`，回复的条数，
+//! 打印一个 JSON 对象，每种 `<type>` 一项：条数，`local_type` 的高 32 位存的是什么 `<type>`，回复的条数，
 //! 每个元素有值的消息的比例，标题和描述的长度，以及几个地址元素里的域名：
 //! 只列 `qq.com` 及其子域，其余的归为 `other`。
 //!
@@ -120,8 +120,9 @@ fn host_of(url: &str) -> Option<&str> {
 #[derive(Default)]
 struct Kind {
     n: u64,
-    /// `local_type` 的高 32 位存有 `<type>` 的条数。
-    kept: u64,
+    /// `local_type` 的高 32 位存的 `<type>`（49 本身为 0）到条数：与 XML 里第一个 `<type>` 不同时，
+    /// 那个 `<type>` 属于 `<appmsg>` 里的别的元素。
+    kept: BTreeMap<i64, u64>,
     /// 带 `<refermsg>`（回复别的消息）的条数。
     replies: u64,
     /// 元素名到带值的条数。
@@ -136,7 +137,7 @@ impl Kind {
     /// `xml` 是去掉其中别的消息之后的，`reply` 是原来有没有 `<refermsg>`。
     fn add(&mut self, local_type: i64, xml: &str, reply: bool) {
         self.n += 1;
-        self.kept += u64::from(local_type >> 32 != 0);
+        *self.kept.entry(local_type >> 32).or_default() += 1;
         self.replies += u64::from(reply);
         for name in element_names(&without_cdata(xml)) {
             if element(xml, &name).is_some_and(|v| !v.is_empty()) {
@@ -172,7 +173,7 @@ impl Kind {
             .collect();
         json!({
             "n": self.n,
-            "kept_in_local_type": self.kept,
+            "kept_in_local_type": self.kept.iter().map(|(ty, n)| (ty.to_string(), json!(n))).collect::<Map<_, _>>(),
             "replies": self.replies,
             "filled": filled,
             "title_chars": quantiles(self.titles.clone()),
@@ -269,7 +270,7 @@ mod tests {
         );
         let out = kind.report();
         assert_eq!(out["n"], 2);
-        assert_eq!(out["kept_in_local_type"], 1);
+        assert_eq!(out["kept_in_local_type"], json!({"0": 1, "92": 1}));
         assert_eq!(out["replies"], 1);
         assert_eq!(out["filled"]["title"], 1.0);
         assert!(out["filled"].get("des").is_none());
