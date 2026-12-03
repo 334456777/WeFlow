@@ -255,7 +255,9 @@ impl Account {
         } else if let Ok(want) = usize::try_from(want) {
             rows.truncate(want);
         }
-        debug_assert!(rows.iter().all(|r| {
+        // `sort_seq` 存成其他类型的行在索引里的位置与它的排序键（`sort_seq` 读作缺失）不同，不一定在这一侧：
+        // 实数混在整数中间，每翻一页都要读完整个索引才找得到它们，所以不另外处理（#1645）
+        debug_assert!(rows.iter().filter(|r| !r.unreadable).all(|r| {
             let k = r.key();
             if older {
                 k < pos.key() || (k == pos.key() && r.shard > pos.shard)
@@ -662,7 +664,65 @@ mod tests {
         }
     }
 
-    /// 给了时间范围的任何一端，发送时间缺失或为负的消息都不列出：按类型的页与游标相同（#1534、#1633）。
+    /// 会话里有 `sort_seq` 存成其他类型的行时，从任意一条消息（包括这样的行）翻页照样读得出来：不限条数时，
+    /// 别的行按聊天窗口的顺序列出，不重不漏（#1645）。
+    #[test]
+    fn rows_with_an_odd_sort_seq_do_not_disturb_the_others() {
+        for (tag, odd) in [
+            ("real", "2500.5"),
+            ("negative-real", "-2500.5"),
+            ("text", "'x'"),
+            ("blob", "x'31'"),
+        ] {
+            let mut rows: Vec<(i64, String, String)> = (1..=6)
+                .map(|i| (i, (i * 1000).to_string(), i.to_string()))
+                .collect();
+            rows.push((7, "null".to_string(), "4".to_string()));
+            // 按发送时间排在最新的、中间的和最旧的
+            for (id, time) in [(8, 9), (9, 3), (10, 0)] {
+                rows.push((id, odd.to_string(), time.to_string()));
+            }
+            let (_dir, acct) = keyed_account(&format!("odd-seq-{tag}"), &[rows]);
+            let tables = acct.message_tables("wxid_bob").unwrap();
+            let plain = |rows: &[MsgRow]| {
+                let plain = rows.iter().filter(|r| r.local_id < 8);
+                plain.map(MsgRow::key).collect::<Vec<_>>()
+            };
+            let every = acct.newest_rows(&tables, 0, 0).unwrap();
+            assert_eq!(every.len(), 10, "{tag}");
+            let listed = plain(&every);
+            assert_eq!(listed.len(), 7, "{tag}");
+            for r in &every {
+                let at = listed.partition_point(|k| *k > r.key());
+                let after = listed.partition_point(|k| *k >= r.key());
+                for limit in 0..=10 {
+                    let older = acct
+                        .messages_from("wxid_bob", limit, PageFrom::Before(r.pos()))
+                        .unwrap();
+                    let newer = acct
+                        .messages_from("wxid_bob", limit, PageFrom::After(r.pos()))
+                        .unwrap();
+                    let (older, newer) = (plain(&older), plain(&newer));
+                    if limit == 0 {
+                        assert_eq!(older, listed[after..], "{tag} before {}", r.local_id);
+                        assert_eq!(newer, listed[..at], "{tag} after {}", r.local_id);
+                    }
+                    // 有条数的页里，存成其他类型的行会占去别的行的位置，列出的别的行仍在这一侧，顺序不变
+                    for (page, side) in [(older, &listed[after..]), (newer, &listed[..at])] {
+                        assert!(page.windows(2).all(|w| w[0] > w[1]), "{tag} {limit}");
+                        assert!(page.iter().all(|k| side.contains(k)), "{tag} {limit}");
+                    }
+                }
+                let typed = acct
+                    .typed_before(&tables, &[1], Some((r.pos(), Ties::None)), (0, 0), None, -1)
+                    .unwrap();
+                assert_eq!(plain(&typed), listed[after..], "{tag} {}", r.local_id);
+            }
+        }
+    }
+
+    /// 给了时间范围的任何一端，发送时间缺失、为负或不是整数的消息都不列出：按类型的页与游标相同
+    /// （#1534、#1633、#1645）。
     #[test]
     fn a_range_with_one_end_leaves_out_the_messages_without_a_usable_time() {
         let row = |id: i64, seq: &str, create: &str| (id, seq.to_string(), create.to_string());
@@ -674,13 +734,16 @@ mod tests {
             row(5, "8000", "-8"),
             row(6, "null", "0"),
             row(7, "0", "7"),
+            row(8, "6500", "'x'"),
+            row(9, "6000", "5.5"),
+            row(10, "null", "x'36'"),
         ];
         let (_dir, acct) = keyed_account("one-end", &[shard]);
         let tables = acct.message_tables("wxid_bob").unwrap();
         let ids = |rows: &[MsgRow]| rows.iter().map(|r| r.local_id).collect::<Vec<_>>();
         for ((begin, end), want) in [
-            ((0, 0), &[3, 5, 7, 1, 6, 2, 4][..]),
-            ((-9, -9), &[3, 5, 7, 1, 6, 2, 4]),
+            ((0, 0), &[3, 5, 7, 8, 9, 1, 10, 6, 2, 4][..]),
+            ((-9, -9), &[3, 5, 7, 8, 9, 1, 10, 6, 2, 4]),
             ((0, 6), &[1, 6]),
             ((-9, 6), &[1, 6]),
             ((0, 100), &[7, 1, 6]),
@@ -704,6 +767,9 @@ mod tests {
                 .unwrap();
             assert_eq!(cursor.page(0).unwrap(), typed, "{begin} to {end}");
         }
+        let since = |time| ids(&acct.messages_where("wxid_bob", time, "1", 50).unwrap());
+        assert_eq!(since(0), [6, 1, 7]);
+        assert_eq!(since(6), [7]);
     }
 
     /// `sort_seq` 为负的行，以及没有 `sort_seq`、发送时间为负的行：不限最早的位置时，按类型的页全部列出它们，

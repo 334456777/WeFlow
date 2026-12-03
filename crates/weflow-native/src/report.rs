@@ -13,7 +13,7 @@ use rusqlite::Row;
 use crate::cell::{int_of, text_of};
 use crate::db::Account;
 use crate::msg::MsgTable;
-use crate::msg_row::{range_sql, sort_key, SortKey};
+use crate::msg_row::{range_sql, sent_sql, sort_key, SortKey};
 use crate::quote::{reply_text, QUOTE};
 
 mod annual;
@@ -206,10 +206,11 @@ impl Account {
              date(m.create_time, 'unixepoch', 'localtime') as d, \
              cast(julianday(date(m.create_time, 'unixepoch', 'localtime')) + 0.5 as integer) as dn, \
              case when m.local_type in ({TEXT}, {QUOTE}) then m.message_content end as c \
-             from \"{table}\" m where m.create_time > 0{range}",
+             from \"{table}\" m where {timed}{range}",
             h = local("%H"),
             w = local("%w"),
-            table = t.table
+            table = t.table,
+            timed = sent_sql("m.create_time")
         );
         self.query_as(&t.db, &sql, &[], |_| {
             |row: &Row<'_>| {

@@ -7,8 +7,8 @@
 use std::fs::File;
 use std::path::Path;
 
-use super::{main_stamp, read_at, sibling, wal_header};
-use super::{CipherFile, MainStamp, ShmState, PAGE_SIZE, WAL_HEADER};
+use super::{main_stamp, read_at, sibling};
+use super::{CipherFile, MainStamp, ShmState, WalHead, PAGE_SIZE};
 
 /// 快照上的一次读取失败。
 #[derive(Debug)]
@@ -69,11 +69,12 @@ impl ReadFailure {
     }
 }
 
-/// 某一刻的数据库文件，变了就不相等。WAL 只看头（代次）、不看大小：微信追加的帧不改写已有的页。
+/// 某一刻的数据库文件，变了就不相等；系统读不出来的为 `None`。WAL 只看头（代次）、不看大小：
+/// 微信追加的帧不改写已有的页。
 #[derive(Debug, PartialEq, Eq)]
 struct FileState {
     main: Option<MainStamp>,
-    wal: Option<Option<[u8; WAL_HEADER]>>,
+    wal: Option<WalHead>,
     index: Option<ShmState>,
 }
 
@@ -82,7 +83,7 @@ impl FileState {
     fn of(path: &Path) -> Self {
         Self {
             main: File::open(path).ok().as_ref().and_then(main_stamp),
-            wal: wal_header(&sibling(path, "-wal")),
+            wal: WalHead::read(&sibling(path, "-wal")).ok(),
             index: File::open(sibling(path, "-shm")).ok().and_then(|shm| {
                 let mut head = [0u8; 136];
                 read_at(&shm, &mut head, 0).ok()?;

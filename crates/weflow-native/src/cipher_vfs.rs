@@ -11,7 +11,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::ffi::{c_char, c_int, c_void, CStr};
-use std::fs::{self, File};
+use std::fs::File;
 use std::ops::ControlFlow;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
@@ -27,9 +27,12 @@ use crate::shared_file::SharedFile;
 use crate::sqlcipher::{self, PageCipher, PAGE_SIZE};
 
 mod failure;
+mod first_page;
+mod wal;
 
 pub(crate) use failure::Failing;
 use failure::ReadFailure;
+use wal::{WalAtOpen, WalHead};
 
 const VFS_NAME: &CStr = c"weflow-cipher";
 /// 快照在 VFS 中登记的名字的前缀（这些名字不是路径）。
@@ -71,20 +74,6 @@ fn sibling(path: &Path, suffix: &str) -> PathBuf {
     let mut os = path.as_os_str().to_os_string();
     os.push(suffix);
     PathBuf::from(os)
-}
-
-/// WAL 头的字节数。
-const WAL_HEADER: usize = 32;
-
-/// 另外打开 `path` 处的 WAL，读出它的头：无法读取时为 `None`，文件比一个头还短时为 `Some(None)`。
-fn wal_header(path: &Path) -> Option<Option<[u8; WAL_HEADER]>> {
-    use std::io::Read;
-    let mut header = [0u8; WAL_HEADER];
-    match File::open(path).ok()?.read_exact(&mut header) {
-        Ok(()) => Some(Some(header)),
-        Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => Some(None),
-        Err(_) => None,
-    }
 }
 
 // ───────────────────────────── 变化检查 ─────────────────────────────
@@ -375,14 +364,6 @@ impl Chunk {
     }
 }
 
-/// 快照打开时它的 WAL 的状态。
-enum WalAtOpen {
-    /// 已打开，带有打开时的大小和时间。
-    Held(SharedFile, Option<MainStamp>),
-    /// 这个路径上当时没有 WAL。
-    Missing(PathBuf),
-}
-
 /// 一个文件最近读取的原始块，最多 [`CHUNKS_KEPT`] 个；`order` 按从旧到新的顺序列出 `chunks` 中的每个块，各一次。
 #[derive(Default)]
 struct ChunkCache {
@@ -405,6 +386,11 @@ impl ChunkCache {
     }
 }
 
+/// 打开文件时，在第 `attempt` 次（从 1 起）重试之前等一会儿。
+fn pause(attempt: u64) {
+    std::thread::sleep(std::time::Duration::from_millis(20 * attempt));
+}
+
 impl CipherFile {
     /// 打开 `path`（连同它的 `-wal`）供按需读取。调用方已经为这个文件派生过密钥（盐相同）时传入 `cipher` 复用，
     /// 省去较慢的密钥派生。
@@ -412,7 +398,8 @@ impl CipherFile {
     /// # Errors
     ///
     /// 主文件无法读取或不到一页、`raw_key` 解不开第 1 页、页数超出 SQLite 能编号的范围，
-    /// 或者 5 次尝试中文件一直在变化（WAL 被写入或重置、checkpoint 正在进行）时返回错误。
+    /// 或者 5 次尝试中 WAL 一直读不出来，或文件一直在变化（WAL 被写入或重置、checkpoint 正在进行）时返回错误。
+    /// 第 1 页正在被改写的不算解不开（#1644）。
     pub fn open(path: &Path, raw_key: &[u8; 32], cipher: Option<Arc<PageCipher>>) -> Result<Self> {
         let mut cipher = cipher;
         let mut attempt = 0;
@@ -423,7 +410,7 @@ impl CipherFile {
                 ControlFlow::Continue(_) => {}
             }
             attempt += 1;
-            std::thread::sleep(std::time::Duration::from_millis(20 * attempt));
+            pause(attempt);
         }
     }
 
@@ -450,16 +437,15 @@ impl CipherFile {
                 .ok()
                 .and_then(|()| ShmState::parse(&b))
         });
-        let wal_file = File::open(&wal_path).ok();
-        let wal_stamp_at_open = wal_file.as_ref().and_then(held_stamp);
-        let wal = wal_file.as_ref().and_then(|mut f| {
-            let mut bytes = Vec::new();
-            std::io::Read::read_to_end(&mut f, &mut bytes)
-                .ok()
-                .map(|_| bytes)
-        });
-        let mut first = vec![0u8; PAGE_SIZE];
-        read_at(&file, &mut first, 0).map_err(|e| {
+        // 读不出来的 WAL 可能稍后读得出来（如杀毒软件检查它时）
+        let unreadable = |e: &std::io::Error| {
+            ControlFlow::Continue(anyhow!(ReadFailure::unreadable(&wal_path, e).why))
+        };
+        let (wal_at_open, wal) = match WalAtOpen::read(&wal_path) {
+            Ok(read) => read,
+            Err(e) => return Ok(unreadable(&e)),
+        };
+        let first = first_page::read(&file).map_err(|e| {
             let why = if e.kind() == std::io::ErrorKind::UnexpectedEof {
                 format!("{} is smaller than one page", path.display())
             } else {
@@ -467,10 +453,17 @@ impl CipherFile {
             };
             anyhow::Error::from(e).context(why)
         })?;
+        let overlay = sqlcipher::wal_overlay(wal.as_deref());
         let c = match cipher {
             Some(c) => c.clone(),
             None => {
-                let c = sqlcipher::shared_cipher(&first, raw_key).with_context(|| {
+                // 没有通过校验的第 1 页可能正在被改写：微信从 WAL 写回它时，WAL 里还有完整的副本
+                let confirm = |c: &PageCipher| {
+                    let copy = wal.as_deref().zip(overlay.pages.get(&1));
+                    copy.is_some_and(|(wal, &at)| c.verify(1, &wal[at..at + PAGE_SIZE]).is_ok())
+                        || first_page::settles(&first, c, || first_page::read(&file), pause)
+                };
+                let c = sqlcipher::shared_cipher(&first, raw_key, confirm).with_context(|| {
                     format!(
                         "cannot decrypt {} with the configured database key",
                         path.display()
@@ -480,7 +473,6 @@ impl CipherFile {
                 c
             }
         };
-        let overlay = sqlcipher::wal_overlay(wal.as_deref());
         let total_pages = sqlcipher::total_pages(len, overlay.db_pages);
         let mut wal_pages = HashMap::with_capacity(overlay.pages.len());
         if let Some(wal) = &wal {
@@ -496,7 +488,7 @@ impl CipherFile {
             None => c.decrypt_page(1, &first, &mut page1),
         };
         if let Err(e) = decrypted {
-            // 复制 WAL 时它正在被写入
+            // 读第 1 页或复制 WAL 时它正在被写入
             let e = e.context(format!("cannot decrypt page 1 of {}", path.display()));
             return Ok(ControlFlow::Continue(e));
         }
@@ -511,10 +503,10 @@ impl CipherFile {
             stamp_at_open,
         };
         // 读索引和读 WAL 之间 WAL 被重置的话，WAL 头里的盐会不同。
-        let wal_stable = wal_header(&wal_path)
-            == wal
-                .as_deref()
-                .map(|w| w.first_chunk::<WAL_HEADER>().copied());
+        let wal_stable = match WalHead::read(&wal_path) {
+            Ok(head) => head == WalHead::from(wal.as_deref()),
+            Err(e) => return Ok(unreadable(&e)),
+        };
         // 正在处理快照不持有的帧的 checkpoint 可能在改写主文件的页：等它完成（第 4 次尝试起不再等）。
         // 其他情况都可以从这里开始，之后的变化由 `ChangeGuard` 监视。
         let index_ok = match &at_open {
@@ -537,10 +529,7 @@ impl CipherFile {
             total_pages,
             page1: page1.into_boxed_slice(),
             wal_pages,
-            wal: match wal_file {
-                Some(file) => WalAtOpen::Held(SharedFile::new(file), wal_stamp_at_open),
-                None => WalAtOpen::Missing(wal_path),
-            },
+            wal: wal_at_open,
             chunks: Mutex::default(),
             guard,
             stale: AtomicBool::new(false),
@@ -554,11 +543,7 @@ impl CipherFile {
     /// 而每次读取之前都要检查快照）；打开时不存在的 WAL 按名字查找。此后被删除的 WAL 算作有变化，
     /// 因为它的路径上可能已经有了新的 WAL（#1153）。
     pub fn unchanged(&self) -> bool {
-        self.file.with(main_stamp) == self.guard.stamp_at_open
-            && match &self.wal {
-                WalAtOpen::Held(file, stamp) => stamp.is_some() && file.with(held_stamp) == *stamp,
-                WalAtOpen::Missing(path) => fs::metadata(path).is_err(),
-            }
+        self.file.with(main_stamp) == self.guard.stamp_at_open && self.wal.unchanged()
     }
 
     /// 解密这个文件的页所用的密钥，供打开下一个快照时使用，不必重新派生。
@@ -1218,6 +1203,8 @@ unsafe extern "C" fn io_device_characteristics(_: *mut ffi::sqlite3_file) -> c_i
 )]
 mod tests {
     use super::*;
+    use std::fs;
+
     use crate::sqlcipher::testutil::{
         encrypt_db, encrypt_page, encrypt_wal, encrypted_wal_header, plain_db, push_wal_frame, KEY,
         SALT,
@@ -1598,21 +1585,6 @@ mod tests {
         // 从那里倒着读：一次校验四页，即这一页和它前面的三页
         read(39).unwrap();
         assert!((36..=40).all(checked) && !checked(35));
-    }
-
-    #[test]
-    fn a_wal_header_is_read_without_the_rest() {
-        let dir = temp_dir("wal-header");
-        let path = dir.join("a.db-wal");
-        assert_eq!(wal_header(&path), None, "no file");
-        fs::write(&path, [1u8; 10]).unwrap();
-        assert_eq!(wal_header(&path), Some(None), "shorter than a header");
-        let wal: Vec<u8> = (0..100).collect();
-        fs::write(&path, &wal).unwrap();
-        assert_eq!(
-            wal_header(&path),
-            Some(wal.first_chunk::<WAL_HEADER>().copied())
-        );
     }
 
     #[test]

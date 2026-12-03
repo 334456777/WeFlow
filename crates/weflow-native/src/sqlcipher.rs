@@ -245,8 +245,12 @@ fn hmac_failed(pgno: u32) -> anyhow::Error {
     anyhow!("HMAC check failed for page {pgno}: wrong key, or the page is corrupt")
 }
 
-/// 较快的密钥检查：派生密钥，再校验 `db` 的第 1 页。
-fn verify_key(db: &[u8], raw_key: &[u8; 32]) -> Result<PageCipher> {
+/// 较快的密钥检查：派生密钥，再校验 `db` 的第 1 页；这一页没有通过校验时由 `confirm` 判断密钥对不对。
+fn verify_key(
+    db: &[u8],
+    raw_key: &[u8; 32],
+    confirm: impl FnOnce(&PageCipher) -> bool,
+) -> Result<PageCipher> {
     if db.len() < PAGE_SIZE {
         bail!("file is smaller than one page: {} bytes", db.len());
     }
@@ -254,8 +258,10 @@ fn verify_key(db: &[u8], raw_key: &[u8; 32]) -> Result<PageCipher> {
         bail!("file is a plain SQLite database, not an encrypted one");
     }
     let cipher = PageCipher::derive(raw_key, &db[..SALT_LEN]);
-    check_page1(&cipher, db)?;
-    Ok(cipher)
+    match check_page1(&cipher, db) {
+        Err(e) if !confirm(&cipher) => Err(e),
+        _ => Ok(cipher),
+    }
 }
 
 fn check_page1(cipher: &PageCipher, db: &[u8]) -> Result<()> {
@@ -268,7 +274,10 @@ fn check_page1(cipher: &PageCipher, db: &[u8]) -> Result<()> {
 /// 表或槽的锁中毒后照常使用：持有锁的线程 panic 时不会留下改了一半的数据。表只会整项增加或整个清空，
 /// 两种结果都是有效的缓存；槽只在密钥校验通过后写入一次，所以其中要么没有密钥，要么是校验过的密钥。
 /// 中毒后如果改为报错，这个进程此后每次打开这个数据库都会失败。
-type Derived = HashMap<([u8; 32], [u8; SALT_LEN]), Arc<Mutex<Option<Arc<PageCipher>>>>>;
+type Derived = HashMap<([u8; 32], [u8; SALT_LEN]), KeySlot>;
+
+/// 一组原始密钥和盐的密钥：派生期间锁着，校验通过之前为 `None`。
+pub(crate) type KeySlot = Arc<Mutex<Option<Arc<PageCipher>>>>;
 
 static DERIVED: OnceLock<Mutex<Derived>> = OnceLock::new();
 
@@ -338,9 +347,10 @@ fn verify_key_with(
     imported: Option<&Imported>,
     db: &[u8],
     raw_key: &[u8; 32],
+    confirm: impl FnOnce(&PageCipher) -> bool,
 ) -> Result<PageCipher> {
     let Some(&salt) = db.first_chunk::<SALT_LEN>() else {
-        return verify_key(db, raw_key); // 由它报告哪里不对
+        return verify_key(db, raw_key, confirm); // 由它报告哪里不对
     };
     if let Some(enc_key) = imported.and_then(|keys| keys.get(&(fingerprint(raw_key), salt))) {
         let cipher = PageCipher::from_enc_key(*enc_key, &salt);
@@ -348,7 +358,20 @@ fn verify_key_with(
             return Ok(cipher);
         }
     }
-    verify_key(db, raw_key)
+    verify_key(db, raw_key, confirm)
+}
+
+/// 原始密钥 `raw_key` 和盐 `salt` 的 [`KeySlot`]。
+pub(crate) fn key_slot(raw_key: &[u8; 32], salt: [u8; SALT_LEN]) -> KeySlot {
+    let mut all = DERIVED
+        .get_or_init(Default::default)
+        .lock()
+        // 锁中毒不会让表残缺（见 `Derived`）
+        .unwrap_or_else(|e| e.into_inner());
+    if all.len() >= MAX_DERIVED && !all.contains_key(&(*raw_key, salt)) {
+        all.clear();
+    }
+    all.entry((*raw_key, salt)).or_default().clone()
 }
 
 /// `verify_key` 得到的页密钥，每个进程对每组原始密钥和盐只派生一次。
@@ -357,32 +380,29 @@ fn verify_key_with(
 /// 一个线程请求另一个线程正在派生的密钥时，等它派生完，不重复派生；
 /// 启动这个进程的进程交来的密钥（[`import_keys`]）完全不用派生。
 ///
+/// `db` 的第 1 页可能正在被改写：刚派生出的密钥没有通过它的校验时，由 `confirm` 用别的办法判断这个密钥对不对。
+/// 已经派生过的密钥不再校验。
+///
 /// # Errors
 ///
-/// `db` 不到一页、是未加密的 SQLite 数据库，或者 `raw_key` 通不过第 1 页的校验时返回错误。
-pub fn shared_cipher(db: &[u8], raw_key: &[u8; 32]) -> Result<Arc<PageCipher>> {
+/// `db` 不到一页、是未加密的 SQLite 数据库，或者 `raw_key` 通不过第 1 页的校验、`confirm` 也不认可时返回错误。
+pub fn shared_cipher(
+    db: &[u8],
+    raw_key: &[u8; 32],
+    confirm: impl FnOnce(&PageCipher) -> bool,
+) -> Result<Arc<PageCipher>> {
     if db.len() < PAGE_SIZE || &db[..SQLITE_MAGIC.len()] == SQLITE_MAGIC {
-        return verify_key(db, raw_key).map(Arc::new); // 由它报告哪里不对
+        return verify_key(db, raw_key, confirm).map(Arc::new); // 由它报告哪里不对
     }
     let mut salt = [0u8; SALT_LEN];
     salt.copy_from_slice(&db[..SALT_LEN]);
-    let slot = {
-        let mut all = DERIVED
-            .get_or_init(Default::default)
-            .lock()
-            // 锁中毒不会让表残缺（见 `Derived`）
-            .unwrap_or_else(|e| e.into_inner());
-        if all.len() >= MAX_DERIVED && !all.contains_key(&(*raw_key, salt)) {
-            all.clear();
-        }
-        all.entry((*raw_key, salt)).or_default().clone()
-    };
+    let slot = key_slot(raw_key, salt);
     // 锁中毒后槽里要么为空，要么是校验过的密钥（见 `Derived`）
     let mut slot = slot.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(cipher) = slot.as_ref() {
         return Ok(cipher.clone());
     }
-    let cipher = Arc::new(verify_key_with(IMPORTED.get(), db, raw_key)?);
+    let cipher = Arc::new(verify_key_with(IMPORTED.get(), db, raw_key, confirm)?);
     *slot = Some(cipher.clone());
     Ok(cipher)
 }
@@ -790,6 +810,11 @@ mod tests {
     use super::*;
     use rusqlite::Connection;
 
+    /// 没有通过第 1 页校验的密钥就是不对的密钥。
+    fn refuse(_: &PageCipher) -> bool {
+        false
+    }
+
     fn rows_of(image: Vec<u8>) -> Vec<String> {
         let mut conn = Connection::open_in_memory().unwrap();
         let n = image.len();
@@ -806,7 +831,7 @@ mod tests {
     fn roundtrip_decrypts_and_queries() {
         let cipher = PageCipher::derive(&KEY, &SALT);
         let enc = encrypt_db(&plain_db(&["alpha", "beta"]), &cipher);
-        let derived = verify_key(&enc, &KEY).unwrap();
+        let derived = verify_key(&enc, &KEY, refuse).unwrap();
         assert_eq!(
             rows_of(decrypt_database(&enc, None, &derived).unwrap()),
             ["alpha", "beta"]
@@ -834,11 +859,26 @@ mod tests {
     }
 
     #[test]
+    fn a_key_confirmed_another_way_is_kept() {
+        let raw = [5u8; 32];
+        let mut enc = encrypt_db(&plain_db(&["x"]), &PageCipher::derive(&raw, &SALT));
+        let whole = enc[..PAGE_SIZE].to_vec();
+        enc[100] ^= 1;
+        assert!(shared_cipher(&enc, &raw, refuse).is_err());
+        let confirmed = shared_cipher(&enc, &raw, |c| c.verify(1, &whole).is_ok()).unwrap();
+        let kept = shared_cipher(&enc, &raw, |_| panic!("the key is known")).unwrap();
+        assert!(Arc::ptr_eq(&confirmed, &kept));
+        // 通过了校验的，不问 `confirm`
+        let other = encrypt_db(&plain_db(&["x"]), &PageCipher::derive(&[6; 32], &SALT));
+        shared_cipher(&other, &[6; 32], |_| panic!("page 1 is whole")).unwrap();
+    }
+
+    #[test]
     fn keys_are_derived_once_per_key_and_salt() {
         let enc = encrypt_db(&plain_db(&["x"]), &PageCipher::derive(&[3u8; 32], &SALT));
         let first = std::thread::scope(|s| {
             let all: Vec<_> = (0..4)
-                .map(|_| s.spawn(|| shared_cipher(&enc, &[3u8; 32]).unwrap()))
+                .map(|_| s.spawn(|| shared_cipher(&enc, &[3u8; 32], refuse).unwrap()))
                 .collect();
             let all: Vec<_> = all.into_iter().map(|h| h.join().unwrap()).collect();
             assert!(all.iter().all(|c| Arc::ptr_eq(c, &all[0])));
@@ -846,12 +886,12 @@ mod tests {
         });
         assert!(Arc::ptr_eq(
             &first,
-            &shared_cipher(&enc, &[3u8; 32]).unwrap()
+            &shared_cipher(&enc, &[3u8; 32], refuse).unwrap()
         ));
         // 错误的密钥会被检查出来，不会保留
-        assert!(shared_cipher(&enc, &[4u8; 32]).is_err());
-        assert!(shared_cipher(&enc, &[4u8; 32]).is_err());
-        assert!(shared_cipher(&plain_db(&["x"]), &[3u8; 32]).is_err());
+        assert!(shared_cipher(&enc, &[4u8; 32], refuse).is_err());
+        assert!(shared_cipher(&enc, &[4u8; 32], refuse).is_err());
+        assert!(shared_cipher(&plain_db(&["x"]), &[3u8; 32], refuse).is_err());
     }
 
     #[test]
@@ -861,7 +901,7 @@ mod tests {
         let enc = encrypt_db(&plain_db(&["x"]), &real);
 
         // 进程派生的密钥可以导出，读回来与原来相同
-        shared_cipher(&enc, &raw).unwrap();
+        shared_cipher(&enc, &raw, refuse).unwrap();
         let exported = export_keys();
         assert_eq!(exported.len() % RECORD, 0);
         let keys = parse_keys(&exported);
@@ -873,13 +913,13 @@ mod tests {
         let other = [12u8; 32];
         let mut handed = Imported::new();
         handed.insert((fingerprint(&other), SALT), real.enc_key);
-        let taken = verify_key_with(Some(&handed), &enc, &other).unwrap();
+        let taken = verify_key_with(Some(&handed), &enc, &other, refuse).unwrap();
         assert_eq!(taken.mac_key, real.mac_key);
         // 打不开文件的密钥会重新派生，所以错误的原始密钥仍然失败
         handed.insert((fingerprint(&raw), SALT), [0u8; 32]);
-        let derived = verify_key_with(Some(&handed), &enc, &raw).unwrap();
+        let derived = verify_key_with(Some(&handed), &enc, &raw, refuse).unwrap();
         assert_eq!(derived.enc_key, real.enc_key);
-        assert!(verify_key_with(Some(&handed), &enc, &[13u8; 32]).is_err());
+        assert!(verify_key_with(Some(&handed), &enc, &[13u8; 32], refuse).is_err());
         // 不完整的记录被丢弃
         assert_eq!(parse_keys(&exported[..RECORD - 1]).len(), 0);
     }
@@ -888,7 +928,7 @@ mod tests {
     fn wrong_key_is_rejected() {
         let cipher = PageCipher::derive(&KEY, &SALT);
         let enc = encrypt_db(&plain_db(&["x"]), &cipher);
-        assert!(verify_key(&enc, &[9u8; 32]).is_err());
+        assert!(verify_key(&enc, &[9u8; 32], refuse).is_err());
     }
 
     #[test]
@@ -896,7 +936,7 @@ mod tests {
         let cipher = PageCipher::derive(&KEY, &SALT);
         let mut enc = encrypt_db(&plain_db(&["x"]), &cipher);
         enc[100] ^= 1;
-        assert!(verify_key(&enc, &KEY).is_err());
+        assert!(verify_key(&enc, &KEY, refuse).is_err());
     }
 
     /// 性质测试用的密钥，只派生一次：派生是其中慢的部分。
@@ -969,7 +1009,7 @@ mod tests {
         let cipher = PageCipher::derive(&KEY, &SALT);
         let old = plain_db(&["old"]);
         let enc_main = encrypt_db(&old, &cipher);
-        let derived = verify_key(&enc_main, &KEY).unwrap();
+        let derived = verify_key(&enc_main, &KEY, refuse).unwrap();
 
         // 表结构相同、行不同：变化的是第 2 页（表的根叶子页）。
         let newer = plain_db(&["new"]);
@@ -1005,7 +1045,7 @@ mod tests {
         let cipher = PageCipher::derive(&KEY, &SALT);
         let plain = plain_db(&["kept"]);
         let enc = encrypt_db(&plain, &cipher);
-        let derived = verify_key(&enc, &KEY).unwrap();
+        let derived = verify_key(&enc, &KEY, refuse).unwrap();
         let mut wal = encrypted_wal_header((1, 2));
         let other = plain_db(&["stale"]);
         let pg = &other[..PAGE_SIZE];
@@ -1030,7 +1070,7 @@ mod tests {
         let cipher = PageCipher::derive(&KEY, &SALT);
         let base = plain_db(&["one"]);
         let enc = encrypt_db(&base, &cipher);
-        let derived = verify_key(&enc, &KEY).unwrap();
+        let derived = verify_key(&enc, &KEY, refuse).unwrap();
         let salt = (5, 6);
         let mut wal = encrypt_wal(&cipher, &base, &plain_db(&["two"]), salt);
         let pages = (base.len() / PAGE_SIZE) as u32;

@@ -8,6 +8,7 @@ use rusqlite::Row;
 use super::MsgTable;
 use crate::cell::{int_of, opt_text_of};
 use crate::db::Account;
+use crate::msg_row::sent_sql;
 
 /// 一刻钟的秒数：换算消息的本地日期时的步长。
 const QUARTER: i64 = 900;
@@ -125,9 +126,10 @@ impl Account {
     fn date_counts_by_sql(&self, t: &MsgTable) -> Result<Vec<(String, i64)>> {
         let sql = format!(
             "select date(q * {QUARTER}, 'unixepoch', 'localtime') as d, sum(n) as n from \
-             (select create_time / {QUARTER} as q, count(*) as n from \"{}\" where create_time > 0 group by q) \
+             (select create_time / {QUARTER} as q, count(*) as n from \"{}\" where {} group by q) \
              group by d",
-            t.table
+            t.table,
+            sent_sql("create_time")
         );
         let days = self.query_as(&t.db, &sql, &[], |_| {
             |row: &Row<'_>| {
@@ -370,6 +372,57 @@ mod tests {
             let by_sql: BTreeMap<String, i64> =
                 acct.date_counts_by_sql(t).unwrap().into_iter().collect();
             assert_eq!(counts, by_sql, "{tag}");
+        }
+    }
+
+    /// 发送时间不是整数的消息没有发送时间，哪一种统计都不算它们：与账号里没有它们时相同（#1645）。
+    #[test]
+    fn messages_whose_send_time_is_not_an_integer_are_in_no_statistics() {
+        let whole = "insert into Name2Id(rowid, user_name) values (1, 'wxid_me'), (2, 'wxid_bob'), (3, 'wxid_carol');
+            insert into \"t\"(local_id, local_type, sort_seq, real_sender_id, create_time, message_content)
+            values (1, 1, 1700000000000, 2, 1700000000, 'a'), (2, 3, 1700000060000, 1, 1700000060, 'b'),
+                   (3, 1, 1700090000000, 1, 1700090000, 'c'), (4, 1, 0, 2, 0, 'd'), (5, 1, 0, 2, -9, 'e');";
+        let odd = "insert into \"t\"(local_id, local_type, sort_seq, real_sender_id, create_time, message_content)
+            values (11, 34, 1800000000000, 3, 'x', 'f'), (12, 34, 1800000000000, 3, 1600000000.5, 'g'),
+                   (13, 34, 1800000000000, 3, x'31', 'h'), (14, 1, 1800000000000, 1, '1800000000', 'i');";
+        for session in ["wxid_bob", "room@chatroom"] {
+            let ids = vec![session.to_string()];
+            let account = |tag: &str, sql: &str| {
+                let sql = format!("{MESSAGES} {sql}");
+                let (dir, acct) = table_account(tag, session, &sql, |_, _| {});
+                (dir, acct.with_my_wxid(Some("wxid_me".into())))
+            };
+            let read = |acct: &Account, (begin, end): (i64, i64)| {
+                (
+                    (
+                        acct.aggregate_stats(&ids, begin, end).unwrap(),
+                        acct.annual_report_stats(&ids, begin, end).unwrap(),
+                        acct.session_totals(&ids, begin, end).unwrap(),
+                        acct.session_message_type_stats_batch(&ids, begin, end)
+                            .unwrap(),
+                        acct.group_stats(session, begin, end).unwrap(),
+                    ),
+                    (
+                        acct.annual_report_extras(&ids, begin, end, 0, 0).unwrap(),
+                        acct.dual_report_stats(session, begin, end).unwrap(),
+                        acct.available_years(&ids).unwrap(),
+                        acct.session_message_date_counts(session).unwrap(),
+                        acct.message_table_stats(session).unwrap()[0].times,
+                    ),
+                )
+            };
+            let (_whole_dir, whole_acct) = account("whole-times", whole);
+            let (_odd_dir, odd_acct) = account("odd-times", &format!("{whole} {odd}"));
+            for range in [
+                (0, 0),
+                (1, 0),
+                (0, 1_900_000_000),
+                (1_500_000_000, 1_900_000_000),
+            ] {
+                let want = read(&whole_acct, range);
+                assert_eq!(want.0 .0.total, 3, "{range:?}");
+                assert_eq!(read(&odd_acct, range), want, "{session} {range:?}");
+            }
         }
     }
 
