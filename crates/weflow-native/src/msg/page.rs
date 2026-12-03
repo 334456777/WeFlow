@@ -32,7 +32,7 @@ impl Account {
         let order = "order by m.sort_seq desc, m.create_time desc, m.local_id desc limit ?1";
         let floor = if floor { "m.sort_seq >= ?2 and " } else { "" };
         let indexed = format!("where {floor}m.sort_seq <> 0 {order}");
-        // 没有 sort_seq 的行按发送时间排序（见 [`MsgPos`]），它们的 sort_seq 低于任何 floor，所以另外读取
+        // 没有 sort_seq 的行按发送时间排序（见 [`MsgPos`]），在 sort_seq 索引里不在自己的位置，所以另外读取
         let unsequenced = format!(
             "where {UNSEQUENCED_SQL} order by m.create_time desc, m.local_id desc limit ?1"
         );
@@ -278,7 +278,7 @@ impl Account {
     /// `local_types` 之一的消息，按聊天窗口的顺序最新在前，最多 `limit` 条（为负数时取全部）。
     /// 只取列在 `before` 之后的更早的消息（排序位置相同的按它的 [`Ties`]；为 `None` 时不限），
     /// 发送时间在 `range` 的两个 Unix 秒之间（含两端，0 表示不限），
-    /// 并且在聊天窗口的顺序中不早于 `floor`（即 `sort_seq` 不小于它，0 表示不限）。
+    /// 并且在聊天窗口的顺序中不早于 `floor`（即排序键的第一部分不小于它，0 和负数也是界限；为 `None` 时不限）。
     /// 每张表一条语句，每种类型一个部分，所以 `(local_type, sort_seq)` 索引按顺序给出每部分的行，
     /// 读到 `limit` 条就停止（#178）。
     ///
@@ -291,7 +291,7 @@ impl Account {
         local_types: &[i64],
         before: Option<(MsgPos, Ties)>,
         range: (i64, i64),
-        floor: i64,
+        floor: Option<i64>,
         limit: i64,
     ) -> Result<Vec<MsgRow>> {
         let (pos, ties) = before.unwrap_or((
@@ -303,6 +303,8 @@ impl Account {
             },
             Ties::None,
         ));
+        // 不限时仍带着下界的条件：每个排序位置都不小于 i64::MIN，查询计划与限定时的相同
+        let floor = floor.unwrap_or(i64::MIN);
         let (begin, end) = range;
         let mut sent = String::new();
         if begin > 0 {
@@ -370,15 +372,17 @@ impl Account {
         Ok(rows)
     }
 
-    /// 表中第 `n` 大的 `sort_seq`：最新的 `n` 行的 `sort_seq` 都不小于它。表的行数不到 `n`，或者那一行没有
-    /// `sort_seq` 时为 `None`（这时只有完整排序才准确）。
+    /// 有 `sort_seq` 的行里最新的 `n` 行的 `sort_seq` 都不小于它：表中第 `n` 大的 `sort_seq`，它不是正数时为
+    /// `i64::MIN`。表的行数不到 `n`，或者那一行没有 `sort_seq` 时为 `None`（这时只有完整排序才准确）。
     fn sort_seq_floor(&self, t: &MsgTable, n: i64) -> Result<Option<i64>> {
         let sql = format!(
             "select sort_seq from \"{}\" order by sort_seq desc limit 1 offset ?1",
             t.table
         );
         let rows = self.query(&t.db, &sql, &[&(n - 1)])?;
-        Ok(rows.first().and_then(|r| r["sort_seq"].as_i64()))
+        let nth = rows.first().and_then(|r| r["sort_seq"].as_i64());
+        // 第 n 大的不是正数时，没有 sort_seq（0）的行排在负的前面，也算在了这 n 行里
+        Ok(nth.map(|seq| if seq > 0 { seq } else { i64::MIN }))
     }
 }
 
@@ -396,6 +400,7 @@ mod tests {
     use crate::msg::tests::{keyed_account, texts, CIPHER, T0};
     use crate::msg::{table_name_for, Order};
     use crate::sqlcipher::testutil::{encrypt_db, plain_db_with, KEY};
+    use proptest::strategy::Strategy;
     use rusqlite::{params, Connection};
 
     #[test]
@@ -565,7 +570,7 @@ mod tests {
                 "after {at}"
             );
             let typed = |ties| {
-                acct.typed_before(&tables, &[1], Some((r.pos(), ties)), (0, 0), i64::MIN, -1)
+                acct.typed_before(&tables, &[1], Some((r.pos(), ties)), (0, 0), None, -1)
                     .unwrap()
             };
             let first = |ties| every.partition_point(|e| (e.key(), ties) > (r.key(), false));
@@ -574,6 +579,85 @@ mod tests {
                 typed(Ties::All)[..],
                 every[first(false)..],
                 "typed with ties {at}"
+            );
+        }
+    }
+
+    /// `sort_seq` 为负的行，以及没有 `sort_seq`、发送时间为负的行：不限最早的位置时，按类型的页全部列出它们，
+    /// 顺序与聊天窗口的相同；限定了位置时（0 和负的也算）只列出不早于它的（#1599）。
+    #[test]
+    fn typed_pages_list_the_rows_before_the_epoch_unless_a_floor_leaves_them_out() {
+        let row = |id: i64, seq: &str, create: i64| (id, seq.to_string(), create.to_string());
+        let first = vec![
+            row(1, &(T0 * 1000).to_string(), T0),
+            row(2, "-5", T0 + 1),
+            row(3, "null", -7),
+            row(4, "0", -8),
+            row(5, "null", 0),
+            row(6, "-7000", -7),
+            row(7, "-9000", 3),
+        ];
+        let second = vec![row(8, "0", -6), row(9, "-6000", -6), row(10, "null", T0)];
+        let (_dir, acct) = keyed_account("typed-negative", &[first, second]);
+        let tables = acct.message_tables("wxid_bob").unwrap();
+        let every = acct.newest_rows(&tables, 0, 0).unwrap();
+        assert_eq!(
+            every.iter().map(|r| r.local_id).collect::<Vec<_>>(),
+            [10, 1, 5, 2, 9, 8, 6, 3, 4, 7]
+        );
+        let typed = |before: Option<MsgPos>, floor, limit| {
+            let before = before.map(|pos| (pos, Ties::None));
+            acct.typed_before(&tables, &[3, 1], before, (0, 0), floor, limit)
+                .unwrap()
+        };
+        assert_eq!(typed(None, None, -1), every);
+        for (at, r) in every.iter().enumerate() {
+            assert_eq!(
+                typed(Some(r.pos()), None, -1),
+                acct.messages_from("wxid_bob", 0, PageFrom::Before(r.pos()))
+                    .unwrap(),
+                "before {at}"
+            );
+            assert_eq!(
+                typed(None, Some(r.key().0), -1),
+                every
+                    .iter()
+                    .filter(|e| e.key().0 >= r.key().0)
+                    .cloned()
+                    .collect::<Vec<_>>(),
+                "down to {at}"
+            );
+        }
+        for limit in 1..=10 {
+            assert_eq!(typed(None, None, limit as i64)[..], every[..limit]);
+        }
+        assert_eq!(typed(None, Some(0), -1)[..], every[..3]);
+    }
+
+    /// 最新的一页里既有 `sort_seq` 为负的行、又有没有 `sort_seq` 而发送时间更早的行时，也是读出全部的行再排序的开头：
+    /// 按 `sort_seq` 索引限定的范围不漏掉负的（#1599）。
+    #[test]
+    fn the_newest_page_keeps_rows_with_a_negative_sort_seq() {
+        let row = |id: i64, seq: &str, create: i64| (id, seq.to_string(), create.to_string());
+        let shard = vec![
+            row(1, "5", 1),
+            row(2, "0", -100),
+            row(3, "null", -101),
+            row(4, "0", -102),
+            row(5, "-5", 2),
+            row(6, "-6", 3),
+        ];
+        let (_dir, acct) = keyed_account("negative-newest", &[shard]);
+        let every = acct.messages("wxid_bob", 0, 0).unwrap();
+        assert_eq!(
+            every.iter().map(|r| r.local_id).collect::<Vec<_>>(),
+            [1, 5, 6, 2, 3, 4]
+        );
+        for limit in 1..=7 {
+            assert_eq!(
+                acct.messages("wxid_bob", limit as i32, 0).unwrap()[..],
+                every[..limit.min(6)],
+                "limit {limit}"
             );
         }
     }
@@ -681,7 +765,7 @@ mod tests {
 
     /// 给 [`keyed_account`] 的一个数据库的行：发送时间在 `T0` 之后的 10 秒内，`sort_seq` 是毫秒的发送时间前后两秒以内
     /// （真实账号上见过相差一两秒的），也有没有 `sort_seq` 的行（null 或 0）；每个数据库的本地 ID 都从 1 开始。
-    fn jittered_rows() -> impl proptest::strategy::Strategy<Value = Vec<(i64, String, String)>> {
+    fn jittered_rows() -> impl Strategy<Value = Vec<(i64, String, String)>> {
         use proptest::prelude::*;
         prop::collection::vec((0u8..8, 0i64..10, -2000i64..=2000), 0..25).prop_map(|cells| {
             (1i64..)
@@ -700,20 +784,23 @@ mod tests {
     }
 
     /// 给 [`keyed_account`] 的一个数据库的行：`sort_seq` 有相同的、缺失的（null 或 0）、负的和正的，
-    /// `create_time` 也有相同的；每个数据库的本地 ID 都从 1 开始，所以彼此重复。
-    fn shard_rows() -> impl proptest::strategy::Strategy<Value = Vec<(i64, String, String)>> {
+    /// `create_time` 也有相同的和负的；每个数据库的本地 ID 都从 1 开始，所以彼此重复。
+    fn shard_rows() -> impl Strategy<Value = Vec<(i64, String, String)>> {
         use proptest::prelude::*;
-        prop::collection::vec((0u8..10, 0i64..6, 0i64..8), 0..30).prop_map(|cells| {
+        let cell = (0u8..10, 0i64..6, 0i64..8, prop::bool::weighted(0.2));
+        prop::collection::vec(cell, 0..30).prop_map(|cells| {
             (1i64..)
                 .zip(cells)
-                .map(|(id, (kind, seq, time))| {
+                .map(|(id, (kind, seq, time, negative))| {
+                    // 早于纪元的行，有 sort_seq 的和没有的排序键也有相同的
+                    let create = if negative { time - 8 } else { T0 + time };
                     let seq = match kind {
                         0 => "null".to_string(),
                         1 => "0".to_string(),
-                        2 => "-5".to_string(),
+                        2 => ((seq - 6) * 1000).to_string(),
                         _ => (T0 * 1000 + seq * 1000).to_string(),
                     };
-                    (id, seq, (T0 + time).to_string())
+                    (id, seq, create.to_string())
                 })
                 .collect()
         })
@@ -731,17 +818,24 @@ mod tests {
         ) {
             let (_dir, acct) = keyed_account("any-page", &shards);
             let tables = acct.message_tables("wxid_bob").unwrap();
-            for (offset, limit) in pages {
-                proptest::prop_assert_eq!(
-                    acct.messages("wxid_bob", limit as i32, offset as i32).unwrap(),
-                    acct.newest_rows(&tables, offset, limit).unwrap(),
-                    "offset {} limit {}",
-                    offset,
-                    limit
-                );
-            }
             let every = acct.newest_rows(&tables, 0, 0).unwrap();
             proptest::prop_assert_eq!(every.len(), shards.iter().map(Vec::len).sum::<usize>());
+            for (offset, limit) in pages {
+                let from = offset.min(every.len());
+                let to = if limit == 0 { every.len() } else { (from + limit).min(every.len()) };
+                for page in [
+                    acct.messages("wxid_bob", limit as i32, offset as i32).unwrap(),
+                    acct.newest_rows(&tables, offset, limit).unwrap(),
+                ] {
+                    proptest::prop_assert_eq!(
+                        &page[..],
+                        &every[from..to],
+                        "offset {} limit {}",
+                        offset,
+                        limit
+                    );
+                }
+            }
             let cursor = acct.open_message_cursor("wxid_bob", batch, Order::NewestFirst, 0, 0, Columns::All).unwrap();
             let mut read = Vec::new();
             for rows in cursor.into_batches() {
@@ -832,19 +926,26 @@ mod tests {
         /// 每个排序位置恰好经过一次（几个数据库中键相同的是同一条消息）。
         #[test]
         fn any_typed_page_is_the_start_of_the_messages_it_asks_for(
-            shards in proptest::collection::vec(jittered_rows(), 1..=3),
+            shards in proptest::collection::vec(
+                proptest::prop_oneof![jittered_rows(), shard_rows()],
+                1..=3,
+            ),
             range in (proptest::option::of(0i64..10), proptest::option::of(0i64..10)),
-            floor in proptest::option::of(0i64..10),
+            floor in proptest::option::of(proptest::prop_oneof![
+                3 => (T0..T0 + 10).prop_map(|t| t * 1000),
+                1 => -8000i64..=0,
+            ]),
             limit in 1i64..9,
         ) {
             let (_dir, acct) = keyed_account("typed", &shards);
             let tables = acct.message_tables("wxid_bob").unwrap();
             let (begin, end) = (range.0.map_or(0, |t| T0 + t), range.1.map_or(0, |t| T0 + t));
-            let floor = floor.map_or(0, |t| (T0 + t) * 1000);
             let mut want = acct.newest_rows(&tables, 0, 0).unwrap();
             want.retain(|r| {
                 let time = r.create_time.unwrap();
-                time >= begin && (end == 0 || time <= end) && r.key().0 >= floor
+                (begin == 0 || time >= begin)
+                    && (end == 0 || time <= end)
+                    && floor.is_none_or(|floor| r.key().0 >= floor)
             });
             let typed = |types: &[i64], before, limit| {
                 acct.typed_before(&tables, types, before, (begin, end), floor, limit).unwrap()

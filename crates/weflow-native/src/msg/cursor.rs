@@ -99,6 +99,9 @@ impl std::fmt::Debug for MessageCursor<'_> {
 impl Account {
     /// 打开一个游标，范围是 `[begin, end]`（秒；`0` 表示不限），它的页读取 `columns`。内存中只保存排序键。
     ///
+    /// 没有时间范围（两端都不限）时列出会话的每一条消息，`create_time` 缺失或是负数的也在内（#1534、#1599）；
+    /// 有时间范围时不知道它们在不在范围内，不列出。
+    ///
     /// # Errors
     ///
     /// 某个消息库无法读取（打开、解密或查询失败）。
@@ -123,15 +126,12 @@ impl Account {
 
     /// 导出用的游标：最早的在前，读取除 `source` 以外的整行，导出用不到 `source`。
     ///
-    /// 分页方式与 [`open_message_cursor`](Self::open_message_cursor) 相同。没有时间范围时，收集键只读 `sort_seq`
-    /// 索引，不读表的每一行，并把 `create_time` 当作 `sort_seq / 1000`，因为微信的 `sort_seq` 就是毫秒的
+    /// 列出的消息和分页方式与 [`open_message_cursor`](Self::open_message_cursor) 相同。没有时间范围时，收集键只读
+    /// `sort_seq` 索引，不读表的每一行，并把 `create_time` 当作 `sort_seq / 1000`，因为微信的 `sort_seq` 就是毫秒的
     /// `create_time` 加一个计数。读到的每一页都用行核对这一点：某张表不符合时，从表的行重新读取它的键，
     /// 并记住这张表留给之后的导出；重读改变了分页时，[`KEYS_CHANGED`] 通知导出从头开始（#39）。
     /// 有时间范围的游标读取准确的 `create_time` 作键：由索引推出的时间可能把范围内的行整个排除在外，
     /// 读到的页里就没有它，也就发现不了它的键不对。
-    ///
-    /// 没有时间范围时列出会话的每一条消息，`create_time` 缺失或是负数的也在内（#1534）；
-    /// 有时间范围时不知道它们在不在范围内，不列出。
     ///
     /// # Errors
     ///
@@ -198,18 +198,14 @@ impl Account {
         let (begin, end) = (i64::from(begin.max(0)), i64::from(end.max(0)));
         let mut keys: Vec<Key> = Vec::new();
         let mut derived: Vec<bool> = Vec::with_capacity(tables.len());
-        let whole = derive && begin == 0 && end == 0;
+        let range = (begin > 0 || end > 0).then_some((begin, end));
         for (idx, t) in tables.iter().enumerate() {
-            if whole && !exact_key_table(t) {
+            if derive && range.is_none() && !exact_key_table(t) {
                 keys.extend(self.index_keys(t, idx)?);
                 derived.push(true);
                 continue;
             }
             derived.push(false);
-            if whole {
-                keys.extend(self.table_keys(t, idx, None, "")?);
-                continue;
-            }
             let who = match senders {
                 None => String::new(),
                 Some((ok, include_mine)) => {
@@ -238,7 +234,7 @@ impl Account {
                     )
                 }
             };
-            keys.extend(self.table_keys(t, idx, Some((begin, end)), &who)?);
+            keys.extend(self.table_keys(t, idx, range, &who)?);
         }
         sort_keys(&mut keys, order);
         Ok(MessageCursor {
@@ -846,9 +842,10 @@ mod tests {
         assert_eq!(marked(&acct), [(1, false), (2, true), (3, false)]);
     }
 
-    /// 没有时间范围的导出列出每一条消息：时间缺失或是负数的也在内，不论键来自索引还是行；有时间范围时不列出。
+    /// 没有时间范围的游标列出每一条消息：时间缺失或是负数的也在内，不论键来自索引还是行、是不是只要部分发送者的；
+    /// 有时间范围时不列出（#1534、#1599）。
     #[test]
-    fn a_whole_export_lists_messages_without_a_usable_time() {
+    fn a_whole_cursor_lists_messages_without_a_usable_time() {
         let dir = TestDir::new("weflow-keys-no-time");
         std::fs::create_dir_all(dir.join("message")).unwrap();
         let table = table_name_for("wxid_bob");
@@ -880,6 +877,30 @@ mod tests {
         }
         let bounded = acct.open_export_cursor("wxid_bob", 2, 1, 0).unwrap();
         assert_eq!(page_ids(&bounded).unwrap(), [1, 5]);
+
+        let read = |order, (begin, end), sender: Option<&str>| {
+            let is_sender = |name: &str| Some(name) == sender;
+            let cursor = match sender {
+                None => acct.open_message_cursor("wxid_bob", 2, order, begin, end, Columns::Lite),
+                Some(_) => acct.open_message_cursor_for_senders(
+                    "wxid_bob",
+                    2,
+                    order,
+                    (begin, end),
+                    Columns::Lite,
+                    (&is_sender, false),
+                ),
+            };
+            page_ids(&cursor.unwrap()).unwrap()
+        };
+        for sender in [None, Some("wxid_bob")] {
+            assert_eq!(read(Order::OldestFirst, (0, 0), sender), [3, 2, 1, 4, 5]);
+            assert_eq!(read(Order::NewestFirst, (0, 0), sender), [5, 4, 1, 2, 3]);
+            for (range, want) in [((1, 0), &[1, 5][..]), ((0, 9), &[1]), ((1, 9), &[1])] {
+                assert_eq!(read(Order::OldestFirst, range, sender), want, "{range:?}");
+            }
+        }
+        assert!(read(Order::OldestFirst, (0, 0), Some("wxid_eve")).is_empty());
     }
 
     #[test]

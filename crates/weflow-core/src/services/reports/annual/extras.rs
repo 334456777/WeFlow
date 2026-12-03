@@ -150,7 +150,7 @@ pub(super) fn annual_extras(
 }
 
 /// 按发送时间从早到晚读会话 `sid` 在 `span` 之内的消息（[`read_batches`]），每次从游标取 `batch` 条。
-/// 发送时间不为 0 的每条消息连同发送时间和本地时间（本地没有这个时刻时为 `None`）交给 `see`，
+/// 发送时间为正的每条消息连同发送时间和本地时间（本地没有这个时刻时为 `None`）交给 `see`，
 /// 同时求出其中最长的连续聊天。
 ///
 /// # Errors
@@ -166,7 +166,7 @@ fn read_session(
     read_batches(wcdb, sid, batch, span, |rows| {
         for row in &rows {
             let time = row.create_time.unwrap_or(0);
-            if time == 0 {
+            if time <= 0 {
                 continue;
             }
             let at = Local.timestamp_opt(time, 0).single();
@@ -410,6 +410,8 @@ mod tests {
             });
         }
         pal.push(MsgSpec::text(200, "wxid_pal", local(11, 2, 20, 0), "晚安"));
+        // 发送时间为负：哪一年都不算它，所有年份的也不算（#1599）
+        pal.push(MsgSpec::text(201, "wxid_pal", -3600, "在吗"));
         for d in 1..=10u32 {
             let at = local(3, d, 22, 0);
             let id = i64::from(d) * 10;
@@ -538,6 +540,13 @@ mod tests {
         assert_eq!(scanned.sessions, native.sessions);
         assert_eq!(native.heatmap.iter().flatten().sum::<i64>(), 55);
         assert_eq!(scanned.heatmap, native.heatmap);
+
+        // 账号的消息都在这一年，所以所有年份的统计与这一年的相同
+        let every_year =
+            scan_extras(&wcdb, &sessions, year_range(0), peak, &owner, |_| {}).unwrap();
+        assert_eq!(every_year.sessions, native.sessions);
+        assert_eq!(every_year.heatmap, native.heatmap);
+        assert_eq!(every_year.streak, native.streak);
 
         // 一个消息库读不出来：数据库层的查询失败，逐条读取时同样失败，不给出少算了一个库的统计（#1534）
         let shard = f.db_storage().join("message/message_1.db");

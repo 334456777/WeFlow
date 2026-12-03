@@ -238,6 +238,84 @@ fn resources_page_across_conversations_from_a_cursor() {
     assert_eq!(err.code, "invalid_arguments");
 }
 
+/// `sort_seq` 为负的图片，和没有 `sort_seq`、发送时间为负的图片，同样列在资源和媒体流里，
+/// 排在聊天窗口中的位置（#1599）。读某一时刻之后的新消息时不列出后者，不限起点时列出。
+#[test]
+fn images_placed_before_the_epoch_are_listed_where_the_chat_has_them() {
+    let (_root, hub, _f) = common::custom_hub("chat-res-negative", |f| {
+        f.session_db(&[session("wxid_bob"), session("wxid_amy")]);
+        let untimed = MsgSpec {
+            create_time: -7,
+            null_sort_seq: true,
+            ..image(3, 0, MD5_A)
+        };
+        f.message_shard(
+            0,
+            &[
+                (
+                    "wxid_bob",
+                    vec![
+                        image(1, 0, MD5_A),
+                        image(2, 10, MD5_A).with_sort_seq(-5),
+                        untimed,
+                    ],
+                ),
+                (
+                    "wxid_amy",
+                    vec![image(4, 5, MD5_B).with_sort_seq(-6000), image(5, 20, MD5_B)],
+                ),
+            ],
+        );
+    });
+    let in_order = [
+        "wxid_amy#5",
+        "wxid_bob#1",
+        "wxid_bob#2",
+        "wxid_amy#4",
+        "wxid_bob#3",
+    ];
+    for limit in 1..=6 {
+        let mut got = Vec::new();
+        let mut before = None;
+        loop {
+            let page = hub
+                .chat_resources(&ResourceQuery {
+                    limit,
+                    before,
+                    ..Default::default()
+                })
+                .unwrap();
+            got.extend(listed(&page));
+            before = page["nextCursor"].as_str().map(str::to_string);
+            if before.is_none() {
+                break;
+            }
+        }
+        assert_eq!(got, in_order, "pages of {limit}");
+    }
+    for limit in 0..=6 {
+        let stream = hub.chat_media_stream(None, "image", 0, 0, limit, 0);
+        let shown = match usize::try_from(limit).unwrap() {
+            0 => in_order.len(),
+            limit => limit.min(in_order.len()),
+        };
+        let stream = json!(stream.unwrap());
+        assert_eq!(listed(&stream), in_order[..shown], "limit {limit}");
+    }
+    let chat: Vec<i64> = hub
+        .message_page_rows("wxid_bob", 10, 0, None, None)
+        .unwrap()
+        .iter()
+        .map(|row| row.local_id)
+        .collect();
+    assert_eq!(chat, [1, 2, 3]);
+    for (since, want) in [(0, &[3, 2, 1][..]), (1, &[2, 1])] {
+        let new = hub.chat_new_messages("wxid_bob", since, 10).unwrap();
+        let ids: Vec<i64> = new.iter().map(|m| m.local_id).collect();
+        assert_eq!(ids, want, "since {since}");
+    }
+}
+
 #[test]
 fn only_the_files_among_resources_have_an_app_kind() {
     let (_root, hub, _f) = common::custom_hub("chat-res-kinds", resources_world);

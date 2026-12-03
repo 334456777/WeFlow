@@ -144,6 +144,7 @@ fn normalize_excluded(v: &Value) -> Vec<String> {
 }
 
 /// 用游标逐批读出会话 `session_id` 在 `begin` 到 `end`（秒，0 表示不限）之间的消息，得出的统计。
+/// 与数据库层的统计一样，只数发送时间为正的。
 ///
 /// # Errors
 ///
@@ -168,7 +169,7 @@ fn stats_by_cursor(
     for rows in cursor.into_batches() {
         for row in rows? {
             let create_time = row.create_time.unwrap_or(0);
-            if create_time == 0
+            if create_time <= 0
                 || (begin > 0 && create_time < begin)
                 || (end > 0 && create_time > end)
             {
