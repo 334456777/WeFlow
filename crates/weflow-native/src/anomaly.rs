@@ -39,6 +39,14 @@ pub fn is_missing(error: &anyhow::Error) -> bool {
     })
 }
 
+/// `read` 的结果；账号里没有要读的数据（[`is_missing`]）时为默认值，其他失败照样是错误（#1534）。
+pub(crate) fn or_absent<T: Default>(read: anyhow::Result<T>) -> anyhow::Result<T> {
+    match read {
+        Err(e) if is_missing(&e) => Ok(T::default()),
+        read => read,
+    }
+}
+
 /// `message`（SQLite 的错误信息）中 `prefix` 之后的名字，去掉 `m.` 这样的表别名。
 fn name_after<'m>(message: &'m str, prefix: &str) -> Option<&'m str> {
     let rest = message.split_once(prefix)?.1;

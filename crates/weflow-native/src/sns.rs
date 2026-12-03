@@ -161,7 +161,7 @@ pub struct SnsPost {
     pub tid: String,
     /// 行的 `user_name`；为空时取 XML 的 `<username>`。
     pub username: String,
-    /// `<createTime>`；没有时为 0。
+    /// `<createTime>`；没有或解析不出来时为 0。
     pub create_time: i64,
     /// `<contentDesc>`：动态的文字。
     pub content_desc: String,
@@ -177,12 +177,20 @@ pub struct SnsPost {
     pub video_key: Option<String>,
 }
 
-/// 动态的 `<createTime>`；没有时为 `0`。
-fn post_time(xml: &str) -> i64 {
+/// 动态的 `<createTime>`；没有，或者不是放得下的非负整数时为 `None`。
+fn post_time(xml: &str) -> Option<i64> {
     R_CREATE
         .captures(xml)
         .and_then(|c| c[1].parse::<i64>().ok())
-        .unwrap_or(0)
+}
+
+/// 时间为 `time` 的动态是否在 `begin` 到 `end` 之间（秒，含两端；不是正数的一端不限）。给了任何一端，
+/// 没有时间的都不在：不知道它们在不在范围内，与消息相同（[`range_sql`](crate::msg_row::range_sql)，#1534、#1640）。
+fn in_range(time: Option<i64>, begin: i64, end: i64) -> bool {
+    if begin <= 0 && end <= 0 {
+        return true;
+    }
+    time.is_some_and(|t| t >= begin.max(0) && (end <= 0 || t <= end))
 }
 
 /// 动态的 `<ContentObject><type>`；没有时为 `1`。
@@ -232,7 +240,7 @@ pub fn parse_post(tid: i64, user_name: &str, xml: &str) -> SnsPost {
         id,
         tid: tid_text,
         username,
-        create_time: post_time(xml),
+        create_time: post_time(xml).unwrap_or(0),
         content_desc: tag_text(xml, "contentDesc").unwrap_or_default(),
         kind: post_type(xml),
         raw_xml: xml.to_string(),
@@ -329,7 +337,7 @@ impl Account {
 
     /// 最新在前的一页动态：跳过 `offset` 条，最多取 `limit` 条（不大于 0 时取全部）。
     /// `usernames` 不为空时只取这些用户的动态，`keyword` 匹配动态的文字（不区分大小写），
-    /// `start`、`end` 为秒（`0` 表示不限）。
+    /// `start`、`end` 为秒（`0` 表示不限），给了任何一端都不取没有时间的动态。
     ///
     /// # Errors
     ///
@@ -352,8 +360,7 @@ impl Account {
             .into_iter()
             .map(|(tid, user, xml)| (post_time(&xml), tid.cast_unsigned(), user, xml))
             .filter(|(t, _, _, xml)| {
-                (start <= 0 || *t >= start)
-                    && (end <= 0 || *t <= end)
+                in_range(*t, start, end)
                     && needle.as_ref().is_none_or(|n| {
                         tag_text(xml, "contentDesc")
                             .unwrap_or_default()
@@ -361,6 +368,7 @@ impl Account {
                             .contains(n.as_str())
                     })
             })
+            .map(|(t, tid, user, xml)| (t.unwrap_or(0), tid, user, xml))
             .collect();
         posts.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)));
         let it = posts
@@ -386,7 +394,7 @@ impl Account {
             if user.is_empty() {
                 continue;
             }
-            let t = post_time(&xml);
+            let t = post_time(&xml).unwrap_or(0);
             let e = last.entry(user).or_insert(0);
             *e = (*e).max(t.max(tid.clamp(0, 1)));
         }
@@ -438,7 +446,7 @@ impl Account {
     }
 
     /// 账号所有者的年度朋友圈统计：自己的动态数和各类型的数量、给自己点赞最多的好友，
-    /// 以及自己点赞最多的好友。`begin`、`end` 为秒，0 表示不限。
+    /// 以及自己点赞最多的好友。`begin`、`end` 为秒，0 表示不限，给了任何一端都不计入没有时间的动态。
     ///
     /// # Errors
     ///
@@ -448,8 +456,7 @@ impl Account {
         let (mut likers, mut liked): (HashMap<String, i64>, HashMap<String, i64>) =
             Default::default();
         for (_, user, xml) in self.sns_rows(&[])? {
-            let t = post_time(&xml);
-            if (begin > 0 && t < begin) || (end > 0 && t > end) {
+            if !in_range(post_time(&xml), begin, end) {
                 continue;
             }
             let mine = self.is_me(&user);
@@ -771,6 +778,58 @@ mod fixture_tests {
         assert_eq!(trip.media[0].token.as_deref(), Some("TU1"));
         assert_eq!(trip.likes, ["Me Nick", "Carol"]);
         assert!(a.sns_timeline(0, 0, &[], None, 0, 1).unwrap().is_empty());
+    }
+
+    /// 给了时间范围的任何一端，没有时间（或时间解析不出来）的动态不列出、不计入，与消息相同；
+    /// 不限时照样列出（#1534、#1640）。时间写着 0 的是有时间的。
+    #[test]
+    fn a_range_with_one_end_leaves_out_the_posts_without_a_time() {
+        let root = TestDir::new("weflow-sns-no-time");
+        let f = Fixture::new(&root, "wxid_me_ab12");
+        let post = |time: &str, desc: &str| {
+            let time = match time {
+                "" => String::new(),
+                time => format!("<createTime>{time}</createTime>"),
+            };
+            format!(
+                "<TimelineObject><username>wxid_me</username>{time}<contentDesc>{desc}</contentDesc></TimelineObject>"
+            )
+        };
+        let rows: Vec<(i64, &str, String)> = [
+            (9, "100", "timed"),
+            (8, "0", "zero"),
+            (7, "", "none"),
+            (6, "-5", "negative"),
+            (5, "99999999999999999999", "too long"),
+            (4, "soon", "text"),
+        ]
+        .map(|(tid, time, desc)| (tid, "wxid_me", post(time, desc)))
+        .into();
+        f.sns_db_rows(&rows);
+        let a = Account::new(f.db_storage(), &f.key_hex())
+            .unwrap()
+            .with_my_wxid(Some("wxid_me_ab12".into()));
+        let untimed = ["timed", "zero", "none", "negative", "too long", "text"];
+        for ((begin, end), want) in [
+            ((0, 0), &untimed[..]),
+            ((-9, -9), &untimed),
+            ((0, 50), &["zero"]),
+            ((-9, 50), &["zero"]),
+            ((0, 100), &["timed", "zero"]),
+            ((1, 0), &["timed"]),
+            ((1, -9), &["timed"]),
+            ((100, 100), &["timed"]),
+            ((101, 0), &[]),
+        ] {
+            let posts = a.sns_timeline(0, 0, &[], None, begin, end).unwrap();
+            assert_eq!(descs(&posts), want, "{begin} to {end}");
+            let counted = a.sns_annual_stats(begin, end).unwrap().posts;
+            assert_eq!(usize::try_from(counted), Ok(want.len()), "{begin} to {end}");
+        }
+        // 没有时间的动态读出的时间仍是 0
+        let posts = a.sns_timeline(0, 0, &[], None, 0, 0).unwrap();
+        let times: Vec<i64> = posts.iter().map(|p| p.create_time).collect();
+        assert_eq!(times, [100, 0, 0, 0, 0, 0]);
     }
 
     #[test]

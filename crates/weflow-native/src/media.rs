@@ -2,12 +2,13 @@
 //! 以及表情的查找（`emoticon.db`）。
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 use rusqlite::ToSql;
 use serde_json::{json, Value};
 
+use crate::anomaly::or_absent;
 use crate::db::Account;
 use crate::msg_row::{self, range_sql, MsgRow, SortKey, UNSEQUENCED_SQL};
 
@@ -829,6 +830,7 @@ impl Account {
     ///
     /// 匹配顺序：先按服务器 ID 精确匹配，再按 `local_id` 加上相差不超过 5 秒的 `create_time` 匹配。
     /// `candidates` 是这一行可能属于的聊天的用户名（发送者、会话、自己）；列表为空时接受任何聊天。
+    /// 依次看各个 `media_<n>.db`，缺少要用的表或列的库里没有语音（#1640）。
     ///
     /// # Errors
     ///
@@ -841,47 +843,63 @@ impl Account {
         candidates: &[String],
     ) -> Result<String> {
         for db in self.media_dbs()? {
-            let chat_filter = if candidates.is_empty() {
-                String::new()
-            } else {
-                let sql = format!(
-                    "select rowid as id from Name2Id where user_name in ({})",
-                    vec!["?"; candidates.len()].join(",")
-                );
-                let params: Vec<&dyn ToSql> = candidates.iter().map(|c| c as &dyn ToSql).collect();
-                let ids: Vec<String> = self
-                    .query(&db, &sql, &params)?
-                    .iter()
-                    .map(|r| int(r, "id").to_string())
-                    .collect();
-                if ids.is_empty() {
-                    continue;
-                }
-                format!(" and chat_name_id in ({})", ids.join(","))
-            };
-            let order = " order by cast(data_index as integer), data_index";
-            let tiers: [(bool, String, Vec<i64>); 2] = [
-                (svr_id > 0, format!("svr_id = ?1{chat_filter}{order}"), vec![svr_id]),
-                (
-                    local_id > 0,
-                    format!("local_id = ?1 and abs(create_time - ?2) <= {VOICE_TIME_WINDOW}{chat_filter}{order}"),
-                    vec![local_id, create_time],
-                ),
-            ];
-            for (enabled, cond, args) in tiers {
-                if !enabled {
-                    continue;
-                }
-                let params: Vec<&dyn ToSql> = args.iter().map(|a| a as &dyn ToSql).collect();
-                let rows = self.query(
-                    &db,
-                    &format!("select voice_data from VoiceInfo where {cond}"),
-                    &params,
-                )?;
-                let hex: String = rows.iter().map(|r| text(r, "voice_data")).collect();
-                if !hex.is_empty() {
-                    return Ok(hex);
-                }
+            let hex = or_absent(self.voice_in(&db, create_time, local_id, svr_id, candidates))?;
+            if !hex.is_empty() {
+                return Ok(hex);
+            }
+        }
+        Ok(String::new())
+    }
+
+    /// 媒体库 `db` 中的 [`voice_data`](Self::voice_data)。
+    fn voice_in(
+        &self,
+        db: &Path,
+        create_time: i64,
+        local_id: i64,
+        svr_id: i64,
+        candidates: &[String],
+    ) -> Result<String> {
+        let chat_filter = if candidates.is_empty() {
+            String::new()
+        } else {
+            let sql = format!(
+                "select rowid as id from Name2Id where user_name in ({})",
+                vec!["?"; candidates.len()].join(",")
+            );
+            let params: Vec<&dyn ToSql> = candidates.iter().map(|c| c as &dyn ToSql).collect();
+            let ids: Vec<String> = self
+                .query(db, &sql, &params)?
+                .iter()
+                .map(|r| int(r, "id").to_string())
+                .collect();
+            if ids.is_empty() {
+                return Ok(String::new());
+            }
+            format!(" and chat_name_id in ({})", ids.join(","))
+        };
+        let order = " order by cast(data_index as integer), data_index";
+        let tiers: [(bool, String, Vec<i64>); 2] = [
+            (svr_id > 0, format!("svr_id = ?1{chat_filter}{order}"), vec![svr_id]),
+            (
+                local_id > 0,
+                format!("local_id = ?1 and abs(create_time - ?2) <= {VOICE_TIME_WINDOW}{chat_filter}{order}"),
+                vec![local_id, create_time],
+            ),
+        ];
+        for (enabled, cond, args) in tiers {
+            if !enabled {
+                continue;
+            }
+            let params: Vec<&dyn ToSql> = args.iter().map(|a| a as &dyn ToSql).collect();
+            let rows = self.query(
+                db,
+                &format!("select voice_data from VoiceInfo where {cond}"),
+                &params,
+            )?;
+            let hex: String = rows.iter().map(|r| text(r, "voice_data")).collect();
+            if !hex.is_empty() {
+                return Ok(hex);
             }
         }
         Ok(String::new())
@@ -1016,23 +1034,24 @@ impl Account {
     }
 
     /// 全部表情的说明文字，以小写的 md5 为键：先取用户自己表情的文字，没有时取商店表情包的说明（中文优先）。
-    /// 扫描两张表：逐个表情按 `lower(md5) = lower(?)` 查找用不上索引。
+    /// 扫描两张表：逐个表情按 `lower(md5) = lower(?)` 查找用不上索引。缺少要用的列或者不在的表里没有说明文字。
     ///
     /// # Errors
     ///
     /// 无法读取 `emoticon.db`（打开、解密或查询失败）。
     pub fn emoticon_captions(&self) -> Result<HashMap<String, String>> {
+        let db = self.emoticon_db();
         let mut out = HashMap::new();
-        let own = self.query(
-            &self.emoticon_db(),
+        let own = or_absent(self.query(
+            &db,
             "select md5, caption from kNonStoreEmoticonTable where caption <> ''",
             &[],
-        )?;
+        ))?;
         for r in &own {
             out.entry(text(r, "md5").to_lowercase())
                 .or_insert_with(|| text(r, "caption"));
         }
-        let store = self.query(&self.emoticon_db(), "select md5_, caption_ from kStoreEmoticonCaptionsTable where caption_ <> '' order by (language_ like 'zh%') desc", &[])?;
+        let store = or_absent(self.query(&db, "select md5_, caption_ from kStoreEmoticonCaptionsTable where caption_ <> '' order by (language_ like 'zh%') desc", &[]))?;
         for r in &store {
             out.entry(text(r, "md5_").to_lowercase())
                 .or_insert_with(|| text(r, "caption_"));
@@ -1786,6 +1805,97 @@ mod tests {
             ]
         );
         assert!(a.voice_data_batch(&[]).is_empty());
+    }
+
+    /// 编号在前的媒体库缺少要用的表或列时，接着看后面的库，全部都缺时按没有处理（#1640）；读不出来的仍是错误，
+    /// 不知道里面有没有这条语音。
+    #[test]
+    fn a_media_database_without_voices_does_not_hide_the_others_unless_it_cannot_be_read() {
+        use crate::fixture::VoiceSpec;
+        let bob = ["wxid_bob".to_string()];
+        let voice = VoiceSpec {
+            chat: "wxid_bob",
+            create_time: T0,
+            local_id: 6,
+            svr_id: 60,
+            data: vec![1, 2],
+            index: "0",
+        };
+        let names = "create table Name2Id(user_name text primary key);
+             insert into Name2Id values ('wxid_bob');";
+        let voices =
+            "create table VoiceInfo(chat_name_id integer, create_time integer, local_id integer,
+             svr_id integer, voice_data blob, data_index text default '0');";
+        let lacking = [
+            ("tables", "create table Other(x);".to_string()),
+            ("voices", names.to_string()),
+            ("names", voices.to_string()),
+            (
+                "server-id",
+                format!("{names} create table VoiceInfo(chat_name_id integer, local_id integer);"),
+            ),
+            (
+                "user-name",
+                format!("create table Name2Id(name text); {voices}"),
+            ),
+        ];
+        for (tag, sql) in lacking {
+            let root = TestDir::new(&format!("weflow-media-voice-{tag}"));
+            let f = Fixture::new(&root, "wxid_me_ab12");
+            f.db_from("message/media_0.db", &sql);
+            let acct = Account::new(f.db_storage(), &f.key_hex()).unwrap();
+            let read = || acct.voice_data(T0, 6, 60, &bob);
+            assert_eq!(read().unwrap(), "", "{tag}: no other database");
+            f.media_db(1, std::slice::from_ref(&voice));
+            assert_eq!(read().unwrap(), "0102", "{tag}");
+        }
+
+        let root = TestDir::new("weflow-media-voice-damaged");
+        let f = Fixture::new(&root, "wxid_me_ab12");
+        f.media_db(0, &[]);
+        f.media_db(1, &[voice]);
+        let acct = Account::new(f.db_storage(), &f.key_hex()).unwrap();
+        assert_eq!(acct.voice_data(T0, 6, 60, &bob).unwrap(), "0102");
+        f.damage("message/media_0.db", |page| page > 1);
+        let why = format!("{:#}", acct.voice_data(T0, 6, 60, &bob).unwrap_err());
+        assert!(why.contains("media_0.db is damaged"), "{why}");
+    }
+
+    /// 说明文字的两张表缺一张时照样读另一张，都缺时没有说明文字；读不出来的仍是错误（#1640）。
+    #[test]
+    fn captions_are_read_from_the_tables_there_are() {
+        let own = "create table kNonStoreEmoticonTable(md5 text, caption text);
+             insert into kNonStoreEmoticonTable values ('AA', 'own');";
+        let store = "create table kStoreEmoticonCaptionsTable(md5_ text, language_ text, caption_ text);
+             insert into kStoreEmoticonCaptionsTable values ('aa', 'zh', 'store'), ('BB', 'zh', 'shop');";
+        let nothing = "create table Other(x);";
+        for (tag, sql, want) in [
+            (
+                "both",
+                format!("{own} {store}"),
+                &[("aa", "own"), ("bb", "shop")][..],
+            ),
+            ("own", own.to_string(), &[("aa", "own")]),
+            (
+                "store",
+                store.to_string(),
+                &[("aa", "store"), ("bb", "shop")],
+            ),
+            ("neither", nothing.to_string(), &[]),
+        ] {
+            let root = TestDir::new(&format!("weflow-media-captions-{tag}"));
+            let f = Fixture::new(&root, "wxid_me_ab12");
+            f.db_from("emoticon/emoticon.db", &sql);
+            let acct = Account::new(f.db_storage(), &f.key_hex()).unwrap();
+            let want: HashMap<String, String> = want
+                .iter()
+                .map(|(md5, caption)| (md5.to_string(), caption.to_string()))
+                .collect();
+            assert_eq!(acct.emoticon_captions().unwrap(), want, "{tag}");
+            f.damage("emoticon/emoticon.db", |page| page > 1);
+            let read = acct.emoticon_captions();
+            assert_eq!(read.is_err(), tag != "neither", "{tag}: {read:?}");
+        }
     }
 
     #[test]
