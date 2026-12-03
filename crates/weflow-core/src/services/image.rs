@@ -17,16 +17,21 @@ use crate::fs_atomic::{temporary_sibling, write_atomically};
 use crate::image::{self as img};
 use crate::sync::MutexExt;
 
+mod index;
+
 /// 图片服务在调用之间保留的状态。
 #[derive(Default)]
 pub struct ImageState {
     resolved: HashMap<String, String>,
+    /// 媒体索引读不出来时找到的 `.dat` 文件（键同 `resolved`）和找到的时刻：索引里也许有更好的，
+    /// 所以只给在这一时刻之前开始的查找用（#1584）。
+    resolved_unread: HashMap<String, (String, Instant)>,
     /// 查找 `.dat` 文件时列出的 `Img` 文件夹的内容（见 [`ServiceHub::dir_listing`]）。
     dir_listings: HashMap<PathBuf, Listed>,
     /// 解密图片缓存各文件夹中的文件名（见 [`ServiceHub::possibly_cached`]）。
     cache_dirs: HashMap<PathBuf, CacheDirNames>,
     /// 微信的图片媒体索引（见 [`ServiceHub::linked_image_index`]）。
-    linked_images: Option<LinkedImages>,
+    index: index::IndexState,
     /// 账号目录，以及最近一次确认它在磁盘上的时刻（见 [`ServiceHub::account_dir_since`]）。
     account_dir: Option<(PathBuf, Instant)>,
     /// 缓存目录下的 `Images`（见 [`ServiceHub::image_cache_root`]）。
@@ -57,16 +62,6 @@ impl Since {
 /// 一个文件夹的内容列表（没有这个文件夹时为 `None`），以及最近一次确认它仍是最新的时刻。
 struct Listed {
     listing: Option<Arc<DirListing>>,
-    checked: Instant,
-}
-
-/// 整个读出的微信媒体索引（`hardlink.db`）中的图片行，以及读取时它的数据库文件的状态：
-/// 数据库或它的 WAL 有变化时重新读取。
-struct LinkedImages {
-    account_dir: PathBuf,
-    stamp: [Option<(Option<SystemTime>, u64)>; 2],
-    by_md5: Arc<HashMap<String, Vec<PathBuf>>>,
-    /// 最近一次确认 `stamp` 仍是最新的时刻。
     checked: Instant,
 }
 
@@ -106,6 +101,7 @@ const LISTING_SETTLE: Duration = Duration::from_secs(2);
 /// 图片要在它所在月份的文件夹里找，这个文件夹可能有几千个文件，而带媒体的导出要找每一张图片：
 /// 每次都读一遍文件夹会让耗时随图片数平方增长（#49）。
 pub(super) struct DirListing {
+    /// 列出之前文件夹的修改时间；读不出来，或者没有列全时为 `None`。
     modified: Option<SystemTime>,
     listed_at: SystemTime,
     /// 文件名，按系统列出的顺序。
@@ -118,28 +114,61 @@ pub(super) struct DirListing {
     dirs: Vec<String>,
 }
 
+/// 列出的一个条目。
+enum Entry {
+    /// 文件名，以及列出时就得到的大小和时间。
+    File(String, Option<FileMeta>),
+    /// 子文件夹的名字。
+    Dir(String),
+    Other,
+}
+
+impl Entry {
+    fn of(entry: &std::fs::DirEntry) -> io::Result<Self> {
+        let kind = entry.file_type()?;
+        let name = entry.file_name().to_string_lossy().to_string();
+        Ok(if kind.is_file() {
+            // Windows 列出每个文件时就带着大小和时间；在其他系统上每个文件都要单独调用一次，
+            // 比一次查找要问的那几个文件的代价还大
+            let meta = cfg!(windows).then(|| entry.metadata().ok()).flatten();
+            Self::File(name, meta.as_ref().map(FileMeta::of))
+        } else if kind.is_dir() {
+            Self::Dir(name)
+        } else {
+            Self::Other
+        })
+    }
+}
+
 impl DirListing {
     fn read(dir: &Path) -> Option<Self> {
         let modified = std::fs::metadata(dir).and_then(|m| m.modified()).ok();
         let listed_at = SystemTime::now();
+        let entries = std::fs::read_dir(dir).ok()?;
+        let entries = entries.map(|entry| Entry::of(&entry?));
+        Some(Self::of(modified, listed_at, entries))
+    }
+
+    /// 在 `listed_at` 列出的、最后修改于 `modified` 的文件夹的 `entries`。
+    ///
+    /// 有条目读不出来时没有列全，列表不留给以后的查找（[`Self::current`]）：
+    /// 文件夹此后不再变化时，少列的文件就一直找不到。
+    fn of(
+        modified: Option<SystemTime>,
+        listed_at: SystemTime,
+        entries: impl Iterator<Item = io::Result<Entry>>,
+    ) -> Self {
         let (mut files, mut meta, mut dirs) = (Vec::new(), Vec::new(), Vec::new());
-        for entry in std::fs::read_dir(dir).ok()?.filter_map(Result::ok) {
-            let Ok(kind) = entry.file_type() else {
-                continue;
-            };
-            let name = entry.file_name().to_string_lossy().to_string();
-            if kind.is_file() {
-                files.push(name);
-                // Windows 列出每个文件时就带着大小和时间；在其他系统上每个文件都要单独调用一次，
-                // 比一次查找要问的那几个文件的代价还大
-                meta.push(
-                    cfg!(windows)
-                        .then(|| entry.metadata().ok())
-                        .flatten()
-                        .map(|m| FileMeta::of(&m)),
-                );
-            } else if kind.is_dir() {
-                dirs.push(name);
+        let mut whole = true;
+        for entry in entries {
+            match entry {
+                Ok(Entry::File(name, of_file)) => {
+                    files.push(name);
+                    meta.push(of_file);
+                }
+                Ok(Entry::Dir(name)) => dirs.push(name),
+                Ok(Entry::Other) => {}
+                Err(_) => whole = false,
             }
         }
         let mut keys: Vec<(String, usize)> = files
@@ -148,14 +177,14 @@ impl DirListing {
             .map(|(i, name)| (name.trim().to_lowercase(), i))
             .collect();
         keys.sort_unstable();
-        Some(Self {
-            modified,
+        Self {
+            modified: modified.filter(|_| whole),
             listed_at,
             files,
             meta,
             keys,
             dirs,
-        })
+        }
     }
 
     /// 列表中关于文件 `name` 的信息：不论大小写都没有这个名字时为 `None`；
@@ -368,6 +397,10 @@ pub(super) struct DecryptedImage {
     pub(super) result: ImageResult,
     /// 刚解密时的图片（缓存里本来就有时没有）。
     pub(super) fresh: Option<FreshImage>,
+    /// 查找时微信的媒体索引读不出来的错误：没有得到图片时，不知道它在不在本机。
+    pub(super) unread: Option<AppError>,
+    /// 图片在缓存中的文件（没有写进缓存时没有）。
+    cached: Option<String>,
 }
 
 impl From<ImageResult> for DecryptedImage {
@@ -375,6 +408,25 @@ impl From<ImageResult> for DecryptedImage {
         Self {
             result,
             fresh: None,
+            unread: None,
+            cached: None,
+        }
+    }
+}
+
+/// 在会话的文件夹和微信的媒体索引中查找的结果。
+struct Lookup<T> {
+    found: T,
+    /// 媒体索引读不出来的错误：`found` 只来自文件夹，索引里也许有更好的，所以以后的查找不用它，重新找（#1584）。
+    unread: Option<AppError>,
+}
+
+impl<T> Lookup<T> {
+    /// 媒体索引读出来了，或者用不着它。
+    fn complete(found: T) -> Self {
+        Self {
+            found,
+            unread: None,
         }
     }
 }
@@ -679,6 +731,13 @@ impl ServiceHub {
         self.image_state.lock_or_panic().resolved.remove(key);
     }
 
+    /// 同一次查找或导出里，媒体索引读不出来时以 `key` 找到的 `.dat` 文件。
+    fn found_unread(&self, key: &str, since: Since) -> Option<String> {
+        let state = self.image_state.lock_or_panic();
+        let (path, at) = state.resolved_unread.get(key)?;
+        since.covers(*at).then(|| path.clone())
+    }
+
     /// 缓存的图片能否使用：扩展名认得出、文件存在、不为空，也不是全为零或被截断的 JPEG。不能用的 JPEG 会被删掉。
     fn usable_image_cache_file(&self, path: &str) -> bool {
         // 空文件不会是图片（以前的缓存里可能有写了一半留下的）
@@ -717,12 +776,23 @@ impl ServiceHub {
         }
     }
 
-    fn cache_dat_path(&self, account_dir: &Path, name: &str, dat_path: &str) {
+    /// 记住名为 `name` 的图片的 `.dat` 文件是 `dat_path`；找它时媒体索引读不出来（`unread`）的，
+    /// 只给同一次查找或导出用。
+    fn cache_dat_path(&self, account_dir: &Path, name: &str, dat_path: &str, unread: bool) {
         let dir = account_dir.to_string_lossy();
-        self.image_state_set(format!("{dir}|{name}"), dat_path.to_string());
+        let set = |key: String| {
+            if unread {
+                let found = (dat_path.to_string(), Instant::now());
+                let mut state = self.image_state.lock_or_panic();
+                state.resolved_unread.insert(key, found);
+            } else {
+                self.image_state_set(key, dat_path.to_string());
+            }
+        };
+        set(format!("{dir}|{name}"));
         let normalized = img::normalize_dat_base(name);
         if !normalized.is_empty() && normalized != name.to_lowercase() {
-            self.image_state_set(format!("{dir}|{normalized}"), dat_path.to_string());
+            set(format!("{dir}|{normalized}"));
         }
     }
 
@@ -893,7 +963,7 @@ impl ServiceHub {
         create_time: Option<i64>,
         allow_thumbnail: bool,
         since: Since,
-    ) -> Option<String> {
+    ) -> Lookup<Option<String>> {
         let listed = self.select_listed_dat(
             account_dir,
             base_md5,
@@ -906,40 +976,62 @@ impl ServiceHub {
             .as_deref()
             .is_some_and(|p| Rendition::of(p) == Rendition::Hd)
         {
-            return listed;
+            return Lookup::complete(listed);
         }
-        let linked = self.select_linked_dat(account_dir, base_md5, allow_thumbnail, since);
-        match (listed, linked) {
+        let linked = match self.select_linked_dat(account_dir, base_md5, allow_thumbnail, since) {
+            Ok(linked) => linked,
+            Err(e) => {
+                return Lookup {
+                    found: listed,
+                    unread: Some(e),
+                }
+            }
+        };
+        Lookup::complete(match (listed, linked) {
             (Some(listed), Some(linked)) if Rendition::of(&linked) < Rendition::of(&listed) => {
                 Some(linked)
             }
             (listed, linked) => listed.or(linked),
-        }
+        })
     }
 
     /// 微信的媒体索引列出、且在磁盘上的 `base_md5` 的最好版本，同等的取最新的；
     /// 不是 `allow_thumbnail` 时只取高清版。
+    ///
+    /// # Errors
+    ///
+    /// 同 [`Self::linked_image_index`]。
     fn select_linked_dat(
         &self,
         account_dir: &Path,
         base_md5: &str,
         allow_thumbnail: bool,
         since: Since,
-    ) -> Option<String> {
-        self.linked_dats(account_dir, base_md5, since)
+    ) -> AppResult<Option<String>> {
+        let linked = self.linked_dats(account_dir, base_md5, since)?;
+        Ok(linked
             .into_iter()
             .filter(|p| allow_thumbnail || Rendition::of(p) == Rendition::Hd)
             // 同等的取第一个：索引把最新的列在前面
-            .min_by_key(|p| Rendition::of(p))
+            .min_by_key(|p| Rendition::of(p)))
     }
 
     /// 微信的媒体索引（`hardlink.db`）列出、且在磁盘上的 `base_md5` 的 `.dat` 文件，最新的在前。
-    fn linked_dats(&self, account_dir: &Path, base_md5: &str, since: Since) -> Vec<String> {
+    ///
+    /// # Errors
+    ///
+    /// 同 [`Self::linked_image_index`]。
+    fn linked_dats(
+        &self,
+        account_dir: &Path,
+        base_md5: &str,
+        since: Since,
+    ) -> AppResult<Vec<String>> {
         if !img::looks_like_md5(base_md5) {
-            return Vec::new();
+            return Ok(Vec::new());
         }
-        let index = self.linked_image_index(account_dir, since);
-        index
+        let index = self.linked_image_index(account_dir, since)?;
+        Ok(index
             .get(base_md5)
             .into_iter()
             .flatten()
@@ -949,56 +1041,7 @@ impl ServiceHub {
                     && self.file_meta(p, since).is_some()
             })
             .map(|p| p.to_string_lossy().into_owned())
-            .collect()
-    }
-
-    /// 以 md5 为键的微信图片媒体索引；自上次读取后数据库有变化时才重新读，是否有变化在 `since` 之后最多检查一次。
-    /// 没有数据库密钥时读不了，为空。
-    fn linked_image_index(
-        &self,
-        account_dir: &Path,
-        since: Since,
-    ) -> Arc<HashMap<String, Vec<PathBuf>>> {
-        if let Some(cached) = self
-            .image_state
-            .lock_or_panic()
-            .linked_images
-            .as_ref()
-            .filter(|c| c.account_dir == account_dir && since.covers(c.checked))
-        {
-            return cached.by_md5.clone();
-        }
-        let checked = Instant::now();
-        let db = account_dir.join("db_storage/hardlink/hardlink.db");
-        let stamp = [db.clone(), db.with_extension("db-wal")].map(|path| {
-            std::fs::metadata(path)
-                .ok()
-                .map(|m| (m.modified().ok(), m.len()))
-        });
-        if let Some(cached) = self
-            .image_state
-            .lock_or_panic()
-            .linked_images
-            .as_mut()
-            .filter(|c| c.account_dir == account_dir && c.stamp == stamp)
-        {
-            cached.checked = checked;
-            return cached.by_md5.clone();
-        }
-        // 与文件夹一样，读取时不持有锁
-        let by_md5 = Arc::new(
-            self.open_wcdb()
-                .ok()
-                .and_then(|wcdb| wcdb.image_hardlink_index().ok())
-                .unwrap_or_default(),
-        );
-        self.image_state.lock_or_panic().linked_images = Some(LinkedImages {
-            account_dir: account_dir.to_path_buf(),
-            stamp,
-            by_md5: by_md5.clone(),
-            checked,
-        });
-        by_md5
+            .collect())
     }
 
     /// 列表中最好的 `.dat` 文件：`Img` 文件夹中的高清版，没有时为 `<md5>.dat`，再没有时为 `_t` 缩略图。
@@ -1055,7 +1098,7 @@ impl ServiceHub {
         p: &ImagePayload,
         search: DatSearch,
         since: Since,
-    ) -> Option<String> {
+    ) -> Lookup<Option<String>> {
         let DatSearch {
             allow_thumbnail,
             skip_resolved_cache,
@@ -1069,10 +1112,10 @@ impl ServiceHub {
         );
         let bases = lookup_bases(md5, dat_name, allow_dat_name_fallback);
         if bases.is_empty() {
-            return None;
+            return Lookup::complete(None);
         }
         let dir = account_dir.to_string_lossy().to_string();
-        let mut thumbnail_found_before = None;
+        let mut found_before = None;
         if !skip_resolved_cache {
             let mut candidates: Vec<String> = bases.clone();
             for extra in [
@@ -1084,7 +1127,11 @@ impl ServiceHub {
                 }
             }
             for key in candidates {
-                let Some(cached) = self.image_state_get(&format!("{dir}|{key}")) else {
+                let key = format!("{dir}|{key}");
+                let complete = self.image_state_get(&key);
+                // 媒体索引读不出来时找到的，索引里也许有更好的，所以同样只在重新找也找不到时用
+                let provisional = complete.is_none();
+                let Some(cached) = complete.or_else(|| self.found_unread(&key, since)) else {
                     continue;
                 };
                 if self.file_meta(Path::new(&cached), since).is_none() {
@@ -1094,43 +1141,54 @@ impl ServiceHub {
                     continue;
                 }
                 // 缩略图只是当时磁盘上有的：之后可能下载了完整的图（#858），所以先重新查看文件夹
-                if Rendition::of(&cached) == Rendition::Thumbnail {
-                    thumbnail_found_before.get_or_insert(cached);
+                if provisional || Rendition::of(&cached) == Rendition::Thumbnail {
+                    found_before.get_or_insert(cached);
                     continue;
                 }
-                return Some(cached);
+                return Lookup::complete(Some(cached));
             }
         }
+        let mut unread = None;
         for base in &bases {
-            let Some(selected) = self.select_best_dat(
+            let lookup = self.select_best_dat(
                 account_dir,
                 base,
                 session_id,
                 create_time,
                 allow_thumbnail,
                 since,
-            ) else {
+            );
+            unread = unread.or(lookup.unread);
+            let Some(selected) = lookup.found else {
                 continue;
             };
-            self.cache_dat_path(account_dir, base, &selected);
+            let remember =
+                |name: &str| self.cache_dat_path(account_dir, name, &selected, unread.is_some());
+            remember(base);
             if let Some(m) = md5 {
-                self.cache_dat_path(account_dir, m, &selected);
+                remember(m);
             }
             if let Some(d) = dat_name {
-                self.cache_dat_path(account_dir, d, &selected);
+                remember(d);
             }
             let name = Path::new(&selected)
                 .file_name()
                 .map(|n| n.to_string_lossy().to_lowercase())
                 .unwrap_or_default();
             if !name.is_empty() {
-                self.cache_dat_path(account_dir, &name, &selected);
+                remember(&name);
             }
-            return Some(selected);
+            return Lookup {
+                found: Some(selected),
+                unread,
+            };
         }
         // 这条消息的文件夹里什么都没有：
-        // 之前（通过另一条消息，在它的文件夹里）为同一张图片找到的缩略图仍然就是这张图片
-        thumbnail_found_before
+        // 之前（通过另一条消息，在它的文件夹里）为同一张图片找到的仍然就是这张图片
+        Lookup {
+            found: found_before,
+            unread,
+        }
     }
 
     /// 缓存中从 `dat_path`（它的缓存文件夹为 `month`）解密出的图片，能用时才返回。
@@ -1380,16 +1438,14 @@ impl ServiceHub {
             return None;
         }
         let account_dir = self.account_dir_since(since).ok()?;
-        let hd_dat = self.resolve_dat_path(
-            &account_dir,
-            p,
-            DatSearch {
-                allow_thumbnail: false,
-                skip_resolved_cache: true,
-                allow_dat_name_fallback: false,
-            },
-            since,
-        )?;
+        let search = DatSearch {
+            allow_thumbnail: false,
+            skip_resolved_cache: true,
+            allow_dat_name_fallback: false,
+        };
+        let hd_dat = self
+            .resolve_dat_path(&account_dir, p, search, since)
+            .found?;
         let remove_old = |keep: &str| {
             if cached != keep && Path::new(cached).exists() && !img::is_hd_path(cached) {
                 let _ = std::fs::remove_file(cached);
@@ -1471,16 +1527,13 @@ impl ServiceHub {
             return finish(upgraded.as_deref().unwrap_or(&cached));
         }
         if let Ok(account_dir) = self.account_dir_since(since) {
-            if let Some(dat) = self.resolve_dat_path(
-                &account_dir,
-                p,
-                DatSearch {
-                    allow_thumbnail: true,
-                    skip_resolved_cache: false,
-                    allow_dat_name_fallback: p.allow_cache_index != Some(false),
-                },
-                since,
-            ) {
+            let search = DatSearch {
+                allow_thumbnail: true,
+                skip_resolved_cache: false,
+                allow_dat_name_fallback: p.allow_cache_index != Some(false),
+            };
+            let Lookup { found, unread } = self.resolve_dat_path(&account_dir, p, search, since);
+            if let Some(dat) = found {
                 let month = self.dat_month(&dat, since);
                 if let Some(existing) =
                     self.find_cached_output(&dat, &month, p.session_id.as_deref(), false, since)
@@ -1491,12 +1544,14 @@ impl ServiceHub {
                         None
                     };
                     let final_path = upgraded.unwrap_or(existing);
-                    self.cache_resolved_paths(
-                        &cache_key,
-                        p.image_md5.as_deref(),
-                        p.image_dat_name.as_deref(),
-                        &final_path,
-                    );
+                    if unread.is_none() {
+                        self.cache_resolved_paths(
+                            &cache_key,
+                            p.image_md5.as_deref(),
+                            p.image_dat_name.as_deref(),
+                            &final_path,
+                        );
+                    }
                     return finish(&final_path);
                 }
             }
@@ -1595,55 +1650,87 @@ impl ServiceHub {
                 since,
             )
         };
-        let dat = if p.force {
-            search(false).or_else(|| search(true))
-        } else {
-            search(true)
-        };
+        let Lookup {
+            found: mut dat,
+            mut unread,
+        } = search(!p.force);
+        if dat.is_none() && p.force {
+            let any = search(true);
+            dat = any.found;
+            unread = unread.or(any.unread);
+        }
         let Some(dat) = dat else {
-            return if p.force {
+            let result = if p.force {
                 ImageResult::fail(
                     "image file not found, open the image in WeChat and retry",
                     "not_found",
                 )
             } else {
                 ImageResult::fail("image file not found", "not_found")
-            }
-            .into();
+            };
+            return DecryptedImage {
+                unread,
+                ..result.into()
+            };
         };
-        let incomplete = match self.decrypt_rendition(p, cache_key, &dat, since, cache) {
-            Attempt::Done(image) => return image,
+        let incomplete = match self.decrypt_rendition(p, &dat, since, cache) {
+            Attempt::Done(image) => return self.remember_decrypted(p, cache_key, image, unread),
             Attempt::Incomplete(answer) => answer,
         };
         // 微信还在写的文件：改用较差的版本，与更好的版本还不存在时一样
-        for lesser in self.lesser_renditions(p, &dat, since) {
-            if let Attempt::Done(image) =
-                self.decrypt_rendition(p, cache_key, &lesser, since, cache)
-            {
+        let lesser = self.lesser_renditions(p, &dat, since);
+        unread = unread.or(lesser.unread);
+        for lesser in lesser.found {
+            if let Attempt::Done(image) = self.decrypt_rendition(p, &lesser, since, cache) {
                 if image.result.error.is_none() {
-                    return image;
+                    return self.remember_decrypted(p, cache_key, image, unread);
                 }
             }
         }
-        incomplete
+        DecryptedImage {
+            unread,
+            ..incomplete
+        }
+    }
+
+    /// 解密出的 `image`：记住它在缓存中的文件供以后的查找使用，查找它时媒体索引读不出来（`unread`）的除外。
+    fn remember_decrypted(
+        &self,
+        p: &ImagePayload,
+        cache_key: &str,
+        image: DecryptedImage,
+        unread: Option<AppError>,
+    ) -> DecryptedImage {
+        if let (Some(path), None) = (&image.cached, &unread) {
+            self.cache_resolved_paths(
+                cache_key,
+                p.image_md5.as_deref(),
+                p.image_dat_name.as_deref(),
+                path,
+            );
+        }
+        DecryptedImage { unread, ..image }
     }
 
     /// `p` 的图片中比 `dat` 差的各版本的 `.dat` 文件，最好的在前（[`Self::dat_files`]）。
-    fn lesser_renditions(&self, p: &ImagePayload, dat: &str, since: Since) -> Vec<String> {
+    fn lesser_renditions(&self, p: &ImagePayload, dat: &str, since: Since) -> Lookup<Vec<String>> {
         let rendition = Rendition::of(dat);
-        let files = self.dat_files(p, since).unwrap_or_default();
-        [files.base, files.thumb]
+        let Lookup {
+            found: files,
+            unread,
+        } = self.dat_files(p, since);
+        let found = [files.base, files.thumb]
             .into_iter()
             .flatten()
             .filter(|f| Rendition::of(f) > rendition)
-            .collect()
+            .collect();
+        Lookup { found, unread }
     }
 
     /// 把 `p` 的图片的一个 `.dat` 文件 `dat` 解密进缓存（按 `cache` 的规定），或者在缓存中找到它。
     fn decrypt_rendition(
         &self,
         p: &ImagePayload,
-        cache_key: &str,
         dat: &str,
         since: Since,
         cache: CacheWrites,
@@ -1667,16 +1754,14 @@ impl ServiceHub {
         {
             // 从比 `dat` 差的版本解密出的缓存（微信下载这张图之前缓存的缩略图，#858）改为解密 `dat` 来替换
             if Rendition::of_cached(&existing) <= Rendition::of(dat) {
-                self.cache_resolved_paths(
-                    cache_key,
-                    p.image_md5.as_deref(),
-                    p.image_dat_name.as_deref(),
-                    &existing,
-                );
-                return done(ImageResult::ok(
+                let result = ImageResult::ok(
                     local_path_for_payload(&existing, p.prefer_file_path),
                     Some(img::is_thumbnail_path(&existing)),
-                ));
+                );
+                return Attempt::Done(DecryptedImage {
+                    cached: Some(existing),
+                    ..result.into()
+                });
             }
         }
 
@@ -1736,8 +1821,8 @@ impl ServiceHub {
         let thumbnail = img::is_thumbnail_path(&out);
         if !wxgf && cache == CacheWrites::OnlyWxgf {
             return Attempt::Done(DecryptedImage {
-                result: ImageResult::default(),
                 fresh: Some(FreshImage { data, thumbnail }),
+                ..ImageResult::default().into()
             });
         }
         // 写好后改名到位：导出的其他媒体线程一看到这个缓存文件就可能去读它
@@ -1745,23 +1830,19 @@ impl ServiceHub {
             return done(ImageResult::fail(e.to_string(), "not_found"));
         }
         self.remove_duplicate_cache_candidates(dat, &month, p.session_id.as_deref(), &out, since);
-        self.cache_resolved_paths(
-            cache_key,
-            p.image_md5.as_deref(),
-            p.image_dat_name.as_deref(),
-            &out,
-        );
         // 不要文件路径时给出 `data:` 地址：解密出的四种格式都有 MIME 类型
         let local = match img::mime_from_extension(ext) {
             Some(mime) if !p.prefer_file_path => format!(
                 "data:{mime};base64,{}",
                 base64::engine::general_purpose::STANDARD.encode(&data)
             ),
-            _ => out,
+            _ => out.clone(),
         };
+        let result = ImageResult::ok(local, Some(img::is_thumbnail_path(dat)));
         Attempt::Done(DecryptedImage {
-            result: ImageResult::ok(local, Some(img::is_thumbnail_path(dat))),
             fresh: Some(FreshImage { data, thumbnail }),
+            cached: Some(out),
+            ..result.into()
         })
     }
 
@@ -1808,7 +1889,7 @@ impl ServiceHub {
         create_time: Option<i64>,
     ) -> AppResult<Vec<u8>> {
         let payload = self.image_payload_for_message(session_id, msg_id, create_time)?;
-        self.image_data_for_payload(&payload)
+        self.image_data_for_payload(&payload, Since::now())
     }
 
     /// 微信为消息图片保存的缩略图（`<md5>_t.dat`，几 KB），在内存中解密；
@@ -1820,9 +1901,10 @@ impl ServiceHub {
         create_time: Option<i64>,
     ) -> AppResult<Vec<u8>> {
         let payload = self.image_payload_for_message(session_id, msg_id, create_time)?;
-        match self.thumbnail_bytes(&payload) {
+        let since = Since::now();
+        match self.thumbnail_bytes(&payload, since) {
             Some(bytes) => Ok(bytes),
-            None => self.image_data_for_payload(&payload),
+            None => self.image_data_for_payload(&payload, since),
         }
     }
 
@@ -1846,7 +1928,8 @@ impl ServiceHub {
             }
             ImageVariant::Normal | ImageVariant::Hd => {
                 let payload = self.image_payload_for_message(session_id, msg_id, create_time)?;
-                let files = self.dat_files(&payload, Since::now()).unwrap_or_default();
+                let since = Since::now();
+                let files = self.dat_files(&payload, since).found;
                 let hd_payload = ImagePayload {
                     force: true,
                     ..payload.clone()
@@ -1855,7 +1938,7 @@ impl ServiceHub {
                     // 高清文件走通常的路径，高清版会留在缓存中；对微信还没写完的高清文件，
                     // 通常的路径会改为显示较差的版本，而这个选项不退而求其次
                     (ImageVariant::Hd, Some(_), _) => {
-                        let result = self.image_decrypt(&hd_payload);
+                        let result = self.image_decrypt_since(&hd_payload, since);
                         match result.local_path.as_deref() {
                             Some(path) if !img::is_hd_path(path) => Err(incomplete_error()),
                             _ => image_bytes(result),
@@ -1866,9 +1949,9 @@ impl ServiceHub {
                     )),
                     // 没有高清文件时，通常的路径给出的就是图片本身（没有它时为缩略图）；
                     // 有高清文件时通常的路径会优先用高清文件，所以在这里解密图片本身
-                    (_, None, _) => self.image_data_for_payload(&payload),
+                    (_, None, _) => self.image_data_for_payload(&payload, since),
                     (_, Some(_), Some(base)) => self.decrypt_dat_bytes(Path::new(base), &payload),
-                    (_, Some(_), None) => self.image_data_for_payload(&hd_payload),
+                    (_, Some(_), None) => self.image_data_for_payload(&hd_payload, since),
                 }
             }
         }
@@ -1887,7 +1970,7 @@ impl ServiceHub {
         create_time: Option<i64>,
     ) -> AppResult<crate::contract::ImageInfo> {
         let (payload, content) = self.image_payload_and_content(session_id, msg_id, create_time)?;
-        let files = self.dat_files(&payload, Since::now()).unwrap_or_default();
+        let files = self.dat_files(&payload, Since::now()).found;
         let attr = |name: &str| -> Option<u64> {
             let re = crate::message::xml::rx(&format!(r#"\s{name}\s*=\s*"(\d+)""#));
             re.captures(&content)?
@@ -1913,8 +1996,10 @@ impl ServiceHub {
 
     /// `p` 的图片每个版本的 `.dat` 文件，按 [`Self::select_best_dat`] 的方式挑选：
     /// 文件夹中有的，以及文件夹中缺少、而微信的媒体索引给出位置的版本（#651）。
-    fn dat_files(&self, p: &ImagePayload, since: Since) -> Option<DatFiles> {
-        let account_dir = self.account_dir_since(since).ok()?;
+    fn dat_files(&self, p: &ImagePayload, since: Since) -> Lookup<DatFiles> {
+        let Ok(account_dir) = self.account_dir_since(since) else {
+            return Lookup::complete(DatFiles::default());
+        };
         let bases = lookup_bases(
             p.image_md5.as_deref(),
             p.image_dat_name.as_deref(),
@@ -1924,7 +2009,16 @@ impl ServiceHub {
             .listed_dat_files(&account_dir, p, &bases, since)
             .unwrap_or_default();
         for base in &bases {
-            for linked in self.linked_dats(&account_dir, base, since) {
+            let linked = match self.linked_dats(&account_dir, base, since) {
+                Ok(linked) => linked,
+                Err(e) => {
+                    return Lookup {
+                        found: files,
+                        unread: Some(e),
+                    }
+                }
+            };
+            for linked in linked {
                 let slot = match Rendition::of(&linked) {
                     Rendition::Hd => &mut files.hd,
                     Rendition::Original => &mut files.base,
@@ -1934,7 +2028,7 @@ impl ServiceHub {
                 slot.get_or_insert(linked);
             }
         }
-        (files.hd.is_some() || files.base.is_some() || files.thumb.is_some()).then_some(files)
+        Lookup::complete(files)
     }
 
     /// 只在会话的文件夹中查找的 [`Self::dat_files`]。
@@ -2014,19 +2108,16 @@ impl ServiceHub {
     }
 
     /// `p` 的图片文件旁边的 `_t.dat`，解密后是页面能显示的图片时才返回。
-    fn thumbnail_bytes(&self, p: &ImagePayload) -> Option<Vec<u8>> {
-        let since = Since::now();
+    fn thumbnail_bytes(&self, p: &ImagePayload, since: Since) -> Option<Vec<u8>> {
         let account_dir = self.account_dir_since(since).ok()?;
-        let dat = self.resolve_dat_path(
-            &account_dir,
-            p,
-            DatSearch {
-                allow_thumbnail: true,
-                skip_resolved_cache: false,
-                allow_dat_name_fallback: p.allow_cache_index != Some(false),
-            },
-            since,
-        )?;
+        let search = DatSearch {
+            allow_thumbnail: true,
+            skip_resolved_cache: false,
+            allow_dat_name_fallback: p.allow_cache_index != Some(false),
+        };
+        let dat = self
+            .resolve_dat_path(&account_dir, p, search, since)
+            .found?;
         let path = Path::new(&dat);
         let thumb = if img::is_t_variant_dat(&dat) {
             path.to_path_buf()
@@ -2096,14 +2187,15 @@ impl ServiceHub {
         Ok((payload, msg.raw_content))
     }
 
-    fn image_data_for_payload(&self, payload: &ImagePayload) -> AppResult<Vec<u8>> {
-        image_bytes(self.image_decrypt(payload))
+    fn image_data_for_payload(&self, payload: &ImagePayload, since: Since) -> AppResult<Vec<u8>> {
+        image_bytes(self.image_decrypt_since(payload, since))
     }
 
     /// 忘掉关于解密图片缓存的已知信息，在缓存文件被删除时调用。
     pub(super) fn image_forget_cached(&self) {
         let mut state = self.image_state.lock_or_panic();
         state.resolved.clear();
+        state.resolved_unread.clear();
         state.cache_dirs.clear();
     }
 }
@@ -2230,6 +2322,23 @@ mod tests {
             !settled.current(&dir),
             "a new file changes the folder's time"
         );
+    }
+
+    /// 有条目读不出来的列表没有列全，只在这一次查找里用，文件夹没有变化时也重新列。
+    #[test]
+    fn a_listing_that_is_not_whole_is_not_reused() {
+        let dir = listing_dir("partial");
+        age(&dir);
+        let modified = modified_time(&dir);
+        let listing = |broken: bool| {
+            let file = Ok(Entry::File("a.dat".into(), None));
+            let entries = std::iter::once(file)
+                .chain(broken.then(|| Err(io::Error::other("the entry cannot be read"))));
+            DirListing::of(modified, SystemTime::now(), entries)
+        };
+        assert!(listing(false).current(&dir));
+        assert!(!listing(true).current(&dir));
+        assert_eq!(listing(true).files, ["a.dat"]);
     }
 
     #[test]

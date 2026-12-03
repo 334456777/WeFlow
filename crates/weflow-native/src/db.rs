@@ -227,6 +227,19 @@ impl Account {
         self.db_storage.join(rel)
     }
 
+    /// [`db_path`](Self::db_path) 处的数据库；账号没有它时为 `None`。
+    ///
+    /// # Errors
+    ///
+    /// 看不到它在不在（如没有权限）时返回错误，不当作没有（#1584）。
+    pub(crate) fn existing_db(&self, rel: &str) -> Result<Option<PathBuf>> {
+        let db = self.db_path(rel);
+        let exists = db
+            .try_exists()
+            .with_context(|| format!("cannot read {}", db.display()))?;
+        Ok(exists.then_some(db))
+    }
+
     /// 打开（或刷新）`path` 的快照，在其上运行 `f`。
     ///
     /// `f` 读取期间微信改动了快照下的文件时，`f` 失败，并在新的快照上重新运行；所以 `f` 必须可以重复执行（纯查询，
@@ -679,6 +692,24 @@ mod tests {
             .set_modified(later)
             .unwrap();
         assert_eq!(count(), 2);
+    }
+
+    /// 没有的数据库是 `None`；看不到在不在的是错误（这里用系统不接受的文件名）。
+    #[test]
+    fn a_database_that_cannot_be_looked_for_is_not_taken_as_absent() {
+        use crate::fixture::{Fixture, TestDir};
+        let root = TestDir::new("weflow-existing-db");
+        let f = Fixture::new(&root, "wxid_me_ab12");
+        f.session_db(&[]);
+        let acct = super::Account::new(f.db_storage(), &f.key_hex()).unwrap();
+        let session = acct.db_path("session/session.db");
+        assert_eq!(
+            acct.existing_db("session/session.db").unwrap(),
+            Some(session)
+        );
+        assert_eq!(acct.existing_db("hardlink/hardlink.db").unwrap(), None);
+        let unseen = acct.existing_db("hardlink/\0.db").unwrap_err();
+        assert!(!crate::anomaly::is_missing(&unseen), "{unseen:#}");
     }
 
     #[test]

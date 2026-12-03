@@ -214,10 +214,9 @@ impl Account {
         for known in KNOWN_TABLES {
             match known.place {
                 Place::File(rel) => {
-                    let path = self.db_path(rel);
-                    if !path.is_file() {
+                    let Some(path) = self.existing_db(rel)? else {
                         continue;
-                    }
+                    };
                     let columns = self.with_db(&path, |c| columns_of(c, known.name))?;
                     tally(&mut gaps, known, columns.as_ref());
                 }

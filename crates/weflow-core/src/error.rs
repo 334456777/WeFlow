@@ -23,7 +23,7 @@ pub struct ErrorPayload {
 }
 
 /// [`AppError`] 的各个字段，通过它读写。
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct AppErrorInner {
     /// 失败的种类，同 [`ErrorPayload::code`]。
     pub code: String,
@@ -40,7 +40,7 @@ pub struct AppErrorInner {
 /// 内容放在 `Box` 中，使 `Result<T, AppError>` 只有一个指针宽，而不是超过 128 字节；
 /// 字段仍通过 `Deref`、`DerefMut` 读写（`err.exit_code`、`err.details = …`），但不能这样移出：
 /// 用 [`AppError::into_message`]。
-#[derive(Debug, Error)]
+#[derive(Debug, Clone, Error)]
 #[error("{}: {}", .0.code, .0.message)]
 pub struct AppError(Box<AppErrorInner>);
 

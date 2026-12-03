@@ -11,6 +11,9 @@ use serde_json::{json, Value};
 use crate::db::Account;
 use crate::msg_row::MsgRow;
 
+/// 微信的媒体索引。
+const HARDLINK_DB: &str = "hardlink/hardlink.db";
+
 /// [`Account::search_messages`] 或 [`Account::scan_media_stream`] 找到的一条消息，以及它所在的会话。
 #[derive(Clone, Debug, PartialEq)]
 pub struct SessionRow {
@@ -923,10 +926,9 @@ impl Account {
     ///
     /// 无法读取 `hardlink.db`（打开、解密或查询失败）。
     pub fn image_hardlink_index(&self) -> Result<HashMap<String, Vec<PathBuf>>> {
-        let db = self.db_path("hardlink/hardlink.db");
-        if !db.is_file() {
+        let Some(db) = self.existing_db(HARDLINK_DB)? else {
             return Ok(HashMap::new());
-        }
+        };
         let sql = "select h.md5, h.file_name, a.username as dir1, b.username as dir2 from image_hardlink_info_v4 h \
                    left join dir2id a on a.rowid = h.dir1 left join dir2id b on b.rowid = h.dir2 \
                    where h.type <> 4 order by h.modify_time desc";
@@ -955,11 +957,13 @@ impl Account {
     ///
     /// 无法读取 `hardlink.db`（打开、解密或查询失败）。
     pub fn video_hardlinks(&self, md5: &str) -> Result<Vec<PathBuf>> {
-        let db = self.db_path("hardlink/hardlink.db");
         let md5 = md5.trim().to_ascii_lowercase();
-        if md5.is_empty() || !db.is_file() {
+        if md5.is_empty() {
             return Ok(Vec::new());
         }
+        let Some(db) = self.existing_db(HARDLINK_DB)? else {
+            return Ok(Vec::new());
+        };
         let sql = "select h.file_name, a.username as dir1 from video_hardlink_info_v4 h \
                    left join dir2id a on a.rowid = h.dir1 \
                    where h.md5 = ?1 order by h.modify_time desc";
@@ -981,11 +985,13 @@ impl Account {
     ///
     /// 无法读取 `hardlink.db`（打开、解密或查询失败）。
     pub fn file_hardlinks(&self, md5: &str) -> Result<Vec<PathBuf>> {
-        let db = self.db_path("hardlink/hardlink.db");
         let md5 = md5.trim().to_ascii_lowercase();
-        if md5.is_empty() || !db.is_file() {
+        if md5.is_empty() {
             return Ok(Vec::new());
         }
+        let Some(db) = self.existing_db(HARDLINK_DB)? else {
+            return Ok(Vec::new());
+        };
         let sql = "select h.file_name, a.username as dir1 from file_hardlink_info_v4 h \
                    left join dir2id a on a.rowid = h.dir1 \
                    where h.md5 = ?1 order by h.modify_time desc";
