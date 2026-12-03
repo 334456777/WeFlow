@@ -135,7 +135,8 @@ impl ServiceHub {
                 false,
             );
         }
-        self.export_local_media(msg, talker, session_dir, opts, None)
+        self.export_local_media(msg, talker, session_dir, opts, None)?
+            .copied()
     }
 
     /// 把 `msgs` 的媒体复制到 `<out dir>/media/<out name>/{images,voices,videos,emojis,files}`，
@@ -195,33 +196,20 @@ impl ServiceHub {
             let local: Vec<usize> = (0..total).filter(|k| !in_order(&msgs[todo[*k]])).collect();
             let run = ExportRun::new(self);
             let shared: &[crate::message::ExportMsg] = msgs;
-            let found = in_parallel(&local, |k| {
-                let r = self.export_local_media(
-                    &chat_msg(&shared[todo[k]]),
-                    session_id,
-                    &session_dir,
-                    opts,
-                    Some(&run),
-                )?;
-                let done = finished.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-                self.emit_progress("export", "copying media", done, total);
-                Ok(r)
-            })?;
+            let found = export_in_parallel(
+                &local,
+                |k| shared[todo[k]].local_type == 3,
+                |k| {
+                    let msg = chat_msg(&shared[todo[k]]);
+                    self.export_local_media(&msg, session_id, &session_dir, opts, Some(&run))
+                },
+                || {
+                    let done = finished.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                    self.emit_progress("export", "copying media", done, total);
+                },
+            )?;
             for (k, r) in found {
                 results[k] = r;
-            }
-            // 图片自己的文件不在磁盘上、但另一条消息显示同一张图（md5 相同）且那条先找到时，仍然导出：
-            // 那次的结果记在 `image_state` 中。哪条消息先处理取决于线程，所以等全部完成后再找一次。
-            for &k in &local {
-                if results[k].is_none() && shared[todo[k]].local_type == 3 {
-                    results[k] = self.export_local_media(
-                        &chat_msg(&shared[todo[k]]),
-                        session_id,
-                        &session_dir,
-                        opts,
-                        Some(&run),
-                    )?;
-                }
             }
         }
         for k in 0..total {
@@ -401,11 +389,12 @@ impl ServiceHub {
     }
 
     /// 图片、语音和视频：不需要联网的媒体，所以可以在多个线程上处理（共用 `run`，即它们所属的这次导出，
-    /// 见 [`ExportRun`]）。文件不在本机、读不了或者转换不了时为 `None`。
+    /// 见 [`ExportRun`]）。
     ///
     /// # Errors
     ///
-    /// 写不进去时返回运行时错误，媒体所在的数据库读不出来时返回数据库层的错误。
+    /// 写不进去时返回运行时错误，语音所在的数据库、视频的媒体索引读不出来时返回数据库层的错误；
+    /// 图片的媒体索引读不出来时为 [`LocalMedia::Unread`]。
     fn export_local_media(
         &self,
         msg: &ChatMessage,
@@ -413,7 +402,7 @@ impl ServiceHub {
         session_dir: &Path,
         opts: &ApiMediaOptions,
         run: Option<&ExportRun>,
-    ) -> AppResult<Option<ApiExportedMedia>> {
+    ) -> AppResult<LocalMedia> {
         let to = MediaTarget {
             session_dir,
             written: run.map(|r| &r.files),
@@ -423,7 +412,7 @@ impl ServiceHub {
                    file_name: String,
                    source: MediaSource<'_>,
                    thumbnail: bool| {
-            put_media(&to, (kind, sub), file_name, source, thumbnail)
+            put_media(&to, (kind, sub), file_name, source, thumbnail).map(LocalMedia::from)
         };
         if msg.local_type == 3 && opts.images {
             // 查找图片用的目录和索引在整次导出中只检查一次
@@ -456,7 +445,9 @@ impl ServiceHub {
                     let Some((path, bytes)) =
                         path.and_then(|path| std::fs::read(&path).ok().map(|bytes| (path, bytes)))
                     else {
-                        return Ok(None);
+                        return Ok(decrypted
+                            .unread
+                            .map_or(LocalMedia::Missing, LocalMedia::Unread));
                     };
                     (bytes, crate::image::is_thumbnail_path(&path))
                 }
@@ -470,17 +461,15 @@ impl ServiceHub {
                     .unwrap_or(""),
                 &message_file_stem("image", msg),
             );
-            let copied = put(
-                "image",
-                "images",
+            let copied = put_media(
+                &to,
+                ("image", "images"),
                 format!("{base}{ext}"),
                 MediaSource::Bytes(&bytes),
                 thumbnail,
             )?;
-            return Ok(copied.map(|mut m| {
-                m.thumbnail = thumbnail;
-                m
-            }));
+            let copied = copied.map(|m| ApiExportedMedia { thumbnail, ..m });
+            return Ok(copied.into());
         }
         if msg.local_type == 34 && opts.voices {
             let server = if msg.server_id_raw.is_empty() || msg.server_id_raw == "0" {
@@ -506,7 +495,7 @@ impl ServiceHub {
                     return Err(e)
                 }
                 // 数据库里没有这条语音，或者解不了码
-                Err(_) => return Ok(None),
+                Err(_) => return Ok(LocalMedia::Missing),
             };
             return put(
                 "voice",
@@ -518,7 +507,7 @@ impl ServiceHub {
         }
         if msg.local_type == 43 && opts.videos {
             let Some(md5) = msg.video_md5.as_deref().filter(|m| !m.is_empty()) else {
-                return Ok(None);
+                return Ok(LocalMedia::Missing);
             };
             let xml_md5 = crate::video::parse_video_md5(&msg.raw_content).unwrap_or_default();
             let own;
@@ -530,11 +519,11 @@ impl ServiceHub {
                 }
             };
             let Some(videos) = videos else {
-                return Ok(None);
+                return Ok(LocalMedia::Missing);
             };
             let month = crate::image::year_month_from_create_time(Some(msg.create_time));
             let Some(video) = self.video_file_path(videos, &[md5, &xml_md5], &month)? else {
-                return Ok(None);
+                return Ok(LocalMedia::Missing);
             };
             let ext = video
                 .extension()
@@ -550,8 +539,70 @@ impl ServiceHub {
                 false,
             );
         }
-        Ok(None)
+        Ok(LocalMedia::Missing)
     }
+}
+
+/// 一条消息的图片、语音或视频导出得怎样（[`ServiceHub::export_local_media`]）。
+enum LocalMedia {
+    Copied(ApiExportedMedia),
+    /// 文件不在本机、读不了或者转换不了。
+    Missing,
+    /// 微信的媒体索引读不出来，按别的办法也没有得到图片：不知道它在不在本机（#1584）。
+    Unread(AppError),
+}
+
+impl From<Option<ApiExportedMedia>> for LocalMedia {
+    fn from(copied: Option<ApiExportedMedia>) -> Self {
+        copied.map_or(Self::Missing, Self::Copied)
+    }
+}
+
+impl LocalMedia {
+    /// 复制的文件，缺失时为 `None`。
+    ///
+    /// # Errors
+    ///
+    /// 不知道图片在不在本机时返回数据库层的错误。
+    fn copied(self) -> AppResult<Option<ApiExportedMedia>> {
+        match self {
+            Self::Copied(media) => Ok(Some(media)),
+            Self::Missing => Ok(None),
+            Self::Unread(error) => Err(error),
+        }
+    }
+}
+
+/// 在几个线程上用 `export` 导出 `jobs` 中每一条消息的图片、语音和视频，每导出一条调用一次 `finished`；
+/// 返回每一条和它的结果，顺序不定。`is_image` 判断一条是不是图片。
+///
+/// # Errors
+///
+/// 某一条失败时返回它的错误，还没有开始的不再导出。
+fn export_in_parallel(
+    jobs: &[usize],
+    is_image: impl Fn(usize) -> bool,
+    export: impl Fn(usize) -> AppResult<LocalMedia> + Sync,
+    finished: impl Fn() + Sync,
+) -> AppResult<Vec<(usize, Option<ApiExportedMedia>)>> {
+    let results = in_parallel(jobs, |job| {
+        let result = export(job)?;
+        finished();
+        Ok(result)
+    })?;
+    results
+        .into_iter()
+        .map(|(job, result)| {
+            // 图片自己的文件不在磁盘上、但另一条消息显示同一张图（md5 相同）且那条先找到时，仍然导出：
+            // 那次的结果记在 `image_state` 中。哪条消息先处理取决于线程，所以等全部完成后再找一次，
+            // 媒体索引读不出来的也是这时还找不到才算失败。
+            let result = match result {
+                LocalMedia::Missing | LocalMedia::Unread(_) if is_image(job) => export(job)?,
+                settled => settled,
+            };
+            Ok((job, result.copied()?))
+        })
+        .collect()
 }
 
 /// 写 `path` 失败的错误。
@@ -1054,24 +1105,21 @@ impl ServiceHub {
                 .collect();
             let finished = std::sync::atomic::AtomicUsize::new(0);
             let run = ExportRun::new(self);
-            let results = in_parallel(&local, |i| {
-                let (sid, _, msg) = &work[i];
-                let dir = out.join(api::sanitize_file_name(sid, "session"));
-                let r = self.export_local_media(msg, sid, &dir, &opts, Some(&run))?;
-                let n = finished.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-                self.emit_progress("media", &format!("exporting {media_type} media"), n, total);
-                Ok(r)
-            })?;
-            for (i, r) in results {
-                done[i] = Some(r);
-            }
-            // 见 `attach_export_media`：通过另一条消息的结果找到的图片，不论线程的先后都能导出
-            for &i in &local {
-                if matches!(done[i], Some(None)) && work[i].2.local_type == 3 {
+            let results = export_in_parallel(
+                &local,
+                |i| work[i].2.local_type == 3,
+                |i| {
                     let (sid, _, msg) = &work[i];
                     let dir = out.join(api::sanitize_file_name(sid, "session"));
-                    done[i] = Some(self.export_local_media(msg, sid, &dir, &opts, Some(&run))?);
-                }
+                    self.export_local_media(msg, sid, &dir, &opts, Some(&run))
+                },
+                || {
+                    let n = finished.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                    self.emit_progress("media", &format!("exporting {media_type} media"), n, total);
+                },
+            )?;
+            for (i, r) in results {
+                done[i] = Some(r);
             }
         }
         for (n, (sid, kind, msg)) in work.iter().enumerate() {
