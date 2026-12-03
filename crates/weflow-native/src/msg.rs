@@ -300,6 +300,76 @@ mod tests {
         rows.iter().map(|r| r.content.clone()).collect()
     }
 
+    proptest::proptest! {
+        #![proptest_config(crate::property_cases(512))]
+
+        /// 任意位置写成的游标读回的就是它，前后的空白不影响；多一段、少一段或者有一段不是数的都不是游标。
+        #[test]
+        fn any_position_reads_back_from_its_token(
+            sort_seq in proptest::num::i64::ANY,
+            create_time in proptest::num::i64::ANY,
+            local_id in proptest::num::i64::ANY,
+            shard in proptest::num::u32::ANY,
+            space in "[ \n]{0,2}",
+        ) {
+            let pos = MsgPos { sort_seq, create_time, local_id, shard };
+            let token = pos.token();
+            proptest::prop_assert_eq!(MsgPos::parse(&format!("{space}{token}{space}")), Some(pos));
+            let shorter = token.rsplit_once('.').unwrap().0;
+            for other in [format!("{token}.1"), shorter.to_string(), format!("{token}x"), format!("{shorter}.-1")] {
+                proptest::prop_assert_eq!(MsgPos::parse(&other), None, "{}", other);
+            }
+        }
+
+        /// 任意分片号的数据库文件名读回的就是这个号：不同的号是不同的文件，不同的文件是不同的号。
+        #[test]
+        fn any_shard_number_is_that_of_one_file(
+            shard in proptest::prop_oneof![
+                0..100_u32,
+                BIZ_SHARD_BASE - 50..BIZ_SHARD_BASE + 50,
+                proptest::num::u32::ANY,
+            ],
+            name in "(biz_)?message_[+-]?[0-9]{0,11}\\.(db|DB|kvdb)",
+        ) {
+            proptest::prop_assert_eq!(is_message_db(&format!("{}.db", shard_name(shard))), Some(shard));
+            if let Some(read) = is_message_db(&name) {
+                proptest::prop_assert_eq!(format!("{}.db", shard_name(read)), name);
+            }
+        }
+
+        /// 任意几个键排成的顺序与排之前的顺序无关，最新在前时不同分片的相同键仍按分片号升序：
+        /// 除此之外两个方向互为倒序。
+        #[test]
+        fn any_keys_sort_the_same_however_they_come(
+            (keys, shuffled) in proptest::strategy::Strategy::prop_flat_map(
+                proptest::collection::vec((0..3_i64, 0..2_i64, 0..3_i64, 0..3_usize), 0..12),
+                |keys| (
+                    proptest::strategy::Just(keys.clone()),
+                    proptest::strategy::Strategy::prop_shuffle(proptest::strategy::Just(keys)),
+                ),
+            ),
+        ) {
+            let sorted = |mut keys: Vec<Key>, order| {
+                sort_keys(&mut keys, order);
+                keys
+            };
+            let newest = sorted(keys.clone(), Order::NewestFirst);
+            let oldest = sorted(keys, Order::OldestFirst);
+            proptest::prop_assert_eq!(&sorted(shuffled.clone(), Order::NewestFirst), &newest);
+            proptest::prop_assert_eq!(&sorted(shuffled, Order::OldestFirst), &oldest);
+            let places = |keys: &[Key]| keys.iter().map(|k| (k.0, k.1, k.2)).collect::<Vec<_>>();
+            let mut reversed = places(&newest);
+            reversed.reverse();
+            proptest::prop_assert_eq!(reversed, places(&oldest));
+            for keys in [&newest, &oldest] {
+                proptest::prop_assert!(
+                    keys.windows(2).all(|w| (w[0].0, w[0].1, w[0].2) != (w[1].0, w[1].1, w[1].2) || w[0].3 <= w[1].3),
+                    "{:?}", keys
+                );
+            }
+        }
+    }
+
     #[test]
     fn table_name_is_md5_of_session_id() {
         assert_eq!(

@@ -715,6 +715,82 @@ mod tests {
         }
     }
 
+    /// 一个元素的内容：几段文字、别的元素、自闭合的同名元素，以及嵌套至多三层的同名元素。
+    fn nested() -> impl proptest::strategy::Strategy<Value = String> {
+        use proptest::prelude::*;
+        let leaf = prop::sample::select(
+            &[
+                "",
+                "x",
+                "中",
+                "<it>y</it>",
+                "<items>z</items>",
+                "<item/>",
+                "<ITEM k=\"v\" />",
+                "&lt;item&gt;",
+                "<![CDATA[c]]>",
+            ][..],
+        )
+        .prop_map(str::to_string);
+        leaf.prop_recursive(3, 16, 4, |inner| {
+            (
+                prop::sample::select(&["item", "Item"][..]),
+                prop::sample::select(&["", " a=\"1\"", "\n"][..]),
+                prop::collection::vec(inner, 0..4),
+            )
+                .prop_map(|(name, attrs, body)| {
+                    format!("<{name}{attrs}>{}</{name}>", body.concat())
+                })
+        })
+    }
+
+    proptest::proptest! {
+        #![proptest_config(crate::property_cases(256))]
+
+        /// 任意元素序列，不论其中嵌套多少层同名元素，读出的正是最外层的几个，各带自己的属性和完整的内容（#1174）；
+        /// 去掉它们之后剩下的正是它们之间的文字。
+        #[test]
+        fn any_outer_elements_come_back_whole(
+            parts in proptest::collection::vec(("[a-z中 ]{0,3}", "( k='[a-z]{1,3}')?", nested()), 0..5),
+            rest in "[a-z中 ]{0,3}",
+        ) {
+            let mut xml = String::new();
+            let mut between = String::new();
+            for (text, attrs, body) in &parts {
+                xml.push_str(&format!("{text}<item{attrs}>{body}</item>"));
+                between.push_str(text);
+            }
+            xml.push_str(&rest);
+            between.push_str(&rest);
+            let want: Vec<(&str, &str)> = parts.iter().map(|(_, a, b)| (a.as_str(), b.as_str())).collect();
+            proptest::prop_assert_eq!(outer_elements(&xml, "item").collect::<Vec<_>>(), want, "{}", xml);
+            proptest::prop_assert_eq!(outer_elements(&xml, "ITEM").count(), parts.len());
+            proptest::prop_assert_eq!(without_outer_elements(&xml, "item"), between);
+            proptest::prop_assert!(!has_open(&without_outer_elements(&xml, "item"), "item"));
+        }
+
+        /// 去掉任意几块之后，剩下的正是各块之外的文字，再去一遍不变。
+        #[test]
+        fn any_removed_blocks_leave_what_is_around_them(
+            parts in proptest::collection::vec(("[a-z中<>/ ]{0,4}", "[a-z中<>/ ]{0,6}", proptest::bool::ANY), 0..5),
+            rest in "[a-z中<>/ ]{0,4}",
+        ) {
+            let mut xml = String::new();
+            let mut around = String::new();
+            for (text, body, upper) in &parts {
+                let (open, close) = if *upper { ("<REFERMSG a=\"1\">", "</ReferMsg>") } else { ("<refermsg>", "</refermsg>") };
+                // 前面的文字里的 `<` 会与块的开头连起来，用空格隔开
+                xml.push_str(&format!("{text} {open}{body}{close}"));
+                around.push_str(&format!("{text} "));
+            }
+            xml.push_str(&rest);
+            around.push_str(&rest);
+            let left = remove_blocks(&xml, "<refermsg", "</refermsg>");
+            proptest::prop_assert_eq!(&left, &around, "{}", xml);
+            proptest::prop_assert_eq!(remove_blocks(&left, "<refermsg", "</refermsg>"), around);
+        }
+    }
+
     /// 栈上放不下的长标签，以及长文字最末尾、向量搜索处理不到的标签。
     #[test]
     fn long_tags_and_tags_at_the_end_are_found() {

@@ -241,6 +241,125 @@ mod tests {
         assert_eq!(DisplayPref::parse("nickname"), Some(DisplayPref::Nickname));
     }
 
+    /// 性质测试用的群昵称：名字、只有标点的、空的，前后和中间有空白和控制字符。
+    fn nickname() -> impl proptest::strategy::Strategy<Value = String> {
+        use proptest::prelude::*;
+        prop_oneof![
+            3 => prop::sample::select(&["Alpha", "Beta", "小明", " Alpha ", "@小明", "a b"][..]).prop_map(str::to_string),
+            1 => prop::sample::select(&["", " ", "@", "，、", "\"'", "“”"][..]).prop_map(str::to_string),
+            1 => "[ a@，\"中\u{3000}\u{1}\u{7f}]{0,5}",
+        ]
+    }
+
+    /// 性质测试用的成员与群昵称：身份只有几个，大小写和空白不同，所以常常重复。
+    fn members() -> impl proptest::strategy::Strategy<Value = Vec<(String, String)>> {
+        use proptest::prelude::*;
+        let id = prop::sample::select(
+            &[
+                "wxid_a", "WXID_A", " wxid_a", "wxid_b", "Wxid_B", "wxid_c", "", " ",
+            ][..],
+        );
+        prop::collection::vec((id.prop_map(str::to_string), nickname()), 0..8)
+    }
+
+    proptest::proptest! {
+        #![proptest_config(crate::property_cases(512))]
+
+        /// 任意群昵称规范化一次就到底：再规范化不变，没有控制字符，首尾没有空白，不是只有标点（#1560）。
+        #[test]
+        fn any_group_nickname_is_normalized_once_for_all(raw in nickname()) {
+            let name = normalize_group_nickname(&raw);
+            proptest::prop_assert_eq!(&normalize_group_nickname(&name), &name);
+            proptest::prop_assert_eq!(name.trim(), name.as_str());
+            proptest::prop_assert!(name.is_empty() || name.chars().any(|c| !",\"'“”‘’，、@".contains(c)));
+            // 中间的字符不动
+            let kept: String = raw.chars().filter(|c| !c.is_control()).collect();
+            proptest::prop_assert!(kept.contains(&name), "{:?} from {:?}", name, raw);
+        }
+
+        /// 任意成员列表可信的群昵称，正是不分大小写的身份中只有一种（规范化之后）群昵称的那些；与列出的顺序无关，
+        /// 规范化过的再整理一遍不变。
+        #[test]
+        fn any_trusted_nickname_is_the_only_one_of_its_identity(
+            (entries, shuffled) in proptest::strategy::Strategy::prop_flat_map(members(), |m| {
+                (
+                    proptest::strategy::Just(m.clone()),
+                    proptest::strategy::Strategy::prop_shuffle(proptest::strategy::Just(m)),
+                )
+            }),
+        ) {
+            let trusted = build_trusted_group_nicknames(entries.clone());
+            proptest::prop_assert_eq!(&build_trusted_group_nicknames(shuffled), &trusted);
+            proptest::prop_assert_eq!(&build_trusted_group_nicknames(trusted.clone()), &trusted);
+            for id in ["wxid_a", "wxid_b", "wxid_c", ""] {
+                let names: HashSet<String> = entries
+                    .iter()
+                    .filter(|(i, _)| !id.is_empty() && i.trim().eq_ignore_ascii_case(id))
+                    .map(|(_, n)| normalize_group_nickname(n))
+                    .filter(|n| !n.is_empty())
+                    .collect();
+                let only = (names.len() == 1).then(|| names.into_iter().next().unwrap());
+                proptest::prop_assert_eq!(trusted.get(id), only.as_ref(), "{}", id);
+            }
+        }
+
+        /// 任意候选身份找到的群昵称，与候选的顺序、重复、大小写和空白无关：它们在表中的群昵称只有一种时是它，
+        /// 没有或有两种时为空。
+        #[test]
+        fn any_candidates_resolve_to_the_nickname_they_agree_on(
+            entries in members(),
+            picked in proptest::sample::subsequence(vec!["wxid_a", "wxid_b", "wxid_c", "wxid_d", ""], 0..=5),
+        ) {
+            let map = build_trusted_group_nicknames(entries);
+            let found: HashSet<&String> = picked.iter().filter_map(|id| map.get(*id)).collect();
+            let want = match found.len() {
+                1 => found.into_iter().next().unwrap().clone(),
+                _ => String::new(),
+            };
+            proptest::prop_assert_eq!(&resolve_group_nickname(&map, &picked), &want);
+            let again: Vec<String> = picked
+                .iter()
+                .rev()
+                .flat_map(|id| [format!(" {}", id.to_uppercase()), id.to_string()])
+                .collect();
+            let again: Vec<&str> = again.iter().map(String::as_str).collect();
+            proptest::prop_assert_eq!(&resolve_group_nickname(&map, &again), &want);
+        }
+
+        /// 任意联系人的显示名都是它的一个名字，只要有用户名就不为空；按偏好取的名字同样如此，
+        /// 偏好的名字为空时与下一级偏好取的相同。
+        #[test]
+        fn any_contact_is_shown_by_one_of_its_names(
+            names in proptest::collection::vec("[a-z中 ]{0,3}", 4),
+            username in "wxid_[a-z]{1,4}",
+        ) {
+            let [nickname, remark, alias, group] = [0, 1, 2, 3].map(|i| names[i].as_str());
+            let contact = ContactInfo {
+                username: username.clone(),
+                nickname: nickname.into(),
+                remark: remark.into(),
+                alias: alias.into(),
+                local_type: 1,
+            };
+            let shown = contact.display_name();
+            let first = [remark, nickname, alias, &username].into_iter().find(|n| !n.is_empty());
+            proptest::prop_assert_eq!(Some(shown.as_str()), first);
+            let pick = |pref: DisplayPref| pref.pick(&username, nickname, remark, group);
+            let by_nickname = if nickname.is_empty() { username.as_str() } else { nickname };
+            let by_remark = if remark.is_empty() { by_nickname } else { remark };
+            let by_group = if group.is_empty() { by_remark } else { group };
+            proptest::prop_assert_eq!(pick(DisplayPref::Nickname), by_nickname);
+            proptest::prop_assert_eq!(pick(DisplayPref::Remark), by_remark);
+            proptest::prop_assert_eq!(pick(DisplayPref::GroupNickname), by_group);
+            // 名字簿给出的与联系人自己的相同，问几次都一样
+            let mut book = NameBook::new(|u: &str| (u == username).then(|| contact.clone()));
+            for _ in 0..2 {
+                proptest::prop_assert_eq!(&book.display_name(&username), &shown);
+                proptest::prop_assert_eq!(book.display_name("wxid_0"), "wxid_0");
+            }
+        }
+    }
+
     /// 联系人表的一行给出各个名字；行里没有用户名时用给出的用户名，没有的列为空，没有 `local_type` 时为 0。
     /// 显示名依次取备注、昵称、微信号，都没有时为用户名。
     #[test]

@@ -867,6 +867,87 @@ mod tests {
             let collected = collect_rows(rows, &opts);
             proptest::prop_assert_eq!(format!("{collected:#?}"), format!("{each:#?}"));
         }
+
+        /// 任意时间范围和发送者筛出的，正是不筛选时范围之内（含两端，没有时间的总在内）、这个发送者的那些消息，
+        /// 顺序不变。
+        #[test]
+        fn any_filter_keeps_exactly_the_messages_it_names(
+            rows in proptest::collection::vec(any_row(), 0..8),
+            start in proptest::option::of(proptest::prop_oneof![
+                proptest::strategy::Just(0_i64), 900_000_000..2_000_000_000_i64,
+            ]),
+            end in proptest::option::of(proptest::prop_oneof![
+                proptest::strategy::Just(0_i64), 900_000_000..2_000_000_000_i64,
+            ]),
+            sender in proptest::option::of(proptest::sample::select(&["wxid_bob", "wxid_me", " WXID_ME_1a2b ", "x", " "][..])),
+        ) {
+            let all = CollectOptions {
+                session_id: "room@chatroom",
+                my_wxid: "wxid_me",
+                start: None,
+                end: None,
+                sender_filter: None,
+                unrecognized: None,
+            };
+            let mut want = collect_rows(rows.clone(), &all);
+            want.retain(|m| {
+                let t = m.create_time;
+                (t == 0 || start.is_none_or(|s| s == 0 || t >= s))
+                    && (t == 0 || end.is_none_or(|e| e == 0 || t <= e))
+                    && sender.is_none_or(|s| s.trim().is_empty() || is_same_wxid(&m.sender_username, s))
+            });
+            let got = collect_rows(rows, &CollectOptions { start, end, sender_filter: sender, ..all });
+            proptest::prop_assert_eq!(format!("{got:#?}"), format!("{want:#?}"));
+        }
+
+        /// 任意消息在导出中的文字不露出 `<msg>`、`<appmsg>` 这样的 XML：图片等写标签，app 消息写它的文字。
+        #[test]
+        fn any_message_of_wechats_own_xml_is_worded_without_it(row in any_row()) {
+            let text = parse_message_content(&row.content, row.local_type, None, None, None).unwrap_or_default();
+            if row.content.starts_with('<') && row.content.contains("</") {
+                proptest::prop_assert!(!text.contains("<msg") && !text.contains("<appmsg") && !text.contains("<sysmsg"), "{}", text);
+                proptest::prop_assert!(!text.trim().is_empty());
+            }
+        }
+
+        /// 任意笔记的文字按顺序写出每一段，图片写 `[图片]`，段落里的换行不论写成实体还是原样都保留（笔记的正文）。
+        #[test]
+        fn any_note_writes_its_parts_in_order(
+            parts in proptest::collection::vec(
+                proptest::option::of(("[a-z中文é]{1,5}", proptest::sample::select(&["", "&#x0A;x", "&#10;x", "\nx"][..]))),
+                1..5,
+            ),
+        ) {
+            let items: String = parts
+                .iter()
+                .map(|part| match part {
+                    Some((text, more)) => format!("<dataitem datatype=\"1\"><datadesc>{text}{more}</datadesc></dataitem>"),
+                    None => "<dataitem datatype=\"2\"></dataitem>".to_string(),
+                })
+                .collect();
+            let xml = format!(
+                "<msg><appmsg><title/><des>预览</des><type>24</type><recorditem><![CDATA[<recordinfo><datalist>{items}\
+                 </datalist></recordinfo>]]></recorditem></appmsg></msg>"
+            );
+            let want: Vec<String> = std::iter::once("[笔记]".to_string())
+                .chain(parts.iter().map(|part| match part {
+                    Some((text, "")) => text.clone(),
+                    Some((text, _)) => format!("{text}\nx"),
+                    None => "[图片]".into(),
+                }))
+                .collect();
+            let text = parse_message_content(&xml, 49, None, None, None);
+            proptest::prop_assert_eq!(text, Some(want.join("\n")));
+        }
+
+        /// 任意时长读成的秒数：毫秒和秒给出同一个数；不是正数的没有。
+        #[test]
+        fn any_duration_is_the_same_in_seconds_and_milliseconds(seconds in 1..1000_i64, space in " {0,2}") {
+            let read = |text: String| parse_duration_seconds(&format!("{space}{text}{space}"));
+            proptest::prop_assert_eq!(read(seconds.to_string()), Some(seconds));
+            proptest::prop_assert_eq!(read((seconds * 1000).to_string()), Some(seconds));
+            proptest::prop_assert_eq!(read(format!("-{seconds}")), None);
+        }
     }
 
     #[test]

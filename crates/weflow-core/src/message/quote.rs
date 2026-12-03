@@ -415,6 +415,7 @@ pub fn is_text_quote_message_in(local_type: i64, x: &MsgXml<'_>) -> bool {
 mod tests {
     use super::*;
     use crate::message::parse_message_content;
+    use crate::message::xml::samples;
 
     /// 被引用的系统消息提示为空（空的 `replacemsg`）时，预览写「[系统消息]」；`<type>` 不是数字时也一样，
     /// 不写出转义过的 XML（#1469）。
@@ -479,6 +480,150 @@ mod tests {
         ] {
             let want = format!("收到[引用 Bob：{preview}]");
             assert_eq!(reply(refer), (want.clone(), want), "{refer}");
+        }
+    }
+
+    /// 引用文字消息的回复的 XML，`said` 是写进 `<content>` 的 XML，`more` 是 `<refermsg>` 里的其他元素。
+    fn reply_xml(reply: &str, said: &str, more: &str) -> String {
+        format!(
+            "<msg><appmsg><title>{reply}</title><type>57</type><refermsg><type>1</type><svrid>9</svrid>\
+             <displayname>Bob</displayname><content>{said}</content>{more}</refermsg></appmsg></msg>"
+        )
+    }
+
+    /// 性质测试用的被引用的文字：清理过的、没有 XML 的特殊字符的文字，至少一个字符。
+    fn quoted_text() -> impl proptest::strategy::Strategy<Value = String> {
+        use proptest::prelude::*;
+        prop::collection::vec(
+            prop::sample::select(&["a", "B", "7", "中", "文", "é", "🙂", "，", "。", " ", "x"][..]),
+            1..24,
+        )
+        .prop_map(|pieces| sanitize_quoted_content(&pieces.concat()))
+        .prop_filter("只剩空白", |t| !t.is_empty())
+    }
+
+    proptest::proptest! {
+        #![proptest_config(crate::property_cases(256))]
+
+        /// 回复、被引用者的名字和引用的任意文字，不论怎样写，读出的都是原来的文字：回复和名字保持原样（#1554），
+        /// 被引用的只做清理（[`sanitize_quoted_content`]）。
+        #[test]
+        fn any_reply_and_what_it_quotes_read_back(
+            reply in samples::text(),
+            reply_form in samples::form(),
+            said in samples::text(),
+            said_form in samples::attribute_form(),
+            who in samples::text(),
+            who_form in samples::form(),
+        ) {
+            let (reply, who) = (reply.replace("]]", "] ]"), who.replace("]]", "] ]"));
+            let xml = reply_xml(&reply_form.write(&reply), &said_form.write(&said), "")
+                .replace("Bob", &who_form.write(&who));
+            let d = MsgXml::new(&xml).quoted_display().cloned().unwrap();
+            proptest::prop_assert_eq!(&d.reply_text, &reply, "{}", xml);
+            let sender = (!who.is_empty()).then_some(who.as_str());
+            proptest::prop_assert_eq!(d.quoted_sender.as_deref(), sender, "{}", xml);
+            let clean = sanitize_quoted_content(&said);
+            if !clean.is_empty() {
+                proptest::prop_assert_eq!(&d.quoted_preview, &clean, "{}", xml);
+                let sender = sender.map_or(String::new(), |s| format!("{s}："));
+                proptest::prop_assert_eq!(
+                    parse_message_content(&xml, 244_813_135_921, None, None, None),
+                    Some(format!("{reply}[引用 {sender}{clean}]"))
+                );
+            }
+        }
+
+        /// 按下标引用的任意一部分，是被引用的文字中从 `startindex` 到 `endindex` 的字符（含两端），去掉首尾空白；
+        /// 这一段为空或者下标反了时是全部。
+        #[test]
+        fn any_part_quoted_by_indexes_is_that_slice(
+            said in quoted_text(),
+            start in -2..30_i64,
+            len in -2..30_i64,
+        ) {
+            let end = start + len - 1;
+            let more = format!("<startindex>{start}</startindex><endindex>{end}</endindex>");
+            let xml = reply_xml("ok", &said, &more);
+            let slice: String = said
+                .chars()
+                .zip(0_i64..)
+                .filter(|(_, i)| start >= 0 && (start..=end).contains(i))
+                .map(|(c, _)| c)
+                .collect();
+            let want = if slice.trim().is_empty() { said.as_str() } else { slice.trim() };
+            let d = MsgXml::new(&xml).quoted_display().cloned().unwrap();
+            proptest::prop_assert_eq!(d.quoted_preview, want, "{}", xml);
+        }
+
+        /// 按首尾的文字引用的任意一部分：取自被引用的文字，从第一处开始的文字起，到其后第一处结束的文字止。
+        #[test]
+        fn any_part_quoted_by_its_ends_runs_from_one_to_the_other(
+            said in quoted_text(),
+            from in 0..30_usize,
+            to in 0..30_usize,
+            width in 1..3_usize,
+        ) {
+            let chars: Vec<char> = said.chars().collect();
+            let (from, to) = (from % chars.len(), to % chars.len());
+            let (from, to) = (from.min(to), from.max(to));
+            let start: String = chars[from..(from + width).min(to + 1)].iter().collect();
+            let end = chars[to].to_string();
+            // 两端是空格的，空格会随元素的首尾空白去掉
+            if start.trim() != start || end.trim() != end {
+                return Ok(());
+            }
+            let more = format!("<start>{start}</start><end>{end}</end>");
+            let xml = reply_xml("ok", &said, &more);
+            let part = MsgXml::new(&xml).quoted_display().cloned().unwrap().quoted_preview;
+            proptest::prop_assert!(part.starts_with(&start) && part.ends_with(&end), "{} in {}", part, xml);
+            let at = said.find(&start).unwrap();
+            proptest::prop_assert!(said[at..].starts_with(&part), "{} in {}", part, xml);
+            // 结束的文字只在末尾，或者在开始的文字里
+            let after_start = &part[start.len()..];
+            proptest::prop_assert!(
+                after_start.is_empty() || after_start.find(&end) == Some(after_start.len() - end.len()),
+                "{} in {}", part, xml
+            );
+        }
+
+        /// 任意被引用的内容（不论类型，标签不配对的 XML 也一样，只要标题自己不是 XML）都有预览，预览不是 XML。
+        #[test]
+        fn any_quote_has_a_preview_that_is_not_xml(
+            ty in proptest::sample::select(&["1", "3", "34", "42", "43", "47", "48", "49", "57", "10000", "x", ""][..]),
+            pieces in proptest::collection::vec(
+                proptest::sample::select(&[
+                    "<msg>", "</msg>", "<appmsg>", "</appmsg>", "<title>t</title>", "<title/>", "</title>", "<type>6</type>",
+                    "<type>57</type>", "<img md5=\"a\"/>", "<emoji/>", "<?xml version=\"1.0\"?>", "wxid_abcd:\n", "-", "：", " ",
+                    "hi", "中", "&", "<sysmsg type=\"revokemsg\">", "</sysmsg>",
+                ][..]),
+                0..8,
+            ),
+        ) {
+            let said = samples::Form::Named.write(&pieces.concat());
+            let xml = format!(
+                "<msg><appmsg><title>ok</title><type>57</type><refermsg><type>{ty}</type><content>{said}</content>\
+                 </refermsg></appmsg></msg>"
+            );
+            let d = MsgXml::new(&xml).quoted_display().cloned().unwrap();
+            proptest::prop_assert!(!d.quoted_preview.trim().is_empty(), "{}", xml);
+            proptest::prop_assert!(!looks_like_xml_payload(&d.quoted_preview), "{} from {}", d.quoted_preview, xml);
+        }
+
+        /// 任意文字中表示空白的数字实体换成的结果与正则换成的相同，其他文字不动。
+        #[test]
+        fn any_white_space_reference_becomes_a_space(
+            pieces in proptest::collection::vec(
+                proptest::sample::select(&[
+                    "&#x0A;", "&#x0a;", "&#X0D;", "&#10;", "&#13;", "&#9;", "&#x09;", "&#32;", "&#x20;", "&#65;", "&#",
+                    "&", "#", ";", "10;", "x0A;", "中", "a", "&amp;",
+                ][..]),
+                0..16,
+            ),
+        ) {
+            let text = pieces.concat();
+            let re = regex::Regex::new(r"(?i)&#(?:x0a|10|x0d|13|x09|9|x20|32);").unwrap();
+            proptest::prop_assert_eq!(white_space_references_as_spaces(&text), re.replace_all(&text, " "));
         }
     }
 

@@ -1003,6 +1003,40 @@ mod tests {
         chat_msg::map_msg_rows(rows, "wxid_bob", "wxid_me")
     }
 
+    proptest::proptest! {
+        #![proptest_config(crate::property_cases(256))]
+
+        /// 任意消息 ID 规范化一次就到底，前导零、正负号和空白不影响；0 和空白没有 ID。推送按它判断两条是不是同一条，
+        /// 撤回提示里写的 ID 与原消息的服务器 ID 因此对得上，不论提示有没有转义、ID 放不放在 CDATA 里。
+        #[test]
+        fn any_message_id_is_normalized_once_for_all(
+            id in proptest::prop_oneof![proptest::strategy::Just(0_i64), 1..=i64::MAX],
+            zeros in "-?0{0,3}",
+            space in " {0,2}",
+            text in "\\PC{0,8}",
+            escaped in proptest::bool::ANY,
+            cdata in proptest::bool::ANY,
+        ) {
+            let want = if id == 0 { String::new() } else { id.to_string() };
+            proptest::prop_assert_eq!(&normalize_id_token(&format!("{space}{zeros}{id}{space}")), &want);
+            let token = normalize_id_token(&text);
+            proptest::prop_assert_eq!(&normalize_id_token(&token), &token);
+            let written = if cdata { format!("<![CDATA[{id}]]>") } else { id.to_string() };
+            let mut xml = format!(
+                "<sysmsg type=\"revokemsg\"><revokemsg><session>a</session><newmsgid>{written}</newmsgid></revokemsg></sysmsg>"
+            );
+            if escaped {
+                xml = crate::message::xml::samples::Form::Named.write(&xml);
+            }
+            let notice = msg(vec![row(9, 100, 10002, &xml)]).remove(0);
+            proptest::prop_assert_eq!(extract_revoked_message_id(&notice).unwrap_or_default(), want.as_str());
+            let mut original = msg(vec![row(3, 90, 1, "hi")]).remove(0);
+            original.server_id = id;
+            original.server_id_raw = id.to_string();
+            proptest::prop_assert!(want.is_empty() || message_id_tokens(&original).contains(&want));
+        }
+    }
+
     #[test]
     fn revoke_detection_and_original_lookup() {
         let m = msg(vec![

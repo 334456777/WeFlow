@@ -726,5 +726,91 @@ mod tests {
             }
             proptest::prop_assert_eq!(walked, newer);
         }
+
+        /// 任意一条消息前后的页：不限条数时，`Before` 是列在它后面的全部，`After` 是列在它前面的全部；
+        /// 从它往两个方向一页一页地翻，加上它自己正是全部消息，不重不漏，几个数据库中键相同的消息也一样。
+        #[test]
+        fn any_message_is_between_the_pages_walked_both_ways(
+            shards in proptest::collection::vec(shard_rows(), 1..=3),
+            at in proptest::num::usize::ANY,
+            limit in 1i32..9,
+        ) {
+            let (_dir, acct) = keyed_account("both-ways", &shards);
+            let tables = acct.message_tables("wxid_bob").unwrap();
+            let every = acct.newest_rows(&tables, 0, 0).unwrap();
+            proptest::prop_assume!(!every.is_empty());
+            let at = at % every.len();
+            let page = |limit, from| acct.messages_from("wxid_bob", limit, from).unwrap();
+            let pos = every[at].pos();
+            proptest::prop_assert_eq!(&page(0, PageFrom::Before(pos))[..], &every[at + 1..]);
+            proptest::prop_assert_eq!(&page(0, PageFrom::After(pos))[..], &every[..at]);
+            let mut older: Vec<MsgRow> = Vec::new();
+            let mut newer: Vec<MsgRow> = Vec::new();
+            loop {
+                let from = older.last().map_or(pos, MsgRow::pos);
+                let read = page(limit, PageFrom::Before(from));
+                proptest::prop_assert!(read.len() <= limit as usize);
+                if read.is_empty() {
+                    break;
+                }
+                older.extend(read);
+            }
+            loop {
+                let from = newer.first().map_or(pos, MsgRow::pos);
+                let read = page(limit, PageFrom::After(from));
+                proptest::prop_assert!(read.len() <= limit as usize);
+                if read.is_empty() {
+                    break;
+                }
+                newer = read.into_iter().chain(newer).collect();
+            }
+            newer.push(every[at].clone());
+            newer.extend(older);
+            proptest::prop_assert_eq!(newer, every);
+        }
+
+        /// 按类型、时间范围和最早的位置筛选的任意一页，正是全部消息中符合的那些的前几条；一页一页地往前翻，
+        /// 每个排序位置恰好经过一次（几个数据库中键相同的是同一条消息）。
+        #[test]
+        fn any_typed_page_is_the_start_of_the_messages_it_asks_for(
+            shards in proptest::collection::vec(jittered_rows(), 1..=3),
+            range in (proptest::option::of(0i64..10), proptest::option::of(0i64..10)),
+            floor in proptest::option::of(0i64..10),
+            limit in 1i64..9,
+        ) {
+            let (_dir, acct) = keyed_account("typed", &shards);
+            let tables = acct.message_tables("wxid_bob").unwrap();
+            let (begin, end) = (range.0.map_or(0, |t| T0 + t), range.1.map_or(0, |t| T0 + t));
+            let floor = floor.map_or(0, |t| (T0 + t) * 1000);
+            let mut want = acct.newest_rows(&tables, 0, 0).unwrap();
+            want.retain(|r| {
+                let time = r.create_time.unwrap();
+                time >= begin && (end == 0 || time <= end) && r.key().0 >= floor
+            });
+            let typed = |types: &[i64], before, limit| {
+                acct.typed_before(&tables, types, before, (begin, end), floor, limit).unwrap()
+            };
+            // 这个账号的消息都是文字
+            proptest::prop_assert_eq!(&typed(&[3, 1], None, -1), &want);
+            proptest::prop_assert!(typed(&[3], None, -1).is_empty() && typed(&[], None, -1).is_empty());
+            let first = typed(&[1], None, limit);
+            proptest::prop_assert_eq!(&first[..], &want[..want.len().min(limit as usize)]);
+            let mut walked: Vec<(i64, i64, i64)> = Vec::new();
+            let mut before = None;
+            loop {
+                let read = typed(&[1], before, limit);
+                let Some(last) = read.last() else { break };
+                before = Some((last.pos(), Ties::None));
+                walked.extend(read.iter().map(MsgRow::key));
+            }
+            walked.dedup();
+            let mut places: Vec<_> = want.iter().map(MsgRow::key).collect();
+            places.dedup();
+            proptest::prop_assert_eq!(walked, places);
+            // 排在它后面的会话里，键相同的行也在它之后
+            if let Some(row) = want.first() {
+                proptest::prop_assert_eq!(&typed(&[1], Some((row.pos(), Ties::All)), -1), &want);
+            }
+        }
     }
 }

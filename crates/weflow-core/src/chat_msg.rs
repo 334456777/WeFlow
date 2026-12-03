@@ -943,6 +943,7 @@ fn resolve_is_send(raw: i64, sender: Option<&str>, my_wxid: &str) -> i64 {
 mod tests {
     use super::*;
     use crate::message::appmsg::app_type;
+    use crate::message::xml::samples;
     use weflow_native::msg_row::MsgRow;
 
     /// 不带账号的 wxid 读出的聊天窗口文字。
@@ -1303,6 +1304,92 @@ mod tests {
                     "{}", xml
                 );
             }
+        }
+    }
+
+    proptest::proptest! {
+        #![proptest_config(crate::property_cases(256))]
+
+        /// 任意标题的链接和文件，不论标题怎样写、消息怎样存，
+        /// 聊天窗口的字段、一行、摘要和导出写的都是原来的标题（#1199）。
+        #[test]
+        fn any_title_reads_the_same_in_the_chat_and_the_exports(
+            title in samples::text(),
+            form in samples::form(),
+            file in proptest::bool::ANY,
+            kept in proptest::bool::ANY,
+        ) {
+            use proptest::prop_assert_eq;
+            let title = title.replace("]]", "] ]");
+            let (ty, tag) = if file { (6_i64, "[文件]") } else { (5, "[链接]") };
+            let content = format!(
+                "<msg><appmsg><title>{}</title><type>{ty}</type><url>https://a.example/b</url></appmsg></msg>",
+                form.write(&title)
+            );
+            let local_type = if kept { (ty << 32) | 49 } else { 49 };
+            let row = MsgRow { local_type, content: content.clone(), ..MsgRow::default() };
+            let m = map_msg_rows(vec![row], "wxid_bob", "wxid_me").remove(0);
+            let some = (!title.is_empty()).then_some(title.as_str());
+            prop_assert_eq!(m.link_title(), some, "{}", content);
+            prop_assert_eq!(m.file_name(), some.filter(|_| file), "{}", content);
+            let line = some.map_or(tag.to_string(), |t| format!("{tag} {t}"));
+            prop_assert_eq!(&m.parsed_content, &line, "{}", content);
+            prop_assert_eq!(summary_line(&m), Some(some.unwrap_or(tag).to_string()), "{}", content);
+            let export = crate::message::parse_message_content(&content, local_type, None, None, None);
+            prop_assert_eq!(export, Some(line), "{}", content);
+        }
+
+        /// 任意文字编码成 URI 的一部分之后解码，得到的是去掉首尾空白的原文，编码里没有分隔用的 `:`。
+        #[test]
+        fn any_uri_component_reads_back(
+            text in proptest::prop_oneof![samples::text(), "\\PC{0,20}", "[%0-9a-f: /]{0,20}"],
+        ) {
+            let encoded = encode_uri_component(&text);
+            proptest::prop_assert!(encoded.is_ascii() && !encoded.contains([':', '/', ' ']), "{}", encoded);
+            proptest::prop_assert_eq!(percent_decode(&encoded), text.trim());
+        }
+
+        /// 任意两行消息的键：位置（分片、会话、本地 ID）相同才相同，与其他各列无关；
+        /// 没有位置时按服务器 ID、时间、发送者等区分（#443）。
+        #[test]
+        fn any_two_messages_have_one_key_only_in_one_place(
+            places in proptest::collection::vec((0..3_i64, 0..2_u32, proptest::bool::ANY), 2),
+            others in proptest::collection::vec(
+                (0..2_i64, 0..2_i64, proptest::sample::select(&[None, Some("wxid_a"), Some("wxid_b:1")][..])),
+                2,
+            ),
+        ) {
+            let keys: Vec<String> = places
+                .iter()
+                .zip(&others)
+                .map(|(&(local_id, shard, scoped), &(server_id, time, sender))| {
+                    let src = SourceInfo {
+                        db_name: weflow_native::msg::shard_name(shard),
+                        table_name: if scoped { "Msg_a".into() } else { "Msg_b".into() },
+                    };
+                    build_message_key(local_id, server_id, time, time * 1000, sender, 1, &src)
+                })
+                .collect();
+            let same = if places.iter().all(|p| p.0 > 0) {
+                places[0] == places[1]
+            } else {
+                places[0].0 == places[1].0 && places[0].1 == places[1].1 && others[0] == others[1]
+            };
+            proptest::prop_assert_eq!(keys[0] == keys[1], same, "{:?} {:?}", places, keys);
+        }
+
+        /// 任意视频文件名取出的标识再取一次不变，与目录、扩展名和大小写无关；原视频的 `_raw` 保留。
+        #[test]
+        fn any_video_name_is_taken_once_for_all(
+            dir in proptest::sample::select(&["", "a/b/", "c:\\x\\", "/"][..]),
+            name in "[0-9a-fA-F]{16,64}",
+            raw in proptest::sample::select(&["", "_raw"][..]),
+            ending in proptest::sample::select(&["", ".mp4", "_thumb.jpg", ".DAT"][..]),
+        ) {
+            let want = Some(format!("{}{raw}", name.to_lowercase()));
+            let token = normalize_video_file_token(&format!(" {dir}{name}{raw}{ending}"));
+            proptest::prop_assert_eq!(&token, &want);
+            proptest::prop_assert_eq!(normalize_video_file_token(token.as_deref().unwrap()), want);
         }
     }
 

@@ -455,6 +455,35 @@ impl Account {
         Ok(out.into_inner())
     }
 
+    /// 在 `path` 上执行只读查询，每一行用 `reader` 按结果的列名建的函数读出。
+    ///
+    /// # Errors
+    ///
+    /// 与 [`query`](Self::query) 相同。
+    pub(crate) fn query_as<T, R>(
+        &self,
+        path: &Path,
+        sql: &str,
+        params: &[&dyn rusqlite::ToSql],
+        reader: impl Fn(&[&str]) -> R,
+    ) -> Result<Vec<T>>
+    where
+        R: Fn(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
+    {
+        self.with_db(path, |conn| {
+            let mut stmt = conn
+                .prepare(sql)
+                .with_context(|| format!("bad query: {sql}"))?;
+            let read = reader(&stmt.column_names());
+            let mut rows = stmt.query(params)?;
+            let mut out = Vec::new();
+            while let Some(row) = rows.next()? {
+                out.push(read(row)?);
+            }
+            Ok(out)
+        })
+    }
+
     /// 与 [`query`](Self::query) 相同，但每读到一行就交给 `each`，不收集起来。
     /// `start` 在第一行之前运行；快照过期、从头重新读取各行时再运行一次（见 [`with_db`](Self::with_db)）：
     /// 它必须重置 `each` 累积的内容。
@@ -573,24 +602,39 @@ impl Account {
         });
         opened.into_inner()
     }
-
-    /// `SessionTable` 的各行，最新的在前，列与微信保存的相同。
-    ///
-    /// # Errors
-    ///
-    /// `session.db` 无法读取时返回错误。
-    pub fn sessions(&self) -> Result<Value> {
-        let rows = self.query(
-            &self.session_db(),
-            "select * from SessionTable order by sort_timestamp desc",
-            &[],
-        )?;
-        Ok(Value::Array(rows))
-    }
 }
 
 #[cfg(test)]
 mod tests {
+    proptest::proptest! {
+        #![proptest_config(crate::property_cases(512))]
+
+        /// 任意两个 ID 是不是同一个账号与先后、大小写和首尾空白无关：自己和自己是，id 和它加上微信的目录后缀是，
+        /// 空的和谁都不是；同一个账号的两个 ID 长度相同，或者相差后缀的 5 个字符。
+        #[test]
+        fn any_two_ids_are_one_account_either_way(
+            a in "[a-c_é]{0,4}(_[a-c0-9]{4})?",
+            b in "[a-c_é]{0,4}(_[a-c0-9]{4})?",
+            suffix in "[0-9a-f]{4}",
+            space in "[ \n]{0,2}",
+        ) {
+            let same = super::same_identity;
+            proptest::prop_assert_eq!(same(&a, &b), same(&b, &a), "{} {}", a, b);
+            let loud = format!("{space}{}{space}", a.to_ascii_uppercase());
+            proptest::prop_assert_eq!(same(&loud, &b), same(&a, &b), "{} {}", a, b);
+            proptest::prop_assert_eq!(same(&a, &loud), !a.is_empty());
+            let folder = format!("{a}_{suffix}");
+            proptest::prop_assert_eq!(same(&a, &folder), !a.is_empty(), "{}", folder);
+            // 只有下划线隔开的才是目录后缀
+            let longer = format!("{a}x{suffix}");
+            proptest::prop_assert!(!same(&a, &longer), "{}", longer);
+            if same(&a, &b) {
+                proptest::prop_assert!(a == b || a.len().abs_diff(b.len()) == 5, "{} {}", a, b);
+                proptest::prop_assert!(a.starts_with(&b) || b.starts_with(&a), "{} {}", a, b);
+            }
+        }
+    }
+
     #[test]
     fn hex_is_lowercase_two_digits_per_byte() {
         assert_eq!(super::hex(&[]), "");
@@ -615,7 +659,7 @@ mod tests {
         };
         f.session_db(&[session("wxid_bob")]);
         let acct = super::Account::new(f.db_storage(), &f.key_hex()).unwrap();
-        let count = || acct.sessions().unwrap().as_array().map_or(0, Vec::len);
+        let count = || acct.sessions().unwrap().len();
         assert_eq!(count(), 1);
         assert_eq!(
             count(),

@@ -118,6 +118,40 @@ mod tests {
         }
     }
 
+    proptest::proptest! {
+        #![proptest_config(crate::property_cases(256))]
+
+        /// 任意年月日写成的文字，日历上有的都接受（本地时区跳过的除外），没有的都拒绝；
+        /// 接受的范围从第一天的零点到最后一天的下一天的零点，开始晚于结束时拒绝，相邻两天的范围首尾相接。
+        #[test]
+        fn any_date_is_accepted_when_the_calendar_has_it(
+            y in 1960..2110_i32, m in 0..14_u32, d in 0..33_u32, later in 0..400_u64,
+        ) {
+            use crate::message::time::{local_midnight, local_midnight_after};
+            use chrono::Datelike;
+            let text = format!("{y:04}-{m:02}-{d:02}");
+            let calendar = chrono::NaiveDate::from_ymd_opt(y, m, d).filter(|_| YEARS.contains(&y));
+            let (Some(day), Some(begin)) = (calendar, local_midnight(y, m, d)) else {
+                proptest::prop_assert!(parse_date_local(&text).is_err(), "{}", text);
+                return Ok(());
+            };
+            proptest::prop_assert_eq!(parse_date_local(&text).ok(), Some(begin), "{}", text);
+            let last = day + chrono::Days::new(later);
+            if !YEARS.contains(&last.year()) {
+                return Ok(());
+            }
+            let end = last.to_string();
+            let (b, e) = date_range_args(Some(&text), Some(&end)).unwrap();
+            proptest::prop_assert_eq!(b, Some(begin));
+            proptest::prop_assert_eq!(e, local_midnight_after(last.year(), last.month(), last.day()));
+            if let Some(next) = last.succ_opt().filter(|n| YEARS.contains(&n.year())) {
+                let (next_begin, _) = date_range_args(Some(&next.to_string()), None).unwrap();
+                proptest::prop_assert_eq!(next_begin, e);
+            }
+            proptest::prop_assert_eq!(date_range_args(Some(&end), Some(&text)).is_ok(), later == 0);
+        }
+    }
+
     /// 日期的每个报错都有中文（#1154）。
     #[test]
     fn the_errors_of_a_date_are_in_chinese() {

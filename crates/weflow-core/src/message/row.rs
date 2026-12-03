@@ -13,3 +13,30 @@ pub fn unsigned_token(value: &str) -> Option<String> {
         _ => None,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    proptest::proptest! {
+        #![proptest_config(crate::property_cases(256))]
+
+        /// 任意正的 ID，前导零、空白和小数部分不影响读出的数字，一位也不丢；读出的再读一次不变。
+        #[test]
+        fn any_id_keeps_every_digit(
+            id in 1..u64::MAX,
+            zeros in "0{0,3}",
+            space in " {0,2}",
+            text in "\\PC{0,12}",
+        ) {
+            let want = Some(id.to_string());
+            proptest::prop_assert_eq!(&unsigned_token(&format!("{space}{zeros}{id}{space}")), &want);
+            let small = id % (1 << 52) + 1;
+            proptest::prop_assert_eq!(unsigned_token(&format!("{small}.0")), Some(small.to_string()));
+            if let Some(token) = unsigned_token(&text) {
+                proptest::prop_assert!(token.bytes().all(|b| b.is_ascii_digit()) && !token.starts_with('0'), "{}", token);
+                proptest::prop_assert_eq!(unsigned_token(&token), Some(token));
+            }
+        }
+    }
+}

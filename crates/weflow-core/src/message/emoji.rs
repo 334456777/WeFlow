@@ -231,6 +231,51 @@ mod tests {
         assert!(found >= 2000, "{found}");
     }
 
+    proptest::proptest! {
+        #![proptest_config(crate::property_cases(256))]
+
+        /// 任意文字按百分号编码（每个字节编码或不编码）之后解码，得到的都是原来的文字；没有 `%XX` 的文字不变。
+        #[test]
+        fn any_percent_encoding_reads_back(
+            parts in proptest::collection::vec(("[ -~é中🙂]", proptest::bool::ANY, proptest::bool::ANY), 0..16),
+        ) {
+            let mut text = String::new();
+            let mut encoded = String::new();
+            for (part, encode, upper) in &parts {
+                text.push_str(part);
+                if *encode || part == "%" {
+                    encoded.extend(part.bytes().map(|b| {
+                        if *upper { format!("%{b:02X}") } else { format!("%{b:02x}") }
+                    }));
+                } else {
+                    encoded.push_str(part);
+                }
+            }
+            proptest::prop_assert_eq!(percent_decode(&encoded), text.as_str());
+            let plain = text.replace('%', "");
+            proptest::prop_assert_eq!(percent_decode(&plain), plain.as_str());
+        }
+
+        /// 任意表情的地址和 MD5，不论属性按什么顺序、用什么引号、`=` 两边有没有空白，读出的都是原来的。
+        #[test]
+        fn any_emoji_reads_back(
+            md5 in "[0-9a-fA-F]{32}",
+            path in "[a-z0-9]{1,8}",
+            query in "(&[a-z]=[0-9])?",
+            quote in proptest::sample::select(&["\"", "'"][..]),
+            equals in proptest::sample::select(&["=", " = ", "= "][..]),
+            first in proptest::bool::ANY,
+        ) {
+            let url = format!("http://emoji.example/{path}?x=1{query}");
+            let md5_attr = format!(" md5{equals}{quote}{md5}{quote}");
+            let url_attr = format!(" cdnurl{equals}{quote}{}{quote}", url.replace('&', "&amp;"));
+            let attrs = if first { md5_attr + &url_attr } else { url_attr + &md5_attr };
+            let xml = format!("<msg><emoji type=\"1\"{attrs} len=\"9\"/></msg>");
+            proptest::prop_assert_eq!(extract_emoji_md5(&xml), Some(md5.to_lowercase()), "{}", xml);
+            proptest::prop_assert_eq!(extract_emoji_url(&xml), Some(url), "{}", xml);
+        }
+    }
+
     #[test]
     fn emoji_text_carries_the_caption() {
         assert_eq!(format_emoji_semantic_text(None), "[表情]");

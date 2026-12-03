@@ -278,6 +278,144 @@ mod tests {
         }
     }
 
+    /// 性质测试用的 app 消息中能判出种类的元素，以及别的元素。
+    const WORDS: &[&str] = &[
+        "<title>t</title>",
+        "<finderUsername>v2_x</finderUsername>",
+        "<musicurl>https://m</musicurl>",
+        "<nativeurl>wxpay://c2cbizmessagehandler/hongbao/x</nativeurl>",
+        "<refermsg><type>6</type><content>hi</content></refermsg>",
+        "<location label=\"L\"/>",
+        "<url>https://a</url>",
+        "&lt;b&gt;",
+    ];
+
+    /// 性质测试用的不是 app 消息的内容的片段。没有 `<type>`、`<appmsg` 和 `<refermsg>`：
+    /// 有它们的文字、图片等还会按 app 消息归类（#1549、#1553）。
+    const PLAIN: &[&str] = &[
+        "<msg>",
+        "</msg>",
+        "<img md5=\"a\"/>",
+        "<emoji/>",
+        "x",
+        "wxid_a:\n",
+        "&lt;",
+        "&gt;",
+        "<title>t</title>",
+        "中",
+    ];
+
+    /// 一条消息的类型名和类型码。
+    fn read(local_type: i64, content: &str) -> (&'static str, i64) {
+        let x = MsgXml::new(content);
+        (
+            message_type_name_in(local_type, &x),
+            convert_message_type_in(local_type, &x),
+        )
+    }
+
+    proptest::proptest! {
+        #![proptest_config(crate::property_cases(512))]
+
+        /// 任意 app 消息的类型名和类型码取自类型表的同一行：它自己的 `<type>` 的那一行，表中没有时取它的种类的那一行，
+        /// 再没有时是链接；不论存为 49 还是 `(<type> << 32) | 49`，也不论整条消息有没有转义。
+        #[test]
+        fn any_app_message_is_named_and_coded_by_one_row(
+            ty in proptest::prop_oneof![1..100_i64, 1990..2010_i64],
+            words in proptest::sample::subsequence(WORDS, 0..=4),
+            before in proptest::bool::ANY,
+            kept in proptest::bool::ANY,
+            escaped in proptest::bool::ANY,
+        ) {
+            let own = format!("<type>{ty}</type>");
+            let words = words.concat();
+            let body = if before { format!("{own}{words}") } else { format!("{words}{own}") };
+            let mut xml = format!("<msg><appmsg>{body}</appmsg></msg>");
+            if escaped {
+                xml = crate::message::xml::samples::Form::Named.write(&xml);
+            }
+            let local_type = if kept { (ty << 32) | 49 } else { 49 };
+            let row = app_type(&ty.to_string()).or_else(|| {
+                crate::message::appmsg::app_message_kind(&xml, local_type).and_then(row_of_kind)
+            });
+            let want = row.map_or(("链接消息", 7), |row| (row.name, row.chatlab));
+            proptest::prop_assert_eq!(read(local_type, &xml), want, "{} as {}", xml, local_type);
+        }
+
+        /// 任意不是 app 消息的内容，类型名和类型码只由 `local_type` 决定，与内容为空时相同，两者说的是同一种消息；
+        /// 带 `<sysmsg>` 的和类型为系统消息的是系统消息。
+        #[test]
+        fn any_other_message_is_named_and_coded_by_its_local_type(
+            base in proptest::prop_oneof![
+                proptest::sample::select(&[1_i64, 3, 34, 42, 43, 47, 48, 50, 10000, 10002, 0, 2, 66][..]),
+                0..20_000_i64,
+            ],
+            high in proptest::prop_oneof![
+                3 => proptest::strategy::Just(0_i64),
+                1 => 0..3000_i64,
+            ],
+            content in proptest::collection::vec(proptest::sample::select(PLAIN), 0..8),
+            system in proptest::bool::ANY,
+        ) {
+            proptest::prop_assume!(base != 49);
+            const ROWS: [(i64, &str, i64); 8] = [
+                (1, "文本消息", 0),
+                (3, "图片消息", 1),
+                (34, "语音消息", 2),
+                (42, "名片消息", 27),
+                (43, "视频消息", 3),
+                (47, "动画表情", 5),
+                (48, "位置消息", 8),
+                (50, "通话消息", 23),
+            ];
+            let local_type = (high << 32) | base;
+            let want = if matches!(base, 10000 | 10002) {
+                ("系统消息", 80)
+            } else {
+                ROWS.iter()
+                    .find(|row| row.0 == local_type)
+                    .map_or(("其他消息", 99), |row| (row.1, row.2))
+            };
+            proptest::prop_assert_eq!(read(local_type, ""), want);
+            let content = content.concat();
+            proptest::prop_assert_eq!(read(local_type, &content), want, "{}", content);
+            // 图片等可以是回复，被引用的消息的 `<type>` 不是它的
+            if crate::message::appmsg::is_non_app_type(local_type) {
+                let reply = format!("{content}<refermsg><type>6</type><content>hi</content></refermsg>");
+                proptest::prop_assert_eq!(read(local_type, &reply), want, "{}", reply);
+            }
+            if system {
+                let content = format!("wxid_a:\n<sysmsg type=\"x\">{content}</sysmsg>");
+                proptest::prop_assert_eq!(read(local_type, &content), ("系统消息", 80), "{}", content);
+            }
+        }
+
+        /// 任意消息在 WeClone 导出中的类型：图片、语音等只由 `local_type` 决定；
+        /// 其余的只有 `<type>` 为 6 的 app 消息是文件，别的都是文字。
+        #[test]
+        fn any_message_is_a_weclone_file_only_by_its_own_type(
+            local_type in proptest::sample::select(&[1_i64, 3, 34, 42, 43, 47, 48, 49, 50, 10000, (6 << 32) | 49][..]),
+            ty in proptest::sample::select(&["6", "5", "57", "", "66"][..]),
+            quoted in proptest::bool::ANY,
+        ) {
+            let refer = if quoted { "<refermsg><type>6</type></refermsg>" } else { "" };
+            let xml = format!("<msg><appmsg>{refer}<type>{ty}</type></appmsg></msg>");
+            let want = match local_type {
+                1 => "text",
+                3 => "image",
+                34 => "voice",
+                43 => "video",
+                47 => "sticker",
+                48 => "location",
+                _ if ty == "6" => "file",
+                _ => "text",
+            };
+            proptest::prop_assert_eq!(weclone_type_name(local_type, &xml), want);
+            let escaped = crate::message::xml::samples::Form::Named.write(&xml);
+            proptest::prop_assert_eq!(weclone_type_name(local_type, &escaped), want);
+        }
+    }
+
     /// 存为 `(<type> << 32) | 49` 的 app 消息，不论 XML 是否写出类型，
     /// 类型码和类型名都取这个 `<type>` 在表中的那一行；表中没有这个 `<type>` 时与存为 49 的相同（#1263）。
     #[test]

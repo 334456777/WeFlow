@@ -523,6 +523,73 @@ pub(super) fn last_hex_token(text: &str, min: usize, max: usize) -> Option<Strin
     None
 }
 
+/// 性质测试用的文字，以及它们在 XML 中的写法。
+#[cfg(test)]
+pub(crate) mod samples {
+    use proptest::prelude::*;
+
+    /// 由字母、数字、中文、表情符号、空白、标点，以及像实体、标签和 CDATA 的片段组成的文字，首尾没有空白。
+    /// 没有 `>`：`<` 和 `>` 都写成实体的消息会被当作整条转义过的（`normalize_app_message_cow`，#1556）。
+    pub(crate) fn text() -> impl Strategy<Value = String> {
+        const PIECES: &[&str] = &[
+            "a", "Bc", "7", " ", "\u{3000}", "中文", "é", "🙂", "&", "&amp;", "amp;", "&lt;",
+            "&#65;", "#", ";", "<", "<b", "\"", "'", "]", "]]", "/", "-", "_", ".", "，", "（x）",
+            "@", "%41", "$",
+        ];
+        prop::collection::vec(prop::sample::select(PIECES), 0..12)
+            .prop_map(|pieces| pieces.concat().trim().to_string())
+    }
+
+    /// 文字在 XML 中的一种写法。
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(crate) enum Form {
+        /// 特殊字符写成有名字的实体（`&amp;`）。
+        Named,
+        /// 特殊字符写成十进制的数字实体（`&#38;`）。
+        Decimal,
+        /// 特殊字符写成十六进制的数字实体（`&#x26;`）。
+        Hex,
+        /// 整段放在 CDATA 里。
+        Cdata,
+    }
+
+    impl Form {
+        /// 按这种写法写出 `text`；`text` 含 `]]>` 时不能用 [`Form::Cdata`]。
+        pub(crate) fn write(self, text: &str) -> String {
+            if self == Self::Cdata {
+                return format!("<![CDATA[{text}]]>");
+            }
+            text.chars()
+                .map(|c| {
+                    let name = match c {
+                        '&' => "amp",
+                        '<' => "lt",
+                        '>' => "gt",
+                        '"' => "quot",
+                        '\'' => "apos",
+                        _ => return c.to_string(),
+                    };
+                    match self {
+                        Self::Decimal => format!("&#{};", u32::from(c)),
+                        Self::Hex => format!("&#x{:X};", u32::from(c)),
+                        Self::Named | Self::Cdata => format!("&{name};"),
+                    }
+                })
+                .collect()
+        }
+    }
+
+    /// 元素里的文字可以用的写法。
+    pub(crate) fn form() -> impl Strategy<Value = Form> {
+        prop::sample::select(&[Form::Named, Form::Decimal, Form::Hex, Form::Cdata][..])
+    }
+
+    /// 属性里的文字可以用的写法。
+    pub(crate) fn attribute_form() -> impl Strategy<Value = Form> {
+        prop::sample::select(&[Form::Named, Form::Decimal, Form::Hex][..])
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1217,6 +1284,196 @@ mod tests {
             MsgXml::new(escaped).quoted_sender_username().as_deref(),
             Some("wxid_carol")
         );
+    }
+
+    /// 性质测试用的 app 消息中的一块，其中是别的消息的 XML，有它自己的 `<type>`：
+    /// 引用（被引用的 XML 转义过或没有）、拍一拍、聊天记录。
+    fn foreign_block() -> impl proptest::strategy::Strategy<Value = String> {
+        use proptest::prelude::*;
+        let inner = (1..3000_u32, any::<bool>()).prop_map(|(ty, escaped)| {
+            let xml = format!("<msg><appmsg><title>x</title><type>{ty}</type></appmsg></msg>");
+            if escaped {
+                samples::Form::Named.write(&xml)
+            } else {
+                xml
+            }
+        });
+        (
+            prop::sample::select(&["refermsg", "patmsg", "patMsg", "recorditem"][..]),
+            inner,
+            0..100_u32,
+        )
+            .prop_map(|(tag, inner, ty)| {
+                format!("<{tag}><type>{ty}</type><content>{inner}</content></{tag}>")
+            })
+    }
+
+    proptest::proptest! {
+        #![proptest_config(crate::property_cases(256))]
+
+        /// 任意文字写进元素，不论用哪几种写法（有名字的实体、数字实体、CDATA）拼起来，读出的都是原来的文字，
+        /// 只去掉首尾空白（#1199）。
+        #[test]
+        fn any_text_in_an_element_reads_back(
+            parts in proptest::collection::vec((samples::text(), samples::form(), ">?"), 0..5),
+        ) {
+            let mut written = String::new();
+            let mut said = String::new();
+            for (text, form, gt) in &parts {
+                // 这里只读一个元素，文字可以有 `>`
+                let text = format!("{text}{gt}").replace("]]>", "]] >");
+                written.push_str(&form.write(&text));
+                said.push_str(&text);
+            }
+            let xml = format!("<msg><des>d</des><title>{written}</title></msg>");
+            proptest::prop_assert_eq!(xml_text(&xml, "title"), said.trim());
+            proptest::prop_assert_eq!(xml_text(&xml, "TITLE"), said.trim());
+            proptest::prop_assert_eq!(xml_text(&xml, "des"), "d");
+        }
+
+        /// 任意文字写进属性，不论用有名字的还是数字的实体，读出的都是原来的文字。
+        #[test]
+        fn any_text_in_an_attribute_reads_back(
+            label in samples::text(),
+            poi in samples::text(),
+            form in samples::attribute_form(),
+        ) {
+            let xml = format!(
+                "<msg><location x=\"1.5\" label=\"{}\" poiname = \"{}\" y=\"2\"/></msg>",
+                form.write(&label),
+                form.write(&poi)
+            );
+            proptest::prop_assert_eq!(xml_attr_text(&xml, "location", "label"), label);
+            proptest::prop_assert_eq!(xml_attr_text(&xml, "LOCATION", "poiname"), poi);
+            proptest::prop_assert_eq!(xml_attr_text(&xml, "location", "y"), "2");
+        }
+
+        /// 任意消息整条转义之后，各项都与没有转义的相同，其中被引用的内容是文字，或者本来就转义了一层的 XML：
+        /// [`MsgXml::once`] 是没有转义的消息，[`MsgXml::twice`] 再解开被引用的内容那一层。
+        #[test]
+        fn any_message_escaped_as_a_whole_reads_the_same(
+            ty in proptest::option::of(1..3000_u32),
+            title in "[a-z中文 ]{0,8}",
+            refer in proptest::option::of((
+                1..60_u32,
+                proptest::option::of("[a-z中文]{0,8}"),
+                "(wxid_[a-z]{3})?",
+                1..u64::MAX,
+            )),
+            system in proptest::bool::ANY,
+        ) {
+            use proptest::prop_assert_eq;
+            let ty = ty.map_or(String::new(), |n| format!("<type>{n}</type>"));
+            let (from, svrid) = refer.clone().map_or((None, None), |(_, _, from, svrid)| {
+                (Some(from).filter(|f| !f.is_empty()), Some(svrid.to_string()))
+            });
+            let refer = refer.map_or(String::new(), |(ty, said, from, svrid)| {
+                let said = said.unwrap_or_else(|| {
+                    let file = "<msg><appmsg><title>a.pdf</title><type>6</type></appmsg></msg>";
+                    samples::Form::Named.write(file)
+                });
+                format!(
+                    "<refermsg><type>{ty}</type><svrid>{svrid}</svrid><chatusr>{from}</chatusr>\
+                     <displayname>Bob</displayname><content>{said}</content></refermsg>"
+                )
+            });
+            let xml = if system {
+                format!("<sysmsg type=\"x\"><title>{title}</title>{refer}</sysmsg>")
+            } else {
+                format!("<msg><appmsg appid=\"\"><title>{title}</title>{ty}{refer}</appmsg></msg>")
+            };
+            let escaped = samples::Form::Named.write(&xml);
+            let (plain, escaped) = (MsgXml::new(&xml), MsgXml::new(&escaped));
+            prop_assert_eq!(escaped.once(), xml.as_str());
+            prop_assert_eq!(escaped.twice(), plain.once());
+            prop_assert_eq!(escaped.app_type_twice(), plain.app_type_twice());
+            prop_assert_eq!(escaped.readable_system_once(1), system);
+            prop_assert_eq!(escaped.readable_system_twice(1), system);
+            prop_assert_eq!(
+                format!("{:?}", escaped.quoted_display()),
+                format!("{:?}", plain.quoted_display())
+            );
+            prop_assert_eq!(escaped.quoted_display().is_some(), svrid.is_some());
+            for x in [&plain, &escaped] {
+                prop_assert_eq!(&x.reply_to_message_id(), &svrid);
+                prop_assert_eq!(&x.quoted_sender_username(), &from);
+            }
+        }
+
+        /// 任意 app 消息的类型都是它自己的 `<type>`，前后不论有多少块别的消息的 XML（#1241）；
+        /// 没有自己的 `<type>` 时为空，不取别的消息的（#1263）。
+        #[test]
+        fn any_app_type_is_the_messages_own(
+            ty in proptest::option::of((1..3000_u32, proptest::bool::ANY)),
+            before in proptest::collection::vec(foreign_block(), 0..3),
+            after in proptest::collection::vec(foreign_block(), 0..3),
+        ) {
+            let own = match ty {
+                None => String::new(),
+                Some((n, true)) => format!("<type><![CDATA[{n}]]></type>"),
+                Some((n, false)) => format!("<type>{n}</type>"),
+            };
+            let xml = format!(
+                "<msg><appmsg><title>t</title>{}{own}{}</appmsg></msg>",
+                before.concat(),
+                after.concat()
+            );
+            let want = ty.map_or(String::new(), |(n, _)| n.to_string());
+            proptest::prop_assert_eq!(extract_app_message_type(&xml), want.as_str(), "{}", xml);
+            let x = MsgXml::new(&xml);
+            proptest::prop_assert_eq!(x.app_type_twice(), want.as_str(), "{}", xml);
+        }
+
+        /// 任意名字和任意文字：写着发送者的一行从文字前面整行去掉，文字一个字也不少；只有这一行写的是消息的发送者
+        /// （不分大小写），或者发送者是群本身时才去掉（#656）。文字以 `//` 开头的不当作有这一行。
+        #[test]
+        fn any_sender_line_comes_off_whole_and_only_for_its_sender(
+            space in "[ \n\u{3000}]{0,2}",
+            name in "[A-Za-z0-9_@-]{1,20}",
+            newline in "\r?\n",
+            text in "\\PC{0,20}",
+        ) {
+            let content = format!("{space}{name}:{newline}{text}");
+            let want = if text.starts_with("//") { content.as_str() } else { text.as_str() };
+            proptest::prop_assert_eq!(strip_sender_prefix(&content), want);
+            let upper = name.to_uppercase();
+            for sender in [name.as_str(), upper.as_str(), "1@chatroom", "", " "] {
+                proptest::prop_assert_eq!(strip_sender_line(&content, Some(sender)), want, "{}", sender);
+            }
+            let other = format!("{name}x");
+            proptest::prop_assert_eq!(strip_sender_line(&content, Some(&other)), content.as_str());
+        }
+
+        /// 任意文字去掉的发送者前缀都与正则去掉的相同，剩下的是它的结尾。
+        #[test]
+        fn any_text_loses_the_prefix_the_regex_matches(
+            head in "[ \t]{0,2}(wxid_|gh_|[a-z@-]{1,3})?[a-z0-9]{0,3}:?",
+            tail in "(\r|\n|/|:| |\\PC){0,12}",
+        ) {
+            let content = format!("{head}{tail}");
+            let stripped = strip_sender_prefix(&content);
+            proptest::prop_assert!(content.ends_with(&stripped));
+            proptest::prop_assert_eq!(stripped, regex_reference::strip_sender_prefix(&content));
+        }
+
+        /// 任意被引用的文字清理一次就清理干净：再清理一次不变，没有 wxid、开头的分隔符、连着的空白和冒号。
+        #[test]
+        fn any_quoted_text_is_cleaned_in_one_go(
+            pieces in proptest::collection::vec(
+                proptest::sample::select(&[
+                    "wxid_", "wxid_ab", "wxid_abcd", "wx", "id_", "abc", "-", "_", ":", "：", " ", "\n", "\u{3000}",
+                    "\u{85}", "中", "é", "🙂", ".", "7",
+                ][..]),
+                0..20,
+            ),
+        ) {
+            let content = pieces.concat();
+            let clean = sanitize_quoted_content(&content);
+            proptest::prop_assert_eq!(&clean, &regex_reference::sanitize_quoted_content(&content));
+            proptest::prop_assert_eq!(&sanitize_quoted_content(&clean), &clean, "{:?}", content);
+            proptest::prop_assert!(!rx(r"wxid_[A-Za-z0-9_-]{3,}").is_match(&clean), "{:?}", clean);
+            proptest::prop_assert!(!rx(r"^[\s:：\-]|[:：]{2}|\s\s|\s$").is_match(&clean), "{:?}", clean);
+        }
     }
 
     #[test]

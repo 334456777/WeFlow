@@ -3,14 +3,16 @@
 //! 涉及一张表全部消息的统计经 `leaf_scan` 只读需要的几个单元格，在这里计数；扫描读不了的表用分组的 SQL 统计。
 //!
 //! 日期、小时和星期按本地时间（SQLite 的 `localtime`），与桌面版显示的一致。
-//! 结果的格式就是业务层读取的格式（`total/sent/received/...`）。
+//! 返回 JSON 的统计，格式就是业务层读取的格式（`total/sent/received/...`）。
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, bail, Context, Result};
+use rusqlite::Row;
 use serde_json::{json, Map, Value};
 
+use crate::cell::opt_text_of;
 use crate::db::Account;
 use crate::msg::MsgTable;
 
@@ -23,6 +25,90 @@ const CALL: i64 = 50;
 /// 所以保存成 49、`<type>` 只在 XML 里的 app 消息算作 49，不算转账或红包（#1263）。
 const TRANSFER: i64 = 8_589_934_592_049;
 const RED_PACKET: i64 = 8_594_229_559_345;
+
+/// 一组消息中最早和最晚的时间（秒）；没有，或者这个时间不是正数时为 `None`。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TimeRange {
+    /// 最早的时间。
+    pub first: Option<i64>,
+    /// 最晚的时间。
+    pub last: Option<i64>,
+}
+
+impl TimeRange {
+    fn new(first: i64, last: i64) -> Self {
+        let positive = |time: i64| (time > 0).then_some(time);
+        Self {
+            first: positive(first),
+            last: positive(last),
+        }
+    }
+}
+
+/// 会话的一张消息表，见 [`Account::message_table_stats`]。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TableStats {
+    /// 表所在的消息库。
+    pub db: PathBuf,
+    /// 表名，`Msg_<用户名的 MD5>`。
+    pub table: String,
+    /// 表中的消息数。
+    pub count: i64,
+    /// 最早和最晚的消息时间；时间为 0 的消息不算最早。
+    pub times: TimeRange,
+}
+
+/// 一个会话的消息数，见 [`Account::session_totals`]。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SessionTotal {
+    /// 全部消息数。
+    pub total: i64,
+    /// 其中账号所有者发出的消息数。
+    pub sent: i64,
+    /// 最后一条消息的时间（秒）；不知道时为 `None`。
+    pub last_time: Option<i64>,
+}
+
+impl SessionTotal {
+    /// 账号所有者收到的消息数。
+    pub fn received(&self) -> i64 {
+        self.total - self.sent
+    }
+}
+
+/// 一个会话按类型的消息数，见 [`Account::session_message_type_stats_batch`]。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SessionTypeStats {
+    /// 全部消息数。
+    pub total: i64,
+    /// 语音。
+    pub voice: i64,
+    /// 图片。
+    pub image: i64,
+    /// 视频。
+    pub video: i64,
+    /// 表情。
+    pub emoji: i64,
+    /// 语音和视频通话。
+    pub call: i64,
+    /// 转账。
+    pub transfer: i64,
+    /// 红包。
+    pub red_packet: i64,
+    /// 最早和最晚的消息时间。
+    pub times: TimeRange,
+    /// 群聊另有的几项；其他会话为 `None`。
+    pub group: Option<GroupTypeStats>,
+}
+
+/// [`SessionTypeStats`] 中群聊另有的几项。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GroupTypeStats {
+    /// 账号所有者发出的消息数。
+    pub my_messages: i64,
+    /// 发过言的人数（`Name2Id` 里查得到的）。
+    pub senders: usize,
+}
 
 fn int(row: &Value, key: &str) -> i64 {
     row.get(key).and_then(Value::as_i64).unwrap_or(0)
@@ -305,16 +391,20 @@ impl Account {
         self.aggregate_inner(session_ids, begin, end, false)
     }
 
-    /// 只取 [`aggregate_stats`](Self::aggregate_stats) 的 `sessions` 和 `total`，数字相同：每张表计一次数，
-    /// 不做其余各项需要的按类型和时间分组。返回 `{ total, sessions }`。
+    /// 只取 [`aggregate_stats`](Self::aggregate_stats) 的 `sessions`，数字相同：每张表计一次数，
+    /// 不做其余各项需要的按类型和时间分组。以会话的用户名为键，没有消息的会话不列出。
     ///
     /// # Errors
     ///
     /// 某个消息库无法读取（打开、解密或查询失败）。
-    pub fn session_totals(&self, session_ids: &[String], begin: i64, end: i64) -> Result<Value> {
+    pub fn session_totals(
+        &self,
+        session_ids: &[String],
+        begin: i64,
+        end: i64,
+    ) -> Result<HashMap<String, SessionTotal>> {
         let range = range_sql(begin, end);
-        let mut total = 0i64;
-        let mut sessions = Map::new();
+        let mut sessions = HashMap::new();
         let tables = self.message_tables_of(session_ids)?;
         let mine = self.my_ids_of(tables.iter().flatten())?;
         let every: Vec<&MsgTable> = tables.iter().flatten().collect();
@@ -340,37 +430,44 @@ impl Account {
                 Some(counts) => counts,
                 None => {
                     let sql = format!(
-                            "select count(*) as n, sum(real_sender_id in ({mine})) as s, max(create_time) as mx \
+                        "select count(*) as n, sum(real_sender_id in ({mine})) as s, max(create_time) as mx \
                              from \"{table}\" where create_time > 0{range}",
-                            mine = mine[&t.db],
-                            table = t.table,
-                        );
-                    self.query(&t.db, &sql, &[])?
-                        .iter()
-                        .fold((0, 0, 0), |(n, s, mx), r| {
-                            (n + int(r, "n"), s + int(r, "s"), mx.max(int(r, "mx")))
-                        })
+                        mine = mine[&t.db],
+                        table = t.table,
+                    );
+                    let counts = self.query_as(&t.db, &sql, &[], |_| {
+                        |row: &Row<'_>| {
+                            Ok((
+                                sql_int(row.get_ref(0)?),
+                                sql_int(row.get_ref(1)?),
+                                sql_int(row.get_ref(2)?),
+                            ))
+                        }
+                    })?;
+                    counts.into_iter().next().unwrap_or_default()
                 }
             };
             Ok((n, s, mx))
         })?;
         let mut counted = counted.into_iter();
         for (sid, ts) in session_ids.iter().zip(&tables) {
-            let (mut s_total, mut s_sent, mut s_last) = (0i64, 0i64, 0i64);
+            let (mut total, mut sent, mut last) = (0i64, 0i64, 0i64);
             for (n, s, mx) in counted.by_ref().take(ts.len()) {
-                s_total += n;
-                s_sent += s;
-                s_last = s_last.max(mx);
+                total += n;
+                sent += s;
+                last = last.max(mx);
             }
-            total += s_total;
-            if s_total > 0 {
-                sessions.insert(
-                    sid.clone(),
-                    json!({ "total": s_total, "sent": s_sent, "received": s_total - s_sent, "lastTime": s_last }),
-                );
+            if total > 0 {
+                let last_time = (last > 0).then_some(last);
+                let counts = SessionTotal {
+                    total,
+                    sent,
+                    last_time,
+                };
+                sessions.insert(sid.clone(), counts);
             }
         }
-        Ok(json!({ "total": total, "sessions": sessions }))
+        Ok(sessions)
     }
 
     /// [`aggregate_stats`](Self::aggregate_stats) 再给每个会话加上 `monthly`：一年中每个月的消息数（`"1"`..`"12"`，
@@ -564,23 +661,26 @@ impl Account {
         })
     }
 
-    /// 会话在每个分片中的表各一行：路径、表名、行数，以及最早和最晚的消息时间。
+    /// 会话在每个分片中的表各一项：路径、表名、行数，以及最早和最晚的消息时间。
     ///
     /// # Errors
     ///
     /// 某个消息库无法读取（打开、解密或查询失败）。
-    pub fn message_table_stats(&self, session_id: &str) -> Result<Value> {
+    pub fn message_table_stats(&self, session_id: &str) -> Result<Vec<TableStats>> {
         self.tables_stats(&self.message_tables(session_id)?)
     }
 
     /// `session_ids` 中每个会话的 [`message_table_stats`](Self::message_table_stats)，顺序与 `session_ids` 相同。
     /// 各会话的表在一次列出的全部分片的表中查找（`message_tables_of`），而不是为每个会话查一遍每个分片的表结构；
-    /// 每个会话的行各是一个结果，所以一个会话的表读不了时，其他会话的结果不受影响。
+    /// 每个会话的各项合起来是一个结果，所以一个会话的表读不了时，其他会话的结果不受影响。
     ///
     /// # Errors
     ///
     /// 某个分片的表列不出来时整个调用失败。
-    pub fn message_table_stats_of(&self, session_ids: &[String]) -> Result<Vec<Result<Value>>> {
+    pub fn message_table_stats_of(
+        &self,
+        session_ids: &[String],
+    ) -> Result<Vec<Result<Vec<TableStats>>>> {
         Ok(self
             .message_tables_of(session_ids)?
             .iter()
@@ -588,46 +688,46 @@ impl Account {
             .collect())
     }
 
-    /// `tables` 的 [`message_table_stats`](Self::message_table_stats) 各行。
-    fn tables_stats(&self, tables: &[MsgTable]) -> Result<Value> {
-        let mut out = Vec::new();
-        for t in tables {
-            let sql = format!(
-                "select count(*) as n, min(nullif(create_time, 0)) as mn, max(create_time) as mx from \"{}\"",
-                t.table
-            );
-            let r = self
-                .query(&t.db, &sql, &[])?
-                .into_iter()
-                .next()
-                .unwrap_or(Value::Null);
-            let (mn, mx) = (int(&r, "mn"), int(&r, "mx"));
-            out.push(json!({
-                "db_path": t.db.to_string_lossy(), "table_name": t.table, "count": int(&r, "n"),
-                "first_timestamp": mn, "last_timestamp": mx, "first_time": mn, "last_time": mx
-            }));
-        }
-        Ok(Value::Array(out))
+    /// `tables` 的 [`message_table_stats`](Self::message_table_stats)。
+    fn tables_stats(&self, tables: &[MsgTable]) -> Result<Vec<TableStats>> {
+        tables
+            .iter()
+            .map(|t| {
+                let (count, times) = self.table_extent(&t.db, &t.table)?;
+                Ok(TableStats {
+                    db: t.db.clone(),
+                    table: t.table.clone(),
+                    count,
+                    times,
+                })
+            })
+            .collect()
     }
 
-    /// 一张消息表的 `{ first_ts, last_ts }`（秒）。
+    /// 数据库 `db` 中消息表 `table` 的消息数，以及最早和最晚的时间。
+    fn table_extent(&self, db: &Path, table: &str) -> Result<(i64, TimeRange)> {
+        let sql = format!(
+            "select count(*) as n, min(nullif(create_time, 0)) as mn, max(create_time) as mx from \"{table}\""
+        );
+        let rows = self.query_as(db, &sql, &[], |_| {
+            |row: &Row<'_>| {
+                let times = TimeRange::new(sql_int(row.get_ref(1)?), sql_int(row.get_ref(2)?));
+                Ok((sql_int(row.get_ref(0)?), times))
+            }
+        })?;
+        Ok(rows.into_iter().next().unwrap_or_default())
+    }
+
+    /// 一张消息表最早和最晚的消息时间；时间为 0 的消息不算最早。
     ///
     /// # Errors
     ///
     /// `db` 不在账号的 `db_storage` 之内（为空时取第一个消息库，没有消息库也会失败），
     /// `table` 含有字母、数字和下划线以外的字符，或者读取失败（打开、解密或查询失败）。
-    pub fn message_table_time_range(&self, db: &str, table: &str) -> Result<Value> {
+    pub fn message_table_time_range(&self, db: &str, table: &str) -> Result<TimeRange> {
         let path = self.resolve_db_path("message", Some(db))?;
         check_ident(table)?;
-        let sql = format!(
-            "select min(nullif(create_time, 0)) as mn, max(create_time) as mx from \"{table}\""
-        );
-        let r = self
-            .query(&path, &sql, &[])?
-            .into_iter()
-            .next()
-            .unwrap_or(Value::Null);
-        Ok(json!({ "first_ts": int(&r, "mn"), "last_ts": int(&r, "mx") }))
+        Ok(self.table_extent(&path, table)?.1)
     }
 
     /// 这些会话中任一会话有消息的年份（本地时间，降序）。
@@ -678,8 +778,8 @@ impl Account {
         ))
     }
 
-    /// 每个会话按类型的消息数，以及最早和最晚的时间；群聊另有 `group_my_messages` 和 `group_sender_count`。
-    /// `options` 的 `begin`、`end` 为秒，没有或为 0 时不限。
+    /// 每个会话按类型的消息数，以及最早和最晚的时间，以会话的用户名为键；群聊另有自己的消息数和发言的人数。
+    /// `begin`、`end` 为秒，0 表示不限。
     ///
     /// # Errors
     ///
@@ -687,11 +787,10 @@ impl Account {
     pub fn session_message_type_stats_batch(
         &self,
         session_ids: &[String],
-        options: &Value,
-    ) -> Result<Value> {
-        let begin = options.get("begin").and_then(Value::as_i64).unwrap_or(0);
-        let end = options.get("end").and_then(Value::as_i64).unwrap_or(0);
-        let mut out = Map::new();
+        begin: i64,
+        end: i64,
+    ) -> Result<HashMap<String, SessionTypeStats>> {
+        let mut out = HashMap::new();
         let tables = self.message_tables_of(session_ids)?;
         let mine = self.my_ids_of(tables.iter().flatten())?;
         for (sid, tables) in session_ids.iter().zip(&tables) {
@@ -703,24 +802,25 @@ impl Account {
                 all.add(&counts);
                 senders.extend(names);
             }
-            let TypeCounts {
-                kinds: c,
-                first,
-                last,
-                mine: mine_total,
-            } = all;
-            let mut o = json!({
-                "total_messages": c[0], "voice_messages": c[1], "image_messages": c[2], "video_messages": c[3],
-                "emoji_messages": c[4], "call_messages": c[5], "transfer_messages": c[6], "red_packet_messages": c[7],
-                "first_timestamp": first, "last_timestamp": last
-            });
-            if is_group {
-                o["group_my_messages"] = json!(mine_total);
-                o["group_sender_count"] = json!(senders.len());
-            }
-            out.insert(sid.clone(), o);
+            let [total, voice, image, video, emoji, call, transfer, red_packet] = all.kinds;
+            let stats = SessionTypeStats {
+                total,
+                voice,
+                image,
+                video,
+                emoji,
+                call,
+                transfer,
+                red_packet,
+                times: TimeRange::new(all.first, all.last),
+                group: is_group.then_some(GroupTypeStats {
+                    my_messages: all.mine,
+                    senders: senders.len(),
+                }),
+            };
+            out.insert(sid.clone(), stats);
         }
-        Ok(Value::Object(out))
+        Ok(out)
     }
 
     /// 一张表的 [`TypeCounts`]，`named` 为真时还有它的发送者的名称（来自 `Name2Id`），叶页扫描只读一遍表。
@@ -784,46 +884,42 @@ impl Account {
              coalesce(sum(real_sender_id in ({mine})), 0) as mine from \"{table}\" where create_time > 0{range}",
             table = t.table
         );
-        let r = self
-            .query(&t.db, &sql, &[])?
-            .into_iter()
-            .next()
-            .unwrap_or(Value::Null);
-        let mut counts = TypeCounts {
-            first: int(&r, "mn"),
-            last: int(&r, "mx"),
-            mine: int(&r, "mine"),
-            ..TypeCounts::default()
-        };
-        for (slot, key) in counts.kinds.iter_mut().zip([
-            "total", "voice", "image", "video", "emoji", "call", "transfer", "red",
-        ]) {
-            *slot = int(&r, key);
-        }
+        let rows = self.query_as(&t.db, &sql, &[], |_| {
+            |row: &Row<'_>| {
+                let int = |column: usize| row.get_ref(column).map(sql_int);
+                let mut counts = TypeCounts {
+                    first: int(8)?,
+                    last: int(9)?,
+                    mine: int(10)?,
+                    ..TypeCounts::default()
+                };
+                for (column, slot) in counts.kinds.iter_mut().enumerate() {
+                    *slot = int(column)?;
+                }
+                Ok(counts)
+            }
+        })?;
+        let counts = rows.into_iter().next().unwrap_or_default();
         let names = if named {
-            self.sender_counts(t, &range)?
-                .into_iter()
-                .map(|(name, _)| name)
-                .collect()
+            self.named_senders(t, &range)?
         } else {
             Vec::new()
         };
         Ok((counts, names))
     }
 
-    /// 一张表中每个发送者的用户名和消息数；略过 `Name2Id` 里没有的发送者。
-    fn sender_counts(&self, t: &MsgTable, range: &str) -> Result<Vec<(String, i64)>> {
+    /// 一张表中每个发送者的用户名；略过 `Name2Id` 里没有的发送者。
+    fn named_senders(&self, t: &MsgTable, range: &str) -> Result<Vec<String>> {
         let sql = format!(
-            "select n.user_name as u, count(*) as n from \"{}\" m join Name2Id n on n.rowid = m.real_sender_id \
+            "select n.user_name from \"{}\" m join Name2Id n on n.rowid = m.real_sender_id \
              where m.create_time > 0{} group by n.user_name",
             t.table,
             range.replace("create_time", "m.create_time")
         );
-        Ok(self
-            .query(&t.db, &sql, &[])?
-            .into_iter()
-            .filter_map(|r| Some((r["u"].as_str()?.to_string(), int(&r, "n"))))
-            .collect())
+        let names = self.query_as(&t.db, &sql, &[], |_| {
+            |row: &Row<'_>| Ok(opt_text_of(row.get_ref(0)?))
+        })?;
+        Ok(names.into_iter().flatten().collect())
     }
 
     /// 一遍读完一张表，按发送者名称（`Name2Id` 里没有的发送者为 `None`）、类型和本地小时统计消息：
@@ -1063,42 +1159,27 @@ mod tests {
     #[test]
     fn table_stats_and_time_range_per_shard() {
         let (_dir, a) = account("tables");
-        let v = a.message_table_stats("wxid_bob").unwrap();
-        let rows = v.as_array().unwrap();
+        let rows = a.message_table_stats("wxid_bob").unwrap();
         assert_eq!(rows.len(), 2);
+        assert_eq!((rows[0].count, rows[1].count), (3, 2));
         assert_eq!(
-            (rows[0]["count"].as_i64(), rows[1]["count"].as_i64()),
-            (Some(3), Some(2))
-        );
-        assert_eq!(
-            (
-                rows[0]["first_timestamp"].as_i64(),
-                rows[0]["last_timestamp"].as_i64()
-            ),
+            (rows[0].times.first, rows[0].times.last),
             (Some(T0), Some(T0 + DAY))
         );
-        assert_eq!(
-            rows[1]["last_time"].as_i64(),
-            Some(T0 + 4 * DAY),
-            "push.rs reads last_time"
-        );
-        let range = a
-            .message_table_time_range(
-                rows[1]["db_path"].as_str().unwrap(),
-                rows[1]["table_name"].as_str().unwrap(),
-            )
-            .unwrap();
+        assert_eq!(rows[1].times.last, Some(T0 + 4 * DAY));
+        let db = rows[1].db.to_str().unwrap();
+        let range = a.message_table_time_range(db, &rows[1].table).unwrap();
         assert_eq!(
             range,
-            json!({"first_ts": T0 + 3 * DAY, "last_ts": T0 + 4 * DAY})
+            TimeRange {
+                first: Some(T0 + 3 * DAY),
+                last: Some(T0 + 4 * DAY)
+            }
         );
         assert!(a
-            .message_table_time_range(
-                rows[1]["db_path"].as_str().unwrap(),
-                "x\"; drop table y; --"
-            )
+            .message_table_time_range(db, "x\"; drop table y; --")
             .is_err());
-        assert_eq!(a.message_table_stats("nobody").unwrap(), json!([]));
+        assert!(a.message_table_stats("nobody").unwrap().is_empty());
     }
 
     /// 一起查找的多个会话的表，与逐个会话查找的结果相同，按请求的顺序，包括没有消息的会话。
@@ -1122,49 +1203,31 @@ mod tests {
                 .unwrap(),
             json!([2023])
         );
-        assert_eq!(sum(&a.session_message_date_counts("wxid_bob").unwrap()), 5);
-        assert_eq!(a.session_message_date_counts("nobody").unwrap(), json!({}));
+        let counts = a.session_message_date_counts("wxid_bob").unwrap();
+        assert_eq!(counts.values().sum::<i64>(), 5);
+        assert!(a.session_message_date_counts("nobody").unwrap().is_empty());
     }
 
     #[test]
     fn type_stats_batch_for_private_and_group_sessions() {
         let (_dir, a) = account("types");
         let v = a
-            .session_message_type_stats_batch(&ids(&["wxid_bob", "room1@chatroom"]), &json!({}))
+            .session_message_type_stats_batch(&ids(&["wxid_bob", "room1@chatroom"]), 0, 0)
             .unwrap();
         let bob = &v["wxid_bob"];
+        assert_eq!((bob.total, bob.image, bob.voice), (5, 1, 0));
         assert_eq!(
-            (
-                bob["total_messages"].as_i64(),
-                bob["image_messages"].as_i64(),
-                bob["voice_messages"].as_i64()
-            ),
-            (Some(5), Some(1), Some(0))
-        );
-        assert_eq!(
-            (
-                bob["first_timestamp"].as_i64(),
-                bob["last_timestamp"].as_i64()
-            ),
+            (bob.times.first, bob.times.last),
             (Some(T0), Some(T0 + 4 * DAY))
         );
-        assert!(bob.get("group_my_messages").is_none());
-        let room = &v["room1@chatroom"];
-        assert_eq!(
-            (
-                room["group_my_messages"].as_i64(),
-                room["group_sender_count"].as_i64()
-            ),
-            (Some(1), Some(3))
-        );
+        assert!(bob.group.is_none());
+        let group = v["room1@chatroom"].group.unwrap();
+        assert_eq!((group.my_messages, group.senders), (1, 3));
         // 时间范围：只取 bob 第 1 到第 3 个 `DAY` 的那一段
         let ranged = a
-            .session_message_type_stats_batch(
-                &ids(&["wxid_bob"]),
-                &json!({"begin": T0 + DAY, "end": T0 + 3 * DAY}),
-            )
+            .session_message_type_stats_batch(&ids(&["wxid_bob"]), T0 + DAY, T0 + 3 * DAY)
             .unwrap();
-        assert_eq!(ranged["wxid_bob"]["total_messages"], 2);
+        assert_eq!(ranged["wxid_bob"].total, 2);
     }
 
     /// 转账和红包按 `local_type` 计数，即微信 4 保存的 `(<type> << 32) | 49`；
@@ -1202,17 +1265,10 @@ mod tests {
             .unwrap()
             .with_my_wxid(Some("wxid_me_ab12".into()));
         let v = a
-            .session_message_type_stats_batch(&ids(&["wxid_pal"]), &json!({}))
+            .session_message_type_stats_batch(&ids(&["wxid_pal"]), 0, 0)
             .unwrap();
         let pal = &v["wxid_pal"];
-        assert_eq!(
-            (
-                pal["total_messages"].as_i64(),
-                pal["transfer_messages"].as_i64(),
-                pal["red_packet_messages"].as_i64()
-            ),
-            (Some(4), Some(1), Some(1))
-        );
+        assert_eq!((pal.total, pal.transfer, pal.red_packet), (4, 1, 1));
     }
 
     #[test]

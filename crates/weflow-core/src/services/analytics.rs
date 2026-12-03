@@ -12,6 +12,7 @@ use crate::contract::{ContactRank, ExcludeCandidate, OverallStatistics, TimeDist
 use crate::sync::MutexExt;
 use weflow_native::msg::Order;
 use weflow_native::msg_row::Columns;
+use weflow_native::stats::SessionTotal;
 use weflow_native::wcdb::Databases;
 
 /// 正在进行的聚合统计，按统计的内容登记。
@@ -154,6 +155,24 @@ fn counts_of(v: &Value) -> IndexMap<String, i64> {
         .collect()
 }
 
+/// [`ServiceHub::aggregate_by_cursor`] 的结果中各会话的消息数，以用户名为键。
+fn session_totals_of(counted: &Value) -> HashMap<String, SessionTotal> {
+    counted["sessions"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .map(|(id, s)| {
+            let last = num(&s["lastTime"]);
+            let total = SessionTotal {
+                total: num(&s["total"]),
+                sent: num(&s["sent"]),
+                last_time: (last != 0).then_some(last),
+            };
+            (id.clone(), total)
+        })
+        .collect()
+}
+
 fn map_get<'a>(v: &'a Value, key: &str) -> Option<&'a Value> {
     v.get(key)
 }
@@ -211,8 +230,7 @@ impl ServiceHub {
         cleaned_wxid: &str,
         excluded: Option<&HashSet<String>>,
     ) -> AppResult<Vec<String>> {
-        let raw = wcdb.sessions().map_err(AppError::from_native)?;
-        let rows = raw.as_array().cloned().unwrap_or_default();
+        let sessions = wcdb.sessions().map_err(AppError::from_native)?;
         let own;
         let excluded = match excluded {
             Some(e) => e,
@@ -221,14 +239,9 @@ impl ServiceHub {
                 &own
             }
         };
-        Ok(rows
-            .iter()
-            .map(|r| {
-                r.get("username")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string()
-            })
+        Ok(sessions
+            .into_iter()
+            .map(|s| s.username)
             .filter(|u| is_private_session(u, cleaned_wxid))
             .filter(|u| excluded.is_empty() || !excluded.contains(&normalize_username(u)))
             .collect())
@@ -360,11 +373,14 @@ impl ServiceHub {
         ids: &[String],
         begin: i64,
         end: i64,
-    ) -> AppResult<Value> {
+    ) -> AppResult<HashMap<String, SessionTotal>> {
         let (b, e) = normalize_range(begin, end);
         match wcdb.session_totals(ids, b, e) {
-            Ok(d) if num(&d["total"]) > 0 => Ok(d),
-            _ => self.aggregate_by_cursor(wcdb, ids, begin, end),
+            Ok(totals) if !totals.is_empty() => Ok(totals),
+            _ => {
+                let counted = self.aggregate_by_cursor(wcdb, ids, begin, end)?;
+                Ok(session_totals_of(&counted))
+            }
         }
     }
 
@@ -498,19 +514,18 @@ impl ServiceHub {
         if usernames.is_empty() {
             return Err(AppError::runtime("no message sessions found"));
         }
-        let d = self.session_totals(&wcdb, &usernames, begin, end)?;
-        let sessions = d
-            .get("sessions")
-            .and_then(Value::as_object)
-            .cloned()
-            .unwrap_or_default();
-        let names: Vec<String> = sessions.keys().cloned().collect();
+        let mut totals = self.session_totals(&wcdb, &usernames, begin, end)?;
+        // 消息一样多的按会话列表的顺序
+        let counted: Vec<(String, SessionTotal)> = usernames
+            .into_iter()
+            .filter_map(|u| totals.remove(&u).map(|total| (u, total)))
+            .collect();
+        let names: Vec<String> = counted.iter().map(|(u, _)| u.clone()).collect();
         let (display, avatars) = self.names_and_avatars(&wcdb, &names);
         let aliases = self.alias_map(&wcdb, &names);
-        let mut rankings: Vec<ContactRank> = names
+        let mut rankings: Vec<ContactRank> = counted
             .iter()
-            .map(|u| {
-                let stat = &sessions[u];
+            .map(|(u, stat)| {
                 let alias = aliases.get(u).cloned().unwrap_or_default();
                 let wechat_id = if !alias.is_empty() {
                     alias
@@ -519,7 +534,6 @@ impl ServiceHub {
                 } else {
                     String::new()
                 };
-                let last = num(&stat["lastTime"]);
                 ContactRank {
                     username: u.clone(),
                     display_name: display
@@ -529,10 +543,10 @@ impl ServiceHub {
                         .unwrap_or_else(|| u.clone()),
                     avatar_url: avatars.get(u).cloned(),
                     wechat_id,
-                    message_count: num(&stat["total"]),
-                    sent_count: num(&stat["sent"]),
-                    received_count: num(&stat["received"]),
-                    last_message_time: (last != 0).then_some(last),
+                    message_count: stat.total,
+                    sent_count: stat.sent,
+                    received_count: stat.received(),
+                    last_message_time: stat.last_time,
                 }
             })
             .collect();

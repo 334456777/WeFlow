@@ -539,6 +539,7 @@ pub fn extract_arkme_contact_card_meta(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::message::xml::samples;
     use std::collections::HashMap;
 
     #[test]
@@ -551,6 +552,134 @@ mod tests {
         let cm = extract_arkme_contact_card_meta(card, 42).unwrap();
         assert_eq!(cm["contactCardWxid"], "wxid_x");
         assert_eq!(cm["contactCardGender"], 1);
+    }
+
+    /// 表中有的 `<type>`。
+    fn known_types() -> impl proptest::strategy::Strategy<Value = i64> {
+        let known: Vec<i64> = (0..2100)
+            .filter(|n: &i64| app_type(&n.to_string()).is_some())
+            .collect();
+        proptest::sample::select(known)
+    }
+
+    proptest::proptest! {
+        #![proptest_config(crate::property_cases(256))]
+
+        /// 任意 `local_type`：只有低 32 位是 49、高 32 位不为 0 的保存着 `<type>`，读出的就是表中这个类型的那一行。
+        #[test]
+        fn any_local_type_keeps_the_row_of_the_type_above_its_low_half(
+            ty in proptest::prop_oneof![known_types(), 0..2100_i64, i64::from(i32::MIN)..=i64::from(i32::MAX)],
+            low in proptest::prop_oneof![proptest::strategy::Just(49_i64), 0..0xFFFF_FFFF_i64],
+        ) {
+            let kept = row_kept_in((ty << 32) | low);
+            let want = if low == 49 && ty != 0 { app_type(&ty.to_string()) } else { None };
+            proptest::prop_assert_eq!(kept, want);
+        }
+
+        /// 表中任意一行与按它的种类找到的那一行相同，按种类取出的 `<type>` 也给出同一个种类：
+        /// 从 `<type>` 和从种类两个方向读到的是同一张表。
+        #[test]
+        fn any_row_is_the_row_of_its_kind(ty in known_types()) {
+            let row = app_type(&ty.to_string()).unwrap();
+            if let Some(kind) = row.kind {
+                proptest::prop_assert_eq!(row_of_kind(kind), Some(row));
+                proptest::prop_assert_eq!(type_of_kind(kind).and_then(kind_of_app_type), Some(kind));
+            }
+        }
+
+        /// app 消息的任意字段，不论怎样写，在 Arkme 的元数据里都是原来的文字（#1199）。
+        #[test]
+        fn any_app_field_reads_back(
+            values in proptest::collection::vec((samples::text(), samples::form()), 6),
+            song in proptest::bool::ANY,
+        ) {
+            let (ty, fields) = if song {
+                ("3", [
+                    ("songname", "musicTitle"),
+                    ("singername", "musicSinger"),
+                    ("musicurl", "musicUrl"),
+                    ("dataurl", "musicDataUrl"),
+                    ("songalbumurl", "musicAlbumUrl"),
+                    ("appname", "musicAppName"),
+                ])
+            } else {
+                ("6", [
+                    ("des", "appMsgDesc"),
+                    ("appname", "appMsgAppName"),
+                    ("sourcename", "appMsgSourceName"),
+                    ("sourceusername", "appMsgSourceUsername"),
+                    ("thumburl", "appMsgThumbUrl"),
+                    ("nothing", "nothing"),
+                ])
+            };
+            let body: String = fields
+                .iter()
+                .zip(&values)
+                .map(|((tag, _), (text, form))| {
+                    format!("<{tag}>{}</{tag}>", form.write(&text.replace("]]", "] ]")))
+                })
+                .collect();
+            let xml = format!("<msg><appmsg><type>{ty}</type>{body}</appmsg></msg>");
+            let meta = extract_arkme_app_message_meta_in(&MsgXml::new(&xml), 49).unwrap();
+            for ((tag, key), (text, _)) in fields.iter().zip(&values) {
+                let want = text.replace("]]", "] ]");
+                let want = Some(want).filter(|t| !t.is_empty() && *tag != "nothing");
+                let got = meta.get(*key).and_then(Value::as_str).map(str::to_string);
+                proptest::prop_assert_eq!(got, want, "{} in {}", key, xml);
+            }
+        }
+
+        /// 任意地点名称的 app 消息都是位置，文字写的就是这个名称。
+        #[test]
+        fn any_place_makes_a_location_of_an_app_message(
+            place in samples::text(),
+            form in samples::attribute_form(),
+            ty in proptest::sample::select(&["", "5", "33", "49", "999"][..]),
+        ) {
+            let xml = format!(
+                "<msg><appmsg><title>t</title><type>{ty}</type><location x=\"1\" y=\"2\" label=\"{}\"/></appmsg></msg>",
+                form.write(&place)
+            );
+            let kind = app_message_kind(&xml, 49);
+            proptest::prop_assert_eq!(kind == Some("location"), !place.is_empty(), "{:?}", kind);
+            if !place.is_empty() {
+                let text = crate::message::parse_message_content(&xml, 49, None, None, None);
+                proptest::prop_assert_eq!(text, Some(format!("[位置] {place}")));
+            }
+        }
+
+        /// 名片的任意字段，不论各属性按什么顺序写，都是原来的文字；性别是不小于 0 的整数时才有。
+        /// 属性里没有 `encryptusername`：它写在后面时会被当作 `username`（#1557）。
+        #[test]
+        fn any_card_reads_back_in_any_order(
+            values in proptest::collection::vec((samples::text(), samples::attribute_form()), 7),
+            order in proptest::strategy::Strategy::prop_shuffle(proptest::strategy::Just((0..8).collect::<Vec<usize>>())),
+            sex in -2..4_i64,
+        ) {
+            const FIELDS: [(&str, &str); 7] = [
+                ("username", "contactCardWxid"),
+                ("nickname", "contactCardNickname"),
+                ("alias", "contactCardAlias"),
+                ("province", "contactCardProvince"),
+                ("city", "contactCardCity"),
+                ("sign", "contactCardSignature"),
+                ("smallheadimgurl", "contactCardAvatar"),
+            ];
+            let mut attributes: Vec<String> = FIELDS
+                .iter()
+                .zip(&values)
+                .map(|((name, _), (text, form))| format!(" {name}=\"{}\"", form.write(text)))
+                .collect();
+            attributes.push(format!(" sex=\"{sex}\""));
+            let xml = format!("<msg{}/>", order.iter().map(|&i| attributes[i].as_str()).collect::<String>());
+            let meta = extract_arkme_contact_card_meta(&xml, 42).unwrap();
+            for ((_, key), (text, _)) in FIELDS.iter().zip(&values) {
+                let got = meta.get(*key).and_then(Value::as_str).unwrap_or_default();
+                proptest::prop_assert_eq!(got, text.as_str(), "{} in {}", key, xml);
+            }
+            let gender = meta.get("contactCardGender").and_then(Value::as_i64);
+            proptest::prop_assert_eq!(gender, (sex >= 0).then_some(sex));
+        }
     }
 
     #[test]

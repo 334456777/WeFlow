@@ -260,3 +260,105 @@ pub(super) fn location_text(content: &str) -> String {
         format!("[位置] {}", parts.join(" "))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::message::parse_message_content;
+    use crate::message::xml::samples;
+
+    proptest::proptest! {
+        #![proptest_config(crate::property_cases(256))]
+
+        /// 任意位置的坐标、地点名称和标签，不论怎样写，读出的都是原来的；文字依次写出它们，
+        /// 标签与地点名称相同时只写一次。
+        #[test]
+        fn any_location_reads_back(
+            at in proptest::option::of((-90.0..90.0_f64, -180.0..180.0_f64)),
+            poi in samples::text(),
+            label in proptest::option::of(samples::text()),
+            form in samples::attribute_form(),
+            elements in proptest::bool::ANY,
+        ) {
+            let label = label.unwrap_or_else(|| poi.clone());
+            let point = at.map_or(String::new(), |(x, y)| format!(" x=\"{x}\" y=\"{y}\""));
+            let (poi_xml, label_xml) = (form.write(&poi), form.write(&label));
+            let xml = if elements {
+                format!("<msg><location{point}/><poiname>{poi_xml}</poiname><label>{label_xml}</label></msg>")
+            } else {
+                format!("<msg><location{point} label=\"{label_xml}\" poiname=\"{poi_xml}\"/></msg>")
+            };
+            let some = |t: &str| (!t.is_empty()).then(|| t.to_string());
+            let got = extract_location_meta(&xml, 48).unwrap_or_default();
+            proptest::prop_assert_eq!(
+                got,
+                (at.map(|p| p.0), at.map(|p| p.1), some(&poi), some(&label)),
+                "{}", xml
+            );
+            proptest::prop_assert!(extract_location_meta(&xml, 49).is_none());
+            let mut want = "[位置]".to_string();
+            for part in [some(&poi), some(&label).filter(|l| *l != poi), at.map(|(x, y)| format!("({x},{y})"))] {
+                want.extend(part.map(|p| format!(" {p}")));
+            }
+            proptest::prop_assert_eq!(parse_message_content(&xml, 48, None, None, None), Some(want), "{}", xml);
+        }
+
+        /// 任意文件消息的文件名、大小、扩展名和 MD5，不论怎样写、整条有没有转义，读出的都是原来的；
+        /// 大小不是正数、MD5 不是 32 位十六进制时没有这一项。
+        #[test]
+        fn any_file_reads_back(
+            name in samples::text(),
+            form in samples::form(),
+            size in proptest::prop_oneof![-2..3_i64, 0..i64::MAX],
+            ext in "[a-z0-9]{0,4}",
+            md5 in "([0-9a-fA-F]{32})?",
+            escaped in proptest::bool::ANY,
+        ) {
+            let name = name.replace("]]", "] ]");
+            let mut xml = format!(
+                "<msg><appmsg><title>{}</title><type>6</type><appattach><totallen>{size}</totallen>\
+                 <fileext>{ext}</fileext></appattach><md5>{md5}</md5></appmsg></msg>",
+                form.write(&name)
+            );
+            if escaped {
+                xml = samples::Form::Named.write(&xml);
+            }
+            let some = |t: &str| (!t.is_empty()).then(|| t.to_string());
+            let meta = extract_file_app_message_meta_in(&MsgXml::new(&xml)).unwrap();
+            proptest::prop_assert_eq!(meta.xml_type.as_deref(), Some("6"));
+            proptest::prop_assert_eq!(meta.file_name, some(&name));
+            proptest::prop_assert_eq!(meta.file_size, Some(size).filter(|n| *n > 0));
+            proptest::prop_assert_eq!(meta.file_ext, some(&ext));
+            proptest::prop_assert_eq!(meta.file_md5, some(&md5.to_lowercase()));
+        }
+
+        /// `packed_info` 的任意位置上的图片文件名都读得出（小写），不论前后是什么字节、带不带 `_t` 一类的扩展名；
+        /// 没有文件名时取第一段至少 16 位的十六进制数字。
+        #[test]
+        fn any_packed_info_gives_the_name_in_it(
+            before in proptest::collection::vec(proptest::num::u8::ANY, 0..24),
+            name in "[0-9a-fA-F]{16,40}",
+            ending in proptest::sample::select(&[".dat", ".t.dat", ".DAT", ""][..]),
+            after in proptest::collection::vec(proptest::num::u8::ANY, 0..24),
+        ) {
+            // 前面的字节里没有别的名字，两端也不与这个名字连成一段
+            let before: Vec<u8> = before.into_iter().filter(|b| !b.is_ascii_hexdigit()).collect();
+            let after: Vec<u8> = after.into_iter().filter(|b| !b.is_ascii_hexdigit()).collect();
+            let bytes = [&before[..], b"\x12\x20", name.as_bytes(), ending.as_bytes(), b"\x1a", &after].concat();
+            proptest::prop_assert_eq!(dat_name_in_packed_info(&bytes), Some(name.to_lowercase()));
+        }
+
+        /// 任意图片文件名，不论写成什么（带目录、查询串、扩展名，或者转义过的地址），取出的都是其中的十六进制，
+        /// 取出的再取一次不变。
+        #[test]
+        fn any_image_name_is_taken_once_for_all(
+            dir in proptest::sample::select(&["", "a/b/", "c:\\x\\", "http://h/p/", "%2Fq%2F"][..]),
+            name in "[0-9a-fA-F]{16,64}",
+            ending in proptest::sample::select(&[".dat", ".t.dat", "", "_t", "_h.jpg", "?a=1&amp;b=2", "#x"][..]),
+        ) {
+            let want = Some(name.to_lowercase());
+            proptest::prop_assert_eq!(&normalize_image_dat_name_token(&format!("{dir}{name}{ending}")), &want);
+            proptest::prop_assert_eq!(normalize_image_dat_name_token(&name.to_lowercase()), want);
+        }
+    }
+}

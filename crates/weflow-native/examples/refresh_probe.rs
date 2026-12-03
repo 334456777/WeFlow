@@ -36,7 +36,7 @@ fn main() -> anyhow::Result<()> {
         serde_json::json!({
             "same_size_and_mtime_keeps_old_snapshot": first == preserved,
             "mtime_change_refreshes_snapshot": refreshed != first,
-            "refreshed_summary_matches_synthetic_b": refreshed[0]["summary"] == "synthetic B"
+            "refreshed_summary_matches_synthetic_b": refreshed[0].summary == "synthetic B"
         })
     );
     Ok(())

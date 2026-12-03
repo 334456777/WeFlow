@@ -136,6 +136,7 @@ pub fn format_link_card_export_text(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::message::xml::samples;
 
     #[test]
     fn link_cards() {
@@ -151,6 +152,68 @@ mod tests {
             "https://example.com/x"
         );
         assert_eq!(normalize_http_link_url("javascript:alert(1)"), "");
+    }
+
+    proptest::proptest! {
+        #![proptest_config(crate::property_cases(256))]
+
+        /// 任意文字规范化成的地址要么为空，要么是没有空格的 `http:`、`https:` 地址，再规范化一次不变；
+        /// 其他协议的都为空。
+        #[test]
+        fn any_address_is_normalized_once_for_all(
+            head in proptest::sample::select(&[
+                "http://", "HTTPS://", "//", "javascript:", "weixin://", "", " https://", "data:", "ftp://",
+            ][..]),
+            rest in "[a-z0-9中./:?#=%+ -]{0,16}",
+            query in "(&amp;[a-z]=[0-9])?",
+        ) {
+            let raw = format!("{head}{rest}{query}");
+            let url = normalize_http_link_url(&raw);
+            if !url.is_empty() {
+                let lower = url.to_ascii_lowercase();
+                proptest::prop_assert!(lower.starts_with("http://") || lower.starts_with("https://"), "{}", url);
+                proptest::prop_assert!(!url.contains(' ') && !url.contains("&amp;"), "{}", url);
+                // 只补上协议、解码 `&amp;`，别的字符不动
+                proptest::prop_assert!(url.ends_with(raw.trim().replace("&amp;", "&").trim_start_matches("//")), "{}", url);
+            }
+            proptest::prop_assert_eq!(normalize_http_link_url(&url), url.as_str());
+            if matches!(head, "javascript:" | "data:" | "weixin://" | "ftp://") {
+                proptest::prop_assert_eq!(url, "", "{}", raw);
+            }
+        }
+
+        /// 任意链接的卡片带着它原来的标题和地址；没有标题时标题就是描述，再没有时是地址。
+        #[test]
+        fn any_link_card_reads_back(
+            title in samples::text(),
+            des in samples::text(),
+            form in samples::form(),
+            path in "[a-z0-9]{1,6}",
+            query in proptest::collection::vec("[a-z]=[0-9]", 1..4),
+            escaped in proptest::bool::ANY,
+        ) {
+            let (title, des) = (title.replace("]]", "] ]"), des.replace("]]", "] ]"));
+            let url = format!("https://a.example/{path}?{}", query.join("&"));
+            let mut xml = format!(
+                "<msg><appmsg><title>{}</title><des>{}</des><type>5</type><url>{}</url></appmsg></msg>",
+                form.write(&title),
+                form.write(&des),
+                samples::Form::Named.write(&url)
+            );
+            if escaped {
+                xml = samples::Form::Named.write(&xml);
+            }
+            let card = extract_html_link_card(&xml, 49).unwrap();
+            let want = [&title, &des, &url].into_iter().find(|t| !t.is_empty()).unwrap();
+            proptest::prop_assert_eq!(&card.url, &url);
+            proptest::prop_assert_eq!(&card.title, want);
+            proptest::prop_assert_eq!(
+                format_link_card_export_text(&xml, 49, LinkStyle::Markdown),
+                Some(format!("[{want}]({url})"))
+            );
+            let appended = format_link_card_export_text(&xml, 49, LinkStyle::AppendUrl).unwrap();
+            proptest::prop_assert_eq!(appended.lines().last(), Some(url.as_str()));
+        }
     }
 
     /// 表中算作链接的每个 `<type>`（4、5、49）不论存为 `local_type` 49 还是 `(<type> << 32) | 49` 都有卡片：

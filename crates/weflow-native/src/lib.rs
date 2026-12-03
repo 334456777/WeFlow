@@ -1,11 +1,12 @@
 //! WeFlow 的只读数据库层：用纯 Rust 和内置的 SQLite 读取微信的 SQLCipher 数据库。
 //!
-//! [`cipher_vfs`] 和 [`sqlcipher`] 在 SQLite 读取页时解密，[`db::Account`] 是一个账号的句柄，[`msg`]、[`contact`]、
-//! [`sns`]、[`media`]、[`stats`] 和 [`report`] 各查询一个领域。[`schema`] 检查读取要用的表和列是否都在，
+//! [`cipher_vfs`] 和 [`sqlcipher`] 在 SQLite 读取页时解密，[`db::Account`] 是一个账号的句柄，[`session`]、[`msg`]、
+//! [`contact`]、[`sns`]、[`media`]、[`stats`] 和 [`report`] 各查询一个领域。[`schema`] 检查读取要用的表和列是否都在，
 //! [`anomaly`] 报告读取时遇到的、与预期不同的数据。[`wcdb::Wcdb`] 是业务层调用的门面，[`wxkey`]
 //! 从正在运行的微信取得数据库密钥，[`wechat_version`] 读出它的版本。
 
 pub mod anomaly;
+mod cell;
 pub mod cipher_vfs;
 pub mod contact;
 pub mod db;
@@ -27,6 +28,7 @@ pub mod msg_row;
 pub mod quote;
 pub mod report;
 pub mod schema;
+pub mod session;
 mod sha512x4;
 mod shared_file;
 pub mod sns;
