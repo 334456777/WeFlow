@@ -229,7 +229,7 @@ pub(crate) async fn handle_export(command: ExportCommand, hub: &ServiceHub) -> A
             let data = hub.footprint(b, e)?;
             if extension == "json" {
                 let path = export_path(&out, "footprint.json");
-                write_json_file(&path, &data)?;
+                write_json_file(&path, &json!(data))?;
                 return Ok(json!(ExportWritten {
                     out: path,
                     format,

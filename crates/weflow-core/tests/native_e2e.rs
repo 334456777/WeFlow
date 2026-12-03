@@ -989,45 +989,33 @@ fn footprint_reports_private_chats_segments_and_mentions() {
     let (_root, hub) = common::mock_hub("n-footprint");
     let f = hub.footprint(0, 0).unwrap();
     assert_eq!(
-        f["summary"],
+        json!(f.summary),
         json!({"private_inbound_people": 1, "private_replied_people": 1, "private_outbound_people": 1, "private_reply_rate": 1.0, "mention_count": 0, "mention_group_count": 0})
     );
-    let bob = &f["private_sessions"][0];
+    let bob = &f.private_sessions[0];
     assert_eq!(
-        (
-            bob["incoming_count"].as_i64(),
-            bob["outgoing_count"].as_i64(),
-            bob["replied"].as_bool()
-        ),
-        (Some(3), Some(2), Some(true))
+        (bob.incoming_count, bob.outgoing_count, bob.replied),
+        (3, 2, true)
     );
     // 消息 1 和 2 在同一段里；3、4、5 彼此都相隔一小时以上
-    assert_eq!(f["private_segments"].as_array().unwrap().len(), 4);
-    assert_eq!(f["private_segments"][0]["message_count"], 2);
-    // 读进契约的类型再写出来，每个字段都不变（#430）
-    assert_eq!(
-        hub.insight_footprint(0, 0)
-            .unwrap()
-            .summary
-            .private_inbound_people,
-        1
-    );
-    let typed = weflow_core::contract::Footprint::of(f.clone()).unwrap();
-    assert!(!typed.private_segments.is_empty());
-    assert_eq!(serde_json::to_value(&typed).unwrap(), f);
+    assert_eq!(f.private_segments.len(), 4);
+    assert_eq!(f.private_segments[0].message_count, 2);
     // 从第二天到第四天（含）：消息 3（Bob 发的）和 4（我发的），各成一段
     let d = hub.footprint(1_700_086_400, 1_700_259_200).unwrap();
     assert_eq!(
         (
-            d["private_sessions"][0]["incoming_count"].as_i64(),
-            d["private_sessions"][0]["outgoing_count"].as_i64(),
-            d["private_segments"].as_array().map(Vec::len)
+            d.private_sessions[0].incoming_count,
+            d.private_sessions[0].outgoing_count,
+            d.private_segments.len()
         ),
-        (Some(1), Some(1), Some(2))
+        (1, 1, 2)
     );
     // 没有消息的时间范围里没有私聊
     assert_eq!(
-        hub.footprint(1_800_000_000, 0).unwrap()["summary"]["private_inbound_people"],
+        hub.footprint(1_800_000_000, 0)
+            .unwrap()
+            .summary
+            .private_inbound_people,
         0
     );
 }

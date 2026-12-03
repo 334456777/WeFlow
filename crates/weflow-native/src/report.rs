@@ -9,7 +9,6 @@ use std::path::PathBuf;
 
 use anyhow::Result;
 use rusqlite::Row;
-use serde_json::Value;
 
 use crate::cell::{int_of, text_of};
 use crate::db::Account;
@@ -23,6 +22,10 @@ mod footprint;
 
 pub use annual::{AnnualExtras, Replies, SessionExtras, SessionStreak};
 pub use dual::{DualReportStats, ResponseTimes};
+pub use footprint::{
+    Exchange, Footprint, FootprintDiagnostics, FootprintMention, FootprintPeople, FootprintSegment,
+    FootprintSession, MentionGroup,
+};
 
 /// 静默超过这么多秒后开始新的一轮聊天（或足迹的新一段）。
 const GAP: i64 = 3600;
@@ -31,17 +34,6 @@ const MAX_RESPONSE: i64 = 86_400;
 /// 文字消息；与 [`QUOTE`] 一起，是文字由用户输入、可以成为常用语的两种类型（[`typed_text`]）。只有微信 4 保存的
 /// `(57 << 32) | 49` 才算引用回复：报告只读 `local_type`，所以保存成 49、`<type>` 只在 XML 里的回复不算（#1263）。
 const TEXT: i64 = 1;
-
-fn int(row: &Value, key: &str) -> i64 {
-    row.get(key).and_then(Value::as_i64).unwrap_or(0)
-}
-
-fn text(row: &Value, key: &str) -> String {
-    row.get(key)
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string()
-}
 
 /// 一句常用语和它的次数。
 #[derive(Clone, Debug, PartialEq, Eq)]

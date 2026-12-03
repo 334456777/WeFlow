@@ -2,7 +2,7 @@
 
 use indexmap::IndexMap;
 use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 use crate::chat_msg::ChatMessage;
 
@@ -158,8 +158,8 @@ pub struct MemberStatistics {
 }
 
 /// 一句话和它被说了几次。
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, Serialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
 pub struct PhraseCount {
     /// 一条完整的文字消息（不超过 20 个字符），按完全相同计数。
     pub phrase: String,

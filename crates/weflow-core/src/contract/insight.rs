@@ -1,13 +1,16 @@
 //! 足迹和 AI 见解。
 
 use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
+use weflow_native::report;
+
+use crate::num::count_u64;
 
 /// 账号所有者在一段日期内的足迹（`insight footprint`）。
 ///
 /// 说明和谁聊过、回复过谁、在哪里被 @。键沿用只读数据库层的写法，为 `snake_case`。时间为 Unix 秒，没有时为 0。
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, Serialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
 pub struct Footprint {
     /// 整个范围内的计数。
     pub summary: FootprintSummary,
@@ -23,21 +26,42 @@ pub struct Footprint {
     pub diagnostics: FootprintDiagnostics,
 }
 
-impl Footprint {
-    /// 把只读数据库层的回答读进契约类型：有契约类型不认识的字段时在这里失败，不会把没有描述的内容传出去。
-    ///
-    /// # Errors
-    ///
-    /// 回答不符合契约类型（多出或缺少字段、类型不对）时返回运行时错误。
-    pub fn of(value: serde_json::Value) -> crate::error::AppResult<Self> {
-        serde_json::from_value(value)
-            .map_err(|err| crate::error::AppError::runtime(format!("the footprint: {err}")))
+impl From<report::Footprint> for Footprint {
+    fn from(footprint: report::Footprint) -> Self {
+        let report::Footprint {
+            people,
+            private_sessions,
+            private_segments,
+            mentions,
+            mention_groups,
+            diagnostics,
+        } = footprint;
+        Self {
+            summary: FootprintSummary {
+                private_inbound_people: count_u64(people.inbound),
+                private_replied_people: count_u64(people.replied),
+                private_outbound_people: count_u64(people.outbound),
+                private_reply_rate: people.reply_rate(),
+                mention_count: count_u64(mentions.len()),
+                mention_group_count: count_u64(mention_groups.len()),
+            },
+            private_sessions: private_sessions.into_iter().map(Into::into).collect(),
+            private_segments: private_segments.into_iter().map(Into::into).collect(),
+            mentions: mentions.into_iter().map(Into::into).collect(),
+            mention_groups: mention_groups.into_iter().map(Into::into).collect(),
+            diagnostics: FootprintDiagnostics {
+                scanned_dbs: count_u64(diagnostics.scanned_dbs),
+                elapsed_ms: u64::try_from(diagnostics.elapsed.as_millis()).unwrap_or(u64::MAX),
+                private_session_count: count_u64(diagnostics.private_sessions),
+                group_session_count: count_u64(diagnostics.group_sessions),
+            },
+        }
     }
 }
 
 /// 足迹的计数。
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Copy, Debug, Serialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
 pub struct FootprintSummary {
     /// 在私聊中给账号所有者发过消息的人数。
     pub private_inbound_people: u64,
@@ -54,8 +78,8 @@ pub struct FootprintSummary {
 }
 
 /// 足迹中的一个私聊。
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, Serialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
 pub struct FootprintSession {
     /// 对方的 wxid。
     pub session_id: String,
@@ -75,9 +99,25 @@ pub struct FootprintSession {
     pub anchor_local_id: i64,
 }
 
+impl From<report::FootprintSession> for FootprintSession {
+    fn from(session: report::FootprintSession) -> Self {
+        let exchange = session.exchange;
+        Self {
+            session_id: session.username,
+            incoming_count: exchange.incoming,
+            outgoing_count: exchange.outgoing,
+            replied: exchange.replied(),
+            first_incoming_ts: exchange.first_incoming,
+            first_reply_ts: exchange.first_reply,
+            latest_ts: session.latest,
+            anchor_local_id: session.latest_local_id,
+        }
+    }
+}
+
 /// 私聊中的一段。
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, Serialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
 pub struct FootprintSegment {
     /// 对方的 wxid。
     pub session_id: String,
@@ -105,9 +145,29 @@ pub struct FootprintSegment {
     pub anchor_local_id: i64,
 }
 
+impl From<report::FootprintSegment> for FootprintSegment {
+    fn from(segment: report::FootprintSegment) -> Self {
+        let exchange = segment.exchange;
+        Self {
+            session_id: segment.username,
+            segment_index: segment.index,
+            start_ts: segment.start,
+            end_ts: segment.end,
+            duration_sec: (segment.end - segment.start).max(0),
+            incoming_count: exchange.incoming,
+            outgoing_count: exchange.outgoing,
+            message_count: exchange.incoming + exchange.outgoing,
+            replied: exchange.replied(),
+            first_incoming_ts: exchange.first_incoming,
+            first_reply_ts: exchange.first_reply,
+            anchor_local_id: segment.first_local_id,
+        }
+    }
+}
+
 /// 群里 @ 了账号所有者的一条消息。
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, Serialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
 pub struct FootprintMention {
     /// 群的 ID，`…@chatroom`。
     pub session_id: String,
@@ -123,9 +183,22 @@ pub struct FootprintMention {
     pub source: String,
 }
 
+impl From<report::FootprintMention> for FootprintMention {
+    fn from(mention: report::FootprintMention) -> Self {
+        Self {
+            session_id: mention.room,
+            local_id: mention.local_id,
+            create_time: mention.create_time,
+            sender_username: mention.sender,
+            message_content: mention.content,
+            source: mention.source,
+        }
+    }
+}
+
 /// 账号所有者被 @ 过的一个群。
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, Serialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
 pub struct MentionGroup {
     /// 群的 ID，`…@chatroom`。
     pub session_id: String,
@@ -135,9 +208,19 @@ pub struct MentionGroup {
     pub latest_ts: i64,
 }
 
+impl From<report::MentionGroup> for MentionGroup {
+    fn from(group: report::MentionGroup) -> Self {
+        Self {
+            session_id: group.room,
+            count: group.count,
+            latest_ts: group.latest,
+        }
+    }
+}
+
 /// 读取足迹的情况。
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Copy, Debug, Serialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
 pub struct FootprintDiagnostics {
     /// 账号的消息库个数。
     pub scanned_dbs: u64,

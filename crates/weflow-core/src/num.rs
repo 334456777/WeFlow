@@ -29,6 +29,12 @@ pub fn count_i64(n: usize) -> i64 {
     i64::try_from(n).unwrap_or(i64::MAX)
 }
 
+/// 把计数或长度 `n` 转成契约使用的 `u64`：饱和到 `u64::MAX`，不会有计数达到它。
+#[must_use]
+pub fn count_u64(n: usize) -> u64 {
+    u64::try_from(n).unwrap_or(u64::MAX)
+}
+
 /// 把计数或长度 `n` 转成用于除法或缩放的 `f64`：结果精确，因为没有计数会达到 2^53。
 #[must_use]
 #[expect(

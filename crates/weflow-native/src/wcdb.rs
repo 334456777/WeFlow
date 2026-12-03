@@ -17,7 +17,7 @@ use crate::db::Account;
 use crate::media::VoiceRequest;
 use crate::msg::{MessageCursor, Order};
 use crate::msg_row::{Columns, MsgRow};
-use crate::report::{AnnualExtras, DualReportStats};
+use crate::report::{AnnualExtras, DualReportStats, Footprint};
 use crate::session::Session;
 use crate::sns::{AnnualSns, SnsCounts};
 use crate::stats::{
@@ -493,9 +493,9 @@ impl Wcdb {
             .dual_report_stats(session_id, i64::from(begin), i64::from(end))
     }
 
-    /// `options` 给出的时间范围和会话内的足迹（见 [`Account::footprint_stats`]）。
-    pub fn footprint_stats(&self, options: &Value) -> Result<Value> {
-        self.account()?.footprint_stats(options)
+    /// `begin` 到 `end` 之间的足迹（见 [`Account::footprint_stats`]）。
+    pub fn footprint_stats(&self, begin: i64, end: i64) -> Result<Footprint> {
+        self.account()?.footprint_stats(begin, end)
     }
 
     /// 一页朋友圈动态，最新的在前，只含 `usernames` 中发布者的动态（为空时不限）。

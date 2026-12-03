@@ -2,7 +2,7 @@
 
 use indexmap::IndexMap;
 use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 use super::group::PhraseCount;
 
@@ -383,8 +383,8 @@ pub struct DualStats {
 /// 由账号所有者或好友开始的一轮轮聊天。
 ///
 /// 静默超过 1 小时后的第一条消息开始新的一轮。
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Copy, Debug, Serialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
 pub struct DualInitiative {
     /// 账号所有者开始的轮数。
     pub initiated: i64,
@@ -395,8 +395,8 @@ pub struct DualInitiative {
 /// 账号所有者回复好友的速度，单位为秒。
 ///
 /// 回复是同一轮聊天中好友消息之后账号所有者的消息，间隔在一天之内。
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Copy, Debug, Serialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
 pub struct DualResponse {
     /// 平均时间，取整。
     pub avg: i64,
@@ -409,8 +409,9 @@ pub struct DualResponse {
 }
 
 /// 两人连续聊天最多的天数。
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive(Clone, Debug, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+#[schemars(deny_unknown_fields)]
 pub struct DualStreak {
     /// 连续的天数。
     pub days: i64,
