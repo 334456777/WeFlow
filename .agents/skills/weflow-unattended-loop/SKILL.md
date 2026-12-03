@@ -1,6 +1,6 @@
 ---
 name: weflow-unattended-loop
-description: 无人值守地循环做完一批 WeFlow 的任务（默认是开始时开放的全部 issue）：参数写成「具体任务 | 其他提示」，每轮先读 temp/questions/questions.txt 里的回答，工作范围记在 scope.txt，同一时间最多两个子智能体，bug 交给修 bug 的智能体，每个 issue 一个 PR 并开自动合并，要用户判断的写进 questions.txt，范围内的工作做完、问题都答完后写总结并停掉循环。用户要求无人值守、让智能体自己循环做完一批 issue 或一项任务时使用。
+description: 无人值守地循环做完一批 WeFlow 的任务（默认是开始时开放的全部 issue）：参数写成「具体任务 | 其他提示」，每轮先读 temp/questions/questions.txt 里的回答，工作范围记在 scope.txt，同一时间最多一个子智能体，bug 交给修 bug 的智能体，每个 issue 一个 PR 并开自动合并，要用户判断的写进 questions.txt，范围内的工作做完、问题都答完后写总结并停掉循环。用户要求无人值守、让智能体自己循环做完一批 issue 或一项任务时使用。
 argument-hint: "[具体任务] | [其他提示]"
 ---
 
@@ -18,7 +18,7 @@ argument-hint: "[具体任务] | [其他提示]"
 
 - 以第一个 `|` 分开，左边是具体任务，右边是其他提示；没有 `|` 时整段都是具体任务。
 - 具体任务：本循环的工作范围，如 `#12 #15`、一棵 issue 树、一段目标（「重构登录模块」）。为空时，范围是第一轮开始时开放的全部 issue。
-- 其他提示：每轮都要遵守的额外要求，如顺序、不能碰的文件、某个 PR 不自动合并。与本 skill 冲突时以它为准，但改不了「同一时间最多两个子智能体」和「拿不准就写进 `questions.txt`」这两条。
+- 其他提示：每轮都要遵守的额外要求，如顺序、不能碰的文件、某个 PR 不自动合并。与本 skill 冲突时以它为准，但改不了「同一时间最多一个子智能体」和「拿不准就写进 `questions.txt`」这两条。
 
 ## 文件
 
@@ -53,7 +53,7 @@ argument-hint: "[具体任务] | [其他提示]"
 按 `scope.txt` 的顺序：
 
 - 看范围内 issue 和 PR 的状态，收子智能体的回报，处理 CI 失败、冲突和合并（见「PR 与自动合并」）。
-- 带 `bug` 标签的 issue 交给修 bug 的智能体，其余的派给子智能体（见「子智能体」），子智能体不到两个就补上。
+- 带 `bug` 标签的 issue 交给修 bug 的智能体，其余的派给子智能体（见「子智能体」），没有子智能体在跑时派下一个。
 - 不能无人值守完成的写进 `questions.txt`：发版、要用户动手的验证、要提升 API 版本、超出范围的改动、做不完要放弃的 issue（不擅自以 not planned 关闭）。
 - 看板随进展更新，做法见 [weflow-issues](../weflow-issues/SKILL.md)：开始做的 issue 和它的父 issue 设为 `In Progress`，被依赖挡住的设为 `Blocked`，PR 设为 `In Review`，合并后连同关闭的 issue 设为 `Done`；子 issue 都做完后按父 issue 正文的要求关掉它。
 
@@ -63,9 +63,9 @@ argument-hint: "[具体任务] | [其他提示]"
 
 ## 子智能体
 
-- 同一时间最多两个，一个结束就补一个；修 bug 的智能体是单独的会话，不算在内。
-- 一个子智能体做一个 issue、开一个 PR，按 [weflow-pr-worker](../../agents/weflow-pr-worker.md) 派出：所在平台能按文件定义子智能体时直接用它，不能时把它的正文连同派活说明交给子智能体。worktree、分支、推送前的检查、开 PR、不做的事和回报都写在那份定义里，派活说明只写 issue 链接、范围和不能碰的文件（另一个子智能体在改的）。
-- 两个 issue 要改同一批文件时不并行：一个合并后再派下一个。互相依赖的 PR 用 `gh stack`，见 weflow-pr 的「叠层 PR（gh stack）」。
+- 同一时间最多一个，它结束后再派下一个；修 bug 的智能体是单独的会话，不算在内。
+- 一个子智能体做一个 issue、开一个 PR，按 [weflow-pr-worker](../../agents/weflow-pr-worker.md) 派出：所在平台能按文件定义子智能体时直接用它，不能时把它的正文连同派活说明交给子智能体。worktree、分支、推送前的检查、开 PR、不做的事和回报都写在那份定义里，派活说明只写 issue 链接、范围和不能碰的文件（还没合并的 PR 和修 bug 的智能体在改的）。
+- 下一个 issue 要改到还没合并的 PR 改过的文件时，等那个 PR 合并后再派。互相依赖的 PR 用 `gh stack`，见 weflow-pr 的「叠层 PR（gh stack）」。
 - 卡住或回报失败的，循环接手或换一个子智能体；同一个 issue 失败两次就写进 `questions.txt`，不无限重试。
 - 循环自己改代码或文档时，也在自己的 worktree 和分支上做，不在共用的工作副本里切换分支。
 
