@@ -934,14 +934,8 @@ impl ServiceHub {
         };
 
         if let Some(out_path) = out {
-            if let Some(parent) = out_path.parent() {
-                std::fs::create_dir_all(parent).map_err(|err| {
-                    AppError::runtime(format!("failed to create {}: {err}", parent.display()))
-                })?;
-            }
-            std::fs::write(out_path, &final_data).map_err(|err| {
-                AppError::runtime(format!("failed to write {}: {err}", out_path.display()))
-            })?;
+            crate::output_file::write_file(out_path, &final_data)
+                .map_err(|err| AppError::runtime(format!("{err:#}")))?;
             Ok(SnsImageDownload::Saved(SnsImageSaved {
                 url: url.to_string(),
                 out: out_path.to_path_buf(),

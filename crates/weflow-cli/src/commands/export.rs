@@ -5,8 +5,7 @@ use std::path::{Path, PathBuf};
 use clap::{Args, Subcommand};
 
 use crate::files::{
-    export_path, make_parent, write_csv_file, write_csv_text, write_json_file, write_text_file,
-    zip_target,
+    export_path, write_csv_file, write_csv_text, write_file, write_json_file, zip_target,
 };
 
 use serde_json::{json, Value};
@@ -240,7 +239,6 @@ pub(crate) async fn handle_export(command: ExportCommand, hub: &ServiceHub) -> A
             }
             let (headers, rows) = hub.footprint_timeline(&data)?;
             let path = export_path(&out, &format!("footprint.{extension}"));
-            make_parent(&path)?;
             let mut truncated = None;
             if extension == "csv" {
                 let cell = |v: &Value| {
@@ -661,13 +659,12 @@ async fn write_list(
     use weflow_core::export;
     let name = kind.name();
     let path = export_path(out, &format!("{name}.{}", format.extension()));
-    make_parent(&path)?;
     let mut truncated = None;
     let mut copied = None;
     match format {
         ListFormat::Json => write_json_file(&path, value)?,
         ListFormat::Csv => write_csv_file(&path, value)?,
-        ListFormat::Txt => write_text_file(&path, &format!("{value:#}"))?,
+        ListFormat::Txt => write_file(&path, format!("{value:#}"))?,
         ListFormat::Html => {
             let (columns, rows) = export::list_table(value);
             let pictures = match avatars {

@@ -25,6 +25,7 @@ mod exports;
 mod in_process;
 mod jobs;
 mod media;
+mod outputs;
 mod report;
 mod server;
 #[path = "../stop/mod.rs"]

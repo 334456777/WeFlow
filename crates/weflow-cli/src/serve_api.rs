@@ -383,12 +383,7 @@ impl FileOut {
         if let Some(why) = files::not_one_file(command, endpoint, params) {
             return Err(bad_request(why).into());
         }
-        let given = params
-            .iter()
-            .find(|(k, _)| find_param(endpoint, k).is_some_and(|p| p.name == "out"))
-            .and_then(|(_, v)| v.first())
-            .map(text_of);
-        Ok(match given {
+        Ok(match given_out(endpoint, params) {
             Some(out) => Self {
                 out,
                 field,
@@ -411,6 +406,15 @@ impl FileOut {
             }
         })
     }
+}
+
+/// 命令写出的位置：参数中的 `out`，没有给时为 `None`。
+fn given_out(endpoint: &Endpoint, params: &Params) -> Option<String> {
+    params
+        .iter()
+        .find(|(k, _)| find_param(endpoint, k).is_some_and(|p| p.name == "out"))
+        .and_then(|(_, v)| v.first())
+        .map(text_of)
 }
 
 /// 服务端为直接回答（不是作业）的请求的文件选定的文件夹，丢弃时删除（#815）：
@@ -772,6 +776,7 @@ async fn command_route(
     // 子进程与进程内读取一样用服务端的语言回答，不管请求的 `Accept-Language`，也不管服务启动后 `weflow lang`
     // 改成了什么（#433）
     let lang = server_lang();
+    let out = given_out(endpoint, &params).map(PathBuf::from);
     let limit = st.limit(verb);
     if asked.background {
         if asked.std != Std::Json {
@@ -782,7 +787,7 @@ async fn command_route(
         make_folder(file_out.as_ref())?;
         let job = st
             .jobs
-            .start(st.cfg.exe.clone(), full, lang, limit.clone(), file_out);
+            .start(st.cfg.exe.clone(), full, lang, limit.clone(), out, file_out);
         return Ok(job_routes::accepted(&job));
     }
     let (_permit, _running) = match place {
@@ -801,7 +806,7 @@ async fn command_route(
         .map(RequestFolder);
     let args = if asked.std == Std::Json { &full } else { &argv };
     let ran = std::time::Instant::now();
-    let output = run(&st.cfg.exe, args, lang).await.map_err(|err| {
+    let output = run(&st.cfg.exe, args, lang, out).await.map_err(|err| {
         error_response(
             StatusCode::INTERNAL_SERVER_ERROR,
             "runtime_error",

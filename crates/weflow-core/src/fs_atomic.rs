@@ -3,13 +3,35 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-/// `path` 旁边的临时文件名，在本进程内唯一。
+/// 文件名最多的字节数：Linux 上是 255 字节；Windows 和 macOS 上是 255 个 UTF-16 单元，不超过 255 字节的名字都放得下。
+const MAX_NAME: usize = 255;
+
+/// `path` 旁边的临时文件名 `<path>.<进程号>-<序号>.tmp`，在本进程内唯一；`path` 的文件名太长、再加上这些就放不下时，
+/// 换成固定的开头。
 pub(crate) fn temporary_sibling(path: &Path) -> PathBuf {
     static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let mut name = path.as_os_str().to_os_string();
-    name.push(format!(".{}-{n}.tmp", std::process::id()));
-    PathBuf::from(name)
+    let suffix = format!(".{}-{n}.tmp", std::process::id());
+    match path.file_name() {
+        Some(name) if name.len() + suffix.len() > MAX_NAME => {
+            path.with_file_name(format!("weflow{suffix}"))
+        }
+        _ => {
+            let mut name = path.as_os_str().to_os_string();
+            name.push(suffix);
+            PathBuf::from(name)
+        }
+    }
+}
+
+/// 文件名 `name` 是不是进程 `process` 用 [`temporary_sibling`] 取的。
+pub(crate) fn is_temporary_of(name: &str, process: u32) -> bool {
+    name.strip_suffix(".tmp")
+        .and_then(|rest| rest.rsplit_once('.'))
+        .and_then(|(_, number)| number.split_once('-'))
+        .is_some_and(|(id, n)| {
+            id == process.to_string() && !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())
+        })
 }
 
 /// `path` 旁边的临时文件，写好之后用 [`replace`](Self::replace) 改名替换 `path`。
@@ -17,17 +39,17 @@ pub(crate) fn temporary_sibling(path: &Path) -> PathBuf {
 /// 没有替换就丢弃时（写到一半出错或 panic、改名失败）删掉临时文件，`path` 保持原样。
 /// Windows 上打开着的文件不能改名和删除，所以写临时文件的句柄要在替换和丢弃之前关闭。
 #[derive(Debug)]
-pub(crate) struct Temporary<'a> {
-    path: &'a Path,
+pub(crate) struct Temporary {
+    path: PathBuf,
     file: PathBuf,
     replaced: bool,
 }
 
-impl<'a> Temporary<'a> {
+impl Temporary {
     /// `path` 的临时文件（路径见 [`temporary_sibling`]），由调用方创建和写入。
-    pub(crate) fn beside(path: &'a Path) -> Self {
+    pub(crate) fn beside(path: &Path) -> Self {
         Self {
-            path,
+            path: path.to_path_buf(),
             file: temporary_sibling(path),
             replaced: false,
         }
@@ -40,7 +62,7 @@ impl<'a> Temporary<'a> {
 
     /// 用写好的临时文件替换 `path`（见 [`rename_replacing`]）；`path` 是符号链接时替换链接本身。
     pub(crate) fn replace(mut self) -> std::io::Result<()> {
-        rename_replacing(&self.file, self.path)?;
+        rename_replacing(&self.file, &self.path)?;
         self.replaced = true;
         Ok(())
     }
@@ -48,12 +70,12 @@ impl<'a> Temporary<'a> {
     /// 同 [`replace`](Self::replace)，已有的文件是只读的也替换：从微信目录复制出来的文件带着原来的只读属性（#1534）。
     fn replace_read_only(self) -> std::io::Result<()> {
         #[cfg(windows)]
-        clear_read_only(self.path);
+        clear_read_only(&self.path);
         self.replace()
     }
 }
 
-impl Drop for Temporary<'_> {
+impl Drop for Temporary {
     fn drop(&mut self) {
         if !self.replaced {
             let _ = std::fs::remove_file(&self.file);
@@ -126,18 +148,20 @@ pub(crate) fn is_one_of(path: &Path, files: &[PathBuf]) -> bool {
         && identity(path).is_some_and(|id| files.contains(&id))
 }
 
-/// 用 `fs::rename` 替换已有的文件。在 Windows 上，其他进程（读取的一方、杀毒扫描）打开着旧文件时，
+/// 用 `fs::rename` 替换已有的文件。在 Windows 上，其他进程（读取的一方、杀毒扫描）打开着旧文件或刚写好的新文件时，
 /// 替换会短暂地失败，所以在那里短时间内重试。
 fn rename_replacing(from: &Path, to: &Path) -> std::io::Result<()> {
+    /// `ERROR_SHARING_VIOLATION`：新文件正被别人打开着；旧文件被打开着时是拒绝访问。
+    const SHARING_VIOLATION: i32 = 32;
+    let in_use = |err: &std::io::Error| {
+        err.kind() == std::io::ErrorKind::PermissionDenied
+            || err.raw_os_error() == Some(SHARING_VIOLATION)
+    };
     let mut attempts = 0;
     loop {
         match std::fs::rename(from, to) {
             Ok(()) => return Ok(()),
-            Err(err)
-                if cfg!(windows)
-                    && err.kind() == std::io::ErrorKind::PermissionDenied
-                    && attempts < 20 =>
-            {
+            Err(err) if cfg!(windows) && in_use(&err) && attempts < 20 => {
                 attempts += 1;
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }
@@ -183,6 +207,42 @@ mod tests {
             .collect();
         names.sort();
         assert_eq!(names, ["a.jpg", "b.jpg", "src.bin"]);
+    }
+
+    /// 临时文件与 `path` 在同一个文件夹里，名字放得下，并且认得出是哪个进程的。
+    #[test]
+    fn a_temporary_file_is_a_sibling_whose_name_fits_and_tells_its_process() {
+        let dir = std::path::Path::new("some folder");
+        for name in [
+            "a.json".to_string(),
+            "长".repeat(80) + ".json",
+            "x".repeat(255),
+        ] {
+            let temporary = super::temporary_sibling(&dir.join(&name));
+            assert_eq!(temporary.parent(), Some(dir));
+            let temporary = temporary.file_name().unwrap().to_str().unwrap();
+            assert!(temporary.len() <= 255, "{temporary}");
+            let process = std::process::id();
+            assert!(super::is_temporary_of(temporary, process), "{temporary}");
+            assert!(!super::is_temporary_of(temporary, process + 1));
+            assert_ne!(
+                super::temporary_sibling(&dir.join(&name)).file_name(),
+                Some(temporary.as_ref())
+            );
+        }
+        assert!(super::is_temporary_of("chat.json.12-3.tmp", 12));
+        for other in [
+            "chat.json",
+            "chat.12-3.tmp.json",
+            "chat.112-3.tmp",
+            "chat.12-.tmp",
+            "chat.12-a.tmp",
+            "chat.12.tmp",
+            ".tmp",
+            "12-3.tmp",
+        ] {
+            assert!(!super::is_temporary_of(other, 12), "{other}");
+        }
     }
 
     #[test]
@@ -312,5 +372,20 @@ mod tests {
         drop(held);
         super::rename_replacing(&from, &to).unwrap();
         assert_eq!(std::fs::read(&to).unwrap(), b"new");
+
+        // 刚写好的新文件正被别人打开着（杀毒扫描、索引）：对方关掉之后就能替换
+        std::fs::write(&from, b"newer").unwrap();
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(&from)
+            .unwrap();
+        let closing = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            drop(held);
+        });
+        super::rename_replacing(&from, &to).unwrap();
+        closing.join().unwrap();
+        assert_eq!(std::fs::read(&to).unwrap(), b"newer");
     }
 }

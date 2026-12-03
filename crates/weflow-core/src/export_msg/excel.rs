@@ -9,8 +9,9 @@ use crate::message::link::extract_html_link_card;
 use crate::message::time::format_timestamp;
 use crate::message::xml::{strip_sender_prefix, MsgXml};
 use crate::message::*;
+use crate::output_file::WholeFile;
 
-use super::{chrome, write_bytes, Exporter, Written};
+use super::{chrome, Exporter, Unplaced, Written};
 
 /// 一个 Excel 工作表最多容纳的行数（Excel 的上限）：放不下的消息接着写到下一个工作表。
 const SHEET_ROWS: u32 = 1_048_576;
@@ -28,7 +29,7 @@ impl Exporter<'_, '_> {
     /// # Errors
     ///
     /// 无法写出工作簿时返回错误。
-    pub fn write_excel(&mut self, msgs: &[ExportMsg], out: &Path) -> Result<Written> {
+    pub fn write_excel(&mut self, msgs: &[ExportMsg], out: &Path) -> Result<Unplaced> {
         self.write_excel_rows(msgs, msgs.len() > Self::EXCEL_BIG, out, SHEET_ROWS)
     }
 
@@ -38,10 +39,10 @@ impl Exporter<'_, '_> {
         &mut self,
         msgs: &mut dyn Iterator<Item = ExportMsg>,
         out: &Path,
-    ) -> Result<Written> {
+    ) -> Result<Unplaced> {
         let head: Vec<ExportMsg> = (&mut *msgs).take(Self::EXCEL_BIG + 1).collect();
         if head.is_empty() {
-            return Ok(Written::default());
+            return Ok(Unplaced::default());
         }
         if head.len() <= Self::EXCEL_BIG {
             return self.write_excel(&head, out);
@@ -58,7 +59,7 @@ impl Exporter<'_, '_> {
         big: bool,
         out: &Path,
         sheet_rows: u32,
-    ) -> Result<Written>
+    ) -> Result<Unplaced>
     where
         I: IntoIterator,
         I::Item: std::borrow::Borrow<ExportMsg>,
@@ -206,11 +207,11 @@ impl Exporter<'_, '_> {
         let bytes = workbook
             .save_to_buffer()
             .with_context(|| format!("failed to build {}", out.display()))?;
-        write_bytes(out, &bytes)?;
-        Ok(Written {
+        let written = Written {
             truncated: Some(truncated),
             ..Written::all(count)
-        })
+        };
+        Ok(Unplaced::new(written, WholeFile::of(out, &bytes)?))
     }
 }
 
@@ -288,7 +289,9 @@ mod tests {
     fn excel_writes_file() {
         let dir = TestDir::new("weflow-xlsx");
         let out = dir.join("chat.xlsx");
-        let written = with_exporter(true, |ex, msgs| ex.write_excel(msgs, &out).unwrap());
+        let written = with_exporter(true, |ex, msgs| {
+            ex.write_excel(msgs, &out).unwrap().place().unwrap()
+        });
         assert_eq!((written.messages, written.truncated), (5, Some(0)));
         let bytes = fs::read(&out).unwrap();
         assert_eq!(&bytes[..2], b"PK");
@@ -319,7 +322,10 @@ mod tests {
             let dir = TestDir::new("weflow-xlsx-sheets");
             let out = dir.join("chat.xlsx");
             let count = with_exporter(false, |ex, msgs| {
-                ex.write_excel_rows(msgs, big, &out, HEAD_ROWS + 2).unwrap()
+                ex.write_excel_rows(msgs, big, &out, HEAD_ROWS + 2)
+                    .unwrap()
+                    .place()
+                    .unwrap()
             });
             assert_eq!((count.messages, count.truncated), (5, Some(0)));
             assert_eq!(part(&out, "xl/workbook.xml").matches("<sheet ").count(), 3);

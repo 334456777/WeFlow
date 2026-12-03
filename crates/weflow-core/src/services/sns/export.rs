@@ -364,9 +364,8 @@ impl ServiceHub {
             SnsExportFormat::Html => sns::generate_html(&posts, &media.saved, keyword, &avatars)
                 .map_err(|e| AppError::runtime(format!("{e:#}")))?,
         };
-        std::fs::write(&file_path, contents).map_err(|e| {
-            AppError::runtime(format!("failed to write {}: {e}", file_path.display()))
-        })?;
+        crate::output_file::write_file(&file_path, contents)
+            .map_err(|e| AppError::runtime(format!("{e:#}")))?;
         self.emit_progress("sns", "export finished", posts.len(), posts.len());
         Ok(SnsExported {
             file_path,

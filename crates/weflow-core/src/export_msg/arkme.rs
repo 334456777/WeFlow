@@ -13,7 +13,7 @@ use crate::message::*;
 use super::json::JsonMessage;
 use super::names::{resolve_group_nickname, Profile};
 use super::spool::{SenderTally, Spool};
-use super::Exporter;
+use super::{Exporter, Unplaced, Written};
 
 impl Exporter<'_, '_> {
     /// 对 `msgs` 的发送者调用 [`ark_group_members_of`](Self::ark_group_members_of)。
@@ -95,7 +95,7 @@ impl Exporter<'_, '_> {
         msgs: I,
         out: &Path,
         write_if_empty: bool,
-    ) -> Result<usize>
+    ) -> Result<Unplaced>
     where
         I: IntoIterator,
         I::Item: std::borrow::Borrow<ExportMsg>,
@@ -125,10 +125,11 @@ impl Exporter<'_, '_> {
             count += 1;
         }
         if count == 0 && !write_if_empty {
-            return Ok(0);
+            return Ok(Unplaced::default());
         }
-        self.write_json_file(out, &mut spool, count, last_ts, Some((&ark.senders, tally)))?;
-        Ok(count)
+        let arkme = Some((ark.senders.as_slice(), tally));
+        let file = self.write_json_file(out, &mut spool, count, last_ts, arkme)?;
+        Ok(Unplaced::new(Written::all(count), file))
     }
 }
 

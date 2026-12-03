@@ -3,39 +3,49 @@
 //! Excel 按系统代码页打开没有 BOM 的 CSV（中文 Windows 上是 GBK），其中的中文表头、名字和消息都会变成乱码；
 //! 有 BOM 时 Excel 按 UTF-8 读取。
 
-use std::fs::File;
-use std::io::{BufWriter, Write};
+use std::io::Write;
 use std::path::Path;
 
 use anyhow::{Context, Result};
 
+use crate::output_file::{PartialFile, WholeFile};
+
 /// 每个 CSV 文件开头的 UTF-8 字节顺序标记（`EF BB BF`）。
 const BOM: &str = "\u{feff}";
 
-/// 创建要写成 CSV 的 `out`：先创建所在的文件夹，返回带缓冲的写入器，[`BOM`] 已经写入。
+/// 开始写 CSV 文件 `out`：先创建所在的文件夹，[`BOM`] 已经写入。
 ///
 /// # Errors
 ///
 /// 无法创建文件夹或文件，或者无法写入 BOM 时返回错误，报错里写出文件夹或文件的路径。
-pub(super) fn create_csv(out: &Path) -> Result<BufWriter<File>> {
-    let mut writer = super::create_output(out)?;
-    writer
+pub(super) fn create_csv(out: &Path) -> Result<PartialFile> {
+    let mut file = PartialFile::create(out)?;
+    file.writer()
         .write_all(BOM.as_bytes())
         .with_context(|| format!("failed to write {}", out.display()))?;
-    Ok(writer)
+    Ok(file)
+}
+
+/// 要放到 `out` 的 CSV 文件：先是 UTF-8 的 BOM，然后原样写入 `text` 的各行；先创建 `out` 所在的文件夹。
+///
+/// # Errors
+///
+/// 同 [`write_csv`]。
+pub(super) fn csv_file(out: &Path, text: &str) -> Result<WholeFile> {
+    let mut file = create_csv(out)?;
+    file.writer()
+        .write_all(text.as_bytes())
+        .with_context(|| format!("failed to write {}", out.display()))?;
+    file.finish()
 }
 
 /// 写出 CSV 文件 `out`：先是 UTF-8 的 BOM，然后原样写入 `text` 的各行；先创建 `out` 所在的文件夹。
 ///
 /// # Errors
 ///
-/// 无法创建或写入文件夹、文件时返回错误，报错里写出文件夹或文件的路径。
+/// 无法创建或写入文件夹、文件，或者无法替换原有的文件时返回错误，报错里写出文件夹或文件的路径。
 pub fn write_csv(out: &Path, text: &str) -> Result<()> {
-    let mut writer = create_csv(out)?;
-    writer
-        .write_all(text.as_bytes())
-        .and_then(|()| writer.flush())
-        .with_context(|| format!("failed to write {}", out.display()))
+    csv_file(out, text)?.place()
 }
 
 #[cfg(test)]

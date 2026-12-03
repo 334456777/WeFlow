@@ -7,9 +7,10 @@ use anyhow::Result;
 use crate::message::kind::message_type_name_in;
 use crate::message::xml::MsgXml;
 use crate::message::*;
+use crate::output_file::WholeFile;
 
 use super::format::sql_escape;
-use super::{write_bytes, Exporter};
+use super::{Exporter, Unplaced, Written};
 
 impl Exporter<'_, '_> {
     // ───────────────────────────────── SQL 导出 ─────────────────────────────────
@@ -58,9 +59,10 @@ impl Exporter<'_, '_> {
     /// # Errors
     ///
     /// 无法写入文件时返回错误。
-    pub fn write_sql(&mut self, msgs: &[ExportMsg], out: &Path) -> Result<()> {
+    pub fn write_sql(&mut self, msgs: &[ExportMsg], out: &Path) -> Result<Unplaced> {
         let sql = self.sql_bytes(msgs);
-        write_bytes(out, &sql)
+        let file = WholeFile::of(out, &sql)?;
+        Ok(Unplaced::new(Written::all(msgs.len()), file))
     }
 }
 

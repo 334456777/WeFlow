@@ -9,10 +9,11 @@ use crate::message::quote::is_text_quote_message_in;
 use crate::message::time::format_iso_timestamp;
 use crate::message::xml::{xml_text, MsgXml};
 use crate::message::*;
+use crate::output_file::PartialFile;
 
-use super::csv::{create_csv, write_csv};
+use super::csv::{create_csv, csv_file};
 use super::format::csv_cell;
-use super::{chrome, Exporter, Written};
+use super::{chrome, Exporter, Unplaced, Written};
 
 impl Exporter<'_, '_> {
     /// 从消息流写出 WeClone CSV：先是表头，然后每条消息一行（引用回复不写，只计数），按写出的顺序编号。
@@ -21,33 +22,33 @@ impl Exporter<'_, '_> {
         &mut self,
         out: &Path,
         msgs: &mut dyn Iterator<Item = ExportMsg>,
-    ) -> Result<Written> {
+    ) -> Result<Unplaced> {
         use std::io::Write;
         let mut count = 0usize;
         let mut rows = 0usize;
         // 读到第一条消息时才创建文件，时间范围内没有消息时不留下文件
-        let mut writer: Option<std::io::BufWriter<std::fs::File>> = None;
+        let mut file: Option<PartialFile> = None;
         for msg in msgs {
-            if writer.is_none() {
-                let mut w = create_csv(out)?;
-                w.write_all(Self::WECLONE_HEADER.as_bytes())?;
-                writer = Some(w);
+            if file.is_none() {
+                let mut csv = create_csv(out)?;
+                csv.writer().write_all(Self::WECLONE_HEADER.as_bytes())?;
+                file = Some(csv);
             }
             if !is_text_quote(&msg) {
                 rows += 1;
                 let row = self.weclone_row(&msg, rows);
-                if let Some(w) = writer.as_mut() {
-                    w.write_all(row.as_bytes())?;
+                if let Some(file) = file.as_mut() {
+                    file.writer().write_all(row.as_bytes())?;
                 }
             }
             count += 1;
         }
-        if let Some(mut w) = writer {
-            w.flush()?;
-        }
-        Ok(Written {
-            left_out: Some(count - rows),
-            ..Written::all(count)
+        Ok(Unplaced {
+            written: Written {
+                left_out: Some(count - rows),
+                ..Written::all(count)
+            },
+            file: file.map(PartialFile::finish).transpose()?,
         })
     }
 
@@ -150,12 +151,13 @@ impl Exporter<'_, '_> {
     /// # Errors
     ///
     /// 无法写入文件时返回错误。
-    pub fn write_weclone(&mut self, msgs: &[ExportMsg], out: &Path) -> Result<Written> {
-        write_csv(out, &self.render_weclone(msgs))?;
-        Ok(Written {
+    pub fn write_weclone(&mut self, msgs: &[ExportMsg], out: &Path) -> Result<Unplaced> {
+        let file = csv_file(out, &self.render_weclone(msgs))?;
+        let written = Written {
             left_out: Some(msgs.iter().filter(|m| is_text_quote(m)).count()),
             ..Written::all(msgs.len())
-        })
+        };
+        Ok(Unplaced::new(written, file))
     }
 }
 
@@ -188,9 +190,11 @@ mod tests {
         let dir = TestDir::new("weclone-bom");
         let (whole, streamed) = (dir.join("whole.csv"), dir.join("streamed.csv"));
         let text = with_exporter(false, |ex, msgs| {
-            let written = ex.write_weclone(msgs, &whole).unwrap();
+            let written = ex.write_weclone(msgs, &whole).unwrap().place().unwrap();
             let stream = ex
                 .stream_weclone(&streamed, &mut msgs.iter().cloned())
+                .unwrap()
+                .place()
                 .unwrap();
             // 五条消息中有一条引用回复
             assert_eq!((written.messages, written.left_out), (5, Some(1)));

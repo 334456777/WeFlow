@@ -20,6 +20,7 @@ use crate::export_msg::{csv_text_cell, write_csv};
 use crate::message::kind::{is_system_type, Unlisted};
 use crate::message::transfer::is_same_wxid;
 use crate::message::xml::rx;
+use crate::output_file::save_workbook;
 use weflow_native::contact::{ChatroomMember, Contact};
 use weflow_native::msg::{MessageCursor, Order};
 use weflow_native::msg_row::{Columns, MsgRow};
@@ -1109,11 +1110,6 @@ impl ServiceHub {
                 ]
             })
             .collect();
-        if let Some(parent) = out.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| {
-                AppError::runtime(format!("failed to create {}: {e}", parent.display()))
-            })?;
-        }
         let meta = [
             "导出工具",
             "WeFlow",
@@ -1220,9 +1216,7 @@ impl ServiceHub {
                         .map_err(x)?;
                 }
             }
-            wb.save(out).map_err(|e| {
-                AppError::runtime(format!("failed to write {}: {e}", out.display()))
-            })?;
+            save_workbook(&mut wb, out).map_err(|e| AppError::runtime(format!("{e:#}")))?;
         }
         Ok(GroupExported {
             count: records.len(),
@@ -1279,11 +1273,6 @@ impl ServiceHub {
                 wxid,
                 c.alias.clone(),
             ]);
-        }
-        if let Some(parent) = out.parent().filter(|p| !p.as_os_str().is_empty()) {
-            std::fs::create_dir_all(parent).map_err(|e| {
-                AppError::runtime(format!("failed to create {}: {e}", parent.display()))
-            })?;
         }
         let meta = [
             "导出工具",
@@ -1367,9 +1356,7 @@ impl ServiceHub {
                         .map_err(x)?;
                 }
             }
-            wb.save(out).map_err(|e| {
-                AppError::runtime(format!("failed to write {}: {e}", out.display()))
-            })?;
+            save_workbook(&mut wb, out).map_err(|e| AppError::runtime(format!("{e:#}")))?;
         }
         Ok(GroupExported {
             count: members.len(),
