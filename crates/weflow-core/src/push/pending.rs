@@ -76,8 +76,10 @@ impl Visit {
             left: Pending::default(),
             round,
             unread,
-            arrived: was.unread.map_or(0, |seen| seen.arrived)
-                + (now.max(0) - before.max(0)).max(0),
+            arrived: was
+                .unread
+                .map_or(0, |seen| seen.arrived)
+                .saturating_add((now.max(0) - before.max(0)).max(0)),
             scan_since: scans
                 .map(|p| recent_revoke_scan_since(round.listed, p.last_timestamp))
                 .into_iter()

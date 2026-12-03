@@ -12,6 +12,9 @@ pub(crate) fn is_system_type(local_type: i64) -> bool {
     matches!(local_type & 0xFFFF_FFFF, 10000 | 10002)
 }
 
+/// 消息表 `m` 中是 [`is_system_type`] 的行的 SQL 条件。
+pub(crate) const SYSTEM_ROW: &str = "((m.local_type & 4294967295) IN (10000, 10002))";
+
 /// 消息在导出中的类型。类型名和类型码一次判出（[`message_type_in`]），说的总是同一种消息（#1553）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct MessageType {

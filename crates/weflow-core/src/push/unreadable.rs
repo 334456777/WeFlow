@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use serde_json::json;
-use weflow_native::fixture::{ContactSpec, MsgSpec};
+use weflow_native::fixture::{ContactSpec, MsgSpec, SessionSpec};
 
 use super::world::{recall, text, write, World, BOB, CAROL, ME, MESSAGES, SESSIONS};
 use super::*;
@@ -46,6 +46,43 @@ fn what_was_pushed_before_a_long_failure_is_not_pushed_again() {
         world.restore(rel, &whole);
         assert_eq!(world.round(), ["two"], "{rel}");
         assert!(world.round().is_empty(), "{rel}: pushed once");
+    }
+}
+
+/// 会话表里的最后时间和未读数在整数的两端（损坏的数据）时，加减不溢出，别的会话照常推送；未读数一直读不出消息时也一样。
+#[test]
+fn odd_times_and_counts_do_not_stop_the_push() {
+    for (case, odd) in [i64::MIN, i64::MAX].into_iter().enumerate() {
+        let at = chrono::Utc::now().timestamp() - 60;
+        let bob = (BOB, 0, vec![text(1, BOB, at, "old")]);
+        let carol = (CAROL, 0, vec![text(9, CAROL, at, "old")]);
+        let mut world = World::new(&format!("odd-{case}"), &[bob.clone(), carol], |_| {});
+        assert!(world.round().is_empty());
+        let news = vec![text(9, CAROL, at, "old"), text(10, CAROL, at + 1, "news")];
+        write(&world.fixture, &[bob, (CAROL, 1, news)]);
+        let mut round = |unread: i64, damaged: bool| {
+            let chat = |username, unread, last_timestamp| SessionSpec {
+                username,
+                summary: "\"Bob\" 撤回了一条消息",
+                last_timestamp,
+                unread,
+                last_msg_type: 10002,
+                ..Default::default()
+            };
+            let chats = [chat(BOB, unread, odd), chat(CAROL, 1, at + 1)];
+            world.fixture.session_db(&chats);
+            let whole = damaged.then(|| world.damage(MESSAGES));
+            let pushed = world.round();
+            if let Some(whole) = whole {
+                world.restore(MESSAGES, &whole);
+            }
+            pushed
+        };
+        for unread in [odd, 0, i64::MAX, i64::MIN, i64::MAX] {
+            assert!(round(unread, true).is_empty(), "{odd}");
+        }
+        assert_eq!(round(0, false), ["news"], "{odd}");
+        assert!(round(odd, false).is_empty(), "{odd}");
     }
 }
 
