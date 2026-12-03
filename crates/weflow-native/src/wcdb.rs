@@ -242,7 +242,8 @@ impl Wcdb {
             match group {
                 Databases::Sessions => paths.push(account.session_db()),
                 Databases::Contacts => paths.push(account.db_path("contact/contact.db")),
-                Databases::Messages => paths.extend(account.message_dbs()),
+                // 与打开失败一样不在这里报告，由实际的读取报告
+                Databases::Messages => paths.extend(account.message_dbs().unwrap_or_default()),
                 Databases::Moments => paths.push(account.db_path("sns/sns.db")),
             }
         }

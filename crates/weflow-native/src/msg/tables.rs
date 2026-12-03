@@ -14,37 +14,55 @@ use crate::msg_row::{Columns, MsgRow, RowContext};
 
 impl Account {
     /// `message/` 下的消息库，按编号升序：先是 `message_<n>.db`，然后是 `biz_message_<n>.db`。
-    pub fn message_dbs(&self) -> Vec<PathBuf> {
-        self.numbered_message_dbs().1
+    /// 没有 `message/` 时为空。
+    ///
+    /// # Errors
+    ///
+    /// 列不出 `message/` 中的文件。
+    pub fn message_dbs(&self) -> Result<Vec<PathBuf>> {
+        Ok(self.numbered_message_dbs()?.1)
     }
 
     /// 消息库的分片号（见 [`shard_name`](super::shard_name)）和路径（[`message_dbs`](Self::message_dbs)），
     /// 两者一一对应。
-    fn numbered_message_dbs(&self) -> (Vec<u32>, Vec<PathBuf>) {
+    fn numbered_message_dbs(&self) -> Result<(Vec<u32>, Vec<PathBuf>)> {
+        Ok(self.numbered_files(is_message_db)?.into_iter().unzip())
+    }
+
+    /// `message/` 中的文件，按 `number` 由文件名得出的编号升序；文件名没有编号的不要，没有 `message/` 时为空。
+    /// 列到一半失败同样是错误：少列一个分片，它的消息就整个不见了（#1534）。
+    pub(crate) fn numbered_files(
+        &self,
+        number: impl Fn(&str) -> Option<u32>,
+    ) -> Result<Vec<(u32, PathBuf)>> {
         let dir = self.db_path("message");
-        let mut found: Vec<(u32, PathBuf)> = std::fs::read_dir(&dir)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter_map(|e| {
-                let n = is_message_db(e.file_name().to_str()?)?;
-                Some((n, e.path()))
-            })
-            .collect();
+        let unlisted = || format!("cannot list {}", dir.display());
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(e).with_context(unlisted),
+        };
+        let mut found = Vec::new();
+        for entry in entries {
+            let entry = entry.with_context(unlisted)?;
+            if let Some(n) = entry.file_name().to_str().and_then(&number) {
+                found.push((n, entry.path()));
+            }
+        }
         found.sort();
-        found.into_iter().unzip()
+        Ok(found)
     }
 
     /// 含有 `session_id` 的表的全部分片，最早的分片在前。
     ///
     /// # Errors
     ///
-    /// 某个分片的表结构读不出来时返回错误（微信改动了数据库时，以 `with_db` 重读之后为准）：
+    /// 列不出消息库，或者某个分片的表结构读不出来时返回错误（微信改动了数据库时，以 `with_db` 重读之后为准）：
     /// 只有能读出、但没有这张表的分片才被略过。
     pub fn message_tables(&self, session_id: &str) -> Result<Vec<MsgTable>> {
         let table = table_name_for(session_id);
         let mut out = Vec::new();
-        let (shards, dbs) = self.numbered_message_dbs();
+        let (shards, dbs) = self.numbered_message_dbs()?;
         self.prefetch(&dbs);
         for (shard, db) in shards.into_iter().zip(dbs) {
             let hit = self.with_db(&db, |c| {
@@ -242,9 +260,9 @@ impl Account {
     ///
     /// # Errors
     ///
-    /// 某个分片的表结构读不出来。
+    /// 列不出消息库，或者某个分片的表结构读不出来。
     pub fn message_tables_by_name(&self) -> Result<HashMap<String, Vec<MsgTable>>> {
-        let (shards, dbs) = self.numbered_message_dbs();
+        let (shards, dbs) = self.numbered_message_dbs()?;
         self.prefetch(&dbs);
         let mut out: HashMap<String, Vec<MsgTable>> = HashMap::new();
         for (shard, db) in shards.into_iter().zip(dbs) {
@@ -319,7 +337,7 @@ mod tests {
         f.message_shard(0, &[("gh_a", spec("plain"))]);
         f.biz_message_db(0, &[("gh_a", spec("biz"))]);
         let acct = Account::new(f.db_storage(), &f.key_hex()).unwrap();
-        assert_eq!(acct.message_dbs().len(), 2);
+        assert_eq!(acct.message_dbs().unwrap().len(), 2);
         assert_eq!(acct.message_tables("gh_a").unwrap().len(), 2);
         let rows = acct.messages("gh_a", 0, 0).unwrap();
         let names: Vec<String> = rows.iter().map(|r| shard_name(r.shard)).collect();
@@ -332,7 +350,7 @@ mod tests {
     fn shards_are_discovered_and_merged_newest_first() {
         let (_dir, acct) = account("merge");
         assert_eq!(
-            acct.message_dbs().len(),
+            acct.message_dbs().unwrap().len(),
             2,
             "message_fts.db must not count as a shard"
         );
@@ -348,6 +366,28 @@ mod tests {
             ["img", "hello"]
         );
         assert!(acct.messages("wxid_bob", 10, 5).unwrap().is_empty());
+    }
+
+    /// 列不出消息库和媒体库是错误，不当作没有；没有 `message/` 的账号没有消息库。
+    #[test]
+    fn a_message_folder_that_cannot_be_listed_fails_the_lookup() {
+        let dir = TestDir::new("weflow-msg-unlisted");
+        let acct = Account::new(dir.path(), &crate::db::hex(&KEY)).unwrap();
+        assert!(acct.message_dbs().unwrap().is_empty());
+        assert!(acct.message_tables("wxid_1").unwrap().is_empty());
+        assert_eq!(acct.voice_data(1, 1, 1, &[]).unwrap(), "");
+        std::fs::write(dir.join("message"), b"not a folder").unwrap();
+        for failed in [
+            acct.message_dbs().err(),
+            acct.message_tables("wxid_1").err(),
+            acct.message_tables_by_name().err(),
+            acct.media_dbs().err(),
+            acct.voice_data(1, 1, 1, &[]).err(),
+            acct.schema_gaps().err(),
+        ] {
+            let message = format!("{:#}", failed.unwrap());
+            assert!(message.contains("cannot list"), "{message}");
+        }
     }
 
     /// 表结构读不出来的分片是错误，不当作没有这个会话的分片：否则导出会悄无声息地漏掉整个数据库。

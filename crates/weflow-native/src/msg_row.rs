@@ -78,6 +78,9 @@ pub struct MsgRow {
     pub packed_info: Option<Vec<u8>>,
     /// 行所在消息库的分片号（见 [`shard_name`](crate::msg::shard_name)）。
     pub shard: u32,
+    /// 行中有单元格没有读出来：内容以 zstd 帧开头却解压失败，或者整数列中存了其他类型的值
+    /// （[`Anomaly::CompressedContent`]、[`Anomaly::OddCell`]）。
+    pub unreadable: bool,
 }
 
 // 每读一条消息就有一个：固定它的大小，只在有意时改变（#505）
@@ -229,6 +232,15 @@ impl MsgRow {
 
     /// 读出 `row` 这一行，它的列是 [`columns`](Self::columns) 给出的列表。
     pub(crate) fn read(row: &Row<'_>, ctx: &RowContext<'_>) -> rusqlite::Result<Self> {
+        let unreadable = std::cell::Cell::new(false);
+        let observe = |anomaly| {
+            unreadable.set(true);
+            (ctx.observe)(anomaly);
+        };
+        let ctx = &RowContext {
+            observe: &observe,
+            ..*ctx
+        };
         let sender = text_cell(row.get_ref(10)?, ctx);
         let content = match text_cell(row.get_ref(6)?, ctx) {
             Some(c) if !c.is_empty() => c,
@@ -238,7 +250,7 @@ impl MsgRow {
             ValueRef::Blob(b) | ValueRef::Text(b) => Some(b.to_vec()),
             _ => None,
         };
-        Ok(Self {
+        let mut read = Self {
             local_id: int_cell(row.get_ref(0)?, ctx).unwrap_or(0),
             server_id: int_cell(row.get_ref(1)?, ctx),
             local_type: int_cell(row.get_ref(2)?, ctx).unwrap_or(0),
@@ -251,7 +263,11 @@ impl MsgRow {
             source: text_cell(row.get_ref(8)?, ctx),
             packed_info,
             shard: ctx.table.shard,
-        })
+            unreadable: false,
+        };
+        // 读完全部的列才知道
+        read.unreadable = unreadable.get();
+        Ok(read)
     }
 
     /// 聊天窗口中的排序键 `(sort_seq, create_time, local_id)`：没有 `sort_seq`（null 或 0）的行按

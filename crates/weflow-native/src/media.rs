@@ -463,7 +463,7 @@ impl Account {
         // 搜索要读会话列表、每个消息库和索引。在这里一起打开，它们耗时的密钥派生就同时进行，
         // 而不是搜索读到哪个才派生哪个、一个接一个（#1100）；已经打开的不再花时间。
         let mut dbs = vec![self.session_db(), self.db_path("message/message_fts.db")];
-        dbs.extend(self.message_dbs());
+        dbs.extend(self.message_dbs()?);
         dbs.retain(|p| p.is_file());
         self.prefetch(&dbs);
         let sessions: Vec<String> = match session_id.map(str::trim).filter(|s| !s.is_empty()) {
@@ -818,24 +818,20 @@ impl Account {
 
     // ── 语音 ──
 
-    /// `message/media_<n>.db` 的各个分片，按编号升序。
-    pub fn media_dbs(&self) -> Vec<PathBuf> {
-        let mut found: Vec<(u32, PathBuf)> = std::fs::read_dir(self.db_path("message"))
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter_map(|e| {
-                let name = e.file_name().to_string_lossy().to_ascii_lowercase();
-                let n = name
-                    .strip_prefix("media_")?
-                    .strip_suffix(".db")?
-                    .parse()
-                    .ok()?;
-                Some((n, e.path()))
-            })
-            .collect();
-        found.sort();
-        found.into_iter().map(|(_, p)| p).collect()
+    /// `message/media_<n>.db` 的各个分片，按编号升序；没有 `message/` 时为空。
+    ///
+    /// # Errors
+    ///
+    /// 列不出 `message/` 中的文件。
+    pub fn media_dbs(&self) -> Result<Vec<PathBuf>> {
+        let found = self.numbered_files(|name| {
+            name.to_ascii_lowercase()
+                .strip_prefix("media_")?
+                .strip_suffix(".db")?
+                .parse()
+                .ok()
+        })?;
+        Ok(found.into_iter().map(|(_, path)| path).collect())
     }
 
     /// 语音数据的小写十六进制（有多个片段时按 `data_index` 的顺序拼接）；没有时为 `""`。
@@ -845,7 +841,7 @@ impl Account {
     ///
     /// # Errors
     ///
-    /// 某个 `media_<n>.db` 无法读取（打开、解密或查询失败）。
+    /// 列不出各个 `media_<n>.db`，或者其中一个无法读取（打开、解密或查询失败）。
     pub fn voice_data(
         &self,
         create_time: i64,
@@ -853,7 +849,7 @@ impl Account {
         svr_id: i64,
         candidates: &[String],
     ) -> Result<String> {
-        for db in self.media_dbs() {
+        for db in self.media_dbs()? {
             let chat_filter = if candidates.is_empty() {
                 String::new()
             } else {

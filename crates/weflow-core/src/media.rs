@@ -224,6 +224,7 @@ mod tests {
             source: None,
             packed_info: None,
             shard: 0,
+            unreadable: false,
         }
     }
 

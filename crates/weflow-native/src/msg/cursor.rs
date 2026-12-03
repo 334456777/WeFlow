@@ -130,6 +130,9 @@ impl Account {
     /// 有时间范围的游标读取准确的 `create_time` 作键：由索引推出的时间可能把范围内的行整个排除在外，
     /// 读到的页里就没有它，也就发现不了它的键不对。
     ///
+    /// 没有时间范围时列出会话的每一条消息，`create_time` 缺失或是负数的也在内（#1534）；
+    /// 有时间范围时不知道它们在不在范围内，不列出。
+    ///
     /// # Errors
     ///
     /// 某个消息库无法读取（打开、解密或查询失败）。
@@ -195,13 +198,18 @@ impl Account {
         let (begin, end) = (i64::from(begin.max(0)), i64::from(end.max(0)));
         let mut keys: Vec<Key> = Vec::new();
         let mut derived: Vec<bool> = Vec::with_capacity(tables.len());
+        let whole = derive && begin == 0 && end == 0;
         for (idx, t) in tables.iter().enumerate() {
-            if derive && begin == 0 && end == 0 && !exact_key_table(t) {
+            if whole && !exact_key_table(t) {
                 keys.extend(self.index_keys(t, idx)?);
                 derived.push(true);
                 continue;
             }
             derived.push(false);
+            if whole {
+                keys.extend(self.table_keys(t, idx, None, "")?);
+                continue;
+            }
             let who = match senders {
                 None => String::new(),
                 Some((ok, include_mine)) => {
@@ -230,7 +238,7 @@ impl Account {
                     )
                 }
             };
-            keys.extend(self.table_keys(t, idx, (begin, end), &who)?);
+            keys.extend(self.table_keys(t, idx, Some((begin, end)), &who)?);
         }
         sort_keys(&mut keys, order);
         Ok(MessageCursor {
@@ -248,21 +256,31 @@ impl Account {
         })
     }
 
-    /// 从行读取 `t` 中 `create_time` 在 `(begin, end)` 范围内的键（`who` 是附加的 `where` 条件）。
+    /// 从行读取 `t` 中 `create_time` 在 `range` 之内的键（`who` 是附加的 `where` 条件）；
+    /// `range` 为 `None` 时列出每一行，不论有没有 `create_time`。
     fn table_keys(
         &self,
         t: &MsgTable,
         idx: usize,
-        (begin, end): (i64, i64),
+        range: Option<(i64, i64)>,
         who: &str,
     ) -> Result<Vec<Key>> {
         #[cfg(test)]
         TABLE_SCANS.with(|n| n.set(n.get() + 1));
-        let sql = format!(
-            "select sort_seq, create_time, local_id from \"{}\" where create_time >= ?1 and (?2 = 0 or create_time <= ?2){who}",
+        let select = format!(
+            "select sort_seq, create_time, local_id from \"{}\"",
             t.table
         );
-        self.collect_keys(t, idx, &sql, &[&begin, &end], false)
+        match range {
+            Some((begin, end)) => self.collect_keys(
+                t,
+                idx,
+                &format!("{select} where create_time >= ?1 and (?2 = 0 or create_time <= ?2){who}"),
+                &[&begin, &end],
+                false,
+            ),
+            None => self.collect_keys(t, idx, &format!("{select} where true{who}"), &[], false),
+        }
     }
 
     /// 只从 `sort_seq` 索引读出 `t` 中每条消息的键（与不带范围的 [`table_keys`](Self::table_keys) 列出的相同；
@@ -275,7 +293,7 @@ impl Account {
         );
         let mut keys = self.collect_keys(t, idx, &sql, &[], true)?;
         let rest = format!(
-            "select sort_seq, create_time, local_id from \"{}\" where (sort_seq is null or sort_seq <= 0) and create_time >= 0",
+            "select sort_seq, create_time, local_id from \"{}\" where sort_seq is null or sort_seq <= 0",
             t.table
         );
         keys.extend(self.collect_keys(t, idx, &rest, &[], false)?);
@@ -310,7 +328,12 @@ impl Account {
                     (seq, seq / 1000, integer(1)?, idx)
                 } else {
                     let create = integer(1)?;
-                    let seq = if seq == 0 { create * 1000 } else { seq };
+                    // 与 `sort_key` 一样饱和：损坏的时间可能大到换算时溢出
+                    let seq = if seq == 0 {
+                        create.saturating_mul(1000)
+                    } else {
+                        seq
+                    };
                     (seq, create, integer(2)?, idx)
                 };
                 keys.push(key);
@@ -426,7 +449,8 @@ impl<'a> MessageCursor<'a> {
         let mut exact: Vec<(usize, Vec<Key>)> = Vec::with_capacity(fix.len());
         for &idx in &fix {
             let t = &self.tables[idx];
-            exact.push((idx, self.account.table_keys(t, idx, self.range, "")?));
+            // 键来自索引的游标没有时间范围
+            exact.push((idx, self.account.table_keys(t, idx, None, "")?));
         }
         let mut listed = self.listed()?;
         // 行是从可能比游标更新的快照读出的：之后微信新加的行不加入，被删除的行保留原来的键（哪一页都读不到它），
@@ -520,7 +544,7 @@ mod tests {
     use crate::fixture::TestDir;
     use crate::msg::table_name_for;
     use crate::msg::tests::{account, keyed_account, texts, CIPHER, DAY, T0};
-    use crate::sqlcipher::testutil::{encrypt_db, plain_db_with};
+    use crate::sqlcipher::testutil::{encrypt_db, plain_db_with, KEY};
     use std::sync::{Arc, Weak};
 
     /// `wxid_bob` 的消息分在 `shards` 各个分片里的账号，每次调用用自己的目录。
@@ -783,6 +807,85 @@ mod tests {
         let again = acct.open_export_cursor("wxid_bob", 2, 0, 0).unwrap();
         assert_eq!(cursor_state(&again).0, cursor_state(&exact).0);
         assert_eq!(page_ids(&again).unwrap(), vec![4, 1, 2, 3, 5, 6, 7]);
+    }
+
+    /// 整数列中存了别的类型的行读得出，并且标记出来；解压不出来的内容同样（#1534）。
+    #[test]
+    fn rows_with_cells_that_cannot_be_read_are_marked() {
+        use crate::fixture::{MsgSpec, T0};
+        let corrupt = [0x28, 0xb5, 0x2f, 0xfd, 0x00, 0x01, 0x02, 0x03];
+        let (_dir, acct) = export_world(
+            "marked",
+            &[vec![
+                MsgSpec::text(1, "wxid_bob", T0, "whole"),
+                MsgSpec::text(2, "wxid_bob", T0 + 1, "").with_raw_content(&corrupt),
+            ]],
+        );
+        let marked = |acct: &Account| -> Vec<(i64, bool)> {
+            let cursor = acct.open_export_cursor("wxid_bob", 10, 0, 0).unwrap();
+            let rows = cursor.page(0).unwrap();
+            rows.iter().map(|r| (r.local_id, r.unreadable)).collect()
+        };
+        assert_eq!(marked(&acct), [(1, false), (2, true)]);
+
+        let dir = TestDir::new("weflow-keys-odd");
+        std::fs::create_dir_all(dir.join("message")).unwrap();
+        let table = table_name_for("wxid_bob");
+        let plain = plain_db_with(|c| {
+            c.execute_batch(&format!(
+                "create table Name2Id(user_name text);
+                 insert into Name2Id values ('wxid_bob');
+                 create table \"{table}\"(local_id integer primary key, server_id, local_type, sort_seq,
+                     create_time, status, real_sender_id integer, compress_content, message_content, source,
+                     packed_info_data);
+                 insert into \"{table}\"(local_id, sort_seq, create_time, status, real_sender_id) values
+                     (1, 1000, 1, 2, 1), (2, 2000, 2, 'two', 1), (3, 3000, 3, null, 1);"
+            ))
+            .unwrap();
+        });
+        std::fs::write(
+            dir.join("message/message_0.db"),
+            encrypt_db(&plain, &CIPHER),
+        )
+        .unwrap();
+        let acct = Account::new(dir.path(), &crate::db::hex(&KEY)).unwrap();
+        assert_eq!(marked(&acct), [(1, false), (2, true), (3, false)]);
+    }
+
+    /// 没有时间范围的导出列出每一条消息：时间缺失或是负数的也在内，不论键来自索引还是行；有时间范围时不列出。
+    #[test]
+    fn a_whole_export_lists_messages_without_a_usable_time() {
+        let dir = TestDir::new("weflow-keys-no-time");
+        std::fs::create_dir_all(dir.join("message")).unwrap();
+        let table = table_name_for("wxid_bob");
+        let plain = plain_db_with(|c| {
+            c.execute_batch(&format!(
+                "create table Name2Id(user_name text);
+                 insert into Name2Id values ('wxid_bob');
+                 create table \"{table}\"(local_id integer primary key, server_id, local_type, sort_seq,
+                     create_time, status, real_sender_id integer, compress_content, message_content, source,
+                     packed_info_data);
+                 create index \"{table}_SEQ\" on \"{table}\"(sort_seq);
+                 insert into \"{table}\"(local_id, sort_seq, create_time, real_sender_id) values
+                     (1, 5000, 5, 1), (2, null, null, 1), (3, 0, -7, 1), (4, 9000, null, 1),
+                     (5, 0, 9223372036854775807, 1);"
+            ))
+            .unwrap();
+        });
+        std::fs::write(
+            dir.join("message/message_0.db"),
+            encrypt_db(&plain, &CIPHER),
+        )
+        .unwrap();
+        let acct = Account::new(dir.path(), &crate::db::hex(&KEY)).unwrap();
+        // 第 4 行的时间与 `sort_seq` 不符：第一次读到它时发现，此后这张表的键从行读取
+        for derived in [true, false] {
+            let cursor = acct.open_export_cursor("wxid_bob", 2, 0, 0).unwrap();
+            assert_eq!(cursor_state(&cursor).1, [derived]);
+            assert_eq!(page_ids(&cursor).unwrap(), [3, 2, 1, 4, 5]);
+        }
+        let bounded = acct.open_export_cursor("wxid_bob", 2, 1, 0).unwrap();
+        assert_eq!(page_ids(&bounded).unwrap(), [1, 5]);
     }
 
     #[test]
@@ -1075,6 +1178,7 @@ mod tests {
                     source: Some("<msgsource/>".into()),
                     packed_info: packed.clone(),
                     shard,
+                    unreadable: false,
                 }
             };
         assert_eq!(

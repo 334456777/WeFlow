@@ -1040,7 +1040,7 @@ impl Account {
                 "hardlink" => Ok(root.join("hardlink/hardlink.db")),
                 "head_image" => Ok(root.join("head_image/head_image.db")),
                 "message" => self
-                    .message_dbs()
+                    .message_dbs()?
                     .into_iter()
                     .next()
                     .ok_or_else(|| anyhow!("no message database found")),
@@ -1313,7 +1313,7 @@ mod tests {
             .exec_query("session", None, "select count(*) as n from SessionTable")
             .unwrap();
         assert_eq!(rows[0]["n"], 3);
-        let shard = a.message_dbs()[0].to_string_lossy().to_string();
+        let shard = a.message_dbs().unwrap()[0].to_string_lossy().to_string();
         assert!(
             a.exec_query("message", Some(&shard), "select count(*) as n from Name2Id")
                 .unwrap()[0]["n"]

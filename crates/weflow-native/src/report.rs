@@ -811,7 +811,7 @@ impl Account {
             "private_sessions": sessions, "private_segments": segments, "mentions": mentions,
             "mention_groups": mention_groups.into_iter().map(|(s, c, l)| json!({ "session_id": s, "count": c, "latest_ts": l })).collect::<Vec<_>>(),
             "diagnostics": {
-                "scanned_dbs": self.message_dbs().len(), "elapsed_ms": u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+                "scanned_dbs": self.message_dbs()?.len(), "elapsed_ms": u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
                 "private_session_count": private_ids.len(), "group_session_count": group_ids.len()
             }
         }))

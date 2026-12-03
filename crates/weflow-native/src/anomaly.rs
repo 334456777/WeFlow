@@ -27,6 +27,18 @@ pub type AnomalyObserver = Arc<dyn Fn(Anomaly) + Send + Sync>;
 const NO_COLUMN: &str = "no such column: ";
 const NO_TABLE: &str = "no such table: ";
 
+/// `error` 是否因为要读的数据库文件、表或列不存在：账号里没有这些数据，与读不出来不同（#1534）。
+/// 表和列的缺少另外登记为 [`Anomaly`]。
+pub fn is_missing(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        let absent = cause
+            .downcast_ref::<std::io::Error>()
+            .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+        let message = cause.to_string();
+        absent || message.contains(NO_TABLE) || message.contains(NO_COLUMN)
+    })
+}
+
 /// `message`（SQLite 的错误信息）中 `prefix` 之后的名字，去掉 `m.` 这样的表别名。
 fn name_after<'m>(message: &'m str, prefix: &str) -> Option<&'m str> {
     let rest = message.split_once(prefix)?.1;
@@ -81,9 +93,9 @@ impl Account {
     fn holds(&self, path: &Path, known: &KnownTable) -> bool {
         match known.place {
             Place::File(rel) => path == self.db_path(rel),
-            Place::EachMessageDb | Place::MessageTables => {
-                self.message_dbs().iter().any(|db| db == path)
-            }
+            Place::EachMessageDb | Place::MessageTables => self
+                .message_dbs()
+                .is_ok_and(|dbs| dbs.iter().any(|db| db == path)),
         }
     }
 }
@@ -181,6 +193,33 @@ mod tests {
             assert_eq!(acct.contacts().unwrap().len(), 2);
         });
         assert_eq!(seen, [Anomaly::MissingColumn("contact", "description")]);
+    }
+
+    /// 文件、表、列不存在是缺少数据；读不出来（密钥不对、页损坏）和 SQL 有误不是。
+    #[test]
+    fn absent_data_is_told_from_data_that_cannot_be_read() {
+        let root = TestDir::new("weflow-anomaly-missing");
+        let f = Fixture::new(&root, "wxid_me_ab12");
+        f.session_db(&[SessionSpec {
+            username: "wxid_bob",
+            last_timestamp: T0,
+            ..Default::default()
+        }]);
+        let acct = Account::new(f.db_storage(), &f.key_hex()).unwrap();
+        let session = acct.session_db();
+        let failure = |sql: &str| acct.query(&session, sql, &[]).unwrap_err();
+        assert!(is_missing(&acct.contacts().unwrap_err()));
+        assert!(is_missing(&failure("select * from SnsTimeLine")));
+        assert!(is_missing(&failure("select absent from SessionTable")));
+        assert!(!is_missing(&failure("select")));
+        let other = Account::new(f.db_storage(), &"00".repeat(32)).unwrap();
+        assert!(!is_missing(&other.sessions().unwrap_err()));
+        let mut bytes = std::fs::read(&session).unwrap();
+        for page in bytes.chunks_mut(crate::sqlcipher::PAGE_SIZE).skip(1) {
+            page[100] ^= 0xff;
+        }
+        std::fs::write(&session, bytes).unwrap();
+        assert!(!is_missing(&acct.sessions().unwrap_err()));
     }
 
     #[test]

@@ -300,7 +300,7 @@ fn session_names(account: &Account, shards: &[PathBuf]) -> Result<HashMap<String
 }
 
 fn conversations(account: &Account) -> Result<Value> {
-    let shards = account.message_dbs();
+    let shards = account.message_dbs()?;
     let shard_of: HashMap<PathBuf, usize> = shards
         .iter()
         .enumerate()
@@ -416,7 +416,7 @@ fn appmsg_type(xml: &str) -> Option<i64> {
 /// 公众号发的消息（#1068）：多少个公众号有消息、各有多少条、在哪些数据库里、类型和大小、每次推送的文章数；
 /// 「微信支付」的通知单独统计，按 `biz pay-records` 读取的各部分计数。
 fn official(account: &Account) -> Result<Value> {
-    let shards = account.message_dbs();
+    let shards = account.message_dbs()?;
     let session_of = session_names(account, &shards)?;
     let mut per_account = Vec::new();
     let (mut types, mut appmsg_types, mut storage, mut in_db) = (
@@ -548,7 +548,7 @@ fn others(account: &Account) -> Result<Value> {
         .filter_map(|r| r["n"].as_i64())
         .collect();
     let voices: i64 = account
-        .media_dbs()
+        .media_dbs()?
         .iter()
         .map(|db| {
             account
