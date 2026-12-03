@@ -1,11 +1,11 @@
 //! app 消息的 XML 中聊天窗口显示的信息（[`Type49Info`]）。
 
-use super::{app_xml_type, attr_text, coordinates, location_label_by, opt, quote_of};
+use super::{app_xml_type, coordinates, opt, quote_of};
 use crate::api::js_parse_int;
 use crate::message::appmsg::{
-    app_message_kind, kind_by_keywords, kind_of_app_type, without_quoted,
+    app_message_kind, kind_by_keywords, kind_of_app_type, location_label, without_quoted,
 };
-use crate::message::xml::{rx, xml_text};
+use crate::message::xml::{rx, xml_attr_text, xml_text};
 
 /// app 消息（类型 49）和其他几种消息的 XML 中的信息，取聊天窗口显示的那些。只输出找到的字段。
 #[derive(Default, Clone, Debug, serde::Serialize, schemars::JsonSchema)]
@@ -194,7 +194,6 @@ impl AppXml<'_> {
 /// 各种类都有的字段；`own` 是去掉被引用消息后的 XML。
 fn common_fields(x: &AppXml<'_>, own: &str) -> Type49Info {
     let thumb_url = x.first(&["thumburl", "cdnthumburl", "cover", "coverurl", "thumb_url"]);
-    let location_label = location_label_by(|a| attr_text(own, "location", a), |t| xml_text(own, t));
     Type49Info {
         link_title: x.text("title"),
         link_url: x.text("url"),
@@ -207,7 +206,7 @@ fn common_fields(x: &AppXml<'_>, own: &str) -> Type49Info {
         // 只取歌曲本身的地址：`<songalbumurl>` 是封面，放在 `musicAlbumUrl`（#1170）
         app_msg_music_url: x.first(&["musicurl", "playurl"]),
         app_msg_data_url: x.first(&["dataurl", "lowurl"]),
-        app_msg_location_label: opt(location_label),
+        app_msg_location_label: opt(location_label(own)),
         finder_username: x.first(&["finderusername", "finder_username", "finderuser"]),
         finder_nickname: x.first(&["findernickname", "finder_nickname"]),
         ..Type49Info::default()
@@ -234,9 +233,9 @@ fn fill_song(r: &mut Type49Info, x: &AppXml<'_>) {
 /// 位置的坐标、地点名称和标签。
 fn fill_location(r: &mut Type49Info, content: &str) {
     (r.location_lat, r.location_lng) = coordinates(content);
-    r.location_poiname =
-        opt(attr_text(content, "location", "poiname")).or_else(|| r.app_msg_location_label.clone());
-    r.location_label = opt(attr_text(content, "location", "label"));
+    r.location_poiname = opt(xml_attr_text(content, "location", "poiname"))
+        .or_else(|| r.app_msg_location_label.clone());
+    r.location_label = opt(xml_attr_text(content, "location", "label"));
 }
 
 /// 文件的名字、大小、扩展名和 MD5。

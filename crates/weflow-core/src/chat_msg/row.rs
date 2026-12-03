@@ -5,16 +5,18 @@ use weflow_native::quote::QUOTE;
 
 use super::app::{parse_type49_message, Type49Info};
 use super::{
-    attr_text, build_message_key, coordinates, extract_sender_from_content, first_non_empty,
-    normalize_video_file_token, opt, parse_emoji_info, parse_voice_duration_seconds,
-    parsed_content, quote_of, resolve_is_send, video_md5_from_content, video_token_in_packed,
-    xml_attr, ChatMessage, SourceInfo,
+    build_message_key, coordinates, extract_sender_from_content, first_non_empty,
+    normalize_video_file_token, opt, parsed_content, quote_of, resolve_is_send,
+    video_md5_from_content, video_token_in_packed, ChatMessage, SourceInfo,
 };
 use crate::api::js_parse_int;
 use crate::message::appmsg::is_non_app_type;
-use crate::message::emoji::percent_decode;
+use crate::message::emoji::{extract_emoji_md5, extract_emoji_thumb_url, extract_emoji_url};
 use crate::message::kind::is_listed_type;
-use crate::message::xml::{extract_xml_value, rx, xml_text};
+use crate::message::media::{location_names, voice_seconds};
+use crate::message::xml::{
+    extract_xml_attribute, extract_xml_value, unescape_whole, xml_attr_or_text,
+};
 
 /// [`chat_message`] 转换成消息的各列。
 struct RowFields {
@@ -175,7 +177,7 @@ fn fill_by_local_type(m: &mut ChatMessage, content: &str, packed_info: Option<&[
         47 if has_content => fill_emoji(m, content),
         3 if has_content => fill_image(m, content, packed_info),
         43 => m.video_md5 = video_md5(content, packed_info),
-        34 if has_content => m.voice_duration_seconds = parse_voice_duration_seconds(content),
+        34 if has_content => m.voice_duration_seconds = voice_seconds(content),
         42 if has_content => fill_card(m, content),
         48 if has_content => fill_location_message(m, content),
         // 文字等没有自己的字段，其中写着的标签就是文字（#1549）
@@ -192,26 +194,23 @@ fn fill_by_local_type(m: &mut ChatMessage, content: &str, packed_info: Option<&[
     }
 }
 
-/// 表情的地址、MD5 和缩略图的地址；地址解码 `&amp;` 和百分号转义。
+/// 表情的地址、MD5 和缩略图的地址，读法与导出相同（#1587）。
 fn fill_emoji(m: &mut ChatMessage, content: &str) {
-    let e = parse_emoji_info(content);
-    m.emoji_cdn_url = e.cdn_url;
-    m.emoji_md5 = e.md5;
-    m.cdn_thumb_url = rx(r#"(?i)thumburl\s*=\s*['"]([^'"]+)['"]"#)
-        .captures(content)
-        .map(|c| percent_decode(&c[1].replace("&amp;", "&")));
+    m.emoji_cdn_url = extract_emoji_url(content);
+    m.emoji_md5 = extract_emoji_md5(content);
+    m.cdn_thumb_url = extract_emoji_thumb_url(content);
 }
 
 /// 图片的 MD5、AES 密钥、`encrypver`、缩略图的地址和 `.dat` 文件名（先从 `packed_info` 中找）。
 fn fill_image(m: &mut ChatMessage, content: &str, packed_info: Option<&[u8]>) {
     let md5 = first_non_empty(&[
         extract_xml_value(content, "md5"),
-        xml_attr(content, "img", "md5"),
+        extract_xml_attribute(content, "img", "md5"),
     ]);
     m.image_md5 = opt(md5);
-    m.aes_key = opt(xml_attr(content, "img", "aeskey"));
-    m.encryp_ver = js_parse_int(&xml_attr(content, "img", "encrypver"));
-    m.cdn_thumb_url = opt(xml_attr(content, "img", "cdnthumburl"));
+    m.aes_key = opt(extract_xml_attribute(content, "img", "aeskey"));
+    m.encryp_ver = js_parse_int(&extract_xml_attribute(content, "img", "encrypver"));
+    m.cdn_thumb_url = opt(extract_xml_attribute(content, "img", "cdnthumburl"));
     m.image_dat_name = packed_info
         .and_then(crate::message::media::dat_name_in_packed_info)
         .or_else(|| crate::message::media::extract_image_dat_name(content));
@@ -226,25 +225,22 @@ fn video_md5(content: &str, packed_info: Option<&[u8]>) -> Option<String> {
 
 /// 名片分享的用户名、昵称和头像的地址。
 fn fill_card(m: &mut ChatMessage, content: &str) {
-    m.card_username = opt(xml_attr(content, "msg", "username"));
-    m.card_nickname = opt(attr_text(content, "msg", "nickname"));
+    let xml = unescape_whole(content);
+    let read = |name: &str| xml_attr_or_text(&xml, "msg", name);
+    m.card_username = opt(read("username"));
+    m.card_nickname = opt(read("nickname"));
     m.card_avatar_url = opt(first_non_empty(&[
-        attr_text(content, "msg", "bigheadimgurl"),
-        attr_text(content, "msg", "smallheadimgurl"),
+        read("bigheadimgurl"),
+        read("smallheadimgurl"),
     ]));
 }
 
 /// 位置消息的经纬度、标签和地点名称。
 fn fill_location_message(m: &mut ChatMessage, content: &str) {
-    (m.location_lat, m.location_lng) = coordinates(content);
-    m.location_label = opt(first_non_empty(&[
-        attr_text(content, "location", "label"),
-        xml_text(content, "label"),
-    ]));
-    m.location_poiname = opt(first_non_empty(&[
-        attr_text(content, "location", "poiname"),
-        xml_text(content, "poiname"),
-    ]));
+    let xml = unescape_whole(content);
+    (m.location_lat, m.location_lng) = coordinates(&xml);
+    let (poiname, label) = location_names(&xml);
+    (m.location_poiname, m.location_label) = (opt(poiname), opt(label));
 }
 
 /// 回复所引用的内容和发送者，即导出写在回复后面的预览（#1263）。
@@ -268,4 +264,169 @@ fn fill_from_appmsg(m: &mut ChatMessage, content: &str) {
         location_label: None,
         ..t
     }));
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::Value;
+
+    use super::*;
+    use crate::chat_msg::summary_line;
+    use crate::message::appmsg::extract_arkme_contact_card_meta;
+    use crate::message::export_msg_of;
+    use crate::message::xml::samples;
+
+    /// 与 `wxid_bob` 的私聊中的一行。
+    fn row_of(local_type: i64, content: &str) -> MsgRow {
+        MsgRow {
+            local_type,
+            content: content.into(),
+            ..MsgRow::default()
+        }
+    }
+
+    /// [`row_of`] 组成的消息。
+    fn message_of(local_type: i64, content: &str) -> ChatMessage {
+        map_msg_rows(vec![row_of(local_type, content)], "wxid_bob", "wxid_me").remove(0)
+    }
+
+    /// 名片和位置的值读到包着它的那种引号为止：双引号里的撇号、单引号里的双引号和 `>` 都是值的一部分（#1587）。
+    #[test]
+    fn a_card_or_place_is_read_to_its_own_quote() {
+        for (written, said) in [
+            (r#""Tom's""#, "Tom's"),
+            (r#"'Say "hi" > all'"#, "Say \"hi\" > all"),
+            (
+                r#""A &amp; B&apos;s &quot;C&quot; &#233;""#,
+                "A & B's \"C\" é",
+            ),
+        ] {
+            let m = message_of(
+                42,
+                &format!(
+                    "<msg shortnickname=\"x\" nickname={written} username='wxid_c' \
+                     bigheadimgurl=\"https://h/a'b?x=1&amp;y=2\"/>"
+                ),
+            );
+            assert_eq!(m.card_nickname.as_deref(), Some(said), "{written}");
+            assert_eq!(m.card_username.as_deref(), Some("wxid_c"), "{written}");
+            assert_eq!(
+                m.card_avatar_url.as_deref(),
+                Some("https://h/a'b?x=1&y=2"),
+                "{written}"
+            );
+            assert_eq!(summary_line(&m).as_deref(), Some(said), "{written}");
+
+            let place =
+                format!("<location x=\"31.2\" y='121.5' label={written} poiname={written}/>");
+            for (local_type, content) in [
+                (48, format!("<msg>{place}</msg>")),
+                (
+                    49,
+                    format!("<msg><appmsg><title>t</title><type>17</type></appmsg>{place}</msg>"),
+                ),
+            ] {
+                let m = message_of(local_type, &content);
+                assert_eq!(m.location_label.as_deref(), Some(said), "{content}");
+                assert_eq!(m.location_poiname.as_deref(), Some(said), "{content}");
+                assert_eq!(
+                    (m.location_lat, m.location_lng),
+                    (Some(31.2), Some(121.5)),
+                    "{content}"
+                );
+                assert_eq!(m.parsed_content, format!("[位置] {said}"), "{content}");
+            }
+        }
+    }
+
+    /// 表情的各项与导出读的相同：MD5 是 32 位十六进制（小写），不是时没有 MD5，地址仍在（#1587）。
+    #[test]
+    fn an_emoji_reads_the_same_as_in_the_export() {
+        let (own, other) = ("A".repeat(32), "b".repeat(32));
+        for (attrs, md5) in [
+            (
+                format!(r#"externmd5="{other}" androidmd5="{other}" md5="{own}""#),
+                Some("a".repeat(32)),
+            ),
+            (r#"md5="0A1B2C""#.into(), None),
+        ] {
+            let content = format!(
+                "<msg><emoji {attrs} cdnurl=\"http://e/a?x=1&amp;y='2'\" thumburl=\"http://t\"/></msg>"
+            );
+            let m = message_of(47, &content);
+            assert_eq!(m.emoji_md5, md5, "{content}");
+            assert_eq!(m.emoji_cdn_url.as_deref(), Some("http://e/a?x=1&y='2'"));
+            assert_eq!(m.cdn_thumb_url.as_deref(), Some("http://t"));
+            let export = export_msg_of(row_of(47, &content), "wxid_bob", "wxid_me");
+            assert_eq!(
+                (m.emoji_md5, m.emoji_cdn_url),
+                (export.emoji_md5, export.emoji_cdn_url),
+                "{content}"
+            );
+        }
+    }
+
+    proptest::proptest! {
+        #![proptest_config(crate::property_cases(256))]
+
+        /// 任意名片，不论各属性按什么顺序、怎样写，聊天窗口的昵称、用户名和头像都是原来的文字，昵称与 Arkme
+        /// 导出的相同（#1587）。
+        #[test]
+        fn any_card_reads_the_same_in_the_chat_and_the_export(
+            (said, attrs) in samples::attributes(vec![
+                ("username", samples::attribute_text()),
+                ("encryptusername", samples::attribute_text()),
+                ("nickname", samples::attribute_text()),
+                ("shortnickname", samples::attribute_text()),
+                ("nicknames", samples::attribute_text()),
+                ("bigheadimgurl", samples::attribute_text()),
+                ("smallheadimgurl", samples::attribute_text()),
+                ("sign", samples::attribute_text()),
+            ]),
+        ) {
+            let xml = format!("<msg{attrs}/>");
+            let some = |name: &str| Some(said[name].clone()).filter(|t| !t.is_empty());
+            let m = message_of(42, &xml);
+            proptest::prop_assert_eq!(&m.card_nickname, &some("nickname"), "{}", xml);
+            proptest::prop_assert_eq!(&m.card_username, &some("username"), "{}", xml);
+            proptest::prop_assert_eq!(
+                &m.card_avatar_url,
+                &some("bigheadimgurl").or_else(|| some("smallheadimgurl")),
+                "{}", xml
+            );
+            let meta = extract_arkme_contact_card_meta(&xml, 42).unwrap();
+            let nickname = meta.get("contactCardNickname").and_then(Value::as_str);
+            proptest::prop_assert_eq!(nickname, m.card_nickname.as_deref(), "{}", xml);
+        }
+
+        /// 任意位置，不论各属性按什么顺序、怎样写，聊天窗口的地点名称、标签、坐标和一行都是原来的，
+        /// 各项与导出的相同（#1587）。
+        #[test]
+        fn any_place_reads_the_same_in_the_chat_and_the_export(
+            (said, attrs) in samples::attributes(vec![
+                ("label", samples::attribute_text()),
+                ("sublabel", samples::attribute_text()),
+                ("poiname", samples::attribute_text()),
+                ("frompoiname", samples::attribute_text()),
+                ("category", samples::attribute_text()),
+            ]),
+            (x, y) in (-90.0..90.0_f64, -180.0..180.0_f64),
+        ) {
+            let xml = format!("<msg><location{attrs} x=\"{x}\" y='{y}'/></msg>");
+            let some = |name: &str| Some(said[name].clone()).filter(|t| !t.is_empty());
+            let m = message_of(48, &xml);
+            proptest::prop_assert_eq!(&m.location_label, &some("label"), "{}", xml);
+            proptest::prop_assert_eq!(&m.location_poiname, &some("poiname"), "{}", xml);
+            let line = some("label")
+                .or_else(|| some("poiname"))
+                .map_or("[位置]".to_string(), |place| format!("[位置] {place}"));
+            proptest::prop_assert_eq!(&m.parsed_content, &line, "{}", xml);
+            let export = export_msg_of(row_of(48, &xml), "wxid_bob", "wxid_me");
+            proptest::prop_assert_eq!(
+                (m.location_lat, m.location_lng, m.location_label, m.location_poiname),
+                (export.location_lat, export.location_lng, export.location_label, export.location_poiname),
+                "{}", xml
+            );
+        }
+    }
 }

@@ -39,7 +39,8 @@ use crate::locale;
 use crate::message::appmsg::extract_arkme_app_message_meta_in;
 use crate::message::forward::RecordKind;
 use crate::message::kind::is_system_message_in;
-use crate::message::xml::{rx, xml_text, MsgXml};
+use crate::message::media::voice_seconds;
+use crate::message::xml::{extract_xml_attribute, rx, xml_attr_or_text, xml_text, MsgXml};
 use crate::message::ExportMsg;
 
 const TEMPLATE_ZH: &str = include_str!("template.zh.html");
@@ -415,21 +416,19 @@ impl Exporter<'_, '_> {
         m.k = kind as u8;
         match kind {
             Kind::Voice => {
-                m.d = crate::chat_msg::parse_voice_duration_seconds(&msg.content).or(Some(1));
+                m.d = voice_seconds(&msg.content).or(Some(1));
             }
             Kind::Video => {
                 if m.d.is_none() {
-                    m.d = rx(r#"(?i)playlength\s*=\s*['"]?([0-9]+)"#)
-                        .captures(&msg.content)
-                        .and_then(|c| c[1].parse().ok())
+                    m.d = extract_xml_attribute(x.once(), "videomsg", "playlength")
+                        .trim()
+                        .parse()
+                        .ok()
                         .filter(|&d: &i64| d > 0);
                 }
             }
             Kind::ContactCard => {
-                m.n = rx(r#"(?i)\snickname\s*=\s*"([^"]*)""#)
-                    .captures(&msg.content)
-                    .map(|c| c[1].to_string())
-                    .and_then(opt)
+                m.n = opt(xml_attr_or_text(x.once(), "msg", "nickname"))
                     .or_else(|| opt(self.html_message_text(msg, x)));
             }
             Kind::Location => {

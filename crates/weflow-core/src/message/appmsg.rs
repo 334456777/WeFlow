@@ -6,7 +6,7 @@ use super::kind::is_listed_type;
 use super::link::{extract_html_link_card, normalize_http_link_url};
 use super::parse_duration_seconds;
 use super::xml::{
-    decode_text_entities, extract_xml_value, normalize_app_message_content, rx, xml_attr_text,
+    extract_xml_value, normalize_app_message_content, rx, xml_attr_or_text, xml_attr_text,
     xml_text, MsgXml,
 };
 
@@ -517,14 +517,7 @@ pub fn extract_arkme_contact_card_meta(
         return None;
     }
     let n = normalize_app_message_content(content);
-    let read = |attr: &str| {
-        let a = crate::xml::exact_attribute(&n, "msg", attr).unwrap_or_default();
-        if !a.is_empty() {
-            decode_text_entities(a).into_owned()
-        } else {
-            xml_text(&n, attr)
-        }
-    };
+    let read = |name: &str| xml_attr_or_text(&n, "msg", name);
     let first = |attrs: &[&str]| {
         attrs
             .iter()

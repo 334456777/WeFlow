@@ -15,15 +15,14 @@ pub use row::{map_msg_row, map_msg_rows};
 
 use weflow_native::quote::{reply_text, QUOTE};
 
-use crate::message::appmsg::row_kept_in;
-use crate::message::emoji::percent_decode;
+use crate::message::appmsg::{location_label, row_kept_in};
 use crate::message::media::raw_coordinates;
 use crate::message::system::{
     clean_system_message, extract_readable_system_message_text, parse_voip_message, pat_text,
 };
 use crate::message::transfer::is_same_wxid;
 use crate::message::xml::{
-    decode_text_entities, extract_xml_value, rx, strip_sender_line, strip_sender_prefix,
+    extract_xml_attribute, extract_xml_value, rx, strip_sender_line, strip_sender_prefix,
     unescape_whole, xml_text,
 };
 use crate::message::{app_message_text_as, TextForm};
@@ -51,23 +50,6 @@ fn extract_sender_from_content(content: &str) -> Option<String> {
     let normalized = clean_utf16(&decode_entities(content));
     let caps = rx(r"(?i)^\s*([A-Za-z0-9_@-]{4,}):\s*(?:\r?\n|<br\s*/?>)").captures(&normalized)?;
     Some(caps[1].trim().to_string()).filter(|s| !s.is_empty())
-}
-
-/// `xml` 中第一个 `<tag>` 的属性 `attr`：单引号、双引号都可以，属性名前面要有空白。
-fn xml_attr(xml: &str, tag: &str, attr: &str) -> String {
-    let re = rx(&format!(
-        r#"(?i)<{}[^>]*\s{}\s*=\s*['"]([^'"]*)['"]"#,
-        regex::escape(tag),
-        regex::escape(attr)
-    ));
-    re.captures(xml)
-        .map(|c| c[1].to_string())
-        .unwrap_or_default()
-}
-
-/// 解码成给人读的文字的 [`xml_attr`]：实体解码一次（#1199）。
-fn attr_text(xml: &str, tag: &str, attr: &str) -> String {
-    decode_text_entities(&xml_attr(xml, tag, attr)).into_owned()
 }
 
 fn first_non_empty(values: &[String]) -> String {
@@ -167,25 +149,6 @@ fn app_xml_type(content: &str) -> String {
         .to_string()
 }
 
-/// 位置中的地点，从已解码实体的内容中读。
-fn location_label_of(content: &str) -> String {
-    location_label_by(
-        |a| xml_attr(content, "location", a),
-        |t| extract_xml_value(content, t),
-    )
-}
-
-/// 位置中的地点：依次取 `<location>` 的 `label`、`poiname` 属性（由 `attr` 读），再取 `<label>`、`<poiname>`
-/// 元素（由 `text` 读）。
-fn location_label_by(attr: impl Fn(&str) -> String, text: impl Fn(&str) -> String) -> String {
-    first_non_empty(&[
-        attr("label"),
-        attr("poiname"),
-        text("label"),
-        text("poiname"),
-    ])
-}
-
 /// 聊天窗口给 app 消息显示的一行：导出的文字（[`app_message_text_as`]）的 [`TextForm::Line`] 写法，
 /// 所以回复写它本身的文字，聊天记录和笔记写标题（#1263）；`sender` 和 `my_wxid` 用来判断转账的方向（#1185）。
 /// `<type>` 和种类在表中都没有对应的行时写标题，没有标题时为 `[消息]`。
@@ -247,7 +210,7 @@ fn parsed_content(
         // 导出的标签，不带聊天窗口不读的表情描述（#1263）
         47 => crate::message::emoji::format_emoji_semantic_text(None),
         48 => {
-            let label = location_label_of(&content);
+            let label = location_label(&unescape_whole(&raw));
             if label.is_empty() {
                 "[位置]".into()
             } else {
@@ -381,58 +344,15 @@ fn video_md5_from_content(content: &str) -> Option<String> {
     if content.is_empty() {
         return None;
     }
-    let md5 = xml_attr(content, "videomsg", "md5");
+    let md5 = extract_xml_attribute(content, "videomsg", "md5");
     if !md5.is_empty() {
         return Some(md5.to_lowercase());
     }
-    let raw = xml_attr(content, "videomsg", "rawmd5");
+    let raw = extract_xml_attribute(content, "videomsg", "rawmd5");
     if !raw.is_empty() {
         return Some(raw.to_lowercase());
     }
     opt(extract_xml_value(content, "md5")).map(|m| m.to_lowercase())
-}
-
-/// 语音的时长（整秒）：取第一个出现的 `voicelength`、`length`、`time` 或 `playlength` 属性，
-/// 大于 1000 的值按毫秒算；读不出时为 `None`。
-pub(crate) fn parse_voice_duration_seconds(content: &str) -> Option<i64> {
-    let caps =
-        rx(r#"(?i)(voicelength|length|time|playlength)\s*=\s*['"]?([0-9]+(?:\.[0-9]+)?)['"]?"#)
-            .captures(content)?;
-    let raw: f64 = caps[2]
-        .parse()
-        .ok()
-        .filter(|f: &f64| f.is_finite() && *f > 0.0)?;
-    Some(if raw > 1000.0 {
-        crate::num::saturating_i64((raw / 1000.0).round())
-    } else {
-        crate::num::saturating_i64(raw.round())
-    })
-}
-
-/// 表情消息的地址和 MD5。
-#[derive(Default)]
-struct EmojiInfo {
-    cdn_url: Option<String>,
-    md5: Option<String>,
-}
-
-/// 从表情消息的 XML 中读出 `cdnurl`（解码 `&amp;` 和百分号转义）和 `md5`。
-fn parse_emoji_info(content: &str) -> EmojiInfo {
-    let grab = |name: &str| -> Option<String> {
-        let quoted = rx(&format!(r#"(?i){name}\s*=\s*['"]([^'"]+)['"]"#)).captures(content);
-        let bare = || rx(&format!(r#"(?i){name}\s*=\s*([^'"\s/>]+)"#)).captures(content);
-        quoted
-            .or_else(bare)
-            .map(|c| percent_decode(&c[1].replace("&amp;", "&")))
-    };
-    let md5 = rx(r#"(?i)md5\s*=\s*['"]([a-fA-F0-9]+)['"]"#)
-        .captures(content)
-        .or_else(|| rx(r"(?i)md5\s*=\s*([a-fA-F0-9]+)").captures(content))
-        .map(|c| c[1].to_string());
-    EmojiInfo {
-        cdn_url: grab("cdnurl"),
-        md5,
-    }
 }
 
 // ───────────────────────── 消息的模型 ─────────────────────────
@@ -650,6 +570,7 @@ mod tests {
     use super::app::parse_type49_message;
     use super::*;
     use crate::message::appmsg::{app_type, kind_by_keywords, kind_of_app_type, without_quoted};
+    use crate::message::emoji::percent_decode;
     use crate::message::xml::samples;
     use weflow_native::msg_row::MsgRow;
 
@@ -2133,12 +2054,12 @@ mod tests {
         map_msg_rows(vec![row], "wxid_bob", "wxid_me").remove(0)
     }
 
-    /// 表情的地址和缩略图的地址解码 `&amp;` 和百分号转义，MD5 按原样；属性为空时没有地址，没有内容时都没有。
+    /// 表情的地址和缩略图的地址解码实体和百分号转义，MD5 是小写；属性为空时没有地址，没有内容时都没有。
     #[test]
     fn an_emoji_takes_its_addresses_and_md5_from_its_xml() {
         let m = message_of(
             47,
-            "<msg><emoji fromusername=\"wxid_bob\" md5=\"0A1B2C\" \
+            "<msg><emoji fromusername=\"wxid_bob\" md5=\"0123456789ABCDEF0123456789ABCDEF\" \
              cdnurl=\"http://e.example/s?m=1&amp;filekey=a%2Fb%E8%A1%A8\" \
              thumburl=\"http://t.example/t?x=1&amp;y=%20\"/></msg>",
         );
@@ -2146,7 +2067,10 @@ mod tests {
             m.emoji_cdn_url.as_deref(),
             Some("http://e.example/s?m=1&filekey=a/b表")
         );
-        assert_eq!(m.emoji_md5.as_deref(), Some("0A1B2C"));
+        assert_eq!(
+            m.emoji_md5.as_deref(),
+            Some("0123456789abcdef0123456789abcdef")
+        );
         assert_eq!(
             m.cdn_thumb_url.as_deref(),
             Some("http://t.example/t?x=1&y= ")
@@ -2156,10 +2080,13 @@ mod tests {
 
         let m = message_of(
             47,
-            "<msg><emoji md5=\"0a1b2c\" cdnurl=\"\" thumburl=\"\"/></msg>",
+            "<msg><emoji md5=\"0123456789abcdef0123456789abcdef\" cdnurl=\"\" thumburl=\"\"/></msg>",
         );
         assert_eq!((m.emoji_cdn_url, m.cdn_thumb_url), (None, None));
-        assert_eq!(m.emoji_md5.as_deref(), Some("0a1b2c"));
+        assert_eq!(
+            m.emoji_md5.as_deref(),
+            Some("0123456789abcdef0123456789abcdef")
+        );
 
         let m = message_of(47, "");
         assert_eq!(

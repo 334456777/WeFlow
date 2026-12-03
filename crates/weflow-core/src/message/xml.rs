@@ -134,26 +134,29 @@ pub(super) fn strip_cdata(c: &str) -> String {
         .to_string()
 }
 
-/// `xml` 中第一个 `<tag>` 的属性 `attr`，解码成给人读的文字：实体解码一次（#1199）。
+/// `xml` 中 `<tag>` 的属性 `attr`（[`crate::xml::exact_attribute`]），解码成给人读的文字：实体解码一次（#1199）；
+/// 没有时为空字符串。
 pub(crate) fn xml_attr_text(xml: &str, tag: &str, attr: &str) -> String {
-    decode_text_entities(&extract_xml_attribute(xml, tag, attr)).into_owned()
+    let raw = crate::xml::exact_attribute(xml, tag, attr).unwrap_or_default();
+    decode_text_entities(raw).into_owned()
 }
 
-/// `xml` 中第一个 `<tag>` 的属性 `attr` 的原文（双引号里的值），实体保持原样；没有时为空字符串。
-pub(super) fn extract_xml_attribute(xml: &str, tag: &str, attr: &str) -> String {
-    if !tag.is_empty() && tag.is_ascii() && !attr.is_empty() && attr.is_ascii() {
-        return crate::xml::attribute(xml, tag, attr)
-            .unwrap_or_default()
-            .to_string();
+/// `<tag>` 的一项：属性 `name` 的文字（[`xml_attr_text`]），没有或为空时取 `<name>` 元素的（[`xml_text`]）；
+/// 都没有时为空字符串。
+pub(crate) fn xml_attr_or_text(xml: &str, tag: &str, name: &str) -> String {
+    let attribute = xml_attr_text(xml, tag, name);
+    if attribute.is_empty() {
+        xml_text(xml, name)
+    } else {
+        attribute
     }
-    let re = rx(&format!(
-        r#"(?i)<{}\s+[^>]*{}\s*=\s*"([^"]*)""#,
-        regex::escape(tag),
-        regex::escape(attr)
-    ));
-    re.captures(xml)
-        .map(|c| c[1].to_string())
+}
+
+/// `xml` 中 `<tag>` 的属性 `attr` 的原文（[`crate::xml::exact_attribute`]），实体保持原样；没有时为空字符串。
+pub(crate) fn extract_xml_attribute(xml: &str, tag: &str, attr: &str) -> String {
+    crate::xml::exact_attribute(xml, tag, attr)
         .unwrap_or_default()
+        .to_string()
 }
 
 /// 解码 `text` 中的实体，规则见 [`crate::xml::decode_entities`]。
@@ -545,6 +548,8 @@ pub(super) fn last_hex_token(text: &str, min: usize, max: usize) -> Option<Strin
 /// 性质测试用的文字，以及它们在 XML 中的写法。
 #[cfg(test)]
 pub(crate) mod samples {
+    use std::collections::HashMap;
+
     use proptest::prelude::*;
 
     /// 由字母、数字、中文、表情符号、空白、标点，以及像实体、标签和 CDATA 的片段组成的文字，首尾没有空白，
@@ -607,12 +612,93 @@ pub(crate) mod samples {
     pub(crate) fn attribute_form() -> impl Strategy<Value = Form> {
         prop::sample::select(&[Form::Named, Form::Decimal, Form::Hex][..])
     }
+
+    /// 一个属性的写法。
+    #[derive(Clone, Copy, Debug)]
+    struct AttributeStyle {
+        /// 包着值的引号。
+        quote: char,
+        /// 没有时只转义 XML 要求转义的 `&`、`<` 和包着值的那种引号，另一种引号和 `>` 原样写。
+        form: Option<Form>,
+        /// 等号的写法。
+        equals: &'static str,
+    }
+
+    impl AttributeStyle {
+        /// 按这种写法写出值为 `text` 的属性 `name`，前面带空白。
+        fn write(self, name: &str, text: &str) -> String {
+            let Self {
+                quote,
+                form,
+                equals,
+            } = self;
+            let value: String = match form {
+                Some(form) => form.write(text),
+                None => text
+                    .chars()
+                    .map(|c| match c {
+                        '&' | '<' => Form::Named.write(&c.to_string()),
+                        c if c == quote => Form::Named.write(&c.to_string()),
+                        c => c.to_string(),
+                    })
+                    .collect(),
+            };
+            format!(" {name}{equals}{quote}{value}{quote}")
+        }
+    }
+
+    /// 任意一种属性的写法。
+    fn attribute_style() -> impl Strategy<Value = AttributeStyle> {
+        (
+            prop::sample::select(&['"', '\''][..]),
+            prop::option::of(attribute_form()),
+            prop::sample::select(&["=", " = ", "\n="][..]),
+        )
+            .prop_map(|(quote, form, equals)| AttributeStyle {
+                quote,
+                form,
+                equals,
+            })
+    }
+
+    /// 名字和值（由各自的策略给出）如 `fields` 的各个属性，按任意顺序、任意写法写出：每个属性的值，
+    /// 以及前面都带空白的各个属性的 XML。
+    pub(crate) fn attributes(
+        fields: Vec<(&'static str, BoxedStrategy<String>)>,
+    ) -> impl Strategy<Value = (HashMap<&'static str, String>, String)> {
+        fields
+            .into_iter()
+            .map(|(name, value)| (Just(name), value, attribute_style()))
+            .collect::<Vec<_>>()
+            .prop_shuffle()
+            .prop_map(|written| {
+                let xml = written
+                    .iter()
+                    .map(|(name, value, style)| style.write(name, value))
+                    .collect();
+                let said = written
+                    .into_iter()
+                    .map(|(name, value, _)| (name, value))
+                    .collect();
+                (said, xml)
+            })
+    }
+
+    /// 属性的值：[`text`]，后面可能接着看起来像另一个属性的文字。
+    pub(crate) fn attribute_text() -> BoxedStrategy<String> {
+        (
+            text(),
+            prop::sample::select(&["", " md5=\"x\"", " label='x'", " nickname=x", " y=\"9\""][..]),
+        )
+            .prop_map(|(text, look)| format!("{text}{look}").trim().to_string())
+            .boxed()
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::message::emoji::{extract_emoji_md5, extract_emoji_url, extract_loose_hex_md5};
+    use crate::message::emoji::extract_loose_hex_md5;
     use crate::message::media::{
         dat_name_in_packed_info, extract_image_md5, extract_video_md5,
         normalize_image_dat_name_token,
@@ -753,17 +839,6 @@ mod tests {
         use super::super::{last_hex_token, normalize_app_message_content, rx};
         use crate::message::emoji::{normalize_md5, percent_decode};
 
-        pub fn attribute(xml: &str, tag: &str, attr: &str) -> String {
-            rx(&format!(
-                r#"(?i)<{}\s+[^>]*{}\s*=\s*"([^"]*)""#,
-                regex::escape(tag),
-                regex::escape(attr)
-            ))
-            .captures(xml)
-            .map(|c| c[1].to_string())
-            .unwrap_or_default()
-        }
-
         pub fn strip_sender_prefix(content: &str) -> String {
             let re = rx(r"^\s*([A-Za-z0-9_@-]+):(\r?\n|)");
             if let Some(c) = re.captures(content) {
@@ -804,23 +879,6 @@ mod tests {
             rx(r"(?i)(?:emoji|sticker|md5)[^a-fA-F0-9]{0,32}([a-fA-F0-9]{32})")
                 .captures(content)
                 .or_else(|| rx(r"(?i)([a-fA-F0-9]{32})").captures(content))
-                .and_then(|c| normalize_md5(&c[1]))
-        }
-
-        pub fn emoji_url(content: &str) -> Option<String> {
-            if let Some(c) = rx(r#"(?i)cdnurl\s*=\s*['"]([^'"]+)['"]"#).captures(content) {
-                return Some(percent_decode(&c[1].replace("&amp;", "&")));
-            }
-            rx(r"(?i)cdnurl[^>]*>([^<]+)")
-                .captures(content)
-                .map(|c| c[1].to_string())
-        }
-
-        pub fn emoji_md5(content: &str) -> Option<String> {
-            rx(r#"(?i)md5\s*=\s*['"]([a-fA-F0-9]{32})['"]"#)
-                .captures(content)
-                .or_else(|| rx(r"(?i)md5\s*=\s*([a-fA-F0-9]{32})").captures(content))
-                .or_else(|| rx(r"(?i)<md5>([a-fA-F0-9]{32})</md5>").captures(content))
                 .and_then(|c| normalize_md5(&c[1]))
         }
 
@@ -1111,24 +1169,9 @@ mod tests {
             let s: String = (0..rng.random_range(0..16))
                 .map(|_| TOKENS[rng.random_range(0..TOKENS.len())])
                 .collect();
-            for (tag, attr) in [
-                ("img", "md5"),
-                ("location", "x"),
-                ("appattach", "md5"),
-                ("IMG", "cdnurl"),
-            ] {
-                let found = extract_xml_attribute(&s, tag, attr);
-                assert_eq!(
-                    found,
-                    regex_reference::attribute(&s, tag, attr),
-                    "{tag} {attr} in {s:?}"
-                );
-                hit("attribute", !found.is_empty());
-            }
             hit("sender prefix", sender_prefix_len(&s) > 0);
             hit("sysmsg", crate::xml::has_open(&s, "sysmsg"));
             hit("loose md5", extract_loose_hex_md5(&s).is_some());
-            hit("emoji url", extract_emoji_url(&s).is_some());
             hit("image md5", extract_image_md5(&s).is_some());
             hit(
                 "dataitem",
@@ -1166,16 +1209,6 @@ mod tests {
             assert_eq!(
                 extract_loose_hex_md5(&s),
                 regex_reference::loose_hex_md5(&s),
-                "{s:?}"
-            );
-            assert_eq!(
-                extract_emoji_url(&s),
-                regex_reference::emoji_url(&s),
-                "{s:?}"
-            );
-            assert_eq!(
-                extract_emoji_md5(&s),
-                regex_reference::emoji_md5(&s).or_else(|| regex_reference::loose_hex_md5(&s)),
                 "{s:?}"
             );
             assert_eq!(
@@ -1537,21 +1570,6 @@ mod tests {
 
     #[test]
     fn xml_scanners_keep_the_regex_quirks() {
-        // 以 `md5` 结尾的最后一个属性胜出，因为 `[^>]*` 是贪婪的
-        assert_eq!(
-            extract_xml_attribute(r#"<img md5="a" cdnthumbmd5="b">"#, "img", "md5"),
-            "b"
-        );
-        // 前面的值里的 `>` 会结束搜索
-        assert_eq!(
-            extract_xml_attribute(r#"<img a="x>" md5="m">"#, "img", "md5"),
-            ""
-        );
-        // 但要取的值本身可以越过第一个 `>`
-        assert_eq!(
-            extract_xml_attribute(r#"<img md5="m>n">"#, "img", "md5"),
-            "m>n"
-        );
         assert_eq!(
             extract_image_md5(r#"<img aesmd5="ab" md5='CD"><md5>EF</md5>"#).as_deref(),
             Some("cd")
