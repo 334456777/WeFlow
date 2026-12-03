@@ -4,7 +4,6 @@ use std::collections::HashSet;
 use std::ops::ControlFlow;
 
 use chrono::{Datelike, Local, NaiveDate, NaiveTime, TimeZone};
-use serde_json::Value;
 
 use super::identity::read_or_absent;
 use super::session_kind::is_private_session;
@@ -17,33 +16,6 @@ use weflow_native::wcdb::Wcdb;
 
 mod annual;
 mod dual;
-
-/// 从数据库层的回答中取出 `key`，读成契约类型：没有或为 null 时为 `None`；
-/// 类型不认识的字段在这里就报错，而不是让这部分回答无人察觉。
-fn from_native<T: serde::de::DeserializeOwned>(
-    answer: &mut Value,
-    key: &str,
-) -> AppResult<Option<T>> {
-    match answer.get_mut(key).map(Value::take) {
-        None | Some(Value::Null) => Ok(None),
-        Some(v) => serde_json::from_value(v)
-            .map(Some)
-            .map_err(|e| AppError::runtime(format!("the native {key}: {e}"))),
-    }
-}
-
-fn num(v: &Value) -> i64 {
-    v.as_i64()
-        .or_else(|| v.as_f64().map(crate::num::saturating_i64))
-        .or_else(|| v.as_str().and_then(crate::api::js_parse_int))
-        .unwrap_or(0)
-}
-
-fn fnum(v: &Value) -> f64 {
-    v.as_f64()
-        .or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
-        .unwrap_or(0.0)
-}
 
 fn local_ts(year: i32, month: u32, day: u32, h: u32, m: u32, s: u32) -> i64 {
     NaiveDate::from_ymd_opt(year, month, day)
@@ -302,7 +274,6 @@ fn read_batches(
 mod tests {
     use super::*;
     use chrono::{FixedOffset, Utc};
-    use serde_json::json;
 
     #[test]
     fn a_report_year_is_all_years_or_one_from_1970_to_2100() {
@@ -430,13 +401,9 @@ mod tests {
         assert_eq!(years(ts(current), ts(current) + 400 * 86_400), [current]);
     }
 
-    /// 读取层回答中的数可以是数字或数字的文字；本地时间的时刻不存在时为 0。
+    /// 本地时间的时刻；不存在时为 0。
     #[test]
-    fn numbers_and_local_times_of_the_native_answers() {
-        assert!((fnum(&json!(1.5)) - 1.5).abs() < f64::EPSILON);
-        assert!((fnum(&json!(" 2.25 ")) - 2.25).abs() < f64::EPSILON);
-        assert!(fnum(&json!("x")).abs() < f64::EPSILON);
-        assert!(fnum(&Value::Null).abs() < f64::EPSILON);
+    fn local_times_that_do_not_exist_are_zero() {
         assert_eq!(
             local_ts(2023, 3, 1, 8, 0, 0),
             at(2023, 3, 1, 8, 0).timestamp()

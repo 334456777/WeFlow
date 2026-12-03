@@ -347,7 +347,7 @@ mod tests {
             )
         };
         let scanned = read(&acct);
-        assert!(!scanned.0["topPhrases"].as_array().unwrap().is_empty());
+        assert!(!scanned.0.phrases.is_empty());
         crate::leaf_scan::SQL_ONLY.with(|off| off.set(true));
         let by_sql = read(&acct);
         crate::leaf_scan::SQL_ONLY.with(|off| off.set(false));

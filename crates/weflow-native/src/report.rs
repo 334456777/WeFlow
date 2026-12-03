@@ -8,8 +8,10 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use anyhow::Result;
-use serde_json::{json, Value};
+use rusqlite::Row;
+use serde_json::Value;
 
+use crate::cell::{int_of, text_of};
 use crate::db::Account;
 use crate::msg::MsgTable;
 use crate::msg_row::sort_key;
@@ -18,6 +20,9 @@ use crate::quote::{reply_text, QUOTE};
 mod annual;
 mod dual;
 mod footprint;
+
+pub use annual::{AnnualExtras, Replies, SessionExtras, SessionStreak};
+pub use dual::{DualReportStats, ResponseTimes};
 
 /// 静默超过这么多秒后开始新的一轮聊天（或足迹的新一段）。
 const GAP: i64 = 3600;
@@ -36,6 +41,26 @@ fn text(row: &Value, key: &str) -> String {
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_string()
+}
+
+/// 一句常用语和它的次数。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Phrase {
+    /// 完整的一条文字，去掉了首尾空白。
+    pub text: String,
+    /// 说了几次。
+    pub count: i64,
+}
+
+/// 一个会话中连续有消息的天数，按本地的日子。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Streak {
+    /// 天数。
+    pub days: i64,
+    /// 第一天，`YYYY-MM-DD`；日子读不出来时为空。
+    pub start: String,
+    /// 最后一天，`YYYY-MM-DD`；日子读不出来时为空。
+    pub end: String,
 }
 
 /// 会话中的一条消息，只保留报告需要的字段。
@@ -64,7 +89,7 @@ fn range_sql(begin: i64, end: i64) -> String {
 
 /// 一方的常用语列表：`texts` 是 2..=20 个字符、不含 `http` 和 `<`、不以 `[` 开头的文字（[`is_phrase`]），
 /// 按完全相同计数，至少出现两次才保留，按次数排序，次数相同时按第一次出现的先后，最多 `cap` 条。
-fn phrase_list(texts: &[&str], cap: usize) -> Value {
+fn phrase_list(texts: &[&str], cap: usize) -> Vec<Phrase> {
     let mut counts: HashMap<&str, (i64, usize)> = HashMap::new();
     for (i, t) in texts.iter().enumerate() {
         counts.entry(t).or_insert((0, i)).0 += 1;
@@ -75,12 +100,13 @@ fn phrase_list(texts: &[&str], cap: usize) -> Value {
         .map(|(p, (c, i))| (p, c, i))
         .collect();
     v.sort_by(|a, b| b.1.cmp(&a.1).then(a.2.cmp(&b.2)));
-    Value::Array(
-        v.into_iter()
-            .take(cap)
-            .map(|(p, c, _)| json!({ "phrase": p, "count": c }))
-            .collect(),
-    )
+    v.into_iter()
+        .take(cap)
+        .map(|(text, count, _)| Phrase {
+            text: text.to_string(),
+            count,
+        })
+        .collect()
 }
 
 fn is_phrase(t: &str) -> bool {
@@ -95,6 +121,70 @@ fn typed_text(kind: i64, content: String) -> String {
         reply_text(&content)
     } else {
         content
+    }
+}
+
+/// 按顺序看一个会话的各条消息，求最长的连续天数。
+#[derive(Default)]
+struct DayStreak {
+    /// 上一条消息的日子。
+    last_day: Option<i64>,
+    /// 到上一条消息为止连续的天数，以及其中的第一天。
+    run: i64,
+    run_start: String,
+    longest: Option<Streak>,
+}
+
+impl DayStreak {
+    fn see(&mut self, m: &Msg) {
+        if self.last_day == Some(m.day_no) {
+            return;
+        }
+        if self.last_day.is_some_and(|l| m.day_no - l == 1) {
+            self.run += 1;
+        } else {
+            self.run = 1;
+            self.run_start = m.day.clone();
+        }
+        if self.run > self.longest.as_ref().map_or(0, |s| s.days) {
+            self.longest = Some(Streak {
+                days: self.run,
+                start: self.run_start.clone(),
+                end: m.day.clone(),
+            });
+        }
+        self.last_day = Some(m.day_no);
+    }
+}
+
+/// 按顺序看一个会话的各条消息，数出一轮轮聊天由谁开始，以及账号所有者的回复。
+#[derive(Default)]
+struct Rounds {
+    /// 上一条消息的时间，以及是否由账号所有者发送。
+    last: Option<(i64, bool)>,
+    /// 由账号所有者和由对方开始的轮数。
+    initiated: i64,
+    received: i64,
+}
+
+impl Rounds {
+    /// 看一条消息；它是账号所有者对上一条消息的回复时，返回回复用的秒数。
+    fn see(&mut self, m: &Msg) -> Option<i64> {
+        let last = self.last.replace((m.time, m.mine));
+        match last {
+            Some((time, was_mine)) if m.time - time <= GAP => {
+                let seconds = m.time - time;
+                (!was_mine && m.mine && seconds > 0 && seconds < MAX_RESPONSE).then_some(seconds)
+            }
+            _ => {
+                if m.mine {
+                    self.initiated += 1;
+                } else {
+                    self.received += 1;
+                }
+                None
+            }
+        }
     }
 }
 
@@ -141,33 +231,26 @@ impl Account {
             w = local("%w"),
             table = t.table
         );
-        // 边读边转换成 `Msg`（JSON 行要大好几倍）
-        let rows = std::cell::RefCell::new(Vec::<Placed>::new());
-        self.query_each(
-            &t.db,
-            &sql,
-            &[],
-            || rows.borrow_mut().clear(),
-            |r| {
-                let (time, local_id) = (int(&r, "t"), int(&r, "l"));
-                let kind = int(&r, "k");
-                rows.borrow_mut().push((
-                    sort_key(int(&r, "s"), time, local_id),
-                    Msg {
-                        time,
-                        local_id,
-                        kind,
-                        mine: int(&r, "mine") == 1,
-                        hour: usize::try_from(int(&r, "h").clamp(0, 23)).unwrap_or(0),
-                        weekday_mon: usize::try_from((int(&r, "w") + 6).rem_euclid(7)).unwrap_or(0),
-                        day: text(&r, "d"),
-                        day_no: int(&r, "dn"),
-                        content: typed_text(kind, text(&r, "c")),
-                    },
-                ));
-            },
-        )?;
-        Ok(rows.into_inner())
+        self.query_as(&t.db, &sql, &[], |_| {
+            |row: &Row<'_>| {
+                let int = |column: usize| -> rusqlite::Result<i64> {
+                    Ok(int_of(row.get_ref(column)?).unwrap_or(0))
+                };
+                let (time, local_id, kind) = (int(0)?, int(2)?, int(3)?);
+                let msg = Msg {
+                    time,
+                    local_id,
+                    kind,
+                    mine: int(4)? == 1,
+                    hour: usize::try_from(int(5)?.clamp(0, 23)).unwrap_or(0),
+                    weekday_mon: usize::try_from((int(6)? + 6).rem_euclid(7)).unwrap_or(0),
+                    day: text_of(row.get_ref(7)?),
+                    day_no: int(8)?,
+                    content: typed_text(kind, text_of(row.get_ref(9)?)),
+                };
+                Ok((sort_key(int(1)?, time, local_id), msg))
+            }
+        })
     }
 }
 
@@ -232,12 +315,12 @@ mod tests {
         assert!(!is_phrase("see http://x") && !is_phrase("<b>hi</b>") && !is_phrase("[Smile]"));
         assert_eq!(
             phrase_list(&["b", "a", "b", "a", "c"], 10),
-            json!([{"phrase": "b", "count": 2}, {"phrase": "a", "count": 2}]),
+            phrases(&[("b", 2), ("a", 2)]),
             "ties keep first-seen order"
         );
         assert_eq!(
             phrase_list(&["a", "a", "a", "b", "b"], 1),
-            json!([{"phrase": "a", "count": 3}])
+            phrases(&[("a", 3)])
         );
     }
 
@@ -250,15 +333,28 @@ mod tests {
             said in proptest::collection::vec(proptest::sample::select(&["a", "bb", "中", "d", "e"][..]), 0..24),
             cap in 0..6_usize,
         ) {
-            let Value::Array(listed) = phrase_list(&said, cap) else { unreachable!() };
+            let listed = phrase_list(&said, cap);
             let count = |p: &str| said.iter().filter(|t| **t == p).count();
             let first = |p: &str| said.iter().position(|t| *t == p);
             let mut want: Vec<&str> = ["a", "bb", "中", "d", "e"].into_iter().filter(|p| count(p) >= 2).collect();
             want.sort_by_key(|p| (std::cmp::Reverse(count(p)), first(p)));
             want.truncate(cap);
-            let want: Vec<Value> = want.into_iter().map(|p| json!({ "phrase": p, "count": count(p) })).collect();
+            let want: Vec<Phrase> = want
+                .into_iter()
+                .map(|p| Phrase { text: p.to_string(), count: i64::try_from(count(p)).unwrap() })
+                .collect();
             proptest::prop_assert_eq!(listed, want);
         }
+    }
+
+    /// 这些常用语和次数。
+    pub(super) fn phrases(v: &[(&str, i64)]) -> Vec<Phrase> {
+        v.iter()
+            .map(|(text, count)| Phrase {
+                text: text.to_string(),
+                count: *count,
+            })
+            .collect()
     }
 
     pub(super) fn ids(v: &[&str]) -> Vec<String> {

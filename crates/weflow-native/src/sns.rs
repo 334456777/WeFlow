@@ -8,8 +8,9 @@ use std::sync::LazyLock;
 
 use anyhow::Result;
 use regex::Regex;
-use serde_json::{json, Map, Value};
+use rusqlite::Row;
 
+use crate::cell::{int_of, text_of};
 use crate::db::{same_identity, Account};
 use crate::entities::decode_entities;
 
@@ -255,15 +256,48 @@ fn liker_usernames(xml: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn top(counts: HashMap<String, i64>, n: usize) -> Value {
-    let mut v: Vec<(String, i64)> = counts.into_iter().collect();
-    v.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
-    Value::Array(
-        v.into_iter()
-            .take(n)
-            .map(|(u, c)| json!({ "username": u, "count": c }))
-            .collect(),
-    )
+/// 朋友圈的数字，见 [`Account::sns_export_stats`]。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SnsCounts {
+    /// 全部动态数。
+    pub posts: usize,
+    /// 发过动态的人数。
+    pub posters: usize,
+    /// 账号所有者的动态数；没有问是谁时为 `None`。
+    pub mine: Option<usize>,
+}
+
+/// 账号所有者一年的朋友圈，见 [`Account::sns_annual_stats`]。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AnnualSns {
+    /// 自己的动态数。
+    pub posts: i64,
+    /// 自己的动态按类型的数量。
+    pub types: BTreeMap<i64, i64>,
+    /// 给自己点赞最多的好友，多的在前，最多 10 位。
+    pub top_likers: Vec<Likes>,
+    /// 自己点赞最多的好友，多的在前，最多 10 位。
+    pub top_liked: Vec<Likes>,
+}
+
+/// 一位好友点赞或者被点赞的次数。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Likes {
+    /// 好友的用户名。
+    pub username: String,
+    /// 次数。
+    pub count: i64,
+}
+
+/// `counts` 中次数最多的 `n` 位，多的在前，一样多的按用户名。
+fn top(counts: HashMap<String, i64>, n: usize) -> Vec<Likes> {
+    let mut v: Vec<Likes> = counts
+        .into_iter()
+        .map(|(username, count)| Likes { username, count })
+        .collect();
+    v.sort_by(|a, b| b.count.cmp(&a.count).then(a.username.cmp(&b.username)));
+    v.truncate(n);
+    v
 }
 
 impl Account {
@@ -273,33 +307,24 @@ impl Account {
 
     /// 每条动态的 `(tid, username, xml)`（`usernames` 不为空时只取这些用户的），开销小：每条动态只读一行。
     fn sns_rows(&self, usernames: &[String]) -> Result<Vec<(i64, String, String)>> {
-        let rows = if usernames.is_empty() {
-            self.query(
-                &self.sns_db(),
-                "select tid, user_name, content from SnsTimeLine",
-                &[],
-            )?
-        } else {
-            let sql = format!(
-                "select tid, user_name, content from SnsTimeLine where user_name in ({})",
-                vec!["?"; usernames.len()].join(",")
-            );
-            let params: Vec<&dyn rusqlite::ToSql> = usernames
-                .iter()
-                .map(|u| u as &dyn rusqlite::ToSql)
-                .collect();
-            self.query(&self.sns_db(), &sql, &params)?
-        };
-        Ok(rows
-            .into_iter()
-            .map(|r| {
-                (
-                    r["tid"].as_i64().unwrap_or(0),
-                    r["user_name"].as_str().unwrap_or("").to_string(),
-                    r["content"].as_str().unwrap_or("").to_string(),
-                )
-            })
-            .collect())
+        let mut sql = "select tid, user_name, content from SnsTimeLine".to_string();
+        if !usernames.is_empty() {
+            let places = vec!["?"; usernames.len()].join(",");
+            sql.push_str(&format!(" where user_name in ({places})"));
+        }
+        let params: Vec<&dyn rusqlite::ToSql> = usernames
+            .iter()
+            .map(|u| u as &dyn rusqlite::ToSql)
+            .collect();
+        self.query_as(&self.sns_db(), &sql, &params, |_| {
+            |row: &Row<'_>| {
+                Ok((
+                    int_of(row.get_ref(0)?).unwrap_or(0),
+                    text_of(row.get_ref(1)?),
+                    text_of(row.get_ref(2)?),
+                ))
+            }
+        })
     }
 
     /// 最新在前的一页动态：跳过 `offset` 条，最多取 `limit` 条（不大于 0 时取全部）。
@@ -355,7 +380,7 @@ impl Account {
     /// # Errors
     ///
     /// 无法读取 `sns.db`（打开、解密或查询失败）。
-    pub fn sns_usernames(&self) -> Result<Value> {
+    pub fn sns_usernames(&self) -> Result<Vec<String>> {
         let mut last: BTreeMap<String, i64> = BTreeMap::new();
         for (tid, user, xml) in self.sns_rows(&[])? {
             if user.is_empty() {
@@ -367,16 +392,16 @@ impl Account {
         }
         let mut v: Vec<(String, i64)> = last.into_iter().collect();
         v.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
-        Ok(Value::Array(v.into_iter().map(|(u, _)| json!(u)).collect()))
+        Ok(v.into_iter().map(|(user, _)| user).collect())
     }
 
-    /// `{ username: posts }`：每条动态的发布者是它的 `user_name`，为空时取 XML 的 `<username>`，与 [`parse_post`]
-    /// 一致。直接从表中计数，不解析动态。
+    /// 每个发布者的动态数，以用户名为键：每条动态的发布者是它的 `user_name`，为空时取 XML 的 `<username>`，
+    /// 与 [`parse_post`] 一致。直接从表中计数，不解析动态。
     ///
     /// # Errors
     ///
     /// 无法读取 `sns.db`（打开、解密或查询失败）。
-    pub fn sns_post_counts(&self) -> Result<Value> {
+    pub fn sns_post_counts(&self) -> Result<BTreeMap<String, i64>> {
         let mut counts: BTreeMap<String, i64> = BTreeMap::new();
         for (_, user, xml) in self.sns_rows(&[])? {
             let user = if user.is_empty() {
@@ -389,26 +414,27 @@ impl Account {
                 *counts.entry(user.to_string()).or_default() += 1;
             }
         }
-        Ok(json!(counts))
+        Ok(counts)
     }
 
-    /// `{ total_posts, total_friends, my_posts }`（只有给出 `my_wxid` 时才有 `my_posts`）。
+    /// 朋友圈的动态数和发过动态的人数；给出 `my_wxid` 时还有他的动态数。
     ///
     /// # Errors
     ///
     /// 无法读取 `sns.db`（打开、解密或查询失败）。
-    pub fn sns_export_stats(&self, my_wxid: Option<&str>) -> Result<Value> {
+    pub fn sns_export_stats(&self, my_wxid: Option<&str>) -> Result<SnsCounts> {
         let rows = self.sns_rows(&[])?;
         let users: BTreeSet<&str> = rows
             .iter()
             .map(|r| r.1.as_str())
             .filter(|u| !u.is_empty())
             .collect();
-        let mut o = json!({ "total_posts": rows.len(), "total_friends": users.len() });
-        if let Some(me) = my_wxid.filter(|m| !m.trim().is_empty()) {
-            o["my_posts"] = json!(rows.iter().filter(|r| same_identity(&r.1, me)).count());
-        }
-        Ok(o)
+        let me = my_wxid.filter(|me| !me.trim().is_empty());
+        Ok(SnsCounts {
+            posts: rows.len(),
+            posters: users.len(),
+            mine: me.map(|me| rows.iter().filter(|r| same_identity(&r.1, me)).count()),
+        })
     }
 
     /// 账号所有者的年度朋友圈统计：自己的动态数和各类型的数量、给自己点赞最多的好友，
@@ -417,9 +443,8 @@ impl Account {
     /// # Errors
     ///
     /// 无法读取 `sns.db`（打开、解密或查询失败）。
-    pub fn sns_annual_stats(&self, begin: i64, end: i64) -> Result<Value> {
-        let mut total = 0i64;
-        let mut types: BTreeMap<i64, i64> = BTreeMap::new();
+    pub fn sns_annual_stats(&self, begin: i64, end: i64) -> Result<AnnualSns> {
+        let mut annual = AnnualSns::default();
         let (mut likers, mut liked): (HashMap<String, i64>, HashMap<String, i64>) =
             Default::default();
         for (_, user, xml) in self.sns_rows(&[])? {
@@ -430,8 +455,8 @@ impl Account {
             let mine = self.is_me(&user);
             let likes = liker_usernames(&xml);
             if mine {
-                total += 1;
-                *types.entry(post_type(&xml)).or_default() += 1;
+                annual.posts += 1;
+                *annual.types.entry(post_type(&xml)).or_default() += 1;
                 for l in likes.iter().filter(|l| !self.is_me(l)) {
                     *likers.entry(l.clone()).or_default() += 1;
                 }
@@ -439,11 +464,9 @@ impl Account {
                 *liked.entry(user).or_default() += 1;
             }
         }
-        Ok(json!({
-            "totalPosts": total,
-            "typeCounts": types.into_iter().map(|(k, v)| (k.to_string(), json!(v))).collect::<Map<_, _>>(),
-            "topLikers": top(likers, 10), "topLiked": top(liked, 10)
-        }))
+        annual.top_likers = top(likers, 10);
+        annual.top_liked = top(liked, 10);
+        Ok(annual)
     }
 }
 
@@ -755,20 +778,22 @@ mod fixture_tests {
         let (_dir, a) = account("stats");
         assert_eq!(
             a.sns_usernames().unwrap(),
-            json!(["wxid_bob", "wxid_carol", "wxid_me"]),
+            ["wxid_bob", "wxid_carol", "wxid_me"],
             "most recent poster first"
         );
-        assert_eq!(
-            a.sns_export_stats(None).unwrap(),
-            json!({"total_posts": 5, "total_friends": 3})
-        );
+        let counts = |mine| SnsCounts {
+            posts: 5,
+            posters: 3,
+            mine,
+        };
+        assert_eq!(a.sns_export_stats(None).unwrap(), counts(None));
         assert_eq!(
             a.sns_export_stats(Some("wxid_me_ab12")).unwrap(),
-            json!({"total_posts": 5, "total_friends": 3, "my_posts": 2})
+            counts(Some(2))
         );
         assert_eq!(
-            a.sns_export_stats(Some("wxid_nobody")).unwrap()["my_posts"],
-            0
+            a.sns_export_stats(Some("wxid_nobody")).unwrap(),
+            counts(Some(0))
         );
         // 解析出的时间线中每个发布者的动态数
         let mut from_timeline = BTreeMap::<String, i64>::new();
@@ -776,32 +801,28 @@ mod fixture_tests {
             *from_timeline.entry(p.username).or_default() += 1;
         }
         assert_eq!(from_timeline.values().sum::<i64>(), 5);
-        assert_eq!(a.sns_post_counts().unwrap(), json!(from_timeline));
+        assert_eq!(a.sns_post_counts().unwrap(), from_timeline);
     }
 
     #[test]
     fn annual_stats_rank_likers_and_liked_friends() {
         let (_dir, a) = account("annual");
         let v = a.sns_annual_stats(0, 0).unwrap();
-        assert_eq!(v["totalPosts"], 2, "only the owner's own posts");
-        assert_eq!(v["typeCounts"], json!({"1": 1, "2": 1}));
-        assert_eq!(
-            v["topLikers"],
-            json!([{"username": "wxid_bob", "count": 2}, {"username": "wxid_carol", "count": 1}])
-        );
-        assert_eq!(
-            v["topLiked"],
-            json!([{"username": "wxid_bob", "count": 1}, {"username": "wxid_carol", "count": 1}])
-        );
+        let likes = |list: &[(&str, i64)]| -> Vec<Likes> {
+            list.iter()
+                .map(|(username, count)| Likes {
+                    username: username.to_string(),
+                    count: *count,
+                })
+                .collect()
+        };
+        assert_eq!(v.posts, 2, "only the owner's own posts");
+        assert_eq!(v.types, BTreeMap::from([(1, 1), (2, 1)]));
+        assert_eq!(v.top_likers, likes(&[("wxid_bob", 2), ("wxid_carol", 1)]));
+        assert_eq!(v.top_liked, likes(&[("wxid_bob", 1), ("wxid_carol", 1)]));
         let narrow = a.sns_annual_stats(T0 + DAY, 0).unwrap();
-        assert_eq!(narrow["totalPosts"], 1);
-        assert_eq!(
-            narrow["topLikers"],
-            json!([{"username": "wxid_bob", "count": 1}])
-        );
-        assert_eq!(
-            narrow["topLiked"],
-            json!([{"username": "wxid_carol", "count": 1}])
-        );
+        assert_eq!(narrow.posts, 1);
+        assert_eq!(narrow.top_likers, likes(&[("wxid_bob", 1)]));
+        assert_eq!(narrow.top_liked, likes(&[("wxid_carol", 1)]));
     }
 }

@@ -3,100 +3,139 @@
 use std::collections::HashMap;
 
 use anyhow::Result;
-use serde_json::{json, Map, Value};
+use rusqlite::Row;
 
-use super::{int, is_phrase, phrase_list, text, typed_text, Msg, Placed, GAP, MAX_RESPONSE, TEXT};
+use super::{
+    is_phrase, phrase_list, typed_text, DayStreak, Msg, Phrase, Placed, Rounds, Streak, TEXT,
+};
+use crate::cell::{int_of, text_of};
 use crate::db::Account;
 use crate::msg::MsgTable;
 use crate::msg_row::sort_key;
 use crate::quote::{reply_text, QUOTE};
 
+/// 年度报告的扩展统计，见 [`Account::annual_report_extras`]。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AnnualExtras {
+    /// 星期（周一在前）× 小时的消息数。
+    pub heatmap: [[i64; 24]; 7],
+    /// 每个有消息的会话，按请求的顺序。
+    pub sessions: Vec<SessionExtras>,
+    /// 账号所有者的常用语，最多 32 条。
+    pub phrases: Vec<Phrase>,
+    /// 最长的连续天数；几个会话一样长时取排在前面的，没有消息时为 `None`。
+    pub streak: Option<SessionStreak>,
+}
+
+/// 一个会话在 [`AnnualExtras`] 中的统计。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SessionExtras {
+    /// 会话的用户名。
+    pub username: String,
+    /// 00:00 到 05:59 的消息数。
+    pub midnight: i64,
+    /// 由账号所有者开始的聊天的轮数。
+    pub initiated: i64,
+    /// 由对方开始的聊天的轮数。
+    pub received: i64,
+    /// 高峰时段之内的消息数。
+    pub in_peak: i64,
+    /// 账号所有者的回复；少于 [`Replies::MIN`] 次时为 `None`。
+    pub replies: Option<Replies>,
+}
+
+/// 账号所有者在一个会话中的回复。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Replies {
+    /// 回复的次数。
+    pub count: usize,
+    /// 这些回复总共用的秒数。
+    pub seconds: i64,
+}
+
+impl Replies {
+    /// 一个会话中账号所有者的回复至少要有这么多次，才计入回复的统计。
+    pub const MIN: usize = 10;
+
+    /// 平均每次回复用的秒数。
+    pub fn average(&self) -> f64 {
+        #[expect(clippy::cast_precision_loss, reason = "秒数和回复次数，远小于 2^53")]
+        let average = self.seconds as f64 / self.count as f64;
+        average
+    }
+}
+
+/// 一个会话中最长的连续天数。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionStreak {
+    /// 会话的用户名。
+    pub username: String,
+    /// 连续的天数。
+    pub streak: Streak,
+}
+
 /// [`Account::extras_messages`] 在页内解密的文字的最大长度，更长的改用 SQL 读取。
 const LONGEST_TEXT: usize = 4096;
 
 /// 年度报告的扩展统计从一个会话的消息中取得的数据（见 [`Account::annual_report_extras`]）。
-struct SessionExtras {
+struct SessionTally {
     /// 星期（周一在前）× 小时。
     heatmap: [[i64; 24]; 7],
-    night: i64,
-    initiated: i64,
-    received: i64,
-    /// 账号所有者的回复次数，以及这些回复总共用的秒数。
-    replies: usize,
-    reply_seconds: i64,
-    in_peak: i64,
     /// 账号所有者的常用语候选，按消息的顺序。
     phrases: Vec<String>,
-    /// 最长的连续天数，以及它的第一天和最后一天。
-    best: i64,
-    best_start: String,
-    best_end: String,
+    streak: Option<Streak>,
+    extras: SessionExtras,
 }
 
-impl SessionExtras {
-    /// 按顺序汇总一个会话的消息；会话没有消息时为 `None`。
-    fn of(msgs: impl Iterator<Item = Msg>, peak_begin: i64, peak_end: i64) -> Option<Self> {
-        let mut e = Self {
-            heatmap: [[0; 24]; 7],
-            night: 0,
-            initiated: 0,
-            received: 0,
-            replies: 0,
-            reply_seconds: 0,
-            in_peak: 0,
-            phrases: Vec::new(),
-            best: 0,
-            best_start: String::new(),
-            best_end: String::new(),
+impl SessionTally {
+    /// 按顺序汇总会话 `username` 的消息；会话没有消息时为 `None`。`peak_begin`、`peak_end` 是高峰时段，0 表示没有。
+    fn of(
+        username: &str,
+        msgs: impl Iterator<Item = Msg>,
+        peak_begin: i64,
+        peak_end: i64,
+    ) -> Option<Self> {
+        let mut heatmap = [[0; 24]; 7];
+        let mut phrases: Vec<String> = Vec::new();
+        let mut extras = SessionExtras {
+            username: username.to_string(),
+            ..SessionExtras::default()
         };
+        let (mut rounds, mut days, mut replies) =
+            (Rounds::default(), DayStreak::default(), Replies::default());
         let mut any = false;
-        let mut last: Option<(i64, bool)> = None;
-        let (mut last_day, mut run, mut run_start) = (None::<i64>, 0i64, String::new());
         for m in msgs {
             any = true;
-            e.heatmap[m.weekday_mon][m.hour] += 1;
+            heatmap[m.weekday_mon][m.hour] += 1;
             if m.hour < 6 {
-                e.night += 1;
+                extras.midnight += 1;
             }
             if peak_begin > 0 && peak_end > 0 && m.time >= peak_begin && m.time <= peak_end {
-                e.in_peak += 1;
+                extras.in_peak += 1;
             }
-            match last {
-                Some((t, was_mine)) if m.time - t <= GAP => {
-                    if !was_mine && m.mine && m.time - t > 0 && m.time - t < MAX_RESPONSE {
-                        e.replies += 1;
-                        e.reply_seconds += m.time - t;
-                    }
-                }
-                _ => {
-                    if m.mine {
-                        e.initiated += 1;
-                    } else {
-                        e.received += 1;
-                    }
-                }
+            if let Some(seconds) = rounds.see(&m) {
+                replies.count += 1;
+                replies.seconds += seconds;
             }
-            last = Some((m.time, m.mine));
             if matches!(m.kind, TEXT | QUOTE) && m.mine {
                 let t = m.content.trim();
                 if is_phrase(t) {
-                    e.phrases.push(t.to_string());
+                    phrases.push(t.to_string());
                 }
             }
-            if last_day != Some(m.day_no) {
-                if last_day.is_some_and(|l| m.day_no - l == 1) {
-                    run += 1;
-                } else {
-                    run = 1;
-                    run_start = m.day.clone();
-                }
-                if run > e.best {
-                    (e.best, e.best_start, e.best_end) = (run, run_start.clone(), m.day.clone());
-                }
-                last_day = Some(m.day_no);
-            }
+            days.see(&m);
         }
-        any.then_some(e)
+        any.then(|| Self {
+            heatmap,
+            phrases,
+            streak: days.longest,
+            extras: SessionExtras {
+                initiated: rounds.initiated,
+                received: rounds.received,
+                replies: (replies.count >= Replies::MIN).then_some(replies),
+                ..extras
+            },
+        })
     }
 }
 
@@ -208,9 +247,12 @@ impl Account {
                  from \"{}\" m where m.local_id in ({list})",
                 t.table
             );
-            for r in self.query(&t.db, &sql, &[])? {
-                texts.insert(int(&r, "l"), text(&r, "c"));
-            }
+            texts.extend(self.query_as(&t.db, &sql, &[], |_| {
+                |row: &Row<'_>| {
+                    let local_id = int_of(row.get_ref(0)?).unwrap_or(0);
+                    Ok((local_id, text_of(row.get_ref(1)?)))
+                }
+            })?);
         }
         for f in found.iter_mut().filter(|f| f.unread) {
             f.text = texts.remove(&f.key.2).map(|c| typed_text(f.kind, c));
@@ -262,11 +304,7 @@ impl Account {
             .collect())
     }
 
-    /// `session_ids` 在 `[begin, end]` 之内的年度报告扩展统计：`heatmap`（星期 × 小时，周一在前）、
-    /// `midnight`（每个会话 00:00 到 05:59 的消息数）、`conversation`（每个会话的 `initiated` 和 `received`）、
-    /// `response`（账号所有者的回复，只算至少有 10 次回复的会话）、
-    /// `peakDay`（每个会话在 `[peak_begin, peak_end]` 之内的消息数）、`topPhrases`（账号所有者的常用语，最多 32 条），
-    /// 以及 `streak`（一个会话中连续有消息的最长天数；天数相同时取排在前面的会话）。
+    /// `session_ids` 在 `[begin, end]` 之内的年度报告扩展统计，高峰时段为 `[peak_begin, peak_end]`（0 表示没有）。
     ///
     /// # Errors
     ///
@@ -278,68 +316,46 @@ impl Account {
         end: i64,
         peak_begin: i64,
         peak_end: i64,
-    ) -> Result<Value> {
-        /// 会话中账号所有者的回复至少要有这么多次，才计入回复的统计。
-        const MIN_REPLIES: usize = 10;
+    ) -> Result<AnnualExtras> {
         const PHRASES: usize = 32;
-        let mut heatmap = vec![vec![0i64; 24]; 7];
-        let (mut midnight, mut conversation, mut response, mut peak) =
-            (Map::new(), Map::new(), Map::new(), Map::new());
-        let mut my_texts: Vec<String> = Vec::new();
-        let mut streak: Option<(String, i64, String, String)> = None;
         let tables = self.message_tables_of(session_ids)?;
         let mine = self.my_ids_of(tables.iter().flatten())?;
         // 每个会话在各自的线程上读取并汇总：内存里只留下汇总的结果
         let sessions: Vec<(&String, &Vec<MsgTable>)> = session_ids.iter().zip(&tables).collect();
-        let summed = crate::stats::each_table(&sessions, |(_, ts)| {
+        let summed = crate::stats::each_table(&sessions, |(username, ts)| {
             let mut placed: Vec<Placed> = Vec::new();
             for t in *ts {
                 placed.extend(self.extras_messages(t, &mine[&t.db], begin, end)?);
             }
             placed.sort_by_key(|a| a.0);
-            Ok(SessionExtras::of(
+            Ok(SessionTally::of(
+                username,
                 placed.into_iter().map(|(_, m)| m),
                 peak_begin,
                 peak_end,
             ))
         })?;
-        for ((sid, _), e) in sessions.iter().zip(summed) {
-            let Some(e) = e else { continue };
-            for (row, sums) in heatmap.iter_mut().zip(&e.heatmap) {
+        let mut extras = AnnualExtras::default();
+        let mut said: Vec<String> = Vec::new();
+        for tally in summed.into_iter().flatten() {
+            for (row, sums) in extras.heatmap.iter_mut().zip(&tally.heatmap) {
                 for (cell, n) in row.iter_mut().zip(sums) {
                     *cell += n;
                 }
             }
-            my_texts.extend(e.phrases);
-            if e.night > 0 {
-                midnight.insert((*sid).clone(), json!(e.night));
+            said.extend(tally.phrases);
+            let longest = extras.streak.as_ref().map_or(0, |s| s.streak.days);
+            if let Some(streak) = tally.streak.filter(|s| s.days > longest) {
+                extras.streak = Some(SessionStreak {
+                    username: tally.extras.username.clone(),
+                    streak,
+                });
             }
-            conversation.insert(
-                (*sid).clone(),
-                json!({ "initiated": e.initiated, "received": e.received }),
-            );
-            if e.replies >= MIN_REPLIES {
-                #[expect(clippy::cast_precision_loss, reason = "秒数和回复次数，远小于 2^53")]
-                let avg = e.reply_seconds as f64 / e.replies as f64;
-                response.insert((*sid).clone(), json!({ "count": e.replies, "avg": avg }));
-            }
-            if e.in_peak > 0 {
-                peak.insert((*sid).clone(), json!(e.in_peak));
-            }
-            if e.best > streak.as_ref().map_or(0, |s| s.1) {
-                streak = Some(((*sid).clone(), e.best, e.best_start, e.best_end));
-            }
+            extras.sessions.push(tally.extras);
         }
-        let refs: Vec<&str> = my_texts.iter().map(String::as_str).collect();
-        let mut out = json!({
-            "heatmap": heatmap, "midnight": midnight, "conversation": conversation, "response": response,
-            "peakDay": peak, "topPhrases": phrase_list(&refs, PHRASES),
-        });
-        if let Some((sid, days, start, end)) = streak {
-            out["streak"] =
-                json!({ "sessionId": sid, "days": days, "startDate": start, "endDate": end });
-        }
-        Ok(out)
+        let said: Vec<&str> = said.iter().map(String::as_str).collect();
+        extras.phrases = phrase_list(&said, PHRASES);
+        Ok(extras)
     }
 }
 
@@ -347,7 +363,28 @@ impl Account {
 mod tests {
     use super::*;
     use crate::fixture::{MsgSpec, DAY, T0};
-    use crate::report::tests::{dual, ids, session, world};
+    use crate::report::tests::{dual, ids, phrases, session, world};
+
+    /// 扩展统计中会话 `username` 的轮数：由账号所有者和由对方开始的。
+    fn rounds(extras: &AnnualExtras, username: &str) -> Option<(i64, i64)> {
+        let mut sessions = extras.sessions.iter();
+        let session = sessions.find(|s| s.username == username)?;
+        Some((session.initiated, session.received))
+    }
+
+    /// 有回复的统计的会话。
+    fn replies(extras: &AnnualExtras) -> Vec<(&str, Replies)> {
+        let sessions = extras.sessions.iter();
+        sessions
+            .filter_map(|s| Some((s.username.as_str(), s.replies?)))
+            .collect()
+    }
+
+    /// 最长的连续天数：会话和天数。
+    fn streak(extras: &AnnualExtras) -> Option<(&str, i64)> {
+        let longest = extras.streak.as_ref()?;
+        Some((&longest.username, longest.streak.days))
+    }
 
     #[test]
     fn annual_extras_follow_the_service_layer_definitions() {
@@ -355,64 +392,39 @@ mod tests {
         let v = a
             .annual_report_extras(&ids(&["wxid_pal"]), 0, 0, 0, 0)
             .unwrap();
-        let heat: i64 = v["heatmap"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .flat_map(|r| r.as_array().unwrap())
-            .map(|n| n.as_i64().unwrap())
-            .sum();
-        assert_eq!((v["heatmap"].as_array().unwrap().len(), heat), (7, 10));
-        assert_eq!(
-            v["conversation"],
-            json!({"wxid_pal": {"initiated": 2, "received": 2}})
-        );
-        assert_eq!(
-            v["response"],
-            json!({}),
+        assert_eq!(v.heatmap.iter().flatten().sum::<i64>(), 10);
+        assert_eq!(v.sessions.len(), 1);
+        assert_eq!(rounds(&v, "wxid_pal"), Some((2, 2)));
+        assert!(
+            replies(&v).is_empty(),
             "3 replies is below the 10-reply floor"
         );
         assert_eq!(
-            v["topPhrases"],
-            json!([{"phrase": "ok", "count": 3}]),
+            v.phrases,
+            phrases(&[("ok", 3)]),
             "only my phrases, seen at least twice"
         );
-        assert_eq!(
-            (
-                v["streak"]["sessionId"].clone(),
-                v["streak"]["days"].clone()
-            ),
-            (json!("wxid_pal"), json!(3))
-        );
+        assert_eq!(streak(&v), Some(("wxid_pal", 3)));
+        let days = &v.streak.as_ref().unwrap().streak;
+        assert!(days.start < days.end);
         assert!(
-            v["streak"]["startDate"].as_str().unwrap() < v["streak"]["endDate"].as_str().unwrap()
+            v.sessions.iter().all(|s| s.in_peak == 0),
+            "no peak window asked for"
         );
-        assert_eq!(v["peakDay"], json!({}), "no peak window asked for");
-        assert!(v["midnight"]
-            .as_object()
-            .unwrap()
-            .values()
-            .all(|n| n.as_i64().unwrap() <= 10));
+        assert!(v.sessions.iter().all(|s| s.midnight <= 10));
 
         let peak = a
             .annual_report_extras(&ids(&["wxid_pal"]), 0, 0, T0, T0 + 100)
             .unwrap();
-        assert_eq!(peak["peakDay"], json!({"wxid_pal": 4}));
+        assert_eq!(peak.sessions[0].in_peak, 4);
         let ranged = a
             .annual_report_extras(&ids(&["wxid_pal"]), T0 + DAY, 0, 0, 0)
             .unwrap();
-        assert_eq!(
-            ranged["conversation"],
-            json!({"wxid_pal": {"initiated": 1, "received": 1}})
-        );
+        assert_eq!(rounds(&ranged, "wxid_pal"), Some((1, 1)));
         let none = a
             .annual_report_extras(&ids(&["nobody"]), 0, 0, 0, 0)
             .unwrap();
-        assert!(
-            none.get("streak").is_none()
-                && none["conversation"] == json!({})
-                && none["topPhrases"] == json!([])
-        );
+        assert!(none.streak.is_none() && none.sessions.is_empty() && none.phrases.is_empty());
     }
 
     #[test]
@@ -441,24 +453,15 @@ mod tests {
                 ],
             )],
         );
-        let mine = json!([{"phrase": "吃过了", "count": 3}]);
+        let mine = phrases(&[("吃过了", 3)]);
         let extras = a
             .annual_report_extras(&ids(&["wxid_pal"]), 0, 0, 0, 0)
             .unwrap();
-        assert_eq!(
-            extras["topPhrases"], mine,
-            "my replies, not the quoted messages"
-        );
+        assert_eq!(extras.phrases, mine, "my replies, not the quoted messages");
         let dual = a.dual_report_stats("wxid_pal", 0, 0).unwrap();
-        assert_eq!(dual["myPhrases"], mine);
-        assert_eq!(
-            dual["friendPhrases"],
-            json!([{"phrase": "好的呀", "count": 2}])
-        );
-        assert_eq!(
-            dual["counts"]["words"], 3,
-            "only text messages count their words"
-        );
+        assert_eq!(dual.my_phrases, mine);
+        assert_eq!(dual.friend_phrases, phrases(&[("好的呀", 2)]));
+        assert_eq!(dual.words, 3, "only text messages count their words");
     }
 
     #[test]
@@ -496,27 +499,21 @@ mod tests {
         let v = a
             .annual_report_extras(&ids(&["wxid_slow", "wxid_fast"]), 0, 0, 0, 0)
             .unwrap();
-        assert_eq!(
-            v["response"],
-            json!({"wxid_fast": {"count": 10, "avg": 30.0}})
-        );
-        assert_eq!(
-            v["conversation"]["wxid_fast"],
-            json!({"initiated": 0, "received": 10})
-        );
+        let fast = Replies {
+            count: 10,
+            seconds: 300,
+        };
+        assert_eq!(replies(&v), [("wxid_fast", fast)]);
+        assert!((fast.average() - 30.0).abs() < f64::EPSILON);
+        assert_eq!(rounds(&v, "wxid_fast"), Some((0, 10)));
         // wxid_slow 跨 2 天；wxid_fast 最多跨 2 天（18 小时），而 slow 排在前面，所以取 slow
-        assert_eq!(
-            (
-                v["streak"]["sessionId"].clone(),
-                v["streak"]["days"].clone()
-            ),
-            (json!("wxid_slow"), json!(2))
-        );
+        assert_eq!(streak(&v), Some(("wxid_slow", 2)));
         let tie = a
             .annual_report_extras(&ids(&["wxid_fast", "wxid_slow"]), 0, T0 + 2 * 3_600, 0, 0)
             .unwrap();
         assert_eq!(
-            tie["streak"]["sessionId"], "wxid_fast",
+            streak(&tie).map(|s| s.0),
+            Some("wxid_fast"),
             "a tie keeps the first session"
         );
     }

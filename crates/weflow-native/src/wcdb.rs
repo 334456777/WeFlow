@@ -17,7 +17,9 @@ use crate::db::Account;
 use crate::media::VoiceRequest;
 use crate::msg::{MessageCursor, Order};
 use crate::msg_row::{Columns, MsgRow};
+use crate::report::{AnnualExtras, DualReportStats};
 use crate::session::Session;
+use crate::sns::{AnnualSns, SnsCounts};
 use crate::stats::{
     GroupStats, MessageStats, SessionTotal, SessionTypeStats, TableStats, TimeRange,
 };
@@ -481,7 +483,12 @@ impl Wcdb {
     }
 
     /// 与 `session_id` 的聊天在 `begin` 到 `end` 之间的双人报告统计（见 [`Account::dual_report_stats`]）。
-    pub fn dual_report_stats(&self, session_id: &str, begin: i32, end: i32) -> Result<Value> {
+    pub fn dual_report_stats(
+        &self,
+        session_id: &str,
+        begin: i32,
+        end: i32,
+    ) -> Result<DualReportStats> {
         self.account()?
             .dual_report_stats(session_id, i64::from(begin), i64::from(end))
     }
@@ -513,23 +520,23 @@ impl Wcdb {
 
     /// 账号所有者在 `begin` 到 `end` 之间的朋友圈：动态及其类型、给这些动态点赞最多的人，
     /// 以及所有者点赞最多的是谁（见 [`Account::sns_annual_stats`]）。
-    pub fn sns_annual_stats(&self, begin: i32, end: i32) -> Result<Value> {
+    pub fn sns_annual_stats(&self, begin: i32, end: i32) -> Result<AnnualSns> {
         self.account()?
             .sns_annual_stats(i64::from(begin), i64::from(end))
     }
 
     /// 发过朋友圈的人，最近发过的在前（见 [`Account::sns_usernames`]）。
-    pub fn sns_usernames(&self) -> Result<Value> {
+    pub fn sns_usernames(&self) -> Result<Vec<String>> {
         self.account()?.sns_usernames()
     }
 
-    /// 每个发布者的 `{ username: posts }`（见 [`Account::sns_post_counts`]）。
-    pub fn sns_post_counts(&self) -> Result<Value> {
+    /// 每个发布者的动态数，以用户名为键（见 [`Account::sns_post_counts`]）。
+    pub fn sns_post_counts(&self) -> Result<BTreeMap<String, i64>> {
         self.account()?.sns_post_counts()
     }
 
-    /// 朋友圈的 `{ total_posts, total_friends, my_posts }`（见 [`Account::sns_export_stats`]）。
-    pub fn sns_export_stats(&self, my_wxid: Option<&str>) -> Result<Value> {
+    /// 朋友圈的动态数、发过动态的人数，以及 `my_wxid` 的动态数（见 [`Account::sns_export_stats`]）。
+    pub fn sns_export_stats(&self, my_wxid: Option<&str>) -> Result<SnsCounts> {
         self.account()?.sns_export_stats(my_wxid)
     }
 
@@ -626,7 +633,7 @@ impl Wcdb {
         end: i32,
         peak_begin: i32,
         peak_end: i32,
-    ) -> Result<Value> {
+    ) -> Result<AnnualExtras> {
         self.account()?.annual_report_extras(
             &distinct_usernames(session_ids),
             i64::from(begin),

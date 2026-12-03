@@ -167,6 +167,15 @@ pub struct PhraseCount {
     pub count: i64,
 }
 
+impl From<weflow_native::report::Phrase> for PhraseCount {
+    fn from(phrase: weflow_native::report::Phrase) -> Self {
+        Self {
+            phrase: phrase.text,
+            count: phrase.count,
+        }
+    }
+}
+
 /// 一个表情和它被发了几次。
 #[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct EmojiCount {
