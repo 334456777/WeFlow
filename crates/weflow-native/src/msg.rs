@@ -7,6 +7,7 @@ use md5::{Digest, Md5};
 use serde_json::Value;
 
 use crate::db::Account;
+use crate::msg_row::{self, sort_key, time_seq, SortKey};
 
 mod counts;
 mod cursor;
@@ -48,9 +49,10 @@ fn sort_keys(keys: &mut [Key], order: Order) {
     }
 }
 
-/// 最新在前时键的顺序：按排序键降序，相同的键按分片号升序。
+/// 最新在前时键的顺序（见 [`msg_row::newest_first`]）。
 fn newest_first(a: &Key, b: &Key) -> std::cmp::Ordering {
-    (b.0, b.1, b.2).cmp(&(a.0, a.1, a.2)).then(a.3.cmp(&b.3))
+    let split = |k: &Key| ((k.0, k.1, k.2), k.3);
+    msg_row::newest_first(&split(a), &split(b))
 }
 
 /// 游标的发送者筛选：第一项判断一个用户名是否符合，第二项为真时同时保留账号所有者自己的消息。
@@ -138,14 +140,14 @@ impl MsgPos {
     /// 所以从这里往后翻页既不跳过也不重复消息（#242）。
     pub fn at_time(seconds: i64) -> Self {
         Self {
-            sort_seq: seconds.saturating_mul(1000),
+            sort_seq: time_seq(seconds),
             create_time: seconds,
             local_id: i64::MIN,
             shard: 0,
         }
     }
 
-    fn key(&self) -> (i64, i64, i64) {
+    fn key(&self) -> SortKey {
         (self.sort_seq, self.create_time, self.local_id)
     }
 }
@@ -177,17 +179,17 @@ fn typed_row_key(
     sort_seq: rusqlite::types::ValueRef<'_>,
     create_time: rusqlite::types::ValueRef<'_>,
     local_id: rusqlite::types::ValueRef<'_>,
-) -> Option<(i64, i64, i64)> {
+) -> Option<SortKey> {
     use rusqlite::types::ValueRef;
     let (ValueRef::Integer(create), ValueRef::Integer(local_id)) = (create_time, local_id) else {
         return None;
     };
     let seq = match sort_seq {
-        ValueRef::Integer(0) | ValueRef::Null => create * 1000,
+        ValueRef::Null => 0,
         ValueRef::Integer(seq) => seq,
         _ => return None,
     };
-    Some((seq, create, local_id))
+    Some(sort_key(seq, create, local_id))
 }
 
 /// `biz_message_<n>.db`（保存公众号和服务通知的消息）的编号从这里开始：只凭编号区分消息所在的数据库，

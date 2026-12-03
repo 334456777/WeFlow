@@ -6,10 +6,12 @@ use super::typed_row_key;
 use super::MsgPos;
 use super::{MsgTable, PageFrom, Ties};
 use crate::db::Account;
-use crate::msg_row::{Columns, MsgRow};
+use crate::msg_row::{
+    newest_first, time_seq, Columns, MsgRow, SortKey, TIME_SEQ_SQL, UNSEQUENCED_SQL,
+};
 
 /// 行的排序键（见 [`MsgPos`]）和所在消息库的分片号。
-type ShardKey = ((i64, i64, i64), u32);
+type ShardKey = (SortKey, u32);
 
 /// [`Account::messages`] 在会话中靠后的一页从哪里开始。
 pub(super) enum OffsetPosition {
@@ -30,11 +32,12 @@ impl Account {
         let order = "order by m.sort_seq desc, m.create_time desc, m.local_id desc limit ?1";
         let floor = if floor { "m.sort_seq >= ?2 and " } else { "" };
         let indexed = format!("where {floor}m.sort_seq <> 0 {order}");
-        // 没有 sort_seq 的行按 create_time * 1000 排序（见 [`MsgPos`]），它们的 sort_seq 低于任何 floor，所以另外读取
-        let unsequenced = "where (m.sort_seq is null or m.sort_seq = 0) \
-                           order by m.create_time desc, m.local_id desc limit ?1";
+        // 没有 sort_seq 的行按发送时间排序（见 [`MsgPos`]），它们的 sort_seq 低于任何 floor，所以另外读取
+        let unsequenced = format!(
+            "where {UNSEQUENCED_SQL} order by m.create_time desc, m.local_id desc limit ?1"
+        );
         match columns {
-            None => Self::select_both_sql(t, &indexed, unsequenced),
+            None => Self::select_both_sql(t, &indexed, &unsequenced),
             Some(columns) => {
                 let table = &t.table;
                 format!(
@@ -80,8 +83,7 @@ impl Account {
         let Some(mut tied) = self.tied_keys(tables, first)? else {
             return Ok(OffsetPosition::Unusual);
         };
-        // 列表的顺序：最新的键在前，相同的键按分片号升序
-        tied.sort_unstable_by(|(a, sa), (b, sb)| b.cmp(a).then(sa.cmp(sb)));
+        tied.sort_unstable_by(newest_first);
         let above = firsts.partition_point(|&f| f > first);
         // 读出的键相同的行比排名时少：两次读取之间表发生了变化
         let Some(&((sort_seq, create_time, local_id), shard)) = tied.get(offset - 1 - above) else {
@@ -104,13 +106,13 @@ impl Account {
             "select sort_seq from \"{table}\" where sort_seq <> 0 order by sort_seq desc limit ?1"
         );
         let unsequenced = format!(
-            "select create_time from \"{table}\" where sort_seq is null or sort_seq = 0 \
-             order by create_time desc, local_id desc limit ?1"
+            "select m.create_time from \"{table}\" m where {UNSEQUENCED_SQL} \
+             order by m.create_time desc, m.local_id desc limit ?1"
         );
         self.with_db(&t.db, |conn| {
             // 每次重试都用新的向量：过期的快照不会留下不完整或重复的键。
             let mut firsts = Vec::new();
-            for (sql, scale) in [(&sequenced, 1), (&unsequenced, 1000)] {
+            for (sql, by_time) in [(&sequenced, false), (&unsequenced, true)] {
                 let mut stmt = conn
                     .prepare(sql)
                     .with_context(|| format!("bad query: {sql}"))?;
@@ -119,7 +121,7 @@ impl Account {
                     let rusqlite::types::ValueRef::Integer(v) = row.get_ref(0)? else {
                         return Ok(None);
                     };
-                    firsts.push(v * scale);
+                    firsts.push(if by_time { time_seq(v) } else { v });
                 }
             }
             Ok(Some(firsts))
@@ -133,8 +135,8 @@ impl Account {
             let table = &t.table;
             let sql = format!(
                 "select sort_seq, create_time, local_id from \"{table}\" where sort_seq = ?1 and sort_seq <> 0 \
-                 union all select sort_seq, create_time, local_id from \"{table}\" \
-                 where (sort_seq is null or sort_seq = 0) and create_time * 1000 = ?1"
+                 union all select m.sort_seq, m.create_time, m.local_id from \"{table}\" m \
+                 where {UNSEQUENCED_SQL} and {TIME_SEQ_SQL} = ?1"
             );
             let read = self.with_db(&t.db, |conn| {
                 let mut found = Vec::new();
@@ -187,7 +189,7 @@ impl Account {
                 None => self.read_rows(t, &sql, &[&want])?,
             });
         }
-        rows.sort_by_key(|r| std::cmp::Reverse(r.key()));
+        rows.sort_by(MsgRow::newest_first);
         let it = rows.into_iter().skip(offset);
         Ok(if limit == 0 {
             it.collect()
@@ -235,14 +237,14 @@ impl Account {
                 (false, _, false) => ">",
             };
             let bound = if older { "<=" } else { ">=" };
-            // 有 sort_seq 的行经它的索引读取；少数没有 sort_seq 的行按 create_time * 1000 排序
+            // 有 sort_seq 的行经它的索引读取；少数没有 sort_seq 的行按发送时间排序
             let indexed = format!(
                 "where m.sort_seq {bound} ?1 and m.sort_seq <> 0 and (m.sort_seq, m.create_time, m.local_id) {cmp} (?1, ?2, ?3) \
                  order by m.sort_seq {dir}, m.create_time {dir}, m.local_id {dir} limit ?4"
             );
             let unsequenced = format!(
-                "where (m.sort_seq is null or m.sort_seq = 0) \
-                 and (m.create_time * 1000, m.create_time, m.local_id) {cmp} (?1, ?2, ?3) \
+                "where {UNSEQUENCED_SQL} \
+                 and ({TIME_SEQ_SQL}, m.create_time, m.local_id) {cmp} (?1, ?2, ?3) \
                  order by m.create_time {dir}, m.local_id {dir} limit ?4"
             );
             let page = self.read_rows(
@@ -252,8 +254,7 @@ impl Account {
             )?;
             rows.extend(page);
         }
-        // 列表的顺序：最新的键在前，相同的键按分片号升序
-        rows.sort_by(|a, b| b.key().cmp(&a.key()).then(a.shard.cmp(&b.shard)));
+        rows.sort_by(MsgRow::newest_first);
         if !older {
             // 离这个位置最近的较新的行在末尾
             // `want` 为负数时保留全部的行
@@ -340,8 +341,8 @@ impl Account {
                 .join(", ");
             parts.push(format!(
                 "select * from (select * from \"{table}\" m where m.local_type in ({types}) \
-                 and (m.sort_seq is null or m.sort_seq = 0) and m.create_time * 1000 >= ?5 \
-                 and (m.create_time * 1000, m.create_time, m.local_id) {cmp} (?1, ?2, ?3){sent} \
+                 and {UNSEQUENCED_SQL} and {TIME_SEQ_SQL} >= ?5 \
+                 and ({TIME_SEQ_SQL}, m.create_time, m.local_id) {cmp} (?1, ?2, ?3){sent} \
                  order by m.create_time desc, m.local_id desc limit ?4)"
             ));
             let sql = format!(
@@ -362,7 +363,7 @@ impl Account {
             )?;
             rows.extend(page);
         }
-        rows.sort_by(|a, b| b.key().cmp(&a.key()).then(a.shard.cmp(&b.shard)));
+        rows.sort_by(MsgRow::newest_first);
         if let Ok(limit) = usize::try_from(limit) {
             rows.truncate(limit);
         }
@@ -517,6 +518,64 @@ mod tests {
         assert_eq!(MsgPos::parse(&pos(&all[3]).token()), Some(pos(&all[3])));
         assert_eq!(MsgPos::parse("1.2.3"), None);
         assert_eq!(MsgPos::parse("1.2.3.4.5"), None);
+    }
+
+    /// 没有 `sort_seq` 的行按 `create_time` 排，损坏的时间换算成毫秒会溢出：按偏移、按位置和按类型的页，
+    /// 仍与读出全部的行再排序相同，不重不漏（#1596）。
+    #[test]
+    fn pages_are_exact_when_the_send_time_does_not_fit_in_milliseconds() {
+        let row = |id: i64, seq: &str, create: i64| (id, seq.to_string(), create.to_string());
+        let shard = vec![
+            row(1, "null", i64::MAX),
+            row(2, "0", i64::MAX / 2),
+            row(3, "null", i64::MIN + 1),
+            row(4, "0", i64::MIN / 2),
+            row(5, "null", T0),
+            row(6, &(T0 * 1000 + 1).to_string(), T0),
+        ];
+        // 第二个数据库里有键相同的行
+        let (_dir, acct) = keyed_account("overflow", &[shard.clone(), shard]);
+        let tables = acct.message_tables("wxid_bob").unwrap();
+        let every = acct.newest_rows(&tables, 0, 0).unwrap();
+        let contents = |rows: &[MsgRow]| rows.iter().map(|r| r.content.clone()).collect::<Vec<_>>();
+        assert_eq!(
+            contents(&every),
+            ["0:1", "1:1", "0:2", "1:2", "0:6", "1:6", "0:5", "1:5", "0:4", "1:4", "0:3", "1:3"]
+        );
+        for limit in 0..4 {
+            for offset in 0..=12 {
+                assert_eq!(
+                    acct.messages("wxid_bob", limit as i32, offset as i32)
+                        .unwrap(),
+                    acct.newest_rows(&tables, offset, limit).unwrap(),
+                    "limit {limit} offset {offset}"
+                );
+            }
+        }
+        for (at, r) in every.iter().enumerate() {
+            let page = |from| acct.messages_from("wxid_bob", 0, from).unwrap();
+            assert_eq!(
+                page(PageFrom::Before(r.pos()))[..],
+                every[at + 1..],
+                "before {at}"
+            );
+            assert_eq!(
+                page(PageFrom::After(r.pos()))[..],
+                every[..at],
+                "after {at}"
+            );
+            let typed = |ties| {
+                acct.typed_before(&tables, &[1], Some((r.pos(), ties)), (0, 0), i64::MIN, -1)
+                    .unwrap()
+            };
+            let first = |ties| every.partition_point(|e| (e.key(), ties) > (r.key(), false));
+            assert_eq!(typed(Ties::None)[..], every[first(true)..], "typed {at}");
+            assert_eq!(
+                typed(Ties::All)[..],
+                every[first(false)..],
+                "typed with ties {at}"
+            );
+        }
     }
 
     #[test]

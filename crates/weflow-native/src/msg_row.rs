@@ -40,15 +40,34 @@ pub(crate) struct RowContext<'a> {
     pub(crate) observe: &'a dyn Fn(Anomaly),
 }
 
-/// 聊天窗口中的排序键 `(sort_seq, create_time, local_id)`：没有 `sort_seq`（0）的消息按 `create_time * 1000` 排。
-pub(crate) fn sort_key(sort_seq: i64, create_time: i64, local_id: i64) -> (i64, i64, i64) {
-    // 换算成毫秒会溢出的时间饱和到它所在的一端，与 SQLite 溢出成 REAL 后的排序一致
+/// 聊天窗口中的排序键 `(sort_seq, create_time, local_id)`。
+pub(crate) type SortKey = (i64, i64, i64);
+
+/// 消息的排序键：没有 `sort_seq`（0）的消息按发送时间排（[`time_seq`]）。
+pub(crate) fn sort_key(sort_seq: i64, create_time: i64, local_id: i64) -> SortKey {
     let seq = if sort_seq == 0 {
-        create_time.saturating_mul(1000)
+        time_seq(create_time)
     } else {
         sort_seq
     };
     (seq, create_time, local_id)
+}
+
+/// 没有 `sort_seq` 的消息排序键的第一部分：毫秒的发送时间。损坏的时间换算会溢出，饱和到它所在的一端。
+pub(crate) fn time_seq(create_time: i64) -> i64 {
+    create_time.saturating_mul(1000)
+}
+
+/// SQL 中消息表 `m` 的行没有 `sort_seq` 的条件：它们在 `sort_seq` 索引里不在自己的位置，另外读取。
+pub(crate) const UNSEQUENCED_SQL: &str = "(m.sort_seq is null or m.sort_seq = 0)";
+
+/// SQL 中消息表 `m` 的 [`time_seq`]。SQLite 的整数乘法溢出时得到 REAL，所以同样收到 `i64` 的两端之间。
+pub(crate) const TIME_SEQ_SQL: &str =
+    "max(min(m.create_time * 1000, 9223372036854775807), -9223372036854775808)";
+
+/// 最新在前时的先后：按排序键降序，相同的键按第二项（分片号、列出的序号等）升序。
+pub(crate) fn newest_first<S: Ord>(a: &(SortKey, S), b: &(SortKey, S)) -> std::cmp::Ordering {
+    b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1))
 }
 
 /// 一条消息行（见模块的说明）。
@@ -270,9 +289,8 @@ impl MsgRow {
         Ok(read)
     }
 
-    /// 聊天窗口中的排序键 `(sort_seq, create_time, local_id)`：没有 `sort_seq`（null 或 0）的行按
-    /// `create_time * 1000` 排，缺失的整数算作 0。
-    pub(crate) fn key(&self) -> (i64, i64, i64) {
+    /// 行的排序键（见 [`sort_key`]），缺失的整数算作 0。
+    pub(crate) fn key(&self) -> SortKey {
         sort_key(
             self.sort_seq.unwrap_or(0),
             self.create_time.unwrap_or(0),
@@ -284,6 +302,12 @@ impl MsgRow {
     /// 与按 [`Order::OldestFirst`](crate::msg::Order::OldestFirst) 读取的游标相同。
     pub fn oldest_first(&self, other: &Self) -> std::cmp::Ordering {
         (self.key(), self.shard).cmp(&(other.key(), other.shard))
+    }
+
+    /// 两行在聊天窗口中从新到旧的先后：按排序键降序，排序键相同的按分片号升序，
+    /// 与按 [`Order::NewestFirst`](crate::msg::Order::NewestFirst) 读取的游标相同。
+    pub(crate) fn newest_first(&self, other: &Self) -> std::cmp::Ordering {
+        newest_first(&(self.key(), self.shard), &(other.key(), other.shard))
     }
 
     /// 按原值取的 `(local_id, sort_seq)`，缺失时为 0：微信的搜索索引用它标识一条消息。
