@@ -2,9 +2,27 @@
 
 use weflow_core::error::{AppError, AppResult};
 
-/// `answer` 是否表示同意：只有 `y` 或 `yes`，不分大小写，前后的空白不算。
-fn is_yes(answer: &str) -> bool {
-    matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")
+/// 对一个是否的提问的回答。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Reply {
+    /// `y` 或 `yes`。
+    Yes,
+    /// 其他的文字，或者没有回答（输入已经结束）。
+    No,
+    /// 直接按 Enter。
+    Enter,
+}
+
+impl Reply {
+    /// 读到的一行 `answer`（读到结尾、一个字符也没有时为空字符串）表示的回答：不分大小写，前后的空白不算。
+    fn of(answer: &str) -> Self {
+        match answer.trim().to_ascii_lowercase().as_str() {
+            "y" | "yes" => Self::Yes,
+            // 空行才是按了 Enter，什么也没读到是输入已经结束
+            "" if !answer.is_empty() => Self::Enter,
+            _ => Self::No,
+        }
+    }
 }
 
 /// 能否向用户提问：stdin 和 stderr 都是终端时才能。
@@ -16,26 +34,31 @@ pub(crate) fn can_ask() -> bool {
 /// 在 stderr 上写出 `question`，从 stdin 读取回答：只有 `y` 或 `yes` 算同意，其他回答（包括直接按 Enter）都算不同意。
 /// 读不到回答时返回运行时错误。
 pub(crate) fn ask_yes(question: &str) -> AppResult<bool> {
-    ask_yes_on(
+    Ok(ask(question)? == Reply::Yes)
+}
+
+/// 在 stderr 上写出 `question`，从 stdin 读取回答。读不到回答时返回运行时错误。
+pub(crate) fn ask(question: &str) -> AppResult<Reply> {
+    ask_on(
         question,
         &mut std::io::stderr(),
         &mut std::io::stdin().lock(),
     )
 }
 
-/// [`ask_yes`]：在 `out` 上写出 `question`，从 `answers` 读一行回答。
-fn ask_yes_on(
+/// [`ask`]：在 `out` 上写出 `question`，从 `answers` 读一行回答。
+fn ask_on(
     question: &str,
     out: &mut impl std::io::Write,
     answers: &mut impl std::io::BufRead,
-) -> AppResult<bool> {
+) -> AppResult<Reply> {
     let _ = out.write_all(question.as_bytes());
     let _ = out.flush();
     let mut answer = String::new();
     answers
         .read_line(&mut answer)
         .map_err(|e| AppError::runtime(format!("failed to read the answer: {e}")))?;
-    Ok(is_yes(&answer))
+    Ok(Reply::of(&answer))
 }
 
 /// `1536` → `1.5 KB`：按 1024 进位，小于 10 时保留一位小数。
@@ -101,12 +124,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_y_or_yes_confirms() {
+    fn only_y_or_yes_confirms_and_a_blank_line_is_told_apart() {
         for answer in ["y\n", "Y\n", "yes\r\n", " YES "] {
-            assert!(is_yes(answer), "{answer:?}");
+            assert_eq!(Reply::of(answer), Reply::Yes, "{answer:?}");
         }
-        for answer in ["\n", "", "n\n", "N", "no", "ye", "yy", "是"] {
-            assert!(!is_yes(answer), "{answer:?}");
+        for answer in ["\n", "\r\n", "  \n"] {
+            assert_eq!(Reply::of(answer), Reply::Enter, "{answer:?}");
+        }
+        for answer in ["", "n\n", "N", "no", "ye", "yy", "是"] {
+            assert_eq!(Reply::of(answer), Reply::No, "{answer:?}");
         }
     }
 
@@ -117,13 +143,17 @@ mod tests {
         let ask = |input: &[u8]| {
             let mut out = Vec::new();
             let mut answers = input;
-            let agreed = ask_yes_on("Remove them? ", &mut out, &mut answers).unwrap();
-            (String::from_utf8(out).unwrap(), agreed, answers.len())
+            let reply = ask_on("Remove them? ", &mut out, &mut answers).unwrap();
+            (String::from_utf8(out).unwrap(), reply, answers.len())
         };
-        assert_eq!(ask(b"y\nmore\n"), ("Remove them? ".to_string(), true, 5));
-        assert!(ask(b"Yes\r\n").1);
-        for refused in [&b"\n"[..], b"no\ny\n", b""] {
-            assert!(!ask(refused).1, "{refused:?}");
+        assert_eq!(
+            ask(b"y\nmore\n"),
+            ("Remove them? ".to_string(), Reply::Yes, 5)
+        );
+        assert_eq!(ask(b"Yes\r\n").1, Reply::Yes);
+        assert_eq!(ask(b"\n").1, Reply::Enter);
+        for refused in [&b"no\ny\n"[..], b""] {
+            assert_eq!(ask(refused).1, Reply::No, "{refused:?}");
         }
 
         /// 读取总是失败的输入。
@@ -133,8 +163,7 @@ mod tests {
                 Err(std::io::Error::other("the terminal went away"))
             }
         }
-        let err =
-            ask_yes_on("?", &mut Vec::new(), &mut std::io::BufReader::new(Broken)).unwrap_err();
+        let err = ask_on("?", &mut Vec::new(), &mut std::io::BufReader::new(Broken)).unwrap_err();
         assert_eq!(err.code, "runtime_error");
         assert!(
             err.message.contains("the terminal went away"),

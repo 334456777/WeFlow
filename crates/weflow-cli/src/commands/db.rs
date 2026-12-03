@@ -12,7 +12,7 @@ use weflow_core::services::ServiceHub;
 use weflow_core::unrecognized::describe;
 use weflow_core::unrecognized::report::report_here;
 
-use crate::unrecognized::{report_text, summary_of};
+use crate::unrecognized::{report_text, summary_of, Link};
 use crate::VERSION;
 
 #[derive(Args, Debug)]
@@ -47,12 +47,9 @@ pub(crate) enum DbSubcommand {
 #[derive(Args, Debug)]
 pub(crate) struct CheckArgs {
     /// Also write a report of what is not recognized, for a GitHub issue, and a link that opens a new issue filled in
-    /// with it. Nothing is sent
+    /// with it; in a terminal, asks whether to open the link instead of writing it. Nothing is sent
     #[arg(long)]
     pub(crate) report: bool,
-    /// Open the link of --report in the default browser, for you to read and submit there
-    #[arg(long, requires = "report")]
-    open: bool,
 }
 
 /// 运行 `db` 中不是读取的子命令（`db scan`、`db check`、`db unrecognized`）；其余的由 `read_of` 作为读取运行。
@@ -67,23 +64,11 @@ pub(crate) fn handle_db(command: &DbCommand, hub: &ServiceHub) -> AppResult<Valu
     }
 }
 
-/// `db check`：要求了报告时附上报告，要求打开时在浏览器中打开它的链接。
+/// `db check`：要求了报告时附上报告。
 fn check(args: &CheckArgs, hub: &ServiceHub) -> AppResult<DbCheck> {
     let mut checked = hub.db_check()?;
     if args.report {
         checked.report = report_here(&checked.items, VERSION);
-    }
-    if let Some(report) = checked.report.as_ref().filter(|_| args.open) {
-        if let Err(err) = crate::browser::open(&report.url) {
-            weflow_core::output::warn(&format!(
-                "{}\n{}",
-                tr(
-                    "cannot open the browser; open the link of the report yourself",
-                    "打不开浏览器，请自己打开报告的链接",
-                ),
-                weflow_core::render::reason_line(&err.to_string())
-            ));
-        }
     }
     Ok(checked)
 }
@@ -112,7 +97,7 @@ pub(crate) fn check_summary(data: &Value, paint: Paint) -> Option<String> {
     }
     out.push_str(&items_text(&check.items, paint));
     if let Some(report) = &check.report {
-        out.push_str(&report_text(report, paint));
+        out.push_str(&report_text(report, Link::of_run(), paint));
     }
     Some(out)
 }
@@ -131,7 +116,8 @@ pub(crate) fn unrecognized_summary(data: &Value, paint: Paint) -> Option<String>
     }
     let mut out = items_text(&summary.items, paint);
     if let Some(report) = &summary.report {
-        out.push_str(&report_text(report, paint));
+        // 这里不问要不要打开，所以总是印出链接
+        out.push_str(&report_text(report, Link::Printed, paint));
     }
     Some(out)
 }

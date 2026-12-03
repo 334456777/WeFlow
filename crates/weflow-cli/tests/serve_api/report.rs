@@ -1,4 +1,5 @@
-//! 未识别项的报告（#1533）：`db check --report` 和 `--open`，命令结束时的提示，以及服务的 `db unrecognized`。
+//! 未识别项的报告（#1533）：`db check --report` 和它问要不要打开的链接，命令结束时的提示，以及服务的
+//! `db unrecognized`。
 //! 输出里都没有账号的数据。
 
 use std::path::Path;
@@ -98,7 +99,7 @@ fn a_check_writes_a_report_and_its_link() {
     let (text, stderr) = run(&home, "en", &["db", "check", "--report"]);
     assert_eq!(stderr, "");
     let (_, rest) = text
-        .split_once("\nReport, without chat data; read it before you submit it:\n\n")
+        .split_once("\nBody of the report, for you to submit to GitHub issues:\n\n")
         .unwrap();
     let (printed, link) = rest
         .split_once(
@@ -113,7 +114,7 @@ fn a_check_writes_a_report_and_its_link() {
     assert_no_account_data(&text);
     assert_no_account_data(&decoded(text.lines().last().unwrap()));
     for part in [
-        "报告，不含聊天数据，提交之前可以先看一遍：",
+        "以下是报告正文，由你提交到 GitHub issues：",
         "| `appType 999` | app 消息类型 999，显示为「链接消息」 | 2 | `appmsg` `msg` `title` `type` |",
         "打开后填好报告的 GitHub issue 链接，由你在浏览器里提交：",
     ] {
@@ -121,12 +122,12 @@ fn a_check_writes_a_report_and_its_link() {
     }
 }
 
-/// 没有未识别项时没有报告，也没有提示；`--open` 要和 `--report` 一起给。
+/// 没有未识别项时没有报告，也没有提示。
 #[test]
 fn there_is_no_report_without_unrecognized_content() {
     let root = temp_root("report-nothing");
     let home = account_home(&root);
-    let (exit, stdout, stderr) = run_cli(&home, &["--json", "db", "check", "--report", "--open"]);
+    let (exit, stdout, stderr) = run_cli(&home, &["--json", "db", "check", "--report"]);
     assert_eq!((exit, stderr.as_str()), (0, ""), "{stdout}");
     let doc: Value = serde_json::from_str(&stdout).unwrap();
     assert_eq!(doc["data"]["items"], json!([]));
@@ -137,58 +138,155 @@ fn there_is_no_report_without_unrecognized_content() {
     // stderr 上另有视图的附注
     let (_, stderr) = run(&home, "en", &["chat", "sessions"]);
     assert!(!stderr.contains("db check --report"), "{stderr}");
-
-    let (exit, _, stderr) = run_cli(&home, &["db", "check", "--open"]);
-    assert_eq!(exit, 2);
-    assert!(stderr.contains("--report"), "{stderr}");
 }
 
-/// `--open` 把链接作为一个参数交给打开浏览器的程序，只打开一次；启动不了它时说明要自己打开，命令照样成功。
+/// [`on_terminal`] 中 stdout 在哪里。
+#[cfg(unix)]
+#[derive(Clone, Copy)]
+enum Stdout {
+    /// 与 stdin、stderr 在同一个终端上。
+    Terminal,
+    /// 被接走（如存进文件）。
+    Piped,
+}
+
+/// 在伪终端上运行 `cmd`（stdin 和 stderr 是终端，stdout 在 `stdout`），终端上先输入好 `answer`：
+/// （退出码，接走的 stdout，终端上显示的）。
+#[cfg(unix)]
+fn on_terminal(
+    mut cmd: std::process::Command,
+    stdout: Stdout,
+    answer: &str,
+) -> (i32, String, String) {
+    use std::io::{Read, Write};
+    use std::process::Stdio;
+
+    let (mut master, slave) = super::browser::open_terminal();
+    let copy = || Stdio::from(slave.try_clone().unwrap());
+    cmd.stdin(copy());
+    cmd.stdout(match stdout {
+        Stdout::Terminal => copy(),
+        Stdout::Piped => Stdio::piped(),
+    });
+    cmd.stderr(Stdio::from(slave));
+    let child = cmd.spawn().unwrap();
+    // 这里留着的从设备的副本随命令丢弃，命令结束后读主设备才会结束
+    drop(cmd);
+    let mut shown = master.try_clone().unwrap();
+    let reader = std::thread::spawn(move || {
+        let mut text = Vec::new();
+        let mut buf = [0u8; 4096];
+        // 命令结束后，Linux 上读主设备报错，macOS 上读到结尾
+        while let Ok(n @ 1..) = shown.read(&mut buf) {
+            text.extend_from_slice(&buf[..n]);
+        }
+        String::from_utf8_lossy(&text).into_owned()
+    });
+    master.write_all(answer.as_bytes()).unwrap();
+    let out = child.wait_with_output().unwrap();
+    drop(master);
+    (
+        out.status.code().unwrap_or(-1),
+        String::from_utf8(out.stdout).unwrap(),
+        reader.join().unwrap(),
+    )
+}
+
+/// `db check --report` 在终端上打印完报告后问要不要打开链接：同意时把链接作为一个参数交给打开浏览器的程序，
+/// 只打开一次；其他回答不打开，其中直接按 Enter 时显示链接。全在终端上时由提问代替打印链接，打不开浏览器时才印出来；
+/// stdout 被接走时照常写出链接，也照样问。启动不了打开浏览器的程序时说明要自己打开，命令照样成功。
+/// 不是终端、`--json`、没有要求报告或没有未识别项时不问，也不打开。
 #[cfg(unix)]
 #[test]
-fn the_link_is_opened_only_when_asked() {
+fn the_link_is_opened_only_when_the_user_agrees() {
     use super::browser::Opener;
     use std::time::{Duration, Instant};
 
+    const QUESTION: &str =
+        "Open the link filled in with this report in your browser? [y/n, Enter shows the link] ";
+    const REPORT: &[&str] = &["db", "check", "--report"];
+
     let root = temp_root("report-open");
     let home = home_with_unknown_types(&root);
-    let check = |opener: &Opener, args: &[&str]| -> Value {
-        let out = weflow(&home)
-            .envs(opener.env())
-            .args([&["--json", "db", "check", "--report"], args].concat())
-            .output()
-            .unwrap();
-        assert!(out.status.success());
-        serde_json::from_slice(&out.stdout).unwrap()
-    };
     let opener = Opener::new(&root, root.join("opened.txt"));
-    check(&opener, &[]);
+    let command = |home: &Path, args: &[&str]| {
+        let mut cmd = weflow(home);
+        cmd.env("NO_COLOR", "1").envs(opener.env()).args(args);
+        cmd
+    };
+
+    let (_, doc, _) = run_cli(&home, &["--json", "db", "check", "--report"]);
+    let doc: Value = serde_json::from_str(&doc).unwrap();
+    let link = doc["data"]["report"]["url"].as_str().unwrap();
+
+    // 不同意：不打开，全在终端上时没有印出链接。直接按 Enter：显示链接，也不打开
+    for (answer, shows) in [("n\n", false), ("yy\n", false), ("\n", true)] {
+        let (exit, _, shown) = on_terminal(command(&home, REPORT), Stdout::Terminal, answer);
+        assert_eq!(exit, 0, "{shown}");
+        // 每一部分只写一遍
+        for part in ["Not recognized:", "| `appType 999` |", QUESTION] {
+            assert_eq!(
+                shown.matches(part).count(),
+                1,
+                "{part}, {answer:?}: {shown}"
+            );
+        }
+        assert_eq!(shown.contains(link), shows, "{answer:?}: {shown}");
+        assert_eq!(shown.contains(NEW_ISSUE), shows, "{answer:?}: {shown}");
+        // stdout 被接走：链接写在里面，也照样问；按 Enter 时在终端上也显示，不再写进 stdout
+        let (exit, stdout, shown) = on_terminal(command(&home, REPORT), Stdout::Piped, answer);
+        assert_eq!(exit, 0, "{shown}");
+        let printed = stdout.lines().filter(|line| *line == link).count();
+        assert_eq!(printed, 1, "{answer:?}: {stdout}");
+        assert!(shown.contains(QUESTION), "{answer:?}: {shown}");
+        assert_eq!(shown.contains(link), shows, "{answer:?}: {shown}");
+    }
+    // 不是终端、`--json`、没有要求报告、没有未识别项：不问
+    let (_, stderr) = run(&home, "en", REPORT);
+    assert_eq!(stderr, "");
+    for args in [
+        &["--json", "db", "check", "--report"][..],
+        &["db", "check"][..],
+    ] {
+        let (exit, _, shown) = on_terminal(command(&home, args), Stdout::Terminal, "y\n");
+        assert_eq!(exit, 0, "{shown}");
+        assert!(!shown.contains(QUESTION), "{args:?}: {shown}");
+    }
+    let known = temp_root("report-open-nothing");
+    let nothing = account_home(&known);
+    let (exit, _, shown) = on_terminal(command(&nothing, REPORT), Stdout::Terminal, "y\n");
+    assert_eq!(exit, 0, "{shown}");
+    assert!(!shown.contains(QUESTION), "{shown}");
     std::thread::sleep(Duration::from_millis(500));
     assert_eq!(opener.opened(), Vec::<String>::new());
-    let doc = check(&opener, &["--open"]);
+
+    // 同意：打开一次，打开的就是报告的链接
+    let (exit, _, shown) = on_terminal(command(&home, REPORT), Stdout::Terminal, "y\n");
+    assert_eq!(exit, 0, "{shown}");
+    assert!(!shown.contains(NEW_ISSUE), "{shown}");
     let deadline = Instant::now() + Duration::from_secs(30);
     while opener.opened().is_empty() && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(50));
     }
-    assert_eq!(
-        opener.opened(),
-        [doc["data"]["report"]["url"].as_str().unwrap()]
-    );
+    assert_eq!(opener.opened(), [link]);
 
+    // 打不开浏览器：没有印过的链接随警告印出来，印过的不再印
     let empty = root.join("no-programs");
     std::fs::create_dir_all(&empty).unwrap();
-    let out = weflow(&home)
-        .env("PATH", &empty)
-        .args(["db", "check", "--report", "--open"])
-        .output()
-        .unwrap();
-    assert!(out.status.success());
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        stderr.contains("cannot open the browser; open the link of the report yourself"),
-        "{stderr}"
-    );
-    assert!(String::from_utf8_lossy(&out.stdout).contains(NEW_ISSUE));
+    let warning = "cannot open the browser; open the link of the report yourself";
+    let mut without = command(&home, REPORT);
+    without.env("PATH", &empty);
+    let (exit, _, shown) = on_terminal(without, Stdout::Terminal, "y\n");
+    assert_eq!(exit, 0, "{shown}");
+    assert!(shown.contains(warning), "{shown}");
+    assert!(shown.contains(link), "{shown}");
+    let mut without = command(&home, REPORT);
+    without.env("PATH", &empty);
+    let (exit, stdout, shown) = on_terminal(without, Stdout::Piped, "y\n");
+    assert_eq!(exit, 0, "{shown}");
+    assert!(shown.contains(warning), "{shown}");
+    assert!(!shown.contains(NEW_ISSUE), "{shown}");
+    assert!(stdout.contains(link), "{stdout}");
 }
 
 /// 别的命令遇到了未识别项时，结束时在 stderr 用一行提示，不论命令成不成功；stdout 不变。
@@ -297,7 +395,7 @@ fn a_server_sums_up_what_its_reads_commands_and_jobs_met() {
     assert_eq!(server.call("GET", read, "").status, 200);
     assert_eq!(counts(&summary(&server)), [8, 8]);
 
-    // 不是读取的方法，也没有 `/api/` 的路由；服务所在的电脑上不打开浏览器
+    // 不是读取的方法，也没有 `/api/` 的路由；服务所在的电脑上没有打开浏览器的参数
     assert_eq!(server.call("POST", "/db/unrecognized", "").status, 405);
     assert_eq!(server.call("GET", "/api/db/unrecognized", "").status, 404);
     let r = server.call("POST", "/db/check", r#"{"report":true,"open":true}"#);

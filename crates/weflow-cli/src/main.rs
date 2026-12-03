@@ -155,10 +155,19 @@ async fn main() -> ExitCode {
         views::Glyphs::Unicode
     };
     let code = match outcome {
-        Ok(Answer { data, names }) => answered(
-            print_response(&success(data), summary, view.as_ref(), &names, glyphs),
-            0,
-        ),
+        Ok(Answer { data, names }) => {
+            let link = data
+                .pointer("/report/url")
+                .and_then(Value::as_str)
+                .filter(|_| reports)
+                .map(str::to_string);
+            let written = print_response(&success(data), summary, view.as_ref(), &names, glyphs);
+            // 没有写出报告时不问要不要打开它
+            if let Some(link) = link.filter(|_| written.is_ok()) {
+                unrecognized::offer_to_open(&link);
+            }
+            answered(written, 0)
+        }
         Err(err) => {
             print_failure(&err);
             ExitCode::from(exit_status(err.exit_code))

@@ -61,8 +61,8 @@ impl Opener {
     }
 }
 
-/// 启动 `cmd`，它的 stderr 是一个新的伪终端；返回进程和它在终端上打印的 JSON 事件。
-pub(crate) fn spawn_on_terminal(mut cmd: Command) -> (Child, mpsc::Receiver<Value>) {
+/// 打开一个新的伪终端：（主设备，从设备）。
+pub(crate) fn open_terminal() -> (std::fs::File, OwnedFd) {
     let (mut master, mut slave) = (0, 0);
     // SAFETY: `openpty` 把新打开的主设备和从设备的描述符写进两个局部变量；名字、终端设置和窗口大小都不要，
     // 传空指针。
@@ -77,12 +77,17 @@ pub(crate) fn spawn_on_terminal(mut cmd: Command) -> (Child, mpsc::Receiver<Valu
     };
     assert_eq!(made, 0, "{}", std::io::Error::last_os_error());
     // SAFETY: 两个描述符刚由 `openpty` 打开，只归这里所有，各交给一个值管理。
-    let (mut master, slave) = unsafe {
+    unsafe {
         (
             std::fs::File::from_raw_fd(master),
             OwnedFd::from_raw_fd(slave),
         )
-    };
+    }
+}
+
+/// 启动 `cmd`，它的 stderr 是一个新的伪终端；返回进程和它在终端上打印的 JSON 事件。
+pub(crate) fn spawn_on_terminal(mut cmd: Command) -> (Child, mpsc::Receiver<Value>) {
+    let (mut master, slave) = open_terminal();
     let child = cmd.stderr(Stdio::from(slave)).spawn().unwrap();
     // 这里留着的从设备的副本随命令丢弃，服务结束后读主设备才会结束
     drop(cmd);
