@@ -11,7 +11,7 @@ use super::{
 use crate::cell::{int_of, text_of};
 use crate::db::Account;
 use crate::msg::MsgTable;
-use crate::msg_row::sort_key;
+use crate::msg_row::{sort_key, SortKey};
 use crate::quote::{reply_text, QUOTE};
 
 /// 年度报告的扩展统计，见 [`Account::annual_report_extras`]。
@@ -154,7 +154,7 @@ impl Account {
         let ids = crate::stats::id_set(mine);
         /// 扫描找到的一条消息：位置、类型、是否由账号所有者发送，以及保留下来的文字。
         struct Found {
-            key: (i64, i64, i64),
+            key: SortKey,
             kind: i64,
             mine: bool,
             text: Option<String>,

@@ -10,7 +10,7 @@ use super::SenderFilter;
 use super::KEYS_CHANGED;
 use super::{int, sort_keys, Key, MsgTable, Order};
 use crate::db::Account;
-use crate::msg_row::{Columns, MsgRow};
+use crate::msg_row::{sort_key, Columns, MsgRow};
 
 /// 已经发现 `create_time` 不等于 `sort_seq / 1000` 的表：导出游标从表的行读取它们的键。
 static EXACT_KEY_TABLES: LazyLock<Mutex<HashSet<(PathBuf, String)>>> =
@@ -327,14 +327,8 @@ impl Account {
                 let key = if from_index {
                     (seq, seq / 1000, integer(1)?, idx)
                 } else {
-                    let create = integer(1)?;
-                    // 与 `sort_key` 一样饱和：损坏的时间可能大到换算时溢出
-                    let seq = if seq == 0 {
-                        create.saturating_mul(1000)
-                    } else {
-                        seq
-                    };
-                    (seq, create, integer(2)?, idx)
+                    let (seq, create, local_id) = sort_key(seq, integer(1)?, integer(2)?);
+                    (seq, create, local_id, idx)
                 };
                 keys.push(key);
             }

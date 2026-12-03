@@ -9,7 +9,7 @@ use rusqlite::ToSql;
 use serde_json::{json, Value};
 
 use crate::db::Account;
-use crate::msg_row::MsgRow;
+use crate::msg_row::{self, MsgRow, SortKey, UNSEQUENCED_SQL};
 
 /// 微信的媒体索引。
 const HARDLINK_DB: &str = "hardlink/hardlink.db";
@@ -70,8 +70,8 @@ fn range_sql(begin: i64, end: i64) -> String {
     s
 }
 
-fn sort_key(row: &Value) -> (i64, i64, i64) {
-    crate::msg_row::sort_key(
+fn sort_key(row: &Value) -> SortKey {
+    msg_row::sort_key(
         int(row, "sort_seq"),
         int(row, "create_time"),
         int(row, "local_id"),
@@ -87,7 +87,7 @@ struct Newest<T = Value> {
 }
 
 struct Ranked<T> {
-    key: (i64, i64, i64),
+    key: SortKey,
     seq: usize,
     row: T,
 }
@@ -95,7 +95,7 @@ struct Ranked<T> {
 impl<T> Ranked<T> {
     /// 排序使堆顶是排在最后的行。
     fn rank(&self, other: &Self) -> std::cmp::Ordering {
-        other.key.cmp(&self.key).then(self.seq.cmp(&other.seq))
+        msg_row::newest_first(&(self.key, self.seq), &(other.key, other.seq))
     }
 }
 
@@ -132,7 +132,7 @@ impl<T> Newest<T> {
     }
 
     /// 加入 `row`，按 `key`（`(sort_seq, create_time, local_id)`，与 [`sort_key`] 读出的一样）排位置。
-    fn push_keyed(&mut self, key: (i64, i64, i64), row: T) {
+    fn push_keyed(&mut self, key: SortKey, row: T) {
         let seq = self.found;
         self.found += 1;
         if self.k == 0 {
@@ -145,7 +145,7 @@ impl<T> Newest<T> {
     }
 
     /// 已保存 `k` 行时排在最后的那一行的键：键比它小的行不可能进入前 `k` 行。
-    fn last_kept(&self) -> Option<(i64, i64, i64)> {
+    fn last_kept(&self) -> Option<SortKey> {
         (self.k > 0 && self.heap.len() == self.k).then(|| self.heap.peek().map(|r| r.key))?
     }
 
@@ -411,7 +411,7 @@ impl Account {
                     if hit == 0 {
                         continue;
                     }
-                    let key = (if seq == 0 { time * 1000 } else { seq }, time, local_id);
+                    let key = msg_row::sort_key(seq, time, local_id);
                     // 排名不高于已保存的最后一行、又在它之后找到的行，进不了前 `k` 行
                     if found.last_kept().is_some_and(|last| key <= last) {
                         continue;
@@ -714,12 +714,15 @@ impl Account {
             table = t.table
         );
         // 有 sort_seq 的行经它的索引从新到旧读取：保存满一页之后，sort_seq 更小的行进不了这一页，它后面的行也一样；
-        // 少数没有 sort_seq 的行按 create_time * 1000 排序，另外读取
+        // 少数没有 sort_seq 的行按发送时间排序，另外读取
         let mut table_hits = Newest::new(want);
         let mut stopped = None;
-        let mut tails = vec![(" and m.sort_seq <> 0 order by m.sort_seq desc", true)];
+        let mut tails = vec![(
+            " and m.sort_seq <> 0 order by m.sort_seq desc".to_string(),
+            true,
+        )];
         if unsequenced {
-            tails.push((" and (m.sort_seq is null or m.sort_seq = 0)", false));
+            tails.push((format!(" and {UNSEQUENCED_SQL}"), false));
         }
         for (tail, newest_first) in tails {
             let found = std::cell::RefCell::new(Newest::new(want));

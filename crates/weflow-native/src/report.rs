@@ -13,7 +13,7 @@ use rusqlite::Row;
 use crate::cell::{int_of, text_of};
 use crate::db::Account;
 use crate::msg::MsgTable;
-use crate::msg_row::sort_key;
+use crate::msg_row::{sort_key, SortKey};
 use crate::quote::{reply_text, QUOTE};
 
 mod annual;
@@ -180,9 +180,8 @@ impl Rounds {
     }
 }
 
-/// 消息在会话顺序中的位置（`sort_seq`，没有时用 `create_time * 1000`；其次是 `create_time` 和 `local_id`），
-/// 以及消息本身。
-type Placed = ((i64, i64, i64), Msg);
+/// 消息在会话顺序中的位置和消息本身。
+type Placed = (SortKey, Msg);
 
 impl Account {
     /// 会话在 `[begin, end]` 之内的消息，按时间顺序，从它的 `tables` 读出（合并全部分片）；

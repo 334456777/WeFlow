@@ -7,8 +7,8 @@ use crate::db::Account;
 use crate::msg_row::MsgRow;
 
 impl Account {
-    /// 会话中一种 `local_type` 的全部消息，按聊天窗口的顺序，最早或最新的在前：先按 `sort_seq`（没有时用
-    /// `create_time * 1000`），再按 `create_time` 和 `local_id`；两个方向下不同分片的相同键都按分片号升序。
+    /// 会话中一种 `local_type` 的全部消息，按聊天窗口的顺序（见 [`MsgPos`](super::MsgPos)），最早或最新的在前；
+    /// 两个方向下不同分片的相同键都按分片号升序。
     ///
     /// # Errors
     ///
@@ -24,10 +24,9 @@ impl Account {
             let sql = Self::select_sql(&t, "where m.local_type = ?1");
             rows.extend(self.read_rows(&t, &sql, &[&local_type])?);
         }
-        // 稳定排序：相同的键保持数据库的顺序
         match order {
-            Order::OldestFirst => rows.sort_by_key(MsgRow::key),
-            Order::NewestFirst => rows.sort_by_key(|r| std::cmp::Reverse(r.key())),
+            Order::OldestFirst => rows.sort_by(MsgRow::oldest_first),
+            Order::NewestFirst => rows.sort_by(MsgRow::newest_first),
         }
         Ok(rows)
     }
