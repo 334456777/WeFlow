@@ -86,17 +86,41 @@ fn message_type_in(local_type: i64, x: &MsgXml<'_>) -> MessageType {
     })
 }
 
+/// 不在类型表中的消息（app 消息和不认识的 `local_type`）由内容判出的是什么。类型名和类型码（[`told_type_in`]）、
+/// 不认识的 `local_type` 在导出和聊天窗口中的文字都按它写，说的是同一种消息（#1593）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Told {
+    /// 可读的系统消息。
+    System,
+    /// app 消息：自己的 `<type>` 在表中（[`own_row`]），或者判得出种类（[`app_message_kind_in`]）。
+    App,
+    /// 判不出来。
+    Other,
+}
+
+/// 不在类型表中的 `local_type`，它的内容 `x` 是什么。
+pub(crate) fn told_by_content(local_type: i64, x: &MsgXml<'_>) -> Told {
+    if x.readable_system_once(local_type) {
+        Told::System
+    } else if own_row(x).is_some() || app_message_kind_in(x, local_type).is_some() {
+        Told::App
+    } else {
+        Told::Other
+    }
+}
+
 /// [`message_type_in`] 判出的类型：类型表中的 `local_type` 的那一行；可读的系统消息；app 消息按内容取的一行
 /// （[`app_row`]），没有时取 `local_type` 保存的 `<type>` 的一行（#1263）。都没有时为 `None`。
 fn told_type_in(local_type: i64, x: &MsgXml<'_>) -> Option<MessageType> {
     if let Some(listed) = listed_type(local_type) {
         return Some(listed);
     }
-    if x.readable_system_once(local_type) {
-        return Some(MessageType::SYSTEM);
-    }
-    app_row(local_type, x)
-        .or_else(|| row_kept_in(local_type))
+    let row = match told_by_content(local_type, x) {
+        Told::System => return Some(MessageType::SYSTEM),
+        Told::App => app_row(local_type, x),
+        Told::Other => None,
+    };
+    row.or_else(|| row_kept_in(local_type))
         .map(MessageType::from)
 }
 

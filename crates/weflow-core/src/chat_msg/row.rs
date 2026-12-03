@@ -10,9 +10,8 @@ use super::{
     video_md5_from_content, video_token_in_packed, ChatMessage, SourceInfo,
 };
 use crate::api::js_parse_int;
-use crate::message::appmsg::is_non_app_type;
+use crate::message::appmsg::{app_message_kind, is_non_app_type};
 use crate::message::emoji::{extract_emoji_md5, extract_emoji_thumb_url, extract_emoji_url};
-use crate::message::kind::is_listed_type;
 use crate::message::media::{location_names, voice_seconds};
 use crate::message::xml::{
     extract_xml_attribute, extract_xml_value, unescape_whole, xml_attr_or_text,
@@ -161,7 +160,7 @@ fn mentions_appmsg(content: &str) -> bool {
 /// app 消息：[`parse_type49_message`] 读出的字段整个放进 `t49`，其中的引用也填到消息上；
 /// 内容中有 `<appmsg>` 时，其中写的位置也填到消息上。
 fn fill_app_message(m: &mut ChatMessage, content: &str) {
-    let t = parse_type49_message(content);
+    let t = parse_type49_message(content, app_message_kind(content, 49).unwrap_or("card"));
     m.quoted_content = t.quoted_content.clone();
     m.quoted_sender = t.quoted_sender.clone();
     if mentions_appmsg(content) {
@@ -170,7 +169,7 @@ fn fill_app_message(m: &mut ChatMessage, content: &str) {
     m.t49 = Some(Box::new(t));
 }
 
-/// 不是 app 消息的消息：按 `local_type` 读出这种消息自己的字段，再读它引用的内容和其中 `<appmsg>` 的字段。
+/// 不是存为 49 的消息：按 `local_type` 读出这种消息自己的字段，再读它引用的内容，或者内容判出的 app 消息的字段。
 fn fill_by_local_type(m: &mut ChatMessage, content: &str, packed_info: Option<&[u8]>) {
     let has_content = !content.is_empty();
     match m.local_type {
@@ -180,17 +179,15 @@ fn fill_by_local_type(m: &mut ChatMessage, content: &str, packed_info: Option<&[
         34 if has_content => m.voice_duration_seconds = voice_seconds(content),
         42 if has_content => fill_card(m, content),
         48 if has_content => fill_location_message(m, content),
-        // 文字等没有自己的字段，其中写着的标签就是文字（#1549）
-        t if is_listed_type(t) => {}
-        t if t == QUOTE || content.contains("<type>57</type>") => fill_quote(m, content),
+        QUOTE => fill_quote(m, content),
         _ => {}
     }
     // 回复某条消息的图片、语音、视频、表情或位置：被引用的内容，与导出写的预览相同（#1263）。
     // 它们不是 app 消息，其中的 `<appmsg>` 是它的 `<refermsg>` 所引用的消息
     if is_non_app_type(m.local_type) {
         fill_quote(m, content);
-    } else if !is_listed_type(m.local_type) && mentions_appmsg(content) {
-        fill_from_appmsg(m, content);
+    } else if let Some(kind) = app_message_kind(content, m.local_type) {
+        fill_from_appmsg(m, content, kind);
     }
 }
 
@@ -248,11 +245,13 @@ fn fill_quote(m: &mut ChatMessage, content: &str) {
     (m.quoted_content, m.quoted_sender) = quote_of(content);
 }
 
-/// 内容中有 `<appmsg>`、本身不是 app 消息的消息（如存成别的类型的回复，或存为 `(<type> << 32) | 49` 的 app 消息）：
-/// [`parse_type49_message`] 读出的引用和位置填到消息上，其余的字段放进 `t49`。
-fn fill_from_appmsg(m: &mut ChatMessage, content: &str) {
-    let t = parse_type49_message(content);
-    fill_location(m, &t);
+/// 不是存为 49、内容判出了种类 `kind` 的消息（存为 `(<type> << 32) | 49` 的 app 消息，或不认识的类型，#1593）：
+/// [`parse_type49_message`] 读出的引用填到消息上，内容中有 `<appmsg>` 时位置也填上，其余的字段放进 `t49`。
+fn fill_from_appmsg(m: &mut ChatMessage, content: &str, kind: &str) {
+    let t = parse_type49_message(content, kind);
+    if mentions_appmsg(content) {
+        fill_location(m, &t);
+    }
     m.quoted_content = m.quoted_content.take().or(t.quoted_content);
     m.quoted_sender = m.quoted_sender.take().or(t.quoted_sender);
     m.t49 = Some(Box::new(Type49Info {

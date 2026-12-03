@@ -16,6 +16,7 @@ pub use row::{map_msg_row, map_msg_rows};
 use weflow_native::quote::{reply_text, QUOTE};
 
 use crate::message::appmsg::{location_label, row_kept_in};
+use crate::message::kind::{told_by_content, Told};
 use crate::message::media::raw_coordinates;
 use crate::message::system::{
     clean_system_message, extract_readable_system_message_text, parse_voip_message, pat_text,
@@ -23,9 +24,9 @@ use crate::message::system::{
 use crate::message::transfer::is_same_wxid;
 use crate::message::xml::{
     extract_xml_attribute, extract_xml_value, rx, strip_sender_line, strip_sender_prefix,
-    unescape_whole, xml_text,
+    unescape_whole,
 };
-use crate::message::{app_message_text_as, TextForm};
+use crate::message::{app_message_text_as, other_message_text_as, TextForm};
 use crate::sns::parse_float;
 use crate::xml::decode_entities;
 
@@ -151,17 +152,9 @@ fn app_xml_type(content: &str) -> String {
 
 /// 聊天窗口给 app 消息显示的一行：导出的文字（[`app_message_text_as`]）的 [`TextForm::Line`] 写法，
 /// 所以回复写它本身的文字，聊天记录和笔记写标题（#1263）；`sender` 和 `my_wxid` 用来判断转账的方向（#1185）。
-/// `<type>` 和种类在表中都没有对应的行时写标题，没有标题时为 `[消息]`。
 fn parse_type49(content: &str, sender: Option<&str>, my_wxid: Option<&str>) -> String {
     let x = crate::message::xml::MsgXml::new(content);
-    app_message_text_as(&x, 49, my_wxid, sender, TextForm::Line).unwrap_or_else(|| {
-        let title = xml_text(x.once(), "title");
-        if title.is_empty() {
-            "[消息]".into()
-        } else {
-            title
-        }
-    })
+    app_message_text_as(&x, 49, my_wxid, sender, TextForm::Line)
 }
 
 /// 文字消息（`local_type` 1）显示的文字：去掉控制字符和 `sender` 的发送者行。
@@ -200,8 +193,6 @@ fn parsed_content(
     // app 消息的读法与导出相同，实体解码一次（#1263）
     let raw = clean_utf16(content);
     let content = clean_utf16(&decode_entities(content));
-    let xml_type = extract_xml_value(&content, "type");
-    let looks_app = content.contains("<appmsg") || content.contains("&lt;appmsg");
     match local_type {
         3 => "[图片]".into(),
         34 => "[语音消息]".into(),
@@ -220,42 +211,23 @@ fn parsed_content(
         49 => parse_type49(&raw, sender, my_wxid),
         50 => parse_voip_message(&content),
         l if crate::message::kind::is_system_type(l) => system_message_text(&raw),
-        // 存为 `(<type> << 32) | 49` 的 app 消息与存为 49 的读法相同（#1180）
-        l if l & 0xFFFF_FFFF == 49 && looks_app => parse_type49(&raw, sender, my_wxid),
-        // 没有 `<appmsg>` 的按存下的类型写标签
-        l if row_kept_in(l).is_some() => message_type_label(l).into(),
-        _ => {
-            if xml_type == "87" {
-                let t = extract_xml_value(&content, "textannouncement");
-                return if t.is_empty() {
-                    "[群公告]".into()
-                } else {
-                    format!("[群公告] {t}")
-                };
-            }
-            if xml_type == "57" {
-                let t = extract_xml_value(&content, "title");
-                return if t.is_empty() {
-                    "[引用消息]".into()
-                } else {
-                    t
-                };
-            }
-            if looks_app {
-                return parse_type49(&raw, sender, my_wxid);
-            }
-            let generic = extract_xml_value(&content, "title");
-            if !generic.is_empty() && generic.chars().count() < 100 {
-                return generic;
-            }
-            if content.chars().count() > 200 {
-                return message_type_label(local_type).into();
-            }
-            let stripped = strip_sender_prefix(&content);
-            if stripped.is_empty() {
-                message_type_label(local_type).into()
+        // 存为 `(<type> << 32) | 49` 的 app 消息与存为 49 的读法相同（#1180）；没有 `<appmsg>` 的按存下的类型写标签
+        l if l & 0xFFFF_FFFF == 49 => {
+            let has_appmsg = content.contains("<appmsg") || content.contains("&lt;appmsg");
+            if row_kept_in(l).is_some() && !has_appmsg {
+                message_type_label(l).into()
             } else {
-                stripped
+                parse_type49(&raw, sender, my_wxid)
+            }
+        }
+        // 不认识的类型是什么由内容判出，与导出的文字和类型名相同（#1593）
+        l => {
+            let x = crate::message::xml::MsgXml::new(&raw);
+            match told_by_content(l, &x) {
+                Told::System => system_message_text(&raw),
+                Told::App => app_message_text_as(&x, l, my_wxid, sender, TextForm::Line),
+                Told::Other => other_message_text_as(&x, TextForm::Line)
+                    .unwrap_or_else(|| message_type_label(l).into()),
             }
         }
     }
@@ -567,7 +539,6 @@ fn resolve_is_send(raw: i64, sender: Option<&str>, my_wxid: &str) -> i64 {
 
 #[cfg(test)]
 mod tests {
-    use super::app::parse_type49_message;
     use super::*;
     use crate::message::appmsg::{app_type, kind_by_keywords, kind_of_app_type, without_quoted};
     use crate::message::emoji::percent_decode;
@@ -577,6 +548,12 @@ mod tests {
     /// 不带账号的 wxid 读出的聊天窗口文字。
     fn parsed_content(content: &str, local_type: i64, sender: Option<&str>) -> String {
         super::parsed_content(content, local_type, sender, None)
+    }
+
+    /// 存为 49 的 app 消息的信息。
+    fn parse_type49_message(content: &str) -> Type49Info {
+        let kind = crate::message::appmsg::app_message_kind(content, 49).unwrap();
+        app::parse_type49_message(content, kind)
     }
 
     #[test]
@@ -2240,7 +2217,7 @@ mod tests {
         assert_eq!(t.app_msg_location_label.as_deref(), Some("Bund"));
         assert_eq!((t.location_lat, &t.location_poiname), (None, &None));
 
-        // 没有 `<appmsg>` 的回复只有引用
+        // 没有 `<appmsg>` 的回复也是引用
         let bare =
             "<msg><title>好看</title><type>57</type><refermsg><type>1</type><svrid>9</svrid>\
                     <displayname>Bob</displayname><content>原话</content></refermsg></msg>";
@@ -2252,7 +2229,7 @@ mod tests {
                 "{local_type}"
             );
             assert!(m.quoted_content.is_some(), "{local_type}");
-            assert!(m.t49.is_none(), "{local_type}");
+            assert_eq!(m.app_msg_kind(), Some("quote"), "{local_type}");
         }
     }
 
@@ -2305,6 +2282,218 @@ mod tests {
         }
         // 解码得到的控制字符同样去掉
         assert_eq!(parsed_content("a&#1;b", 10000, None), "ab");
+    }
+
+    /// 不认识的 `local_type`：聊天窗口的一行、导出的文字和类型名说的是同一种消息，种类也与导出的相同；
+    /// 带发送者行和整条转义过的也一样（#1593）。
+    #[test]
+    fn a_message_of_an_unknown_type_reads_the_same_everywhere() {
+        let same = |text: &'static str, name: &'static str| (text, text, name);
+        for (xml, (window, export, name)) in [
+            (
+                "<msg><type>6</type><title>a.pdf</title></msg>",
+                same("[文件] a.pdf", "文件消息"),
+            ),
+            (
+                "<msg><type>2000</type><feedesc>1</feedesc><title>T</title></msg>",
+                same("[转账] 1", "转账消息"),
+            ),
+            (
+                "<msg><type>87</type><textannouncement>A &lt;b&gt;</textannouncement></msg>",
+                same("[群公告] A <b>", "群公告"),
+            ),
+            (
+                "<msg><type>57</type><title>好</title></msg>",
+                same("好", "引用消息"),
+            ),
+            // 被引用的消息的 `<type>` 不是它自己的
+            (
+                "<msg><img/><refermsg><type>57</type><content>q</content></refermsg></msg>",
+                ("[引用消息]", "[引用 q]", "引用消息"),
+            ),
+            (
+                "<msg><type>6</type><title>a.pdf</title><refermsg><type>57</type></refermsg></msg>",
+                same("[文件] a.pdf", "文件消息"),
+            ),
+            (
+                "<msg><appmsg><finderUsername>v2_x</finderUsername><title>T</title></appmsg></msg>",
+                same("[视频号] T", "视频号消息"),
+            ),
+            ("<sysmsg><plain>p</plain></sysmsg>", same("p", "系统消息")),
+            (
+                "<sysmsg><title>A &amp; B</title><appmsg><type>6</type></appmsg></sysmsg>",
+                same("A & B", "系统消息"),
+            ),
+            // 种类在表中没有对应行的 app 消息写标题
+            (
+                "<msg><appmsg><title>T</title></appmsg></msg>",
+                same("T", "其他消息"),
+            ),
+            (
+                "<msg><appmsg><type>999</type></appmsg></msg>",
+                same("[消息]", "其他消息"),
+            ),
+            // 判不出来的
+            (
+                "<msg><type>999</type><title>T</title></msg>",
+                same("T", "其他消息"),
+            ),
+            (
+                "<msg><title>T</title><img/></msg>",
+                ("T", "<msg><title>T</title><img/></msg>", "其他消息"),
+            ),
+            ("<msg><img/></msg>", same("<msg><img/></msg>", "其他消息")),
+        ] {
+            for content in [
+                xml.to_string(),
+                format!("wxid_bob:\n{xml}"),
+                escaped(xml),
+                format!("wxid_bob:\n{}", escaped(xml)),
+            ] {
+                for local_type in [12345, 2, (7 << 32) | 1] {
+                    let at = format!("{content} as {local_type}");
+                    let x = crate::message::xml::MsgXml::new(&content);
+                    assert_eq!(
+                        (
+                            parsed_content(&content, local_type, None).as_str(),
+                            crate::message::parse_message_content(
+                                &content, local_type, None, None, None
+                            )
+                            .as_deref(),
+                            crate::message::kind::message_type_name_in(local_type, &x)
+                        ),
+                        (window, Some(export), name),
+                        "{at}"
+                    );
+                    assert_eq!(
+                        message_of(local_type, &content).app_msg_kind(),
+                        crate::message::appmsg::app_message_kind(&content, local_type),
+                        "{at}"
+                    );
+                }
+            }
+        }
+        // 不是 XML 的原样写，其中写着的标题不算；写不成一行的写标签
+        for text in ["words &amp;amp;", "看 <title>x</title>"] {
+            assert_eq!(parsed_content(text, 12345, None), text);
+            let export = crate::message::parse_message_content(text, 12345, None, None, None);
+            assert_eq!(export.as_deref(), Some(text));
+        }
+        assert_eq!(parsed_content(&"长".repeat(201), 12345, None), "[消息]");
+        assert_eq!(parsed_content("wxid_bob:\n", 12345, None), "[消息]");
+    }
+
+    /// 性质测试用的不认识的类型的内容的片段。
+    const UNKNOWN: &[&str] = &[
+        "<msg>",
+        "</msg>",
+        "<appmsg>",
+        "</appmsg>",
+        "<title>T</title>",
+        "<type>1</type>",
+        "<type>5</type>",
+        "<type>6</type>",
+        "<type>19</type>",
+        "<type>57</type>",
+        "<type>87</type>",
+        "<type>999</type>",
+        "<type>2000</type>",
+        "<feedesc>￥1</feedesc>",
+        "<refermsg><type>57</type><content>q</content></refermsg>",
+        "<refermsg><type>1</type><content>&lt;appmsg&gt;</content></refermsg>",
+        "<finderUsername>v2_x</finderUsername>",
+        "<musicurl>https://m</musicurl>",
+        "<location label=\"L\"/>",
+        "<sysmsg type=\"x\">",
+        "</sysmsg>",
+        "<plain>p</plain>",
+        "<img/>",
+        "wxid_a:\n",
+        "words",
+        "&lt;appmsg&gt;",
+        "&amp;",
+    ];
+
+    proptest::proptest! {
+        #![proptest_config(crate::property_cases(1024))]
+
+        /// 任意不认识的 `local_type`、任意内容，聊天窗口的一行、导出的文字和类型名说的是同一种消息：
+        /// 系统消息与类型为系统消息的读法相同，app 消息以类型名那一行的标签开头，其余的导出写内容，
+        /// 聊天窗口写内容或其中的标题；聊天窗口的种类是导出判出的种类（#1593）。
+        #[test]
+        fn any_message_of_an_unknown_type_is_one_kind_everywhere(
+            local_type in proptest::sample::select(
+                &[0_i64, 2, 66, 12345, (7 << 32) | 1, (7 << 32) | 3, (57 << 32) | 66][..]
+            ),
+            pieces in proptest::collection::vec(proptest::sample::select(UNKNOWN), 0..8),
+            whole in proptest::bool::ANY,
+        ) {
+            use crate::message::appmsg::{app_message_kind, own_row, row_of_kind};
+            use proptest::{prop_assert, prop_assert_eq};
+            let mut content = pieces.concat();
+            if whole {
+                content = escaped(&content);
+            }
+            let export = |as_type| {
+                crate::message::parse_message_content(&content, as_type, None, None, None)
+                    .unwrap_or_default()
+            };
+            let x = crate::message::xml::MsgXml::new(&content);
+            let name = crate::message::kind::message_type_name_in(local_type, &x);
+            let kind = app_message_kind(&content, local_type);
+            let (line, text) = (parsed_content(&content, local_type, None), export(local_type));
+            let at = format!("{content} as {local_type}: {line} / {text} / {name} / {kind:?}");
+            let m = message_of(local_type, &content);
+            prop_assert_eq!(m.app_msg_kind(), kind, "{}", at);
+            match told_by_content(local_type, &x) {
+                Told::System => {
+                    prop_assert_eq!((name, kind), ("系统消息", None), "{}", at);
+                    prop_assert_eq!(&line, &parsed_content(&content, 10000, None), "{}", at);
+                    prop_assert_eq!(&text, &export(10000), "{}", at);
+                }
+                Told::App => {
+                    let row = own_row(&x).map(|own| own.1).or_else(|| kind.and_then(row_of_kind));
+                    prop_assert_eq!(name, row.map_or("其他消息", |row| row.name), "{}", at);
+                    let says = |tag: &str| line.starts_with(tag) && text.starts_with(tag);
+                    match row {
+                        _ if kind == Some("location") => prop_assert!(says("[位置] "), "{}", at),
+                        None => prop_assert_eq!(&line, &text, "{}", at),
+                        // 写回复、应用分享的文字，没有标签
+                        Some(row) if row.kind == Some("text") => prop_assert_eq!(&line, &text, "{}", at),
+                        Some(row) if row.kind == Some("quote") => {
+                            let reply = if line == row.tag { "" } else { line.as_str() };
+                            prop_assert!(text.starts_with(reply), "{}", at);
+                        }
+                        // 导出写的是「[转发的聊天记录]」和其中的消息
+                        Some(row) if row.kind == Some("chat-record") => {
+                            prop_assert!(line.starts_with(row.tag), "{}", at);
+                        }
+                        Some(row) => prop_assert!(says(row.tag), "{}", at),
+                    }
+                }
+                Told::Other => {
+                    prop_assert_eq!((name, kind), ("其他消息", None), "{}", at);
+                    prop_assert!(line == text || line == "T" || line == "[消息]", "{}", at);
+                }
+            }
+        }
+    }
+
+    /// 高 32 位是表中没有的 `<type>` 的 app 消息，内容里没有 `<appmsg>` 时也与存为 49 的读法相同（#1593）。
+    #[test]
+    fn an_app_message_kept_as_an_unknown_type_is_read_as_one_kept_as_49() {
+        for content in [
+            "words",
+            "<msg><title>T</title><type>6</type></msg>",
+            "<msg><title>T</title><type>57</type></msg>",
+            "<msg><title>T</title></msg>",
+        ] {
+            assert_eq!(
+                parsed_content(content, (999 << 32) | 49, None),
+                parsed_content(content, 49, None),
+                "{content}"
+            );
+        }
     }
 
     /// 标题、回复和被引用的文字里写着标签时仍是文字，实体解码一次；
