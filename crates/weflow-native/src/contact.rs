@@ -471,10 +471,12 @@ impl Account {
     ///
     /// 无法读取 `head_image.db`（打开、解密或查询失败）。
     pub fn head_image(&self, username: &str) -> Result<Option<Vec<u8>>> {
-        let db = self.db_path("head_image/head_image.db");
-        if username.is_empty() || !db.is_file() {
+        if username.is_empty() {
             return Ok(None);
         }
+        let Some(db) = self.existing_db("head_image/head_image.db")? else {
+            return Ok(None);
+        };
         self.with_db(&db, |conn| {
             let mut stmt =
                 conn.prepare("select image_buffer from head_image where username = ?1")?;
