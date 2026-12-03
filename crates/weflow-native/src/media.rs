@@ -14,6 +14,8 @@ use crate::msg_row::{self, range_sql, MsgRow, SortKey, UNSEQUENCED_SQL};
 
 /// 微信的媒体索引。
 const HARDLINK_DB: &str = "hardlink/hardlink.db";
+/// 微信的消息全文索引。
+const FTS_DB: &str = "message/message_fts.db";
 
 /// [`Account::search_messages`] 或 [`Account::scan_media_stream`] 找到的一条消息，以及它所在的会话。
 #[derive(Clone, Debug, PartialEq)]
@@ -275,12 +277,10 @@ thread_local! {
 const SEARCHABLE_SQL: &str = "(+m.local_type = 1 or (+m.local_type & 4294967295) = 49)";
 
 impl Account {
-    /// 这个账号的微信索引；没有，或者结构不是这里认识的样子时为 `None`。
+    /// 这个账号的微信索引；没有，看不到在不在，无法读取，或者结构不是这里认识的样子时为 `None`：
+    /// 索引只是让搜索更快，没有它时扫描全部消息，不漏消息。
     fn fts_index(&self) -> Option<FtsIndex> {
-        let path = self.db_path("message/message_fts.db");
-        if !path.is_file() {
-            return None;
-        }
+        let path = self.existing_db(FTS_DB).ok()??;
         let master = self
             .query(
                 &path,
@@ -430,7 +430,7 @@ impl Account {
         }
         // 搜索要读会话列表、每个消息库和索引。在这里一起打开，它们耗时的密钥派生就同时进行，
         // 而不是搜索读到哪个才派生哪个、一个接一个（#1100）；已经打开的不再花时间。
-        let mut dbs = vec![self.session_db(), self.db_path("message/message_fts.db")];
+        let mut dbs = vec![self.session_db(), self.db_path(FTS_DB)];
         dbs.extend(self.message_dbs()?);
         dbs.retain(|p| p.is_file());
         self.prefetch(&dbs);
@@ -460,7 +460,7 @@ impl Account {
             }
         }
         let index = self.fts_index();
-        // 已删除但索引里还有的消息不列出：前 `k` 个结果里有这样的消息时，多排一些结果
+        // 已删除但索引里还有的消息、重复的结果不列出：前 `k` 个结果里有这样的结果时，多排一些
         let mut k = want;
         let page: Vec<Value> = loop {
             let ranked = self.search_ranked(
@@ -517,7 +517,8 @@ impl Account {
             .collect())
     }
 
-    /// `ranked` 中来自索引、但消息已不在所在会话里的结果。
+    /// `ranked` 中来自索引、不该列出的结果：消息已不在所在会话里，或者同一条消息也扫描到了
+    /// （它的 `sort_seq` 不是整数，分不清索引收录到的位置在它之前还是之后，所以两边都有，#1650）。
     fn deleted_hits(
         &self,
         ranked: &[Value],
@@ -525,7 +526,10 @@ impl Account {
     ) -> Result<std::collections::HashSet<String>> {
         let mut wanted: std::collections::BTreeMap<usize, Vec<String>> = Default::default();
         let mut gone = std::collections::HashSet::new();
-        for r in ranked.iter().filter(|r| r.get("_session").is_some()) {
+        let (indexed, scanned): (Vec<&Value>, Vec<&Value>) =
+            ranked.iter().partition(|r| r.get("_session").is_some());
+        let scanned: std::collections::HashSet<String> = scanned.into_iter().map(place).collect();
+        for r in indexed {
             gone.insert(place(r));
             for at in tables_of(r, tables) {
                 wanted
@@ -542,11 +546,10 @@ impl Account {
                 ids.join(",")
             );
             for r in self.query(&t.db, &sql, &[])? {
-                gone.remove(&format!(
-                    "{sid}\n{}\n{}",
-                    int(&r, "local_id"),
-                    int(&r, "sort_seq")
-                ));
+                let local_id = int(&r, "local_id");
+                if !scanned.contains(&format!("{at}\n{local_id}")) {
+                    gone.remove(&format!("{sid}\n{local_id}\n{}", int(&r, "sort_seq")));
+                }
             }
         }
         Ok(gone)
@@ -1569,6 +1572,121 @@ mod tests {
             }
         }
         TEST_NEWEST_FIRST_ROWS.with(|b| b.set(NEWEST_FIRST_ROWS));
+    }
+
+    /// 没有索引的账号扫描全部消息；看不到索引在不在、索引读不出来时也扫描全部消息，结果相同（#1650）。
+    #[test]
+    fn an_index_that_cannot_be_read_is_replaced_by_reading_every_message() {
+        use crate::fixture::FtsSpec;
+        let root = TestDir::new("weflow-search-unread");
+        let f = Fixture::standard(&root);
+        let a = Account::new(f.db_storage(), &f.key_hex()).unwrap();
+        let found = |session| a.search_messages("later", session, 50, 0, 0, 0);
+        let (expected, in_bob) = (found(None).unwrap(), found(Some("wxid_bob")).unwrap());
+        assert!(!expected.is_empty() && !in_bob.is_empty());
+        let scanned = |why: &str| {
+            assert_eq!(found(None).unwrap(), expected, "{why}");
+            assert_eq!(found(Some("wxid_bob")).unwrap(), in_bob, "{why}");
+        };
+        let rel = "message/message_fts.db";
+        let index = f.db_storage().join(rel);
+        std::fs::create_dir(&index).unwrap();
+        scanned("a folder in its place");
+        std::fs::remove_dir(&index).unwrap();
+        // 绕回自己的符号链接：系统报告不了它在不在
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("message_fts.db", &index).unwrap();
+            scanned("a link to itself");
+            std::fs::remove_file(&index).unwrap();
+        }
+        scanned("no index");
+
+        // 索引收录了一条 sort_seq 很旧的消息，其余的仍从消息表扫描
+        f.message_fts_db(&[vec![FtsSpec {
+            text: "unrelated".into(),
+            local_id: 1,
+            sort_seq: 1,
+            local_type: 1,
+            session: "wxid_bob",
+            create_time: T0,
+        }]]);
+        scanned("an index");
+        let whole = f.damage(rel, |page| page == 1);
+        scanned("a damaged first page");
+        f.overwrite(rel, &whole);
+        scanned("restored");
+        // 读得出有哪些表，读不出表里的行
+        f.damage(rel, |page| page > 1);
+        scanned("damaged rows");
+    }
+
+    /// `sort_seq` 不是整数的消息（读作缺失）既在索引里又从消息表扫描得到时只算一条：
+    /// 各页连起来每条消息各一次，不缺不重（#1650）。
+    #[test]
+    fn a_message_whose_position_is_not_an_integer_is_found_once() {
+        use crate::fixture::SessionSpec;
+        for odd in ["'x'", "x'31'", "5000.5"] {
+            let root = TestDir::new("weflow-search-odd-seq");
+            let f = Fixture::new(&root, "wxid_me_ab12");
+            f.session_db(&["wxid_bob", "wxid_amy"].map(|username| SessionSpec {
+                username,
+                summary: "",
+                last_timestamp: T0,
+                unread: 0,
+                last_msg_type: 1,
+                ..Default::default()
+            }));
+            // 第 2 条的 sort_seq 不是整数，第 4 条索引还没收录
+            let rows = [(1, "1000", 1), (2, odd, 2), (3, "3000", 3), (4, "4000", 4)];
+            let table = crate::msg::table_name_for("wxid_bob");
+            let messages = rows.map(|(id, seq, time)| {
+                format!("insert into \"{table}\" values ({id}, {id}, {seq}, {time}, 2, 1, 1, null, 'apple', null, null);")
+            });
+            f.db_from(
+                "message/message_0.db",
+                &format!(
+                    "create table Name2Id(user_name text primary key, is_session integer);
+                     insert into Name2Id(rowid, user_name) values (1, 'wxid_bob');
+                     create table \"{table}\"(local_id integer primary key, server_id integer, sort_seq integer,
+                         create_time integer, status integer, real_sender_id integer, local_type integer,
+                         compress_content, message_content, source text, packed_info_data blob);
+                     {}",
+                    messages.concat()
+                ),
+            );
+            let indexed = rows[..3].iter().map(|(id, seq, time)| {
+                format!(
+                    "insert into message_fts_v4_0 values ('apple', {id}, {seq}, 1, 1, 0, {time});"
+                )
+            });
+            f.db_from(
+                "message/message_fts.db",
+                &format!(
+                    "create table fts_username_v1(username text primary key);
+                     insert into fts_username_v1(rowid, username) values (1, 'wxid_bob');
+                     create virtual table message_fts_v4_0 using fts5(acontent, message_local_id unindexed,
+                         sort_seq unindexed, local_type unindexed, session_id unindexed, sender_id unindexed,
+                         create_time unindexed);
+                     {}",
+                    indexed.collect::<String>()
+                ),
+            );
+            let a = Account::new(f.db_storage(), &f.key_hex()).unwrap();
+            for session in [None, Some("wxid_bob")] {
+                for limit in 1..=5 {
+                    let ids: Vec<i64> = (0..6)
+                        .step_by(usize::try_from(limit).unwrap())
+                        .flat_map(|offset| {
+                            a.search_messages("apple", session, limit, offset, 0, 0)
+                                .unwrap()
+                        })
+                        .map(|hit| hit.row.local_id)
+                        .collect();
+                    assert_eq!(ids, [4, 3, 2, 1], "{odd} {session:?} {limit} a page");
+                }
+            }
+        }
     }
 
     #[test]

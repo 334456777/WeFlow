@@ -324,15 +324,15 @@ impl ServiceHub {
     }
 }
 
-/// 账号自己的头像：先按账号的名称找，再按裸 wxid 找。
+/// 账号自己的头像：先按裸 wxid 找，再按账号的名称找：名称是账号目录名时，可能恰好是某个好友的 id（#1652）。
 ///
 /// # Errors
 /// 读不出联系人时返回数据库层的错误。
 fn self_avatar(wcdb: &Wcdb, owner: &Owner) -> AppResult<Option<String>> {
-    let mut avatars = read_or_absent(wcdb.avatar_urls(&[owner.name(), owner.wxid()]))?;
+    let mut avatars = read_or_absent(wcdb.avatar_urls(&[owner.wxid(), owner.name()]))?;
     Ok(avatars
-        .remove(owner.name())
-        .or_else(|| avatars.remove(owner.wxid())))
+        .remove(owner.wxid())
+        .or_else(|| avatars.remove(owner.name())))
 }
 
 /// 消息最多的一天和它的消息数；几天一样多时取最早的，没有消息时为 `None`。

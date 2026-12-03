@@ -9,6 +9,7 @@ use serde_json::Value;
 use weflow_core::api::ApiMediaOptions;
 use weflow_core::export_msg::names::DisplayPref;
 use weflow_core::services::{Freshness, MessageExportRequest, ServiceHub};
+use weflow_core::video::PosterFormat;
 use weflow_native::fixture::{
     ContactSpec, Fixture, MsgSpec, RoomSpec, SessionSpec, SnsPostSpec, TestDir, T0,
 };
@@ -460,6 +461,38 @@ fn a_member_of_a_group_has_only_their_own_messages() {
             }
         });
     }
+}
+
+/// 配置的 id 没有自己的账号目录、只有形似它的 id 的目录时，不用别的账号的：数据库和微信的文件都报告找不到。
+/// 配置的密钥打得开那个目录的数据库时，它就是这个账号改过名的目录，照常使用（#1652）。
+#[test]
+fn the_folder_of_an_id_like_the_account_is_used_only_when_the_key_opens_it() {
+    let root = common::temp_dir("identity-lookalike");
+    let f = Fixture::new(&root.join("data"), "lily_ab12");
+    f.session_db(&[]);
+    let hub = |key: Option<&str>| {
+        common::hub_for_account(&root, &f.root, "", "lily_1998", |profile| {
+            profile.decrypt_key = key.map(String::from);
+        })
+    };
+    let video_info =
+        |hub: &ServiceHub| hub.video_info(&"0".repeat(32), false, PosterFormat::FileUrl);
+    for key in [None, Some("11".repeat(32))] {
+        let hub = hub(key.as_deref());
+        let refused = video_info(&hub).unwrap_err();
+        assert_eq!(refused.message, "account directory not found", "{key:?}");
+        assert!(hub.db_test().is_err(), "{key:?}");
+    }
+    let refused = hub(Some(&"11".repeat(32))).db_test().unwrap_err();
+    assert!(
+        refused.message.starts_with("session.db not found under"),
+        "{}",
+        refused.message
+    );
+
+    let hub = hub(Some(&f.key_hex()));
+    assert_eq!(hub.db_test().unwrap().account_dir, f.account_dir);
+    assert!(!video_info(&hub).unwrap().exists);
 }
 
 /// 清除账号时只删自己的文件：缓存和导出目录里以账号的 id 或目录名命名的，以及见解记录；形似的 id 的文件都留下。

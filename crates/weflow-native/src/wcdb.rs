@@ -13,7 +13,7 @@ use serde_json::Value;
 use crate::contact::{
     distinct_usernames, ChatroomMember, Contact, ContactDetails, ContactStatus, ContactTypeCounts,
 };
-use crate::db::Account;
+use crate::db::{exists, Account};
 use crate::media::VoiceRequest;
 use crate::msg::{MessageCursor, Order};
 use crate::msg_row::{Columns, MsgRow};
@@ -78,7 +78,7 @@ impl Wcdb {
     ///
     /// # Errors
     ///
-    /// 找不到 `session.db` 或者密钥的格式不对时返回错误。
+    /// 找不到 `session.db`、看不到它在不在，或者密钥的格式不对时返回错误。
     pub fn open_unchecked(
         &mut self,
         account_dir: &Path,
@@ -86,7 +86,7 @@ impl Wcdb {
         wxid: Option<&str>,
     ) -> Result<()> {
         self.native = None;
-        let session_db = find_session_db(&account_dir.join("db_storage"))
+        let session_db = find_session_db(&account_dir.join("db_storage"))?
             .ok_or_else(|| anyhow!("session.db not found under {}", account_dir.display()))?;
         // `session.db` 在 `<db_storage>/session/` 下，所以它的上两级目录就是 `db_storage`。
         let db_storage = session_db
@@ -712,13 +712,14 @@ impl Wcdb {
 /// `root` 下的 `session/session.db`，没有时为它下面第一个 `session.db`（不区分大小写）。
 /// 搜索时跳过无法列出的目录，不进入指向目录的链接（符号链接、目录联接），所以指回上层的链接不会让它绕圈。
 /// 每个目录中的条目按名字排序，同一棵目录树总是得到同一个文件。
-fn find_session_db(root: &Path) -> Option<PathBuf> {
-    if !root.exists() {
-        return None;
-    }
+///
+/// # Errors
+///
+/// 看不到 `session/session.db` 在不在时返回错误，不去找别的文件（#1650）。
+fn find_session_db(root: &Path) -> Result<Option<PathBuf>> {
     let direct = root.join("session/session.db");
-    if direct.exists() {
-        return Some(direct);
+    if exists(&direct)? {
+        return Ok(Some(direct));
     }
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
@@ -739,11 +740,11 @@ fn find_session_db(root: &Path) -> Option<PathBuf> {
                 .to_str()
                 .is_some_and(|name| name.eq_ignore_ascii_case("session.db"))
             {
-                return Some(entry.path());
+                return Ok(Some(entry.path()));
             }
         }
     }
-    None
+    Ok(None)
 }
 
 #[cfg(test)]
@@ -833,23 +834,26 @@ mod tests {
     #[test]
     fn session_db_is_found_below_the_root() {
         let root = TestDir::new("weflow-find-session");
-        assert_eq!(find_session_db(&root.join("missing")), None);
+        assert_eq!(find_session_db(&root.join("missing")).unwrap(), None);
         fs::create_dir_all(root.join("a/b")).unwrap();
         fs::create_dir_all(root.join("c")).unwrap();
-        assert_eq!(find_session_db(root.path()), None);
+        assert_eq!(find_session_db(root.path()).unwrap(), None);
         fs::write(root.join("a/b/Session.db"), b"").unwrap();
         fs::write(root.join("c/session.db"), b"").unwrap();
         assert_eq!(
-            find_session_db(root.path()),
+            find_session_db(root.path()).unwrap(),
             Some(root.join("a/b/Session.db")),
             "the first by name"
         );
         fs::create_dir_all(root.join("session")).unwrap();
         fs::write(root.join("session/session.db"), b"").unwrap();
         assert_eq!(
-            find_session_db(root.path()),
+            find_session_db(root.path()).unwrap(),
             Some(root.join("session/session.db"))
         );
+        // 看不到在不在（这里用系统不接受的文件名）与没有不同
+        let unseen = find_session_db(&root.join("\0")).unwrap_err();
+        assert!(!crate::anomaly::is_missing(&unseen), "{unseen:#}");
     }
 
     #[cfg(unix)]
@@ -863,7 +867,7 @@ mod tests {
         // 一个指回上层的链接，一个指向树外目录的链接
         symlink(root.path(), root.join("a/up")).unwrap();
         symlink(outside.path(), root.join("a/out")).unwrap();
-        assert_eq!(find_session_db(root.path()), None);
+        assert_eq!(find_session_db(root.path()).unwrap(), None);
 
         // 按名字最先搜索，但无法列出
         let locked = root.join("a/locked");
@@ -872,7 +876,7 @@ mod tests {
         fs::write(root.join("b/session.db"), b"").unwrap();
         fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
         let unlistable = fs::read_dir(&locked).is_err(); // root 用户照样能列出
-        let found = find_session_db(root.path());
+        let found = find_session_db(root.path()).unwrap();
         fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
         if unlistable {
             assert_eq!(found, Some(root.join("b/session.db")));

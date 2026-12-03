@@ -759,10 +759,24 @@ impl ProfileConfig {
 
 /// 微信数据目录 `db_path` 下 `wxid` 的账号目录；`db_path` 本身就是账号目录时为它自己。
 ///
-/// 先按配置的 `wxid` 找，再按去掉目录后缀的 id 找（[`clean_account_dir_name`]）：`lily_1998` 既可能是一个 id，
-/// 也可能是 `lily` 加上后缀。每个 id 先找与它同名的目录，再按名称顺序找 id 加上微信添加的 `_<4 个字符>` 后缀的目录，
-/// 所以结果不取决于列出目录的顺序。找不到账号目录时为 `db_path/<去掉后缀的 id>`。
+/// 先按配置的 `wxid` 找，再按去掉目录后缀的 id 找（[`clean_account_dir_name`]）。每个 id 先找与它同名的目录，
+/// 再按名称顺序找 id 加上微信添加的 `_<4 个字符>` 后缀的目录，所以结果不取决于列出目录的顺序。
+/// 找不到账号目录时为 `db_path/<去掉后缀的 id>`。
+///
+/// `lily_1998` 既可能是一个 id，也可能是 `lily` 的目录名，所以它没有自己的目录时不取 `lily_ab12`：
+/// 那可能是另一个账号的（#1652）。知道数据库密钥时用 `resolve_account_dir_opened_by` 分清。
 pub fn resolve_account_dir(db_path: &str, wxid: &str) -> PathBuf {
+    resolve_account_dir_opened_by(db_path, wxid, |_| false)
+}
+
+/// 同 [`resolve_account_dir`]，另外 `opens` 判断配置的密钥能不能打开一个目录的数据库：
+/// 去掉后缀的 id 加上别的后缀的目录，打得开的就是这个账号改过名的目录，可以取。
+/// 只对分不清是不是别的账号的目录调用它：微信分配的 id（`wxid_` 开头）中没有别的 `_`，不会分不清。
+pub(crate) fn resolve_account_dir_opened_by(
+    db_path: &str,
+    wxid: &str,
+    mut opens: impl FnMut(&Path) -> bool,
+) -> PathBuf {
     let root = expand_home(db_path);
     if is_account_dir(&root) {
         return root;
@@ -778,8 +792,13 @@ pub fn resolve_account_dir(db_path: &str, wxid: &str) -> PathBuf {
         if is_account_dir(&direct) {
             return direct;
         }
+        let own = id == configured || starts_as_assigned(id);
         let folders = folders.get_or_insert_with(|| account_folders(&root));
-        if let Some((_, path)) = folders.iter().find(|(name, _)| names_account(name, id)) {
+        let mut named = folders
+            .iter()
+            .filter(|(name, _)| names_account(name, id))
+            .map(|(_, path)| path);
+        if let Some(path) = named.find(|path| own || opens(path)) {
             return path.clone();
         }
     }
@@ -937,15 +956,18 @@ fn default_home_dir() -> AppResult<PathBuf> {
         .ok_or_else(|| AppError::config("failed to locate platform config directory"))
 }
 
+/// `name` 是微信分配的 id，或者它的账号目录名：以 `wxid_` 开头，不分大小写。自己取名的微信号不会这样开头。
+fn starts_as_assigned(name: &str) -> bool {
+    name.get(..5)
+        .is_some_and(|head| head.eq_ignore_ascii_case("wxid_"))
+}
+
 /// 账号目录名中的账号 id。
 ///
 /// `wxid_abc_1a2b` 为 `wxid_abc`，`name_1a2b` 为 `name`；不带微信添加的 4 个字符后缀的名称本身就是 id。
 pub fn clean_account_dir_name(dir_name: &str) -> String {
     let trimmed = dir_name.trim();
-    if trimmed
-        .get(..5)
-        .is_some_and(|head| head.eq_ignore_ascii_case("wxid_"))
-    {
+    if starts_as_assigned(trimmed) {
         // `wxid_` 加上到下一个下划线为止的部分
         let rest = &trimmed[5..];
         return match rest.find('_') {
@@ -1338,6 +1360,113 @@ mod tests {
             resolve_account_dir(dir.to_str().unwrap(), "lily_wxyz"),
             dir.join("lily_wxyz")
         );
+    }
+
+    /// 数据目录中有 `folders` 这些账号目录、密钥打得开 `opened` 时，配置的 `wxid` 的账号目录名；没有时为 `None`。
+    fn folder_of(folders: &[&str], wxid: &str, opened: Option<&str>) -> Option<String> {
+        let dir = temp_dir("weflow-account-like");
+        for folder in folders {
+            fs::create_dir_all(dir.join(folder).join("db_storage")).unwrap();
+        }
+        let found = resolve_account_dir_opened_by(dir.to_str().unwrap(), wxid, |path| {
+            path.file_name().and_then(|name| name.to_str()) == opened
+        });
+        is_account_dir(&found).then(|| found.file_name().unwrap().to_string_lossy().into_owned())
+    }
+
+    /// 配置的 wxid（id 或账号目录名）和数据目录里的账号目录的各种组合：有自己的目录时取自己的；
+    /// 没有时，形似的另一个 id 的目录只有密钥打得开才取（#1652）。改过名、但认得出是自己的目录照常使用。
+    #[test]
+    fn the_folder_of_an_id_like_the_configured_one_is_taken_only_when_the_key_opens_it() {
+        for (folders, wxid, own) in [
+            // 微信给的目录，写成 id 或目录名，旁边有形似的
+            (
+                &["lily_1998_ab12", "lily_cd34"][..],
+                "lily_1998",
+                Some("lily_1998_ab12"),
+            ),
+            (
+                &["lily_1998_ab12", "lily_cd34"],
+                "lily_1998_ab12",
+                Some("lily_1998_ab12"),
+            ),
+            (&["lily_1998_ab12", "lily_cd34"], "lily", Some("lily_cd34")),
+            (
+                &["lily_1998_ab12", "lily_cd34"],
+                " lily_cd34 ",
+                Some("lily_cd34"),
+            ),
+            // 改过名的目录：换了结尾，或者去掉了结尾
+            (&["lily_2024", "bob_ab12"], "lily", Some("lily_2024")),
+            (&["lily", "bob_ab12"], "lily", Some("lily")),
+            (&["lily", "bob_ab12"], "lily_ab12", Some("lily")),
+            // 微信分配的 id 里没有别的 `_`：目录名只能是它加上结尾
+            (&["wxid_abc_9z9z"], "wxid_abc", Some("wxid_abc_9z9z")),
+            (&["wxid_abc_9z9z"], "wxid_abc_1a2b", Some("wxid_abc_9z9z")),
+            (&["wxid_abc"], "wxid_abc_1a2b", Some("wxid_abc")),
+            (&["wxid_abc_9z9z"], "wxid_abc_backup", Some("wxid_abc_9z9z")),
+            (&["wxid_abcd_9z9z"], "wxid_abc_1a2b", None),
+            // 没有自己的目录
+            (&["lily_1998_ab12"], "lily", None),
+            (&["bob_ab12"], "lily_1998", None),
+            (&[], "lily_1998", None),
+        ] {
+            let case = format!("{wxid:?} in {folders:?}");
+            assert_eq!(folder_of(folders, wxid, None).as_deref(), own, "{case}");
+        }
+        // `lily_1998` 可能是另一个 id，也可能是 `lily` 的目录名，目录后来改过名
+        for (folders, wxid) in [
+            (&["lily_ab12"][..], "lily_1998"),
+            (&["lily_ab12", "lily_cd34", "bob_ab12"], "lily_1998"),
+            (&["lily_1998_ab12"], "lily_1998_cd34"),
+        ] {
+            let case = format!("{wxid:?} in {folders:?}");
+            assert_eq!(folder_of(folders, wxid, None), None, "{case}");
+            assert_eq!(folder_of(folders, wxid, Some("bob_ab12")), None, "{case}");
+            for like in folders.iter().filter(|name| name.starts_with("lily")) {
+                let found = folder_of(folders, wxid, Some(like));
+                assert_eq!(found.as_deref(), Some(*like), "{case}");
+            }
+        }
+    }
+
+    proptest::proptest! {
+        #![proptest_config(crate::property_cases(48))]
+
+        /// 数据目录里有任意几个账号的目录（id 加上 `_` 和 4 个字符）时，不论配置写成 id 还是目录名：
+        /// 自己的目录在就取它，不在就不取任何别人的。
+        #[test]
+        fn any_account_takes_its_own_folder_or_none(
+            own in "wxid_[a-c0-9]{2}|[a-b]{1,2}(_[a-b0-1]{4})?",
+            others in proptest::collection::vec("wxid_[a-c0-9]{2}|[a-b]{1,2}(_[a-b0-1]{4})?", 0..4),
+            longer in "[a-b0-1]{4}",
+            suffixes in proptest::array::uniform3("[0-9a-f]{4}"),
+        ) {
+            let own_folder = format!("{own}_{}", suffixes[0]);
+            let mut ids = others;
+            // 形似自己的 id：自己的去掉结尾、加上结尾
+            ids.extend(own.rsplit_once('_').map(|(head, _)| head.to_string()));
+            ids.push(format!("{own}_{longer}"));
+            let mut folders: Vec<String> = ids
+                .iter()
+                .filter(|id| **id != own && **id != own_folder)
+                .map(|id| format!("{id}_{}", suffixes[1]))
+                // 一个账号的目录名恰好是另一个账号的 id 时，只看名字分不清
+                .filter(|folder| *folder != own && *folder != own_folder)
+                .collect();
+            for with_own in [false, true] {
+                if with_own {
+                    folders.push(own_folder.clone());
+                }
+                let names: Vec<&str> = folders.iter().map(String::as_str).collect();
+                let want = with_own.then(|| own_folder.clone());
+                for wxid in [&own, &own_folder] {
+                    proptest::prop_assert_eq!(
+                        &folder_of(&names, wxid, None), &want, "{:?} in {:?}", wxid, names
+                    );
+                }
+            }
+        }
     }
 
     /// 同一个账号有多个目录时，不论列出目录的顺序如何，都取名称排在最前的一个。
