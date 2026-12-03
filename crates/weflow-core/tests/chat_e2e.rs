@@ -533,21 +533,25 @@ fn voice_messages_decode_from_silk_to_a_cached_wav() {
         use base64::Engine as _;
         let cached = Some(base64::engine::general_purpose::STANDARD.encode(b"cached-wav"));
         for create_time in [None, Some(created)] {
-            let hit = hub.voice_resolve_cache("wxid_bob", "5", create_time);
+            let hit = hub
+                .voice_resolve_cache("wxid_bob", "5", create_time)
+                .unwrap();
             assert!(hit.has_cache, "{create_time:?}");
             assert_eq!(hit.data, cached, "{create_time:?}");
         }
         // 时间不同就是另一条消息，它的语音没有解码过
         assert!(
             !hub.voice_resolve_cache("wxid_bob", "5", Some(created + 1))
+                .unwrap()
                 .has_cache
         );
         // 以不带时间的键缓存的 WAV 也能找到
         let untimed = hub.voice_cache_dir().join("wxid_bob_77.wav");
         std::fs::write(&untimed, b"old-wav").unwrap();
-        assert!(hub.voice_resolve_cache("wxid_bob", "77", None).has_cache);
+        let cached = || hub.voice_resolve_cache("wxid_bob", "77", None).unwrap();
+        assert!(cached().has_cache);
         std::fs::remove_file(&untimed).unwrap();
-        assert!(!hub.voice_resolve_cache("wxid_bob", "77", None).has_cache);
+        assert!(!cached().has_cache);
     }
     assert!(hub.voice_data("wxid_bob", "abc", None, None, None).is_err());
     // 媒体数据库中没有的语音报错，并说明怎么办

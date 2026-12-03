@@ -1,16 +1,22 @@
 //! 语音消息：通过 `wcdb` 门面从媒体数据库中取出 SILK 数据，用内置的 SILK SDK 解码，
 //! 封装成 24 kHz 单声道的 WAV，缓存在磁盘上。
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
 use super::identity::read_or_absent;
 use super::*;
 use crate::chat_msg;
+use crate::insight::fill;
+use crate::locale::tr;
 use crate::message::row::unsigned_token;
+use crate::read_failures::or_absent;
 use weflow_native::media::VoiceRequest;
 
 const VOICE_SAMPLE_RATE: i32 = 24000;
+
+/// 语音消息的 `local_type`。
+const VOICE: i64 = 34;
 
 /// `wcdb` 门面返回的十六进制或 base64 字符串的字节；为空或解不开时为 `None`。
 fn decode_voice_blob(raw: &str) -> Option<Vec<u8>> {
@@ -74,6 +80,48 @@ fn server_id(item: &Value) -> i64 {
         Some(Value::String(s)) => s.trim().parse().unwrap_or(0),
         _ => 0,
     }
+}
+
+/// 会话中本地 ID 为 `local_id` 的语音消息：多个消息库可能都有这个本地 ID，先按发送时间、再按语音类型选出一条。
+/// 没有，或者有几条而选不出一条时为 `None`。
+///
+/// # Errors
+///
+/// 消息读不出来时返回数据库层的错误。
+fn voice_message(
+    wcdb: &weflow_native::wcdb::Wcdb,
+    session_id: &str,
+    local_id: i64,
+    create_time: Option<i64>,
+) -> AppResult<Option<MsgRow>> {
+    match chat::message_by_local_id(wcdb, session_id, local_id, create_time, Some(VOICE)) {
+        Err(e) if e.code == "native_error" => Err(e),
+        found => Ok(found.ok().flatten()),
+    }
+}
+
+/// `row` 是否是语音消息：查找时只在一个本地 ID 对应多条消息时才优先选语音，找到的那条不一定是。
+fn is_voice(row: &MsgRow) -> bool {
+    row.local_type & 0xFFFF_FFFF == VOICE
+}
+
+/// 为 `total` 条语音中没准备好的 `failed`（缓存的文件名和原因）给出一条警告，同一个原因只写一次。
+fn warn_unprepared(failed: &[(&str, AppError)], total: usize) {
+    let failures = failed.iter().map(|(key, why)| (*key, why.message.as_str()));
+    let causes = ReadFailures::default().read_all_but((), failures);
+    if causes.is_empty() {
+        return;
+    }
+    let template = tr(
+        "Preparing {count} of {total} voice messages failed: {message}",
+        "{total} 条语音中有 {count} 条没有准备好：{message}",
+    );
+    let vars = [
+        ("count", failed.len().to_string()),
+        ("total", total.to_string()),
+        ("message", causes.join(tr("; ", "；"))),
+    ];
+    crate::output::warn(&fill(template, &vars));
 }
 
 impl ServiceHub {
@@ -181,17 +229,10 @@ impl ServiceHub {
         let mut server = server_id.and_then(unsigned_token).unwrap_or_default();
         let strong = create_time.is_some_and(|t| t > 0) && !server.is_empty();
         if !strong {
-            // 多个消息库可能都有这个本地 ID：先按发送时间、再按语音类型选出一条
-            let found =
-                chat::message_by_local_id(wcdb, session_id, local_id, create_time, Some(34));
-            let found = match found {
-                Err(e) if e.code == "native_error" => return Err(e),
-                // 几条消息都有这个本地 ID、选不出一条时，用调用方给的值
-                found => found.ok().flatten(),
-            };
-            if let Some(row) = found {
-                // 查找时只在这个 ID 对应多条消息时才优先选语音：找到的那条就是要的消息，不论它是什么类型
-                if row.local_type & 0xFFFF_FFFF != 34 {
+            // 几条消息都有这个本地 ID、选不出一条时，用调用方给的值
+            if let Some(row) = voice_message(wcdb, session_id, local_id, create_time)? {
+                // 找到的那条就是要的消息，不论它是什么类型
+                if !is_voice(&row) {
                     return Err(AppError::usage("the message is not a voice message"));
                 }
                 let my = self.my_wxid_cleaned();
@@ -239,22 +280,20 @@ impl ServiceHub {
     ///
     /// 先找 [`voice_data`](Self::voice_data) 和 [`voice_preload`](Self::voice_preload) 按消息的发送时间写下的
     /// WAV（时间取 `create_time`，没有时按本地 ID 查语音消息自己的时间），再找不带时间的键下的文件（#1203）。
+    ///
+    /// # Errors
+    ///
+    /// 要查语音消息的时间时：账号没有配置好时返回配置错误，数据库打不开或读不出来时返回数据库层的错误。
     pub fn voice_resolve_cache(
         &self,
         session_id: &str,
         msg_id: &str,
         create_time: Option<i64>,
-    ) -> crate::contract::VoiceCache {
-        let create_time = create_time.filter(|t| *t > 0).or_else(|| {
-            let local_id = crate::api::js_parse_int(msg_id)?;
-            let wcdb = self.open_wcdb().ok()?;
-            let row =
-                chat::message_by_local_id(&wcdb, session_id, local_id, None, Some(34)).ok()??;
-            (row.local_type & 0xFFFF_FFFF == 34)
-                .then_some(row.create_time)
-                .flatten()
-                .filter(|t| *t > 0)
-        });
+    ) -> AppResult<crate::contract::VoiceCache> {
+        let create_time = match create_time.filter(|t| *t > 0) {
+            Some(given) => Some(given),
+            None => self.voice_time(session_id, msg_id)?,
+        };
         let dir = self.voice_cache_dir();
         let cached = create_time
             .map(Some)
@@ -262,7 +301,7 @@ impl ServiceHub {
             .chain([None])
             .map(|t| dir.join(format!("{}.wav", voice_cache_key(session_id, msg_id, t))))
             .find_map(|file| std::fs::read(file).ok().filter(|b| !b.is_empty()));
-        match cached {
+        Ok(match cached {
             Some(bytes) => {
                 use base64::Engine;
                 crate::contract::VoiceCache {
@@ -274,14 +313,56 @@ impl ServiceHub {
                 has_cache: false,
                 data: None,
             },
-        }
+        })
+    }
+
+    /// 语音消息 `msg_id` 自己的发送时间；`msg_id` 不是消息 ID、账号里没有这条语音或它没有时间时为 `None`。
+    ///
+    /// # Errors
+    ///
+    /// 同 [`voice_resolve_cache`](Self::voice_resolve_cache)。
+    fn voice_time(&self, session_id: &str, msg_id: &str) -> AppResult<Option<i64>> {
+        let Some(local_id) = crate::api::js_parse_int(msg_id) else {
+            return Ok(None);
+        };
+        let wcdb = self.open_wcdb()?;
+        let found = or_absent(voice_message(&wcdb, session_id, local_id, None))?;
+        let time = found.filter(is_voice).and_then(|row| row.create_time);
+        Ok(time.filter(|t| *t > 0))
+    }
+
+    /// 把读到的语音数据 `voice` 解码，写成缓存目录 `dir` 中的 `<key>.wav`；账号里没有这条语音时不写，为 `false`。
+    ///
+    /// # Errors
+    ///
+    /// 语音数据没有读出来时返回数据库层的错误，SILK 解码失败或写不进文件时返回运行时错误。
+    fn prepare_voice(
+        dir: &Path,
+        key: &str,
+        voice: anyhow::Result<Option<String>>,
+    ) -> AppResult<bool> {
+        let silk = read_or_absent(voice)?.and_then(|hex| decode_voice_blob(&hex));
+        let Some(silk) = silk.filter(|b| !b.is_empty()) else {
+            return Ok(false);
+        };
+        let wav = Self::silk_to_wav(&silk)?;
+        std::fs::create_dir_all(dir)
+            .and_then(|()| {
+                crate::fs_atomic::write_atomically(&dir.join(format!("{key}.wav")), &wav)
+            })
+            // 写不进的原因说的是目录，不是哪一条语音
+            .map_err(|e| AppError::runtime(format!("failed to write {}: {e}", dir.display())))?;
+        Ok(true)
     }
 
     /// 分批解码并缓存一组语音消息，返回缓存中已有和新写入的条数。
     ///
+    /// 某条语音读不出来、解码失败或写不进缓存时照样准备其余的，给出警告（#1630）；账号里没有的语音不算失败。
+    ///
     /// # Errors
     ///
-    /// 账号没有配置好时返回配置错误，数据库打不开时返回数据库层的错误；某条语音取不到或解码失败时跳过，不算失败。
+    /// 账号没有配置好时返回配置错误，数据库打不开时返回数据库层的错误；一条也没准备好、也没有哪一条是账号里没有的时，
+    /// 返回其中第一条的错误。
     pub fn voice_preload(
         &self,
         session_id: &str,
@@ -334,30 +415,30 @@ impl ServiceHub {
             });
         }
         let mut prepared = seen.len() - keys.len();
+        let mut failed: Vec<(&str, AppError)> = Vec::new();
         for (keys, requests) in keys.chunks(48).zip(requests.chunks(48)) {
-            let Ok(voices) = wcdb.voice_data_batch(requests) else {
-                continue;
-            };
+            let voices = wcdb
+                .voice_data_batch(requests)
+                .map_err(AppError::from_native)?;
             // 读取层的回答与请求一一对应、顺序相同
             for (key, voice) in keys.iter().zip(voices) {
-                let silk = voice.and_then(|hex| decode_voice_blob(&hex));
-                let Some(silk) = silk.filter(|b| !b.is_empty()) else {
-                    continue;
-                };
-                let Ok(wav) = Self::silk_to_wav(&silk) else {
-                    continue;
-                };
-                if std::fs::create_dir_all(&dir).is_ok()
-                    && crate::fs_atomic::write_atomically(&dir.join(format!("{key}.wav")), &wav)
-                        .is_ok()
-                {
-                    prepared += 1;
+                match Self::prepare_voice(&dir, key, voice) {
+                    Ok(true) => prepared += 1,
+                    Ok(false) => {}
+                    Err(why) => failed.push((key, why)),
                 }
             }
         }
+        if !failed.is_empty() && failed.len() == seen.len() {
+            return Err(failed.swap_remove(0).1);
+        }
+        warn_unprepared(&failed, seen.len());
         Ok(crate::contract::VoicesPrepared { prepared })
     }
 }
+
+#[cfg(test)]
+mod unreadable;
 
 #[cfg(test)]
 mod tests {

@@ -421,7 +421,7 @@ pub(crate) async fn handle_chat(command: ChatCommand, hub: &ServiceHub) -> AppRe
             session_id,
             local_id,
             *create_time
-        ))),
+        )?)),
         ChatSubcommand::VoicePreload {
             session_id,
             messages_json,

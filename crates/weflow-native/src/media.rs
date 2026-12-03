@@ -887,12 +887,9 @@ impl Account {
         Ok(String::new())
     }
 
-    /// `requests` 中每个请求的 [`voice_data`](Self::voice_data)，一一对应、顺序相同；没有找到语音时为 `None`。
-    ///
-    /// # Errors
-    ///
-    /// 同 [`voice_data`](Self::voice_data)。
-    pub fn voice_data_batch(&self, requests: &[VoiceRequest]) -> Result<Vec<Option<String>>> {
+    /// `requests` 中每个请求的 [`voice_data`](Self::voice_data)，一一对应、顺序相同；没有找到语音时为 `None`，
+    /// 读不出来时是它自己的错误，不影响其他请求。
+    pub fn voice_data_batch(&self, requests: &[VoiceRequest]) -> Vec<Result<Option<String>>> {
         requests
             .iter()
             .map(|r| {
@@ -1778,14 +1775,17 @@ mod tests {
             request(1, 99, 5, &[]),
         ];
         assert_eq!(
-            a.voice_data_batch(&requests).unwrap(),
+            a.voice_data_batch(&requests)
+                .into_iter()
+                .collect::<Result<Vec<_>>>()
+                .unwrap(),
             [
                 Some("01020304".to_string()),
                 Some("aabbcc".to_string()),
                 None
             ]
         );
-        assert!(a.voice_data_batch(&[]).unwrap().is_empty());
+        assert!(a.voice_data_batch(&[]).is_empty());
     }
 
     #[test]
