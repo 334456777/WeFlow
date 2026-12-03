@@ -9,6 +9,7 @@ use std::path::Path;
 
 use anyhow::{Context, Result};
 
+use crate::config::names_account;
 use crate::locale;
 use crate::message::emoji::format_emoji_semantic_text;
 use crate::message::kind::is_system_type;
@@ -16,7 +17,7 @@ use crate::message::link::{format_link_card_export_text, LinkStyle};
 use crate::message::quote::{build_quoted_reply_text, is_text_quote_message_in, QuotedDisplay};
 use crate::message::system::extract_readable_system_message_text;
 use crate::message::transfer::{
-    append_transfer_desc, is_same_wxid, is_transfer_export_content, transfer_parties,
+    append_transfer_desc, is_transfer_export_content, transfer_parties,
 };
 use crate::message::xml::{strip_sender_line, MsgXml};
 use crate::message::*;
@@ -103,7 +104,7 @@ pub struct Exporter<'a, 'n> {
     pub session: SessionInfo,
     /// 账号的裸 wxid（不带账号目录名的后缀）。
     pub my_wxid: String,
-    /// 配置中的账号 wxid，可能带着这个后缀。
+    /// 账号没有去过后缀的名称：账号目录名，找不到账号目录时为配置的 wxid。判断一个 id 是不是账号自己时拿它比较。
     pub raw_my_wxid: String,
     /// 账号自己的名字；除了 wxid 没有别的名字时为空。
     pub my_display: String,
@@ -318,7 +319,7 @@ impl Exporter<'_, '_> {
             return Some(base);
         };
         let my = self.my_wxid.clone();
-        let is_self = is_same_wxid(&user, &my);
+        let is_self = names_account(&self.raw_my_wxid, &user);
         let fallback = if is_self {
             if self.my_display.is_empty() {
                 user.clone()

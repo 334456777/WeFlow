@@ -1,5 +1,7 @@
 //! 会话的用户名指的是哪种会话：统计、年度报告和 AI 见解按这里区分私聊和其他会话。
 
+use crate::config::names_account;
+
 /// 会话的用户名所指的会话种类。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum SessionKind {
@@ -55,20 +57,19 @@ pub(super) fn may_be_friend(username: &str) -> bool {
 }
 
 /// 联系人 `username` 是否是好友：[`may_be_friend`]，不是账号自己，联系人表里这一行的 `local_type` 为 1。
-/// 群成员面板和 arkme-json 导出都按它判断（#1343）。`own_wxid` 是账号的裸 wxid。
-pub(crate) fn is_friend(username: &str, local_type: i64, own_wxid: &str) -> bool {
+/// 群成员面板和 arkme-json 导出都按它判断（#1343）。`own_name` 是账号的名称
+/// （[`account_name`](crate::config::account_name)），没有配置账号时为空。
+pub(crate) fn is_friend(username: &str, local_type: i64, own_name: &str) -> bool {
     // 微信的联系人表里账号自己那一行和好友一样（`local_type` 为 1），但它不是好友（#1079）
-    may_be_friend(&username.to_lowercase())
-        && crate::config::clean_account_dir_name(username) != own_wxid
-        && local_type == 1
+    may_be_friend(&username.to_lowercase()) && !names_account(own_name, username) && local_type == 1
 }
 
-/// `username` 所指会话的种类；`own_wxid` 是账号的裸 wxid（[`crate::config::clean_account_dir_name`]）。
-pub(super) fn session_kind(username: &str, own_wxid: &str) -> SessionKind {
+/// `username` 所指会话的种类；`own_name` 同 [`is_friend`]。
+pub(super) fn session_kind(username: &str, own_name: &str) -> SessionKind {
     let lowered = username.to_lowercase();
     if username.is_empty() {
         SessionKind::Service
-    } else if lowered == own_wxid.to_lowercase() {
+    } else if names_account(own_name, username) {
         SessionKind::Own
     } else if username.contains("@chatroom") {
         SessionKind::Group
@@ -87,8 +88,8 @@ pub(super) fn session_kind(username: &str, own_wxid: &str) -> SessionKind {
 }
 
 /// `username` 是否是和另一个人的私聊（[`SessionKind::Private`]）。
-pub(super) fn is_private_session(username: &str, own_wxid: &str) -> bool {
-    session_kind(username, own_wxid) == SessionKind::Private
+pub(super) fn is_private_session(username: &str, own_name: &str) -> bool {
+    session_kind(username, own_name) == SessionKind::Private
 }
 
 #[cfg(test)]
@@ -147,10 +148,10 @@ mod tests {
 
         /// 任意用户名的会话种类：大小写不同的自己还是自己，群、公众号和系统会话都不是私聊；会话是私聊的，
         /// 除了微信自己的账号都可能是好友，不可能是好友的不论类型都不是好友，账号自己也不是。
-        /// 账号的 id 不以 `_` 加 4 个字符结尾：那样的会被当作带后缀的目录名（#1559）。
+        /// 账号的名称是目录名（id 加上后缀），id 自己也可以以 `_` 加 4 个字符结尾，只差这个结尾的 id 是别人（#1559）。
         #[test]
         fn any_username_is_of_one_kind_of_conversation(
-            own in "wxid_[a-z0-9]{3,8}",
+            own in "wxid_[a-z0-9]{3,8}|[a-z]{5,8}(_[a-z0-9]{4})?",
             name in "[a-z][a-z0-9-]{4,10}",
             prefix in proptest::sample::select(&["", "wxid_", "gh_", "service_", "notifymessage", "qqmail"][..]),
             suffix in proptest::sample::select(&["", "@chatroom", "@openim", "@kefu.openim"][..]),
@@ -158,26 +159,64 @@ mod tests {
         ) {
             let username = format!("{prefix}{name}{suffix}");
             proptest::prop_assume!(username != own && !is_system_conversation(&name));
-            let kind = session_kind(&username, &own);
+            let own_name = format!("{own}_1a2b");
+            let kind = session_kind(&username, &own_name);
             let want = match (prefix, suffix) {
                 (_, "@chatroom") => SessionKind::Group,
                 ("" | "wxid_", "") if name != "weixin" && name != "filehelper" => SessionKind::Private,
                 _ => SessionKind::Service,
             };
             proptest::prop_assert_eq!(kind, want, "{}", username);
-            proptest::prop_assert_eq!(is_private_session(&username, &own), want == SessionKind::Private);
-            proptest::prop_assert_eq!(session_kind(&own.to_uppercase(), &own), SessionKind::Own);
+            proptest::prop_assert_eq!(is_private_session(&username, &own_name), want == SessionKind::Private);
+            proptest::prop_assert_eq!(session_kind(&own.to_uppercase(), &own_name), SessionKind::Own);
             if want == SessionKind::Private {
                 proptest::prop_assert_eq!(may_be_friend(&username), !NOT_FRIENDS.contains(&username.as_str()));
             }
             proptest::prop_assert_eq!(
-                is_friend(&username, local_type, &own),
+                is_friend(&username, local_type, &own_name),
                 local_type == 1 && may_be_friend(&username),
                 "{}", username
             );
-            proptest::prop_assert!(!is_friend(&own, 1, &own));
-            let folder = format!("{own}_1a2b");
-            proptest::prop_assert!(!is_friend(&folder, 1, &own));
+            proptest::prop_assert!(!is_friend(&own, 1, &own_name));
+            let longer = format!("{own}_x9y8");
+            let shorter = own.rsplit_once('_').map_or("", |(head, _)| head);
+            for other in [longer.as_str(), shorter] {
+                proptest::prop_assert_eq!(is_friend(other, 1, &own_name), may_be_friend(other), "{}", other);
+            }
+        }
+    }
+
+    /// 账号自己的 id 以 `_` 加 4 个字符结尾时也不是自己的好友，id 与它相似的人是（#1559）。
+    #[test]
+    fn the_account_is_not_its_own_friend_and_ids_like_it_are() {
+        for (own_name, own, others) in [
+            ("lily_1998_ab12", "lily_1998", ["lily", "lily_2000"]),
+            ("lily_ab12", "lily", ["lily_1998", "lily_2000"]),
+            // 没有后缀的目录名，或者配置的 id
+            ("lily", "lily", ["lily_1998", "lily_2000"]),
+            ("lily_1998", "lily_1998", ["lily_2000", "lily_1998_ab12"]),
+            ("wxid_me_ab12", "WXID_Me", ["wxid_men", "wxid_friend"]),
+        ] {
+            assert!(!is_friend(own, 1, own_name), "{own} of {own_name}");
+            assert_eq!(
+                session_kind(own, own_name),
+                SessionKind::Own,
+                "{own} of {own_name}"
+            );
+            for other in others {
+                assert!(is_friend(other, 1, own_name), "{other} of {own_name}");
+                assert!(!is_friend(other, 3, own_name), "{other} of {own_name}");
+                assert!(is_private_session(other, own_name), "{other} of {own_name}");
+            }
+        }
+        assert!(is_friend("lily", 1, ""), "no account is configured");
+    }
+
+    /// 名称形似「更短的 id 加后缀」的目录，可能属于那个更短的 id，也可能名称就是 id：两个 id 都算账号自己。
+    #[test]
+    fn a_folder_name_that_could_be_an_id_stands_for_both() {
+        for own in ["lily", "lily_1998"] {
+            assert!(!is_friend(own, 1, "lily_1998"), "{own}");
         }
     }
 }

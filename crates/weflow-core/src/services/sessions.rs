@@ -10,6 +10,7 @@ use serde_json::Value;
 use super::session_kind::{is_official, session_kind, SessionKind, NOT_FRIENDS};
 use super::*;
 use crate::chat_msg::{self, ChatMessage};
+use crate::config::names_account;
 use crate::contract::{Contact, ContactKind, Session};
 use weflow_native::stats::TableStats;
 use weflow_native::wcdb::Databases;
@@ -296,7 +297,7 @@ impl ServiceHub {
     ///
     /// 账号没有配置好时返回配置错误，读不出联系人表时返回数据库层的错误。
     pub fn chat_contacts_parsed(&self) -> AppResult<Vec<Contact>> {
-        let me = self.configured_wxid().unwrap_or_default();
+        let own_name = self.own_account_name();
         let wcdb = self.open_wcdb()?;
         let rows = wcdb.contacts().map_err(AppError::from_native)?;
         let mut last_contact: HashMap<String, i64> = HashMap::new();
@@ -309,7 +310,7 @@ impl ServiceHub {
         let mut contacts: Vec<(Contact, i64)> = Vec::new();
         for row in rows {
             let username = row.contact.username.trim().to_string();
-            if username.is_empty() || weflow_native::db::same_identity(&username, &me) {
+            if username.is_empty() || names_account(&own_name, &username) {
                 continue;
             }
             let local_type = row.contact.local_type.unwrap_or(0);

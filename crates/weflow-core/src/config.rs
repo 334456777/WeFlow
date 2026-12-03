@@ -807,8 +807,45 @@ fn account_folders(root: &Path) -> Vec<(String, PathBuf)> {
 ///
 /// 即只按一个方向判断的 [`weflow_native::db::same_identity`]。`id` 是一个更短的 id 加上形似后缀的结尾时，
 /// 以那个更短的 id 命名的目录属于另一个账号，如 `john` 不是 `john_ab-c` 的目录。
-fn names_account(name: &str, id: &str) -> bool {
+///
+/// 判断数据库中的一个 id 是不是账号自己也用它，`name` 取账号的名称（[`account_name`]）。
+pub(crate) fn names_account(name: &str, id: &str) -> bool {
     name.trim().len() >= id.trim().len() && weflow_native::db::same_identity(name, id)
+}
+
+/// 配置的账号没有去过后缀的名称：[`resolve_account_dir`] 找到的目录属于 `wxid`（[`names_account`]）时为目录名，
+/// 否则（没有 `db_path`，或没有这样的目录）为配置的 `wxid`；没有配置 `wxid` 时为空。
+///
+/// `lily_1998` 和 `lily_2000` 去掉后缀都是 `lily`，所以判断一个 id 是不是账号自己时拿这个名称比较：
+/// `lily_1998_ab12` 只属于 `lily_1998`，`lily_ab12` 只属于 `lily`。名称是 `lily_1998` 时分不清 id 是
+/// `lily_1998` 还是 `lily`，两个都算账号自己。
+pub(crate) fn account_name(db_path: Option<&str>, wxid: &str) -> String {
+    match db_path.filter(|path| !path.trim().is_empty()) {
+        Some(path) => account_name_in(&resolve_account_dir(path, wxid), wxid),
+        None => wxid.trim().to_string(),
+    }
+}
+
+/// 已找到账号目录 `account_dir` 时的 [`account_name`]。
+pub(crate) fn account_name_in(account_dir: &Path, wxid: &str) -> String {
+    let configured = wxid.trim();
+    account_dir
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .filter(|name| names_account(name, configured))
+        .unwrap_or_else(|| configured.to_string())
+}
+
+/// 配置的账号的 id（裸 wxid）：账号目录名是 `wxid` 加上后缀（[`account_name`]）时，`wxid` 本身就是 id；
+/// 否则 id 是 `wxid` 去掉后缀的部分（[`clean_account_dir_name`]）。
+pub(crate) fn account_wxid(db_path: Option<&str>, wxid: &str) -> String {
+    let configured = wxid.trim();
+    let cleaned = clean_account_dir_name(configured);
+    if cleaned != configured && account_name(db_path, configured).len() > configured.len() {
+        configured.to_string()
+    } else {
+        cleaned
+    }
 }
 
 /// 把 `path` 开头的 `~` 换成运行它的用户的主目录（在 `sudo` 下为调用者的主目录）。
@@ -2213,5 +2250,45 @@ mod tests {
         fs::write(home.join("config_path"), " \n").unwrap();
         assert_eq!(default_config_path(), Some(default.clone()));
         assert_eq!(AppContext::new("1").unwrap().config_path, default);
+    }
+
+    /// 账号的名称是属于它的账号目录的名称，id 由名称得出；`wxid` 写成目录名还是 id，结果都一样（#1559）。
+    #[test]
+    fn the_account_folder_tells_an_id_from_a_folder_name() {
+        for (folder, wxid, name, id) in [
+            ("lily_1998_ab12", "lily_1998", "lily_1998_ab12", "lily_1998"),
+            (
+                "lily_1998_ab12",
+                "lily_1998_ab12",
+                "lily_1998_ab12",
+                "lily_1998",
+            ),
+            ("lily_ab12", "lily", "lily_ab12", "lily"),
+            ("lily_ab12", "lily_ab12", "lily_ab12", "lily"),
+            ("wxid_me_ab12", " wxid_me ", "wxid_me_ab12", "wxid_me"),
+            ("wxid_me_ab12", "wxid_me_ab12", "wxid_me_ab12", "wxid_me"),
+            // 后缀里有字母和数字以外的字符时，目录名去不掉它，id 取配置的 wxid
+            ("john_ab-c", "john", "john_ab-c", "john"),
+            // 目录名就是配置的 wxid：按微信的做法，它是更短的 id 加上后缀
+            ("lily_1998", "lily_1998", "lily_1998", "lily"),
+            // 没有属于配置的 wxid 的目录
+            ("bob_ab12", "lily_1998", "lily_1998", "lily"),
+            ("bob_ab12", "wxid_me", "wxid_me", "wxid_me"),
+            ("bob_ab12", "  ", "", ""),
+        ] {
+            let dir = temp_dir("weflow-account-name");
+            let account = dir.join(folder);
+            fs::create_dir_all(account.join("db_storage")).unwrap();
+            // `db_path` 可以是数据目录，也可以是账号目录本身
+            for db_path in [dir.path(), &account] {
+                let db_path = db_path.to_str();
+                assert_eq!(account_name(db_path, wxid), name, "{wxid:?} in {db_path:?}");
+                assert_eq!(account_wxid(db_path, wxid), id, "{wxid:?} in {db_path:?}");
+            }
+        }
+        for db_path in [None, Some(""), Some("no-such-folder")] {
+            assert_eq!(account_name(db_path, "lily_1998"), "lily_1998");
+            assert_eq!(account_wxid(db_path, "lily_1998"), "lily");
+        }
     }
 }

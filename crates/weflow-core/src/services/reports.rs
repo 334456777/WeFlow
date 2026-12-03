@@ -141,24 +141,21 @@ impl DayStreak {
 }
 
 impl ServiceHub {
+    /// 打开的数据库、账号的裸 wxid（[`Self::my_wxid_cleaned`]）和名称（[`Self::own_account_name`]）。
     fn report_connect(&self) -> AppResult<(Wcdb, String, String)> {
-        let profile = self.profile()?;
-        let raw = profile
-            .wxid
-            .clone()
-            .filter(|w| !w.is_empty())
-            .ok_or_else(|| AppError::config("wxid is not configured"))?;
+        if self.profile()?.wxid.as_deref().is_none_or(str::is_empty) {
+            return Err(AppError::config("wxid is not configured"));
+        }
         let wcdb = self.open_wcdb()?;
-        let cleaned = clean_account_dir_name(&raw);
-        Ok((wcdb, cleaned, raw))
+        Ok((wcdb, self.my_wxid_cleaned(), self.own_account_name()))
     }
 
-    fn report_private_sessions(&self, wcdb: &Wcdb, cleaned: &str) -> Vec<String> {
+    fn report_private_sessions(&self, wcdb: &Wcdb, own_name: &str) -> Vec<String> {
         wcdb.sessions()
             .unwrap_or_default()
             .into_iter()
             .map(|s| s.username)
-            .filter(|u| is_private_session(u, cleaned))
+            .filter(|u| is_private_session(u, own_name))
             .collect()
     }
 
@@ -200,8 +197,8 @@ impl ServiceHub {
     /// 账号没有配置好（档案、wxid、数据目录或密钥）时返回配置错误，数据库打不开时返回数据库层的错误，
     /// 没有私聊会话时返回运行时错误。
     pub fn report_available_years(&self) -> AppResult<crate::contract::ReportYears> {
-        let (wcdb, cleaned, _) = self.report_connect()?;
-        let sessions = self.report_private_sessions(&wcdb, &cleaned);
+        let (wcdb, _, own_name) = self.report_connect()?;
+        let sessions = self.report_private_sessions(&wcdb, &own_name);
         if sessions.is_empty() {
             return Err(AppError::runtime("no message sessions found"));
         }

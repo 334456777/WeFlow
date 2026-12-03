@@ -110,16 +110,16 @@ fn scan_interval(hours: f64) -> Duration {
 }
 
 /// 静默扫描和不指定会话的 `insight trigger` 能否自己选中 `id`：只选和另一个人的私聊，
-/// 不选群、公众号、文件传输助手和系统会话。
-fn picked_as_private(id: &str, own_wxid: &str) -> bool {
-    is_private_session(id, own_wxid) && !id.to_lowercase().contains("placeholder")
+/// 不选群、公众号、文件传输助手和系统会话。`own_name` 同 [`session_kind`]。
+fn picked_as_private(id: &str, own_name: &str) -> bool {
+    is_private_session(id, own_name) && !id.to_lowercase().contains("placeholder")
 }
 
 /// 黑名单模式的活动扫描能否自己选中 `id`：选私聊和群，不选公众号、文件传输助手、系统会话和账号自己的会话。
-/// 白名单模式处理名单中的会话，不论是哪一类。
-fn picked_for_activity(id: &str, own_wxid: &str) -> bool {
+/// 白名单模式处理名单中的会话，不论是哪一类。`own_name` 同 [`session_kind`]。
+fn picked_for_activity(id: &str, own_name: &str) -> bool {
     matches!(
-        session_kind(id, own_wxid),
+        session_kind(id, own_name),
         SessionKind::Private | SessionKind::Group
     ) && !id.to_lowercase().contains("placeholder")
 }
@@ -940,7 +940,7 @@ impl ServiceHub {
                 "未找到任何会话，请确认数据库已正确连接",
             )));
         }
-        let own = self.my_wxid_cleaned();
+        let own = self.own_account_name();
         let Some(session) = sessions.iter().find(|s| {
             let id = s.username.trim();
             picked_as_private(id, &own) && self.insight_allowed(id)
@@ -993,7 +993,7 @@ impl ServiceHub {
         let now = i64_f64(ins::now_millis());
         let sessions = self.insight_sessions(true);
         let records = self.record_store();
-        let own = self.my_wxid_cleaned();
+        let own = self.own_account_name();
         let mut generated = 0;
         for s in &sessions {
             if !self.insight_enabled() {
@@ -1121,7 +1121,7 @@ impl ServiceHub {
             return;
         }
         let sessions = self.insight_sessions(false);
-        let own = self.my_wxid_cleaned();
+        let own = self.own_account_name();
         let candidates: Vec<&Session> = sessions
             .iter()
             .filter(|s| {

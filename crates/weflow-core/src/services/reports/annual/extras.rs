@@ -15,9 +15,9 @@ use weflow_native::quote::{reply_text, QUOTE};
 use weflow_native::wcdb::Wcdb;
 
 use super::Owner;
+use crate::config::names_account;
 use crate::contract::PhraseCount;
 use crate::error::AppResult;
-use crate::message::transfer::is_same_wxid;
 use crate::num::{count_f64, i64_f64, saturating_i64};
 use crate::services::reports::{
     fnum, from_native, num, parse_local_day, read_batches, ymd, DayStreak,
@@ -365,11 +365,6 @@ fn scan_extras(
     scan.finish(streak)
 }
 
-/// `sender` 是否是账号自己：按数据库层的规则（[`is_same_wxid`]）与配置的 wxid 或它的裸 wxid 比较。
-fn sent_by_me(sender: &str, raw_wxid: &str, cleaned: &str) -> bool {
-    is_same_wxid(sender, raw_wxid) || is_same_wxid(sender, cleaned)
-}
-
 /// [`scan_extras`] 读到目前为止的统计。
 struct ExtrasScan<'a> {
     owner: &'a Owner,
@@ -407,7 +402,7 @@ impl<'a> ExtrasScan<'a> {
     /// 看会话 `sid` 中在 `time`（本地时间 `at`）发送的消息 `row`。
     fn see(&mut self, sid: &str, row: &MsgRow, time: i64, at: Option<DateTime<Local>>) {
         let sender = row.sender.as_deref().unwrap_or("");
-        let sent = row.is_send || sent_by_me(sender, &self.owner.wxid, &self.owner.cleaned);
+        let sent = row.is_send || names_account(&self.owner.name, sender);
         self.see_round(sid, time, sent);
         if sent {
             self.see_phrase(row);
@@ -513,13 +508,14 @@ mod tests {
 
     #[test]
     fn own_messages_are_told_by_the_account_s_id_not_by_a_prefix() {
-        assert!(sent_by_me("wxid_me", "wxid_me_1a2b", "wxid_me"));
-        assert!(sent_by_me("WXID_ME", "wxid_me_1a2b", "wxid_me"));
-        assert!(sent_by_me("john", "john_1a2b", "john"));
+        assert!(names_account("wxid_me_1a2b", "wxid_me"));
+        assert!(names_account("wxid_me_1a2b", "WXID_ME"));
+        assert!(names_account("john_1a2b", "john"));
         // 好友的自定义 ID 是账号的 ID 加 `_` 和别的字符，以及反过来的情形
-        assert!(!sent_by_me("john", "john_smith", "john_smith"));
-        assert!(!sent_by_me("john_smith", "john", "john"));
-        assert!(!sent_by_me("", "john", "john"));
+        assert!(!names_account("john_smith", "john"));
+        assert!(!names_account("john", "john_smith"));
+        assert!(!names_account("john", "john_2000"));
+        assert!(!names_account("john", ""));
     }
 
     /// 本地时间 2023 年 `m` 月 `d` 日 `h:mm` 的 Unix 秒。
@@ -598,8 +594,8 @@ mod tests {
         wcdb.open(&account, &f.key_hex(), Some("wxid_me_ab12"))
             .unwrap();
         let owner = Owner {
-            wxid: "wxid_me_ab12".into(),
-            cleaned: "wxid_me".into(),
+            name: "wxid_me_ab12".into(),
+            wxid: "wxid_me".into(),
         };
         let sessions: Vec<String> = ["wxid_pal", "wxid_old", "wxid_new"]
             .map(String::from)
