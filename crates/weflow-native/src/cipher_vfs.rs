@@ -29,10 +29,12 @@ use crate::sqlcipher::{self, PageCipher, PAGE_SIZE};
 mod failure;
 mod first_page;
 mod wal;
+mod wal_index;
 
 pub(crate) use failure::Failing;
 use failure::ReadFailure;
 use wal::{WalAtOpen, WalHead};
+use wal_index::ShmState;
 
 const VFS_NAME: &CStr = c"weflow-cipher";
 /// 快照在 VFS 中登记的名字的前缀（这些名字不是路径）。
@@ -77,35 +79,6 @@ fn sibling(path: &Path, suffix: &str) -> PathBuf {
 }
 
 // ───────────────────────────── 变化检查 ─────────────────────────────
-
-/// wal-index 中与 checkpoint 有关的内容：WAL 的代次（盐），以及已经或正在写回主文件的帧数。
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-struct ShmState {
-    salt: [u8; 8],
-    backfilled: u32,
-    attempted: u32,
-}
-
-impl ShmState {
-    /// 解析 `-shm` 文件的前 136 字节（48 字节的头的两份副本，之后是 checkpoint 的信息）。
-    /// 头还没初始化或正在改写（两份副本不一致）时为 `None`。
-    fn parse(b: &[u8]) -> Option<Self> {
-        if b.len() < 136 || b[12] == 0 || b[0..48] != b[48..96] {
-            return None;
-        }
-        let u32_at = |i: usize| b.get(i..)?.first_chunk().copied().map(u32::from_ne_bytes);
-        Some(Self {
-            salt: *b.get(32..)?.first_chunk()?,
-            backfilled: u32_at(96)?,
-            attempted: u32_at(128)?,
-        })
-    }
-
-    /// checkpoint 可能已经写进主文件的帧数。
-    fn written(&self) -> u32 {
-        self.backfilled.max(self.attempted)
-    }
-}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 struct MainStamp {
