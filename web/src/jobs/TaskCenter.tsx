@@ -2,7 +2,7 @@
 // 以及取消作业或把它从列表里删掉的按钮。
 import { useState } from 'react';
 import { Check, Circle, CircleNotch, DownloadSimple, X } from '@phosphor-icons/react';
-import { describeCommand, isFinished, jobFileUrl, jobLine, type Job } from '../api/jobs';
+import { describeCommand, isFinished, jobFileUrl, jobLine, jobLosses, type Job } from '../api/jobs';
 import { formatClock } from '../format';
 import { FormatLanes } from '../FormatLanes';
 import { removeJob, type JobsState } from './useJobs';
@@ -12,6 +12,7 @@ function JobRow({ job, label }: { job: Job; label: string }) {
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState('');
   const done = isFinished(job.status);
+  const losses = jobLosses(job);
   const remove = () => {
     setBusy(true); setProblem('');
     removeJob(job.id).catch(() => setProblem(done ? t('删除失败，请重试。') : t('取消失败，请重试。'))).finally(() => setBusy(false));
@@ -22,6 +23,7 @@ function JobRow({ job, label }: { job: Job; label: string }) {
     <div>
       <strong className="clamp-1">{label}</strong>
       <small className="clamp-2">{jobLine(job)}</small>
+      {losses && <small>{losses}</small>}
       {job.status === 'running' && <FormatLanes progress={job.progress} />}
       {percent !== null && !job.progress?.formats && <span className="job-bar" role="progressbar" aria-label={t('{label}的进度', { label })} aria-valuenow={Math.round(percent)} aria-valuemin={0} aria-valuemax={100}><span style={{ width: percent + '%' }} /></span>}
       {problem && <small role="alert">{problem}</small>}

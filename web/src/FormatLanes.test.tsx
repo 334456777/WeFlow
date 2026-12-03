@@ -52,4 +52,12 @@ describe('the lanes of an export writing several formats at once (#628)', () => 
     expect(lanes()).toBeNull();
     expect(screen.getByRole('link', { name: '下载文件' }).getAttribute('download')).toBe('export.zip');
   });
+
+  it('says under a finished export what it could not write in full (#1534)', () => {
+    const whole = { ...exporting(['html'], 'succeeded', null), file: { name: 'a.html', size: 2048 }, result: { success: true, data: { count: 3, unparsed: 0 } } };
+    const { rerender } = render(<TaskCenter jobs={{ jobs: [whole], labels: {} }} names={NAMES} />);
+    expect(screen.queryByText(/没有读出来/)).toBeNull();
+    rerender(<TaskCenter jobs={{ jobs: [{ ...whole, result: { success: true, data: { count: 3, unparsed: 2 } } }], labels: {} }} names={NAMES} />);
+    expect(screen.getByText('2 条的内容没有读出来')).toBeTruthy();
+  });
 });
