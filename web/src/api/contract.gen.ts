@@ -470,9 +470,9 @@ export interface SessionDetail {
   avatarUrl?: string;
   /** 会话的消息数。 */
   messageCount: number;
-  /** 第一条消息的时间；消息表中读不出时为 `null`。 */
+  /** 第一条消息的时间；没有消息或消息没有时间时为 `null`。 */
   firstMessageTime: number | null;
-  /** 最后一条消息的时间；消息表中读不出时为 `null`。 */
+  /** 最后一条消息的时间；没有消息或消息没有时间时为 `null`。 */
   latestMessageTime: number | null;
   /** 存放这个会话的消息的表。 */
   messageTables: MessageTable[];
@@ -508,9 +508,9 @@ export interface SessionFacts {
 
 /** 会话的消息存放在哪里（`chat detail --extra`，以及不带 `fast` 的 `chat detail`）。 */
 export interface SessionTables {
-  /** 第一条消息的时间；消息表中读不出时为 `null`。 */
+  /** 第一条消息的时间；没有消息或消息没有时间时为 `null`。 */
   firstMessageTime: number | null;
-  /** 最后一条消息的时间；消息表中读不出时为 `null`。 */
+  /** 最后一条消息的时间；没有消息或消息没有时间时为 `null`。 */
   latestMessageTime: number | null;
   /** 存放这个会话的消息的表。 */
   messageTables: MessageTable[];

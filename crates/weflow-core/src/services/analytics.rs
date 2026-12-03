@@ -1,10 +1,11 @@
 //! 聊天统计：总体统计、联系人排行、时间分布和排除名单。
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Condvar, Mutex};
 
 use serde_json::{json, Value};
 
+use super::identity::read_or_absent;
 use super::session_kind::is_private_session;
 use super::*;
 use crate::contract::{ContactRank, ExcludeCandidate, OverallStatistics, TimeDistribution};
@@ -142,6 +143,97 @@ fn normalize_excluded(v: &Value) -> Vec<String> {
         .collect()
 }
 
+/// 用游标逐批读出会话 `session_id` 在 `begin` 到 `end`（秒，0 表示不限）之间的消息，得出的统计。
+///
+/// # Errors
+///
+/// 会话的消息列不出来，或者其中一批读不出来。
+fn stats_by_cursor(
+    wcdb: &weflow_native::wcdb::Wcdb,
+    session_id: &str,
+    begin: i64,
+    end: i64,
+) -> anyhow::Result<MessageStats> {
+    use chrono::{Datelike, Local, TimeZone, Timelike};
+    let cursor = wcdb.open_message_cursor(
+        session_id,
+        500,
+        Order::OldestFirst,
+        crate::num::saturating_i32(begin.max(0)),
+        crate::num::saturating_i32(end.max(0)),
+        Columns::Lite,
+    )?;
+    let mut stats = MessageStats::default();
+    let (mut first, mut last) = (0i64, 0i64);
+    for rows in cursor.into_batches() {
+        for row in rows? {
+            let create_time = row.create_time.unwrap_or(0);
+            if create_time == 0
+                || (begin > 0 && create_time < begin)
+                || (end > 0 && create_time > end)
+            {
+                continue;
+            }
+            let local_type = if row.local_type == 0 {
+                1
+            } else {
+                row.local_type
+            };
+            stats.total += 1;
+            stats.sent += i64::from(row.is_send);
+            *stats.types.entry(local_type).or_insert(0) += 1;
+            if first == 0 || create_time < first {
+                first = create_time;
+            }
+            last = last.max(create_time);
+            if let Some(d) = Local.timestamp_opt(create_time, 0).single() {
+                let month = format!("{}-{:02}", d.year(), d.month());
+                let weekday = d.weekday().num_days_from_sunday();
+                let day = format!("{month}-{:02}", d.day());
+                *stats.hourly.entry(d.hour().into()).or_insert(0) += 1;
+                *stats.weekday.entry(weekday.into()).or_insert(0) += 1;
+                *stats.daily.entry(day).or_insert(0) += 1;
+                *stats.monthly.entry(month).or_insert(0) += 1;
+            }
+        }
+    }
+    stats.times = TimeRange::new(first, last);
+    if stats.total > 0 {
+        stats.sessions.push(SessionStats {
+            username: session_id.to_string(),
+            count: SessionTotal {
+                total: stats.total,
+                sent: stats.sent,
+                last_time: stats.times.last,
+            },
+            months: None,
+        });
+    }
+    Ok(stats)
+}
+
+/// 把另一些会话的统计 `more` 加到 `all` 上。
+fn add_stats(all: &mut MessageStats, more: MessageStats) {
+    fn add<K: Ord>(all: &mut BTreeMap<K, i64>, more: BTreeMap<K, i64>) {
+        for (key, n) in more {
+            *all.entry(key).or_insert(0) += n;
+        }
+    }
+    all.total += more.total;
+    all.sent += more.sent;
+    let earliest = [all.times.first, more.times.first];
+    all.times = TimeRange {
+        first: earliest.into_iter().flatten().min(),
+        last: all.times.last.max(more.times.last),
+    };
+    add(&mut all.types, more.types);
+    add(&mut all.hourly, more.hourly);
+    add(&mut all.weekday, more.weekday);
+    add(&mut all.daily, more.daily);
+    add(&mut all.monthly, more.monthly);
+    all.sessions.extend(more.sessions);
+}
+
 impl ServiceHub {
     pub(super) fn fresh_config(&self) -> ConfigStore {
         if !self.ctx.config_path.exists() {
@@ -212,83 +304,34 @@ impl ServiceHub {
             .collect())
     }
 
-    /// 数据库层的聚合结果为空时的后备：用 `open_message_cursor` 逐批读出消息再统计。
+    /// 数据库层的聚合统计失败或为空时的后备：逐批读出各会话的消息再统计（[`stats_by_cursor`]）。
+    /// 没有消息表的会话没有消息，消息表缺少要读的列的会话同样按没有消息算（[`read_or_absent`]）。
+    ///
+    /// # Errors
+    ///
+    /// 有会话读不出来或只读出一部分时返回数据库层的错误，不给出少算的结果。
     fn aggregate_by_cursor(
         &self,
         wcdb: &weflow_native::wcdb::Wcdb,
         session_ids: &[String],
         begin: i64,
         end: i64,
-    ) -> MessageStats {
-        use chrono::{Datelike, Local, TimeZone, Timelike};
+    ) -> AppResult<MessageStats> {
         let mut stats = MessageStats::default();
-        let (mut first, mut last) = (0i64, 0i64);
         for session_id in session_ids {
-            let Ok(cursor) = wcdb.open_message_cursor(
-                session_id,
-                500,
-                Order::OldestFirst,
-                crate::num::saturating_i32(begin.max(0)),
-                crate::num::saturating_i32(end.max(0)),
-                Columns::Lite,
-            ) else {
-                continue;
-            };
-            let (mut s_total, mut s_sent, mut s_last) = (0i64, 0i64, 0i64);
-            for rows in cursor.into_batches().map_while(Result::ok) {
-                for row in &rows {
-                    let create_time = row.create_time.unwrap_or(0);
-                    if create_time == 0
-                        || (begin > 0 && create_time < begin)
-                        || (end > 0 && create_time > end)
-                    {
-                        continue;
-                    }
-                    let local_type = if row.local_type == 0 {
-                        1
-                    } else {
-                        row.local_type
-                    };
-                    s_total += 1;
-                    s_sent += i64::from(row.is_send);
-                    *stats.types.entry(local_type).or_insert(0) += 1;
-                    if first == 0 || create_time < first {
-                        first = create_time;
-                    }
-                    last = last.max(create_time);
-                    s_last = s_last.max(create_time);
-                    if let Some(d) = Local.timestamp_opt(create_time, 0).single() {
-                        let month = format!("{}-{:02}", d.year(), d.month());
-                        let weekday = d.weekday().num_days_from_sunday();
-                        let day = format!("{month}-{:02}", d.day());
-                        *stats.hourly.entry(d.hour().into()).or_insert(0) += 1;
-                        *stats.weekday.entry(weekday.into()).or_insert(0) += 1;
-                        *stats.daily.entry(day).or_insert(0) += 1;
-                        *stats.monthly.entry(month).or_insert(0) += 1;
-                    }
-                }
-            }
-            if s_total > 0 {
-                stats.total += s_total;
-                stats.sent += s_sent;
-                stats.sessions.push(SessionStats {
-                    username: session_id.clone(),
-                    count: SessionTotal {
-                        total: s_total,
-                        sent: s_sent,
-                        last_time: (s_last > 0).then_some(s_last),
-                    },
-                    months: None,
-                });
-            }
+            let one = read_or_absent(stats_by_cursor(wcdb, session_id, begin, end))?;
+            add_stats(&mut stats, one);
         }
-        stats.times = TimeRange::new(first, last);
-        stats
+        Ok(stats)
     }
 
-    /// 数据库层的聚合结果，为空时逐批读出消息统计。
+    /// 数据库层的聚合结果，失败或为空时逐批读出消息统计。
     ///
     /// 每次都从数据库读取，所以包含新消息；统计期间到来的同一项统计的请求共用这次统计（见 [`Counting`]）。
+    ///
+    /// # Errors
+    ///
+    /// 逐批读取也读不出来时返回它的错误：数据库层的统计可能是因为某张表缺列而失败，逐批读取的错误总是真正读不出的原因。
     fn aggregate_with_fallback(
         &self,
         wcdb: &weflow_native::wcdb::Wcdb,
@@ -301,30 +344,34 @@ impl ServiceHub {
         self.analytics_counting.share(key, || {
             Ok(Arc::new(match wcdb.aggregate_stats(ids, b, e) {
                 Ok(stats) if stats.total > 0 => stats,
-                _ => self.aggregate_by_cursor(wcdb, ids, begin, end),
+                _ => self.aggregate_by_cursor(wcdb, ids, begin, end)?,
             }))
         })
     }
 
     /// 只统计 [`aggregate_with_fallback`](Self::aggregate_with_fallback) 结果中的 `sessions`，
-    /// 不做其余部分所需的按类型和时间分组；数据库层的计数为空时逐批读出消息统计。
+    /// 不做其余部分所需的按类型和时间分组；数据库层的计数失败或为空时逐批读出消息统计。
+    ///
+    /// # Errors
+    ///
+    /// 同 [`aggregate_with_fallback`](Self::aggregate_with_fallback)。
     fn session_totals(
         &self,
         wcdb: &weflow_native::wcdb::Wcdb,
         ids: &[String],
         begin: i64,
         end: i64,
-    ) -> HashMap<String, SessionTotal> {
+    ) -> AppResult<HashMap<String, SessionTotal>> {
         let (b, e) = normalize_range(begin, end);
         match wcdb.session_totals(ids, b, e) {
-            Ok(totals) if !totals.is_empty() => totals,
+            Ok(totals) if !totals.is_empty() => Ok(totals),
             _ => {
-                let counted = self.aggregate_by_cursor(wcdb, ids, begin, end);
-                counted
+                let counted = self.aggregate_by_cursor(wcdb, ids, begin, end)?;
+                Ok(counted
                     .sessions
                     .into_iter()
                     .map(|s| (s.username, s.count))
-                    .collect()
+                    .collect())
             }
         }
     }
@@ -459,7 +506,7 @@ impl ServiceHub {
         if usernames.is_empty() {
             return Err(AppError::runtime("no message sessions found"));
         }
-        let mut totals = self.session_totals(&wcdb, &usernames, begin, end);
+        let mut totals = self.session_totals(&wcdb, &usernames, begin, end)?;
         // 消息一样多的按会话列表的顺序
         let counted: Vec<(String, SessionTotal)> = usernames
             .into_iter()

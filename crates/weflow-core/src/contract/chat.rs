@@ -453,7 +453,7 @@ pub struct SessionDetail {
     /// 会话的对方是谁，字段放在顶层。
     #[serde(flatten)]
     pub facts: SessionFacts,
-    /// 消息存放在哪里，字段放在顶层；读不出消息表时各项为空。
+    /// 消息存放在哪里，字段放在顶层；没有消息表时各项为空。
     #[serde(flatten)]
     pub tables: SessionTables,
 }
@@ -462,9 +462,9 @@ pub struct SessionDetail {
 #[derive(Clone, Debug, Default, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionTables {
-    /// 第一条消息的时间；消息表中读不出时为 `null`。
+    /// 第一条消息的时间；没有消息或消息没有时间时为 `null`。
     pub first_message_time: Option<i64>,
-    /// 最后一条消息的时间；消息表中读不出时为 `null`。
+    /// 最后一条消息的时间；没有消息或消息没有时间时为 `null`。
     pub latest_message_time: Option<i64>,
     /// 存放这个会话的消息的表。
     pub message_tables: Vec<MessageTable>,

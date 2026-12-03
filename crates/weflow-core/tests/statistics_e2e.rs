@@ -362,7 +362,7 @@ fn group_messages_by_sender_hour_and_kind() {
     );
 }
 
-/// 群的消息统计不了（有一张表没有 `create_time`）：成员面板的消息数为 0，排行、时段和种类报告数据库层的错误。
+/// 群有一张表没有 `create_time`：成员面板的消息数为 0，排行、时段和种类报告数据库层的错误。
 #[test]
 fn a_group_that_cannot_be_counted() {
     let (_root, hub, _f) = common::custom_hub("st-group-bad", |f| {
@@ -1029,27 +1029,24 @@ fn moments_whose_posters_are_blank() {
     );
 }
 
-/// 朋友圈的数据库读不了（没有要读的列）时：发过动态的人和每人的动态数报告数据库层的错误，总数为 0。
+/// 朋友圈的数据库没有要读的列时：总数为 0，每人的动态数为空；发过动态的人报告数据库层的错误。
 #[test]
-fn moments_that_cannot_be_read() {
+fn moments_without_the_columns_to_read() {
     let (_root, hub, _f) = common::custom_hub("st-sns-bad", |f| {
         f.session_db(&[]);
         f.contact_db(&[], &[]);
         f.db_from("sns/sns.db", "create table SnsTimeLine(tid integer);");
     });
     let bad_query = "native_error: bad query: select tid, user_name, content from SnsTimeLine: no such column: user_name";
-    for err in [
-        hub.sns_usernames_list().unwrap_err(),
-        hub.sns_user_post_counts(Freshness::Fresh).unwrap_err(),
-        hub.sns_export_stats(Freshness::Fresh).unwrap_err(),
-    ] {
-        let message = read_error(&err);
-        assert!(message.starts_with(bad_query), "{message}");
+    let message = read_error(&hub.sns_usernames_list().unwrap_err());
+    assert!(message.starts_with(bad_query), "{message}");
+    for freshness in [Freshness::Fresh, Freshness::Cached] {
+        assert_eq!(
+            json!(hub.sns_export_stats(freshness).unwrap()).to_string(),
+            r#"{"totalPosts":0,"totalFriends":0,"myPosts":0}"#
+        );
+        assert!(hub.sns_user_post_counts(freshness).unwrap().is_empty());
     }
-    assert_eq!(
-        json!(hub.sns_export_stats(Freshness::Cached).unwrap()).to_string(),
-        r#"{"totalPosts":0,"totalFriends":0,"myPosts":0}"#
-    );
 }
 
 // ── 类型不一的单元格 ──

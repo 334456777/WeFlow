@@ -488,10 +488,10 @@ fn the_tables_of_a_session_without_times() {
     );
 }
 
-/// 导出统计：没有消息的会话各项为 0、不写时间，群另有自己的各项；统计不出来时（有一张表没有 `create_time`）
-/// 每个会话都这样。
+/// 导出统计：没有消息的会话各项为 0、不写时间，群另有自己的各项；消息表没有 `create_time` 的会话也这样，
+/// 一起统计的其他会话不受影响。
 #[test]
-fn export_statistics_that_cannot_be_read_are_zero() {
+fn export_statistics_of_tables_without_times_are_zero() {
     let (_root, hub, _f) = common::custom_hub("tables-stats", odd_tables);
     let stats =
         |ids: &[&str]| json!(hub.chat_export_stats(&strs(ids), 0, 0, false).unwrap()).to_string();
@@ -501,7 +501,7 @@ fn export_statistics_that_cannot_be_read_are_zero() {
     );
     assert_eq!(
         stats(&["wxid_old", "room@chatroom"]),
-        r#"{"data":{"wxid_old":{"totalMessages":0,"voiceMessages":0,"imageMessages":0,"videoMessages":0,"emojiMessages":0,"transferMessages":0,"redPacketMessages":0,"callMessages":0},"room@chatroom":{"totalMessages":0,"voiceMessages":0,"imageMessages":0,"videoMessages":0,"emojiMessages":0,"transferMessages":0,"redPacketMessages":0,"callMessages":0,"groupMyMessages":0,"groupActiveSpeakers":0,"groupMemberCount":0}}}"#
+        r#"{"data":{"wxid_old":{"totalMessages":2,"voiceMessages":0,"imageMessages":1,"videoMessages":0,"emojiMessages":0,"transferMessages":0,"redPacketMessages":0,"callMessages":0,"firstTimestamp":1338508800,"lastTimestamp":1401580800},"room@chatroom":{"totalMessages":0,"voiceMessages":0,"imageMessages":0,"videoMessages":0,"emojiMessages":0,"transferMessages":0,"redPacketMessages":0,"callMessages":0,"groupMyMessages":0,"groupActiveSpeakers":0,"groupMemberCount":0}}}"#
     );
     let ranged = hub
         .chat_export_stats(&strs(&["wxid_old"]), 1_400_000_000, 1_500_000_000, false)
