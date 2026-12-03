@@ -79,14 +79,7 @@ pub fn decrypts_to_image(key: &Block, ciphertext: &Block) -> bool {
 /// 32 个十六进制字符表示的密文的 16 个字节；其他输入为 `None`。
 #[must_use]
 pub fn parse_ciphertext(value: &str) -> Option<Block> {
-    if value.len() != 32 || !value.is_ascii() {
-        return None;
-    }
-    let mut ciphertext = [0u8; 16];
-    for (index, byte) in ciphertext.iter_mut().enumerate() {
-        *byte = u8::from_str_radix(&value[index * 2..index * 2 + 2], 16).ok()?;
-    }
-    Some(ciphertext)
+    crate::hex::decode_array(value.as_bytes())
 }
 
 /// 把 `key` 写成 32 个小写十六进制字符。
@@ -143,8 +136,30 @@ mod tests {
         assert!(parse_ciphertext("00").is_none());
         assert!(parse_ciphertext(&"zz".repeat(16)).is_none());
         assert!(parse_ciphertext(&"é".repeat(16)).is_none());
+        assert!(
+            parse_ciphertext(&"+f".repeat(16)).is_none(),
+            "a sign is not a hex digit"
+        );
         assert_eq!(parse_ciphertext(&"00".repeat(16)), Some([0; 16]));
         assert_eq!(hex(&[0x42; 16]), "42".repeat(16));
+    }
+
+    proptest::proptest! {
+        #![proptest_config(crate::property_cases(256))]
+
+        /// 任意 16 个字节写成的十六进制读回的就是它，大写小写都一样；其中一个字符换成不是十六进制数字的就读不出来。
+        #[test]
+        fn any_ciphertext_reads_back(
+            block in proptest::prelude::any::<Block>(),
+            at in 0..32usize,
+            other in proptest::sample::select(&["+", "-", " ", "/", ":", "@", "G", "`", "g"][..]),
+        ) {
+            let mut text = hex(&block);
+            proptest::prop_assert_eq!(parse_ciphertext(&text), Some(block));
+            proptest::prop_assert_eq!(parse_ciphertext(&text.to_uppercase()), Some(block));
+            text.replace_range(at..=at, other);
+            proptest::prop_assert_eq!(parse_ciphertext(&text), None, "{}", text);
+        }
     }
 
     #[test]

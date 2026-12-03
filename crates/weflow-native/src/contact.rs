@@ -631,12 +631,16 @@ impl Account {
 
 /// 十六进制字符串表示的字节，不是十六进制的字符对略过；字符串不是 ASCII 或长度为奇数时为空。
 fn decode_hex(s: &str) -> Vec<u8> {
-    // 先检查 ASCII：每次取两个字节的切片不能切开一个字符
-    if !s.is_ascii() || !s.len().is_multiple_of(2) {
+    let (pairs, []) = s.as_bytes().as_chunks::<2>() else {
+        return Vec::new();
+    };
+    // 先检查 ASCII：字符对不能切开一个多字节字符
+    if !s.is_ascii() {
         return Vec::new();
     }
-    (0..s.len() / 2)
-        .filter_map(|i| u8::from_str_radix(&s[i * 2..i * 2 + 2], 16).ok())
+    pairs
+        .iter()
+        .filter_map(|&[high, low]| crate::hex::byte(high, low))
         .collect()
 }
 
@@ -1081,6 +1085,19 @@ mod tests {
             proptest::prop_assert_eq!(decode_hex(&text), &bytes[..]);
             proptest::prop_assert_eq!(decode_hex(&text.to_uppercase()), bytes);
         }
+
+        /// 任意 ASCII 文字的字符对中，两个都是十六进制数字的各解出一个字节，其他的略过；长度为奇数时什么也没有。
+        #[test]
+        fn any_pair_that_is_not_hex_is_left_out(text in "[0-9a-fA-F+ -]{0,12}|[ -~]{0,12}") {
+            let mut want = Vec::new();
+            for pair in text.as_bytes().chunks(2) {
+                if pair.iter().all(u8::is_ascii_hexdigit) && text.len() % 2 == 0 {
+                    let pair = std::str::from_utf8(pair).unwrap();
+                    want.push(u8::from_str_radix(pair, 16).unwrap());
+                }
+            }
+            proptest::prop_assert_eq!(decode_hex(&text), want);
+        }
     }
 
     #[test]
@@ -1132,6 +1149,7 @@ mod tests {
     fn hex_decoding_leaves_out_what_is_not_hex() {
         assert_eq!(decode_hex("00ff7a"), [0x00, 0xff, 0x7a]);
         assert_eq!(decode_hex("zz01"), [0x01]);
+        assert_eq!(decode_hex("+f01"), [0x01], "a sign is not a hex digit");
         assert!(decode_hex("abc").is_empty(), "odd length");
         // 含一个双字节字符：共四个字节，但无法按两个字节切开
         assert!(decode_hex("a\u{e9}b").is_empty());

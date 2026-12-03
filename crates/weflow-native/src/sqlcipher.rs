@@ -49,16 +49,8 @@ pub fn parse_key(hex_key: &str) -> Result<[u8; 32]> {
             hex_key.len()
         );
     }
-    // 切片之前先检查：多字节字符会让切片边界落在字符内部而 panic。
-    if !hex_key.bytes().all(|b| b.is_ascii_hexdigit()) {
-        bail!("database key contains a non-hex character");
-    }
-    let mut out = [0u8; 32];
-    for (i, byte) in out.iter_mut().enumerate() {
-        *byte = u8::from_str_radix(&hex_key[i * 2..i * 2 + 2], 16)
-            .map_err(|_| anyhow!("database key contains a non-hex character"))?;
-    }
-    Ok(out)
+    crate::hex::decode_array(hex_key.as_bytes())
+        .ok_or_else(|| anyhow!("database key contains a non-hex character"))
 }
 
 /// 为一个数据库文件派生的密钥（每个文件有自己的盐）。
@@ -834,6 +826,10 @@ mod tests {
             assert!(err.contains("non-hex"), "{err}");
         }
         assert!(parse_key(&"g".repeat(64)).is_err());
+        assert!(
+            parse_key(&"+f".repeat(32)).is_err(),
+            "a sign is not a hex digit"
+        );
         assert_eq!(parse_key(&"0A".repeat(32)).unwrap(), [0x0a; 32]);
     }
 

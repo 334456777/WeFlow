@@ -15,6 +15,7 @@ pub mod entities;
 pub mod fixture;
 #[cfg(fuzzing)]
 pub mod fuzzing;
+pub mod hex;
 pub mod image_key_scan;
 mod kdf;
 mod leaf_scan;

@@ -83,19 +83,13 @@ const V1_AES_KEY: [u8; 16] = *b"cfcd208495d565ef";
 /// 字符时为 `None`。
 pub fn parse_aes_key(text: &str) -> Option<[u8; 16]> {
     let t = text.trim();
-    if t.len() >= 32 && t.is_ascii() && t[..32].bytes().all(|b| b.is_ascii_hexdigit()) {
-        let mut arr = [0u8; 16];
-        for i in 0..16 {
-            arr[i] = u8::from_str_radix(&t[i * 2..i * 2 + 2], 16).ok()?;
-        }
-        return Some(arr);
+    if !t.is_ascii() {
+        return None;
     }
-    if t.len() >= 16 && t.is_ascii() {
-        let mut arr = [0u8; 16];
-        arr.copy_from_slice(&t.as_bytes()[..16]);
-        return Some(arr);
-    }
-    None
+    let t = t.as_bytes();
+    t.get(..32)
+        .and_then(weflow_native::hex::decode_array)
+        .or_else(|| t.first_chunk().copied())
 }
 
 /// 用账号的 XOR 密钥（V2 文件还要 AES 密钥）解密 `.dat` 文件的字节。
@@ -380,6 +374,29 @@ mod tests {
         let hex = "00112233445566778899aabbccddeeff";
         assert_eq!(parse_aes_key(hex).unwrap()[15], 0xff);
         assert_eq!(parse_aes_key("short"), None);
+        assert_eq!(parse_aes_key(&format!("{hex}中")), None, "not ASCII");
+    }
+
+    proptest::proptest! {
+        #![proptest_config(crate::property_cases(256))]
+
+        /// 任意密钥写成的十六进制读回的就是它，大写小写都一样，后面还有别的字符也一样；
+        /// 其中一个字符换成不是十六进制数字的，就按 ASCII 取前 16 个字符。
+        #[test]
+        fn any_aes_key_reads_back(
+            key in proptest::prelude::any::<[u8; 16]>(),
+            tail in "[!-~]{0,4}",
+            at in 0..32usize,
+            other in proptest::sample::select(&["+", "-", "/", ":", "@", "G", "`", "g"][..]),
+        ) {
+            let mut text = weflow_native::db::hex(&key) + &tail;
+            proptest::prop_assert_eq!(parse_aes_key(&text), Some(key), "{}", text);
+            let upper = text.to_uppercase();
+            proptest::prop_assert_eq!(parse_aes_key(&upper), Some(key), "{}", upper);
+            text.replace_range(at..=at, other);
+            let ascii = text.as_bytes().first_chunk().copied();
+            proptest::prop_assert_eq!(parse_aes_key(&text), ascii, "{}", text);
+        }
     }
 
     #[test]

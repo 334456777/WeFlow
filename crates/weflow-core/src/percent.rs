@@ -23,8 +23,8 @@ pub(crate) fn decode(text: &str) -> Option<Vec<u8>> {
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'%' {
-            let hex = std::str::from_utf8(bytes.get(i + 1..i + 3)?).ok()?;
-            out.push(u8::from_str_radix(hex, 16).ok()?);
+            let &[high, low] = bytes[i + 1..].first_chunk()?;
+            out.push(weflow_native::hex::byte(high, low)?);
             i += 3;
         } else {
             out.push(bytes[i]);

@@ -677,14 +677,9 @@ fn build_key_tries(aes_key: &str) -> Vec<Vec<u8>> {
     let mut tries = Vec::new();
     let hex: String = aes_key.chars().filter(|c| !c.is_whitespace()).collect();
     if hex.len() >= 32 && hex.chars().all(|c| c.is_ascii_hexdigit()) {
-        let first32 = &hex[..32];
-        let decoded: Vec<u8> = (0..16)
-            .filter_map(|i| u8::from_str_radix(&first32[i * 2..i * 2 + 2], 16).ok())
-            .collect();
-        if decoded.len() == 16 {
-            tries.push(decoded);
-        }
-        tries.push(first32.as_bytes().to_vec());
+        let first32 = &hex.as_bytes()[..32];
+        tries.extend(weflow_native::hex::decode(first32));
+        tries.push(first32.to_vec());
     }
     if aes_key.chars().count() >= 16 {
         let bytes = aes_key.as_bytes();
@@ -1180,6 +1175,31 @@ mod tests {
             Some(plain.as_slice())
         );
         assert!(decrypt_emoji_aes(&enc, "wrong-key-wrong-key").is_none());
+    }
+
+    proptest::proptest! {
+        #![proptest_config(crate::property_cases(256))]
+
+        /// 任意密钥写成的十六进制先按解码出的 16 字节试，再按这 32 个字符试；
+        /// 其中一个字符换成不是十六进制数字的，就从前 16 个字符试起。
+        #[test]
+        fn any_hex_key_is_tried_decoded_first(
+            key in proptest::prelude::any::<[u8; 16]>(),
+            upper in proptest::bool::ANY,
+            at in 0..32usize,
+            other in proptest::sample::select(&["+", "-", "/", ":", "@", "G", "`", "g"][..]),
+        ) {
+            let mut text = weflow_native::db::hex(&key);
+            if upper {
+                text.make_ascii_uppercase();
+            }
+            let tries = build_key_tries(&text);
+            proptest::prop_assert_eq!(tries[0].as_slice(), &key[..]);
+            proptest::prop_assert_eq!(tries[1].as_slice(), text.as_bytes());
+            text.replace_range(at..=at, other);
+            let tries = build_key_tries(&text);
+            proptest::prop_assert_eq!(tries[0].as_slice(), &text.as_bytes()[..16], "{}", text);
+        }
     }
 
     #[test]
