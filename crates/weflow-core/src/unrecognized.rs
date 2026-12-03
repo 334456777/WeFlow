@@ -176,11 +176,9 @@ impl Unrecognized {
         })
     }
 
-    /// 一条消息有没有认出来的（见 [`unlisted_in`]）时登记它。
-    pub(crate) fn note_message(&self, local_type: i64, x: &MsgXml<'_>) {
-        let Some(unlisted) = unlisted_in(local_type, x) else {
-            return;
-        };
+    /// 一条消息有没有认出来的（见 [`unlisted_in`]）时登记它，返回没有认出来的是什么。
+    pub(crate) fn note_message(&self, local_type: i64, x: &MsgXml<'_>) -> Option<Unlisted> {
+        let unlisted = unlisted_in(local_type, x)?;
         let shape = match unlisted {
             Unlisted::LocalType => Shape::LocalType(local_type),
             Unlisted::AppType(t) => Shape::AppType(t),
@@ -188,6 +186,7 @@ impl Unrecognized {
         };
         let tags = xml_shape(x.content()).map_or_else(BTreeSet::new, |shape| shape.tags);
         self.note(shape, 1, tags);
+        Some(unlisted)
     }
 
     /// 登记账号的数据库缺少的一张表或一列，次数为缺它的表数。

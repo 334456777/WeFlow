@@ -10,7 +10,7 @@ use crate::message::time::format_timestamp;
 use crate::message::xml::{strip_sender_prefix, MsgXml};
 use crate::message::*;
 
-use super::{chrome, write_bytes, Exporter};
+use super::{chrome, write_bytes, Exporter, Written};
 
 /// 一个 Excel 工作表最多容纳的行数（Excel 的上限）：放不下的消息接着写到下一个工作表。
 const SHEET_ROWS: u32 = 1_048_576;
@@ -28,9 +28,8 @@ impl Exporter<'_, '_> {
     /// # Errors
     ///
     /// 无法写出工作簿时返回错误。
-    pub fn write_excel(&mut self, msgs: &[ExportMsg], out: &Path) -> Result<()> {
-        self.write_excel_rows(msgs, msgs.len() > Self::EXCEL_BIG, out, SHEET_ROWS)?;
-        Ok(())
+    pub fn write_excel(&mut self, msgs: &[ExportMsg], out: &Path) -> Result<Written> {
+        self.write_excel_rows(msgs, msgs.len() > Self::EXCEL_BIG, out, SHEET_ROWS)
     }
 
     /// 从消息流（从旧到新）写出 Excel。工作表是否算「大」取决于总数，所以先留下前 `EXCEL_BIG + 1` 条消息：
@@ -39,28 +38,27 @@ impl Exporter<'_, '_> {
         &mut self,
         msgs: &mut dyn Iterator<Item = ExportMsg>,
         out: &Path,
-    ) -> Result<usize> {
+    ) -> Result<Written> {
         let head: Vec<ExportMsg> = (&mut *msgs).take(Self::EXCEL_BIG + 1).collect();
         if head.is_empty() {
-            return Ok(0);
+            return Ok(Written::default());
         }
         if head.len() <= Self::EXCEL_BIG {
-            self.write_excel(&head, out)?;
-            return Ok(head.len());
+            return self.write_excel(&head, out);
         }
         self.write_excel_rows(head.into_iter().chain(msgs), true, out, SHEET_ROWS)
     }
 
     /// 写出工作簿；`big` 为真时用常量内存模式（这时各行必须按顺序写，这里正是按顺序写的）。一个工作表容纳
     /// `sheet_rows` 行（除测试外都是 [`SHEET_ROWS`]）：放不下的消息接着写到下一个工作表，上方的行相同，序号接着编。
-    /// 返回消息数。
+    /// 放不进一个单元格的文字只写开头，计入 [`Written::truncated`]。
     fn write_excel_rows<I>(
         &mut self,
         msgs: I,
         big: bool,
         out: &Path,
         sheet_rows: u32,
-    ) -> Result<usize>
+    ) -> Result<Written>
     where
         I: IntoIterator,
         I::Item: std::borrow::Borrow<ExportMsg>,
@@ -141,6 +139,7 @@ impl Exporter<'_, '_> {
         let content_col = u16::try_from(top.headers.len() - 1)?;
         let mut ws = top.add_sheet(&mut workbook, 0, big)?;
         let mut count = 0usize;
+        let mut truncated = 0usize;
         for (i, item) in msgs.into_iter().enumerate() {
             let msg: &ExportMsg = item.borrow();
             count += 1;
@@ -198,6 +197,7 @@ impl Exporter<'_, '_> {
                 }
             }
             if !wrote_link {
+                truncated += usize::from(!crate::export::fits_cell(&content));
                 ws.write_string(row, content_col, crate::export::fit_cell(&content))?;
             }
         }
@@ -207,7 +207,10 @@ impl Exporter<'_, '_> {
             .save_to_buffer()
             .with_context(|| format!("failed to build {}", out.display()))?;
         write_bytes(out, &bytes)?;
-        Ok(count)
+        Ok(Written {
+            truncated: Some(truncated),
+            ..Written::all(count)
+        })
     }
 }
 
@@ -285,7 +288,8 @@ mod tests {
     fn excel_writes_file() {
         let dir = TestDir::new("weflow-xlsx");
         let out = dir.join("chat.xlsx");
-        with_exporter(true, |ex, msgs| ex.write_excel(msgs, &out).unwrap());
+        let written = with_exporter(true, |ex, msgs| ex.write_excel(msgs, &out).unwrap());
+        assert_eq!((written.messages, written.truncated), (5, Some(0)));
         let bytes = fs::read(&out).unwrap();
         assert_eq!(&bytes[..2], b"PK");
         assert!(bytes.len() > 2000);
@@ -317,7 +321,7 @@ mod tests {
             let count = with_exporter(false, |ex, msgs| {
                 ex.write_excel_rows(msgs, big, &out, HEAD_ROWS + 2).unwrap()
             });
-            assert_eq!(count, 5);
+            assert_eq!((count.messages, count.truncated), (5, Some(0)));
             assert_eq!(part(&out, "xl/workbook.xml").matches("<sheet ").count(), 3);
             let first_row = HEAD_ROWS + 1;
             for (sheet, numbers) in [(1, &[1, 2][..]), (2, &[3, 4]), (3, &[5])] {

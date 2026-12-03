@@ -49,13 +49,17 @@ impl ContactInfo {
     }
 }
 
-/// 按用户名查联系人的加载函数。
-type Loader<'a> = Box<dyn FnMut(&str) -> Option<ContactInfo> + 'a>;
+/// 按用户名查联系人的加载函数：不认识的联系人为 `None`，读不出联系人时是错误。
+type Loader<'a> = Box<dyn FnMut(&str) -> anyhow::Result<Option<ContactInfo>> + 'a>;
 
 /// 导出时要取名字的联系人：每个只用加载函数查一次，查到的结果留下来。
+///
+/// 读不出的联系人当作不认识，导出写完后由 [`check`](Self::check) 报告：名字都成了 wxid 的导出不算完成（#1534）。
 pub struct NameBook<'a> {
     cache: HashMap<String, Option<ContactInfo>>,
     loader: Loader<'a>,
+    /// 加载函数第一次返回的错误。
+    failed: Option<anyhow::Error>,
 }
 
 /// 只显示已经查过的联系人；加载函数是闭包，不显示。
@@ -69,27 +73,40 @@ impl std::fmt::Debug for NameBook<'_> {
 
 impl<'a> NameBook<'a> {
     /// 名字簿：联系人第一次被问到时用 `loader` 查找。
-    pub fn new(loader: impl FnMut(&str) -> Option<ContactInfo> + 'a) -> Self {
+    pub fn new(loader: impl FnMut(&str) -> anyhow::Result<Option<ContactInfo>> + 'a) -> Self {
         NameBook {
             cache: HashMap::new(),
             loader: Box::new(loader),
+            failed: None,
         }
     }
 
     /// 测试用：从现成的表里查联系人的名字簿。
     #[cfg(test)]
     pub(super) fn from_map(map: HashMap<String, ContactInfo>) -> NameBook<'static> {
-        NameBook::new(move |u| map.get(u).cloned())
+        NameBook::new(move |u| Ok(map.get(u).cloned()))
     }
 
-    /// 联系人 `username`；加载函数不知道时为 `None`，这个结果也会留下来。
+    /// 联系人 `username`；加载函数不知道或者读不出时为 `None`，这个结果也会留下来。
     pub fn get(&mut self, username: &str) -> Option<ContactInfo> {
         if let Some(found) = self.cache.get(username) {
             return found.clone();
         }
-        let loaded = (self.loader)(username);
+        let loaded = (self.loader)(username).unwrap_or_else(|e| {
+            self.failed.get_or_insert(e);
+            None
+        });
         self.cache.insert(username.to_string(), loaded.clone());
         loaded
+    }
+
+    /// 到目前为止问到的联系人是不是都读得出。
+    ///
+    /// # Errors
+    ///
+    /// 有联系人读不出时返回加载函数第一次给出的错误，之后不再返回。
+    pub fn check(&mut self) -> anyhow::Result<()> {
+        self.failed.take().map_or(Ok(()), Err)
     }
 
     /// `username` 的 [`ContactInfo::display_name`]；加载函数不知道这个联系人时为 `username` 本身。
@@ -352,7 +369,7 @@ mod tests {
             proptest::prop_assert_eq!(pick(DisplayPref::Remark), by_remark);
             proptest::prop_assert_eq!(pick(DisplayPref::GroupNickname), by_group);
             // 名字簿给出的与联系人自己的相同，问几次都一样
-            let mut book = NameBook::new(|u: &str| (u == username).then(|| contact.clone()));
+            let mut book = NameBook::new(|u: &str| Ok((u == username).then(|| contact.clone())));
             for _ in 0..2 {
                 proptest::prop_assert_eq!(&book.display_name(&username), &shown);
                 proptest::prop_assert_eq!(book.display_name("wxid_0"), "wxid_0");
@@ -422,11 +439,11 @@ mod tests {
         let asked = std::cell::RefCell::new(Vec::new());
         let mut book = NameBook::new(|u: &str| {
             asked.borrow_mut().push(u.to_string());
-            (u == "wxid_bob").then(|| ContactInfo {
+            Ok((u == "wxid_bob").then(|| ContactInfo {
                 username: u.into(),
                 nickname: "Bob".into(),
                 ..Default::default()
-            })
+            }))
         });
         assert_eq!(book.display_name("wxid_bob"), "Bob");
         assert_eq!(book.display_name("wxid_bob"), "Bob");
@@ -438,9 +455,24 @@ mod tests {
             shown.starts_with("NameBook { cache: ") && shown.contains("wxid_gone"),
             "{shown}"
         );
+        book.check().unwrap();
         assert_eq!(DisplayPref::parse(" remark "), Some(DisplayPref::Remark));
         assert_eq!(DisplayPref::parse("alias"), None);
         assert_eq!(DisplayPref::Nickname.pick("wxid_a", "", "R", "G"), "wxid_a");
+    }
+
+    /// 读不出的联系人显示为用户名，`check` 给出第一次的错误；不认识的联系人不是错误。
+    #[test]
+    fn a_contact_that_cannot_be_read_is_reported() {
+        let mut book = NameBook::new(|u: &str| match u {
+            "wxid_gone" => Ok(None),
+            _ => Err(anyhow::anyhow!("cannot read {u}")),
+        });
+        assert_eq!(book.display_name("wxid_gone"), "wxid_gone");
+        book.check().unwrap();
+        assert_eq!(book.display_name("wxid_a"), "wxid_a");
+        assert_eq!(book.display_name("wxid_b"), "wxid_b");
+        assert_eq!(book.check().unwrap_err().to_string(), "cannot read wxid_a");
     }
 
     #[test]

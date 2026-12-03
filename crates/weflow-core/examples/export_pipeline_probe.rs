@@ -463,8 +463,7 @@ fn stages(root: &Path, wcdb: &Wcdb, args: &Args) -> anyhow::Result<()> {
 
         for format in [args.format.as_str(), "txt"] {
             let mut names = NameBook::new(|u: &str| {
-                let contact = wcdb.contact(u).ok().flatten()?;
-                Some(ContactInfo::of(u, contact))
+                Ok(wcdb.contact(u)?.map(|contact| ContactInfo::of(u, contact)))
             });
             let mut exporter = Exporter {
                 session: SessionInfo {
@@ -484,6 +483,7 @@ fn stages(root: &Path, wcdb: &Wcdb, args: &Args) -> anyhow::Result<()> {
             timed(&format!("writer: write_streamed {format} #{run}"), || {
                 exporter.write_streamed(format, &out, &mut msgs.iter().cloned())
             })?;
+            names.check()?;
         }
     }
     Ok(())

@@ -151,6 +151,8 @@ pub struct RenderedEntries {
     pub record_names: Vec<String>,
     /// 详细 JSON：这一页中最新的 `create_time`（会话信息里写全部消息中最新的）。
     pub latest: Option<i64>,
+    /// 这一页中内容没有读出来的消息数（[`ExportMsg::unreadable`](crate::message::ExportMsg::unreadable)）。
+    pub unreadable: usize,
 }
 
 impl RenderedEntries {

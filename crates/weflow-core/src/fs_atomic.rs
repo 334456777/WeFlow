@@ -17,7 +17,7 @@ pub(crate) fn temporary_sibling(path: &Path) -> PathBuf {
 /// 两个线程同时写时都留下完整的文件。
 pub(crate) fn write_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let tmp = temporary_sibling(path);
-    let written = std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, path));
+    let written = std::fs::write(&tmp, bytes).and_then(|()| rename_replacing(&tmp, path));
     if written.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
@@ -27,7 +27,7 @@ pub(crate) fn write_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()>
 /// 同 [`write_atomically`]，写入的是 `from` 的副本。
 pub(crate) fn copy_atomically(from: &Path, path: &Path) -> std::io::Result<()> {
     let tmp = temporary_sibling(path);
-    let copied = std::fs::copy(from, &tmp).and_then(|_| std::fs::rename(&tmp, path));
+    let copied = std::fs::copy(from, &tmp).and_then(|_| rename_replacing(&tmp, path));
     if copied.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }

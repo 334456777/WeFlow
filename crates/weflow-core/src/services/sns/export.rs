@@ -6,9 +6,10 @@ use std::path::{Path, PathBuf};
 use serde_json::{json, Map, Value};
 
 use super::{md5_hex, SnsMediaFetch, SnsTimelineQuery};
-use crate::contract::{SnsExported, SnsPost};
+use crate::contract::{AvatarsCopied, SnsExported, SnsPost};
 use crate::error::{AppError, AppResult};
 use crate::fs_atomic::{copy_atomically, write_atomically};
+use crate::services::identity::read_or_absent;
 use crate::services::ServiceHub;
 use crate::sns::{self, CachedContact, SavedMedia};
 use weflow_native::wcdb::{Databases, Wcdb};
@@ -90,18 +91,33 @@ fn saved_media(dir: &Path, stem: &str) -> Option<String> {
         .find(|name| dir.join(name).exists())
 }
 
-/// 把取到的媒体保存到 `dir`，文件名为 `stem` 加上按内容决定的扩展名；返回文件名，写不进去时为 `None`。
-fn save_fetched(dir: &Path, stem: &str, fetched: SnsMediaFetch, is_video: bool) -> Option<String> {
+/// 把取到的媒体保存到 `dir`，文件名为 `stem` 加上按内容决定的扩展名；返回文件名。
+///
+/// # Errors
+/// 写不进去时返回运行时错误。
+fn save_fetched(
+    dir: &Path,
+    stem: &str,
+    fetched: SnsMediaFetch,
+    is_video: bool,
+) -> AppResult<String> {
     let name = format!(
         "{stem}.{}",
         media_extension(&fetched.content_type, is_video)
     );
     let path = dir.join(&name);
-    let written = match fetched.data {
-        Some(data) => write_atomically(&path, &data).is_ok(),
-        None => copy_atomically(&fetched.cache_path, &path).is_ok(),
-    };
-    written.then_some(name)
+    match fetched.data {
+        Some(data) => write_atomically(&path, &data),
+        None => copy_atomically(&fetched.cache_path, &path),
+    }
+    .map_err(|e| AppError::runtime(format!("failed to write {}: {e}", path.display())))?;
+    Ok(name)
+}
+
+/// 动态的内容有没有读出来：没有发布时间，或者 XML 在 `<TimelineObject>` 中间断开的没有。
+fn is_parsed(post: &SnsPost) -> bool {
+    let xml = post.raw_xml.as_str();
+    post.create_time > 0 && (!xml.contains("<TimelineObject") || xml.contains("</TimelineObject>"))
 }
 
 /// 导出时每次从时间线读的动态数。
@@ -126,6 +142,8 @@ struct ExportedMedia {
     saved: Vec<Vec<SavedMedia>>,
     /// 保存下来的文件数。
     count: usize,
+    /// 没有取到的文件数；没有要媒体时为 `None`。
+    missing: Option<usize>,
 }
 
 impl ExportedMedia {
@@ -137,6 +155,7 @@ impl ExportedMedia {
                 .map(|p| vec![SavedMedia::default(); p.media.len()])
                 .collect(),
             count: 0,
+            missing: None,
         }
     }
 
@@ -283,8 +302,8 @@ impl ServiceHub {
     /// 把时间线写成 json、html 或 arkmejson，可选同时下载媒体。
     ///
     /// # Errors
-    /// 格式不是这三种之一时返回错误（这时什么都不创建）；朋友圈数据库读不出时返回错误（已读到的动态不写出）；
-    /// 文件夹或文件写不进去时返回错误。
+    /// 格式不是这三种之一时返回错误（这时什么都不创建）；朋友圈或联系人的数据库读不出时返回错误
+    /// （已读到的动态不写出）；文件夹或文件写不进去时返回错误。取不到的媒体和头像只计数。
     pub async fn sns_export_timeline(&self, opts: &SnsExportOptions) -> AppResult<SnsExported> {
         let format = SnsExportFormat::parse(&opts.format)?;
         create_dir(&opts.output_dir)?;
@@ -300,6 +319,9 @@ impl ServiceHub {
                 file_path: PathBuf::new(),
                 post_count: 0,
                 media_count: 0,
+                unparsed: Some(0),
+                media_missing: opts.export_media.then_some(0),
+                avatars: (format == SnsExportFormat::Html).then(AvatarsCopied::default),
             });
         }
 
@@ -309,10 +331,11 @@ impl ServiceHub {
         } else {
             ExportedMedia::none(&posts)
         };
-        let avatars = if format == SnsExportFormat::Html {
-            self.save_export_avatars(&posts, &media_dir).await?
+        let (avatars, copied) = if format == SnsExportFormat::Html {
+            let (avatars, copied) = self.save_export_avatars(&posts, &media_dir).await?;
+            (avatars, Some(copied))
         } else {
-            HashMap::new()
+            (HashMap::new(), None)
         };
 
         // 文件名用本地时间，与其他导出的页面一样；数据中的导出时间用 UTC
@@ -336,7 +359,7 @@ impl ServiceHub {
                 &media.saved,
                 &header,
                 opts.export_media,
-            ))?,
+            )?)?,
             SnsExportFormat::Html => sns::generate_html(&posts, &media.saved, keyword, &avatars)
                 .map_err(|e| AppError::runtime(format!("{e:#}")))?,
         };
@@ -348,6 +371,9 @@ impl ServiceHub {
             file_path,
             post_count: posts.len(),
             media_count: media.count,
+            unparsed: Some(posts.iter().filter(|p| !is_parsed(p)).count()),
+            media_missing: media.missing,
+            avatars: copied,
         })
     }
 
@@ -358,7 +384,7 @@ impl ServiceHub {
     /// 结果是重复一条而不是漏掉一条：按行 ID（`tid`）去掉重复的。
     ///
     /// # Errors
-    /// 读不出的一页让导出以它的错误结束：已读到的几页不是完整的时间线。
+    /// 读不出的一页，或者读不出的发布者的名字，让导出以它的错误结束：已读到的几页不是完整的时间线。
     fn load_export_posts(
         &self,
         wcdb: &Wcdb,
@@ -377,7 +403,8 @@ impl ServiceHub {
         let mut loaded = HashSet::new();
         self.emit_progress("sns", "loading Moments…", 0, 0);
         loop {
-            let batch = self.sns_timeline_with(wcdb, &q)?;
+            let batch =
+                self.sns_timeline_with(wcdb, &q, |users| self.read_contact_book(wcdb, users))?;
             if batch.is_empty() {
                 break;
             }
@@ -395,13 +422,13 @@ impl ServiceHub {
     /// 把每条动态的媒体保存到 `media_dir`，每保存完一个报告一次进度。
     ///
     /// # Errors
-    /// `media_dir` 建不出来时返回运行时错误；取不到或写不进去的媒体不记下文件，不算错误。
+    /// `media_dir` 建不出来，或者媒体写不进去时返回运行时错误；取不到的媒体不记下文件，只计数。
     async fn save_export_media(
         &self,
         posts: &[SnsPost],
         media_dir: &Path,
     ) -> AppResult<ExportedMedia> {
-        use futures::StreamExt;
+        use futures::{StreamExt, TryStreamExt};
         create_dir(media_dir)?;
         let tasks = media_tasks(posts);
         let total = tasks.len();
@@ -416,35 +443,37 @@ impl ServiceHub {
                         task.key.as_deref(),
                         task.kind.is_video(),
                     )
-                    .await;
-                (task, local)
+                    .await?;
+                Ok::<_, AppError>((task, local))
             })
             .buffer_unordered(DOWNLOADS_AT_ONCE)
             .inspect(|_| {
                 done += 1;
                 self.emit_progress("sns-media", "downloading media", done, total);
             })
-            .collect()
-            .await;
+            .try_collect()
+            .await?;
         let mut media = ExportedMedia::none(posts);
         for (task, local) in results {
             if let Some(local) = local {
                 media.record(&task, local);
             }
         }
+        media.missing = Some(total - media.count);
         Ok(media)
     }
 
-    /// 把动态作者的头像保存到 `media_dir`（只用于 html），返回作者的 wxid 到头像文件的映射；取不到的头像不在其中。
+    /// 把动态作者的头像保存到 `media_dir`（只用于 html），返回作者的 wxid 到头像文件的映射（取不到的头像不在其中）
+    /// 和计数。
     ///
     /// # Errors
-    /// `media_dir` 建不出来时返回运行时错误。
+    /// `media_dir` 建不出来，或者头像写不进去时返回运行时错误。
     async fn save_export_avatars(
         &self,
         posts: &[SnsPost],
         media_dir: &Path,
-    ) -> AppResult<HashMap<String, String>> {
-        use futures::StreamExt;
+    ) -> AppResult<(HashMap<String, String>, AvatarsCopied)> {
+        use futures::{StreamExt, TryStreamExt};
         create_dir(media_dir)?;
         let unique = unique_avatars(posts);
         let total = unique.len();
@@ -453,22 +482,31 @@ impl ServiceHub {
                 let stem = format!("avatar_{}", &md5_hex(user.as_bytes())[..8]);
                 let local = self
                     .export_media_file(media_dir, &stem, &avatar, None, false)
-                    .await;
-                (user, local)
+                    .await?;
+                Ok::<_, AppError>((user, local))
             })
             .buffer_unordered(DOWNLOADS_AT_ONCE)
-            .collect()
-            .await;
+            .try_collect()
+            .await?;
         self.emit_progress("sns-avatar", "downloading avatars", total, total);
-        Ok(fetched
+        let avatars: HashMap<String, String> = fetched
             .into_iter()
             .filter_map(|(user, local)| Some((user, local?)))
-            .collect())
+            .collect();
+        let copied = AvatarsCopied {
+            requested: total,
+            exported: avatars.len(),
+            missing: total - avatars.len(),
+        };
+        Ok((avatars, copied))
     }
 
     /// 把 `url` 处的媒体保存到 `dir` 中以 `stem` 为名的文件，返回它相对导出文件夹的路径。
     ///
-    /// 以前的导出已经保存过的不再下载；取不到或写不进去时为 `None`。`is_video` 见 [`save_fetched`]。
+    /// 以前的导出已经保存过的不再下载；取不到时为 `None`。`is_video` 见 [`save_fetched`]。
+    ///
+    /// # Errors
+    /// 取到了却写不进 `dir` 时返回运行时错误。
     async fn export_media_file(
         &self,
         dir: &Path,
@@ -476,18 +514,21 @@ impl ServiceHub {
         url: &str,
         key: Option<&str>,
         is_video: bool,
-    ) -> Option<String> {
+    ) -> AppResult<Option<String>> {
         let name = match saved_media(dir, stem) {
             Some(name) => name,
-            None => {
-                let fetched = self.sns_fetch_media(url, key).await.ok()?;
-                save_fetched(dir, stem, fetched, is_video)?
-            }
+            None => match self.sns_fetch_media(url, key).await {
+                Ok(fetched) => save_fetched(dir, stem, fetched, is_video)?,
+                Err(_) => return Ok(None),
+            },
         };
-        Some(format!("media/{name}"))
+        Ok(Some(format!("media/{name}")))
     }
 
     /// arkmejson 导出的内容：动态带上作者和点赞、评论的人的名字，以及这份记录属于哪个账号。
+    ///
+    /// # Errors
+    /// 读不出联系人时返回数据库层的错误。
     fn arkme_json(
         &self,
         wcdb: &Wcdb,
@@ -495,18 +536,18 @@ impl ServiceHub {
         saved: &[Vec<SavedMedia>],
         header: &ExportHeader,
         want_media: bool,
-    ) -> Value {
+    ) -> AppResult<Value> {
         let mut identity_cache: HashMap<String, Option<Value>> = HashMap::new();
-        let book = self.contact_book(wcdb, &unique_usernames(posts));
+        let book = self.read_contact_book(wcdb, &unique_usernames(posts))?;
         let mut built = Vec::with_capacity(posts.len());
         for (i, (post, saved)) in posts.iter().zip(saved).enumerate() {
-            built.push(self.arkme_post(wcdb, &book, &mut identity_cache, post, saved));
+            built.push(self.arkme_post(wcdb, &book, &mut identity_cache, post, saved)?);
             if (i + 1) % 20 == 0 || i + 1 == posts.len() {
                 self.emit_progress("sns-arkme", "building ArkmeJSON", i + 1, posts.len());
             }
         }
-        let record_owner = self.arkme_record_owner(wcdb, &book, &mut identity_cache);
-        json!({
+        let record_owner = self.arkme_record_owner(wcdb, &book, &mut identity_cache)?;
+        Ok(json!({
             "exportTime": header.export_time,
             "format": "arkmejson",
             "schemaVersion": "1.0.0",
@@ -515,10 +556,13 @@ impl ServiceHub {
             "totalPosts": posts.len(),
             "filters": header.filters,
             "posts": built
-        })
+        }))
     }
 
     /// arkmejson 导出中的一条动态：json 导出的各项，加上作者和点赞、评论的详情。
+    ///
+    /// # Errors
+    /// 读不出联系人时返回数据库层的错误。
     fn arkme_post(
         &self,
         wcdb: &Wcdb,
@@ -526,13 +570,13 @@ impl ServiceHub {
         cache: &mut HashMap<String, Option<Value>>,
         post: &SnsPost,
         saved: &[SavedMedia],
-    ) -> Value {
+    ) -> AppResult<Value> {
         let username = post.username.as_str();
-        let author = self.contact_identity(wcdb, book, cache, username).unwrap_or_else(|| {
+        let author = self.contact_identity(wcdb, book, cache, Some(username))?.unwrap_or_else(|| {
             json!({ "username": username, "wxid": username, "displayName": Some(post.nickname.as_str()).filter(|n| !n.is_empty()).unwrap_or(username) })
         });
         let (likes_detail, comments_detail) =
-            self.arkme_interaction_details(wcdb, book, cache, post);
+            self.arkme_interaction_details(wcdb, book, cache, post)?;
         let base = export_post_json(post, saved, true);
         let b = base.as_object().cloned().unwrap_or_default();
         let mut o = Map::new();
@@ -556,33 +600,39 @@ impl ServiceHub {
         }
         o.insert("likesDetail".into(), Value::Array(likes_detail));
         o.insert("commentsDetail".into(), Value::Array(comments_detail));
-        Value::Object(o)
+        Ok(Value::Object(o))
     }
 
     /// arkmejson 导出的 `recordOwner`：账号自己的名字；读不到账号的 wxid 时各项为空。
+    ///
+    /// # Errors
+    /// 读不出联系人时返回数据库层的错误。
     fn arkme_record_owner(
         &self,
         wcdb: &Wcdb,
         book: &HashMap<String, CachedContact>,
         cache: &mut HashMap<String, Option<Value>>,
-    ) -> Value {
+    ) -> AppResult<Value> {
         let owner_wxid = Some(self.my_wxid_cleaned()).filter(|w| !w.is_empty());
-        match owner_wxid.as_deref() {
+        Ok(match owner_wxid.as_deref() {
             Some(w) => self
-                .contact_identity(wcdb, book, cache, w)
+                .contact_identity(wcdb, book, cache, Some(w))?
                 .unwrap_or_else(|| json!({ "username": w, "wxid": w, "displayName": w })),
             None => json!({ "username": "", "wxid": "", "displayName": "" }),
-        }
+        })
     }
 
     /// Arkme 导出用的一条动态的点赞和评论，每一项带着留下它的人的名字和头像。
+    ///
+    /// # Errors
+    /// 读不出联系人时返回数据库层的错误。
     fn arkme_interaction_details(
         &self,
         wcdb: &Wcdb,
         book: &HashMap<String, CachedContact>,
         cache: &mut HashMap<String, Option<Value>>,
         post: &SnsPost,
-    ) -> (Vec<Value>, Vec<Value>) {
+    ) -> AppResult<(Vec<Value>, Vec<Value>)> {
         let raw_xml = post.raw_xml.as_str();
         let xml_likes = sns::parse_like_users_from_xml(raw_xml);
         let legacy_likes: Vec<sns::LikeUser> = post
@@ -601,10 +651,7 @@ impl ServiceHub {
         let mut likes_detail = Vec::new();
         let mut seen = HashSet::new();
         for like in like_candidates {
-            let identity = like
-                .username
-                .as_deref()
-                .and_then(|u| self.contact_identity(wcdb, book, cache, u));
+            let identity = self.contact_identity(wcdb, book, cache, like.username.as_deref())?;
             let idv = |k: &str| {
                 identity
                     .as_ref()
@@ -658,12 +705,8 @@ impl ServiceHub {
         for c in base {
             let username = c.username.clone().filter(|u| !u.is_empty());
             let ref_username = c.ref_username.clone().filter(|u| !u.is_empty());
-            let actor = username
-                .as_deref()
-                .and_then(|u| self.contact_identity(wcdb, book, cache, u));
-            let ref_actor = ref_username
-                .as_deref()
-                .and_then(|u| self.contact_identity(wcdb, book, cache, u));
+            let actor = self.contact_identity(wcdb, book, cache, username.as_deref())?;
+            let ref_actor = self.contact_identity(wcdb, book, cache, ref_username.as_deref())?;
             let av = |a: &Option<Value>, k: &str| {
                 a.as_ref()
                     .and_then(|i| i.get(k))
@@ -725,26 +768,29 @@ impl ServiceHub {
             o.insert("source".into(), json!(comment_source));
             comments_detail.push(Value::Object(o));
         }
-        (likes_detail, comments_detail)
+        Ok((likes_detail, comments_detail))
     }
 
     // ── 联系人 ──
 
+    /// 一个人的各个名字；没有给出用户名时为 `None`。
+    ///
+    /// # Errors
+    /// 读不出联系人时返回数据库层的错误。
     fn contact_identity(
         &self,
         wcdb: &Wcdb,
         book: &HashMap<String, CachedContact>,
         cache: &mut HashMap<String, Option<Value>>,
-        username: &str,
-    ) -> Option<Value> {
-        let username = username.trim();
-        if username.is_empty() {
-            return None;
-        }
+        username: Option<&str>,
+    ) -> AppResult<Option<Value>> {
+        let Some(username) = username.map(str::trim).filter(|u| !u.is_empty()) else {
+            return Ok(None);
+        };
         if let Some(hit) = cache.get(username) {
-            return hit.clone();
+            return Ok(hit.clone());
         }
-        let contact = wcdb.contact(username).ok().flatten().unwrap_or_default();
+        let contact = read_or_absent(wcdb.contact(username))?.unwrap_or_default();
         let pick = |text: &str| Some(text.trim().to_string()).filter(|t| !t.is_empty());
         let alias = pick(&contact.alias);
         let remark = pick(&contact.remark);
@@ -775,7 +821,7 @@ impl ServiceHub {
         o.insert("displayName".into(), json!(display));
         let v = Some(Value::Object(o));
         cache.insert(username.to_string(), v.clone());
-        v
+        Ok(v)
     }
 }
 
@@ -836,4 +882,66 @@ fn export_post_json(p: &SnsPost, saved: &[SavedMedia], arkme: bool) -> Value {
         o.insert("location".into(), json!(l));
     }
     Value::Object(o)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use weflow_native::fixture::TestDir;
+
+    /// 取到的媒体写不进去是错误，说明写的是哪个文件；写得进去时给出按内容决定的文件名。
+    #[test]
+    fn media_that_cannot_be_saved_is_an_error() {
+        let dir = TestDir::new("weflow-sns-save");
+        let fetched = |data: Option<&[u8]>, cache: &str| SnsMediaFetch {
+            data: data.map(<[u8]>::to_vec),
+            content_type: "image/png".into(),
+            cache_path: dir.join(cache),
+        };
+        std::fs::write(dir.join("cached.mp4"), b"video").unwrap();
+        for (media, saved) in [
+            (fetched(Some(b"png"), "none"), &b"png"[..]),
+            (fetched(None, "cached.mp4"), b"video"),
+        ] {
+            assert_eq!(save_fetched(&dir, "1_0", media, false).unwrap(), "1_0.png");
+            assert_eq!(std::fs::read(dir.join("1_0.png")).unwrap(), saved);
+        }
+        let absent = dir.join("absent");
+        for media in [fetched(Some(b"png"), "none"), fetched(None, "cached.mp4")] {
+            let err = save_fetched(&absent, "1_0", media, false).unwrap_err();
+            let path = absent.join("1_0.png");
+            assert!(
+                err.message.contains(&path.display().to_string()),
+                "{}",
+                err.message
+            );
+        }
+    }
+
+    /// 没有发布时间，或者 XML 断在中间的动态没有读出来；没有文字、没有图片的动态照样是读出来的。
+    #[test]
+    fn a_post_is_parsed_when_it_has_a_time_and_a_whole_xml() {
+        let post =
+            |xml: &str| sns::enrich_post(weflow_native::sns::parse_post(7, "wxid_a", xml), None);
+        let time = "<createTime>1700000000</createTime>";
+        for (xml, parsed) in [
+            (
+                format!("<SnsDataItem><TimelineObject>{time}</TimelineObject></SnsDataItem>"),
+                true,
+            ),
+            (format!("<SnsDataItem>{time}</SnsDataItem>"), true),
+            (
+                format!("<SnsDataItem><TimelineObject>{time}<contentDesc>hal"),
+                false,
+            ),
+            (
+                "<SnsDataItem><TimelineObject></TimelineObject></SnsDataItem>".into(),
+                false,
+            ),
+            (String::new(), false),
+            ("28b52ffd00".into(), false),
+        ] {
+            assert_eq!(is_parsed(&post(&xml)), parsed, "{xml}");
+        }
+    }
 }

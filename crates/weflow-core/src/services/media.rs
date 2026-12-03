@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::json;
 
+use super::identity::read_or_absent;
 use super::{chat, ServiceHub};
 use crate::error::{AppError, AppResult};
 
@@ -29,10 +30,12 @@ impl ServiceHub {
         if info.exists {
             return Ok(info);
         }
+        // 媒体索引读不出来时按没有处理：回答里仍有视频该在的位置
         Ok(self
             .open_wcdb()
-            .ok()
             .and_then(|wcdb| linked_video(&wcdb, &account_dir, &[md5]))
+            .ok()
+            .flatten()
             .map_or(info, |files| {
                 crate::video::info_of(&files, include_poster, format)
             }))
@@ -43,7 +46,8 @@ impl ServiceHub {
     /// # Errors
     ///
     /// 消息 ID 无效或消息不是视频时返回用法错误，视频消息没有 md5 时返回运行时错误；找不到消息，
-    /// 或视频不在本机（微信还没下载）时返回 `not_found`；账号没有配置好时返回配置错误。
+    /// 或视频不在本机（微信还没下载）时返回 `not_found`；账号没有配置好时返回配置错误，
+    /// 读不出消息或媒体索引时返回数据库层的错误。
     pub fn video_files_for_message(
         &self,
         session_id: &str,
@@ -70,12 +74,14 @@ impl ServiceHub {
         let month = crate::image::year_month_from_create_time(Some(msg.create_time));
         let account_dir = self.account_dir_only()?;
         let xml_md5 = crate::video::parse_video_md5(&msg.raw_content).unwrap_or_default();
-        crate::video::video_files(&account_dir.join("msg").join("video"), &md5, &month)
-            .or_else(|| linked_video(&wcdb, &account_dir, &[&md5, &xml_md5]))
-            .ok_or_else(|| {
-                AppError::runtime("the video is not on this computer: open it in WeChat first")
-                    .with_details(json!({ "failureKind": "not_found" }))
-            })
+        let folder = account_dir.join("msg").join("video");
+        if let Some(files) = crate::video::video_files(&folder, &md5, &month) {
+            return Ok(files);
+        }
+        linked_video(&wcdb, &account_dir, &[&md5, &xml_md5])?.ok_or_else(|| {
+            AppError::runtime("the video is not on this computer: open it in WeChat first")
+                .with_details(json!({ "failureKind": "not_found" }))
+        })
     }
 
     /// 配置的账号的微信视频目录，用来查找许多条消息的视频。
@@ -90,45 +96,62 @@ impl ServiceHub {
     ///
     /// 先按 `md5s` 的第一个在 `videos` 中找（见 [`VideoFolder::find`](crate::video::VideoFolder::find)），
     /// 找不到时用微信的媒体索引给出的其中一个的位置。
+    ///
+    /// # Errors
+    ///
+    /// 数据库打不开，或者读不出媒体索引时返回数据库层的错误。
     pub(super) fn video_file_path(
         &self,
         videos: &crate::video::VideoFolder,
         md5s: &[&str],
         month: &str,
-    ) -> Option<PathBuf> {
-        videos
-            .find(md5s.first()?, month)
-            .map(|files| files.video)
-            .or_else(|| {
-                let account_dir = self.account_dir_only().ok()?;
-                let wcdb = self.open_wcdb().ok()?;
-                linked_video(&wcdb, &account_dir, md5s).map(|files| files.video)
-            })
+    ) -> AppResult<Option<PathBuf>> {
+        let Some(first) = md5s.first() else {
+            return Ok(None);
+        };
+        if let Some(files) = videos.find(first, month) {
+            return Ok(Some(files.video));
+        }
+        let Ok(account_dir) = self.account_dir_only() else {
+            return Ok(None);
+        };
+        let linked = linked_video(&self.open_wcdb()?, &account_dir, md5s)?;
+        Ok(linked.map(|files| files.video))
     }
 
     /// 文件消息在磁盘上的文件，以及导出时它在 `files/` 下的位置 `<month>/<file name>`。
     ///
     /// 位置与微信在 `msg/file/<month>/` 中的存放方式一致，不同月份发送的同名文件不会混在一起。先按文件的 `md5`
-    /// 查微信的媒体索引，再在发送的月份（本地时间）里找消息中的文件名 `name`。
+    /// 查微信的媒体索引，再在发送的月份（本地时间）里找消息中的文件名 `name`。都没有时为 `None`。
+    ///
+    /// # Errors
+    ///
+    /// 读不出媒体索引、按文件名也找不到时返回数据库层的错误。
     pub(super) fn message_file(
         &self,
         wcdb: &weflow_native::wcdb::Wcdb,
         md5: Option<&str>,
         name: Option<&str>,
         create_time: i64,
-    ) -> Option<(PathBuf, String)> {
+    ) -> AppResult<Option<(PathBuf, String)>> {
         use chrono::TimeZone as _;
-        let files = self.account_dir_only().ok()?.join("msg").join("file");
-        let linked = md5
-            .filter(|m| !m.trim().is_empty())
-            .and_then(|m| wcdb.file_hardlinks(m).ok())
-            .unwrap_or_default()
-            .into_iter()
-            .filter_map(|rel| {
-                let month = rel.parent()?.file_name()?.to_str()?.to_string();
-                let name = rel.file_name()?.to_str()?.to_string();
-                Some((month, name))
-            });
+        let Ok(account_dir) = self.account_dir_only() else {
+            return Ok(None);
+        };
+        let files = account_dir.join("msg").join("file");
+        let index = md5.filter(|m| !m.trim().is_empty()).map_or_else(
+            || Ok(Vec::new()),
+            |m| read_or_absent(wcdb.file_hardlinks(m)),
+        );
+        let (links, unread) = match index {
+            Ok(links) => (links, None),
+            Err(e) => (Vec::new(), Some(e)),
+        };
+        let linked = links.into_iter().filter_map(|rel| {
+            let month = rel.parent()?.file_name()?.to_str()?.to_string();
+            let name = rel.file_name()?.to_str()?.to_string();
+            Some((month, name))
+        });
         let sent = name
             .map(|n| crate::api::sanitize_file_name(n, ""))
             .filter(|n| !n.is_empty())
@@ -139,10 +162,14 @@ impl ServiceHub {
                     .map(|t| t.format("%Y-%m").to_string()),
             )
             .map(|(name, month)| (month, name));
-        linked.chain(sent).find_map(|(month, name)| {
+        let found = linked.chain(sent).find_map(|(month, name)| {
             let path = files.join(&month).join(&name);
             path.is_file().then(|| (path, format!("{month}/{name}")))
-        })
+        });
+        match (found, unread) {
+            (None, Some(e)) => Err(e),
+            (found, _) => Ok(found),
+        }
     }
 
     // ── 媒体导出 ─────────────────────────────────────────────────────────
@@ -188,19 +215,23 @@ impl ServiceHub {
 /// 微信的媒体索引（`hardlink.db`）为 `md5s` 中第一个在磁盘上有文件的 md5 列出的视频文件（#651）。
 ///
 /// 文件名与消息的 md5 不同的视频在月份目录里找不到；索引放在月份目录之后查，因为许多视频在索引里没有记录。
+///
+/// # Errors
+///
+/// 读不出媒体索引时返回数据库层的错误；没有媒体索引的账号没有记录。
 fn linked_video(
     wcdb: &weflow_native::wcdb::Wcdb,
     account_dir: &Path,
     md5s: &[&str],
-) -> Option<crate::video::VideoFiles> {
-    md5s.iter()
-        .filter(|md5| !md5.trim().is_empty())
-        .find_map(|md5| {
-            wcdb.video_hardlinks(md5)
-                .ok()?
-                .into_iter()
-                .map(|rel| account_dir.join(rel))
-                .find(|path| path.is_file())
-        })
-        .map(crate::video::files_beside)
+) -> AppResult<Option<crate::video::VideoFiles>> {
+    for md5 in md5s.iter().filter(|md5| !md5.trim().is_empty()) {
+        let found = read_or_absent(wcdb.video_hardlinks(md5))?
+            .into_iter()
+            .map(|rel| account_dir.join(rel))
+            .find(|path| path.is_file());
+        if let Some(path) = found {
+            return Ok(Some(crate::video::files_beside(path)));
+        }
+    }
+    Ok(None)
 }

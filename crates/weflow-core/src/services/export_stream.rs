@@ -30,6 +30,7 @@ use weflow_native::msg::MessageCursor;
 use weflow_native::msg_row::MsgRow;
 use weflow_native::wcdb::Wcdb;
 
+use super::identity::read_or_absent;
 use super::MessageExportRequest;
 use crate::error::{AppError, AppResult};
 use crate::message::{CollectOptions, ExportMsg};
@@ -172,8 +173,8 @@ fn read_cursor<T: Send, R>(
     // 工作线程读取时才打开连接，休眠的工作线程不占连接
     wcdb.set_read_connections(workers);
     let gate = Gate::new(initial, workers);
-    let captions: OnceLock<HashMap<String, String>> = OnceLock::new();
-    let load_captions = || wcdb.emoticon_captions().unwrap_or_default();
+    let captions: OnceLock<Captions> = OnceLock::new();
+    let load_captions = || read_or_absent(wcdb.emoticon_captions()).map_err(AppError::into_message);
     let page_source = PageSource {
         cursor,
         req,
@@ -218,13 +219,16 @@ fn read_cursor<T: Send, R>(
     })
 }
 
+/// 表情的描述（md5 → 描述），或者读不出时的说明：读不出只影响有表情的页。
+type Captions = Result<HashMap<String, String>, String>;
+
 /// 工作线程读取、解析一页所需的东西。
 struct PageSource<'a> {
     cursor: &'a MessageCursor<'a>,
     req: &'a MessageExportRequest,
     opts: &'a CollectOptions<'a>,
-    captions: &'a OnceLock<HashMap<String, String>>,
-    load_captions: &'a (dyn Fn() -> HashMap<String, String> + Sync),
+    captions: &'a OnceLock<Captions>,
+    load_captions: &'a (dyn Fn() -> Captions + Sync),
 }
 
 /// 读取并解析好的一页。
@@ -282,8 +286,10 @@ impl PageSource<'_> {
             .collect();
         let mut msgs = crate::message::collect_rows(rows, self.opts);
         if msgs.iter().any(is_sticker) {
-            let table = self.captions.get_or_init(self.load_captions);
-            attach_emoji_captions(table, &mut msgs);
+            match self.captions.get_or_init(self.load_captions) {
+                Ok(table) => attach_emoji_captions(table, &mut msgs),
+                Err(message) => return Err(AppError::native(message)),
+            }
         }
         Ok(ParsedPage {
             scanned,

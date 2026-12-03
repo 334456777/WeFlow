@@ -1039,7 +1039,7 @@ impl ServiceHub {
             .iter()
             .filter_map(|row| row["username"].as_str().map(str::to_string))
             .collect();
-        let names = wcdb.display_names(&users).unwrap_or_default();
+        let names = self.read_contact_names(&wcdb, &users)?;
         let rows = rows
             .into_iter()
             .map(|row| {

@@ -6,6 +6,7 @@ use std::ops::ControlFlow;
 use chrono::{Datelike, Local, NaiveDate, NaiveTime, TimeZone};
 use serde_json::Value;
 
+use super::identity::read_or_absent;
 use super::session_kind::is_private_session;
 use super::*;
 use crate::num::saturating_i32;
@@ -150,13 +151,17 @@ impl ServiceHub {
         Ok((wcdb, self.my_wxid_cleaned(), self.own_account_name()))
     }
 
-    fn report_private_sessions(&self, wcdb: &Wcdb, own_name: &str) -> Vec<String> {
-        wcdb.sessions()
-            .unwrap_or_default()
+    /// 会话列表中的私聊。
+    ///
+    /// # Errors
+    ///
+    /// 读不出会话列表时返回数据库层的错误。
+    fn report_private_sessions(&self, wcdb: &Wcdb, own_name: &str) -> AppResult<Vec<String>> {
+        Ok(read_or_absent(wcdb.sessions())?
             .into_iter()
             .map(|s| s.username)
             .filter(|u| is_private_session(u, own_name))
-            .collect()
+            .collect())
     }
 
     fn add_years_from_range(years: &mut HashSet<i32>, first: i64, last: i64) {
@@ -194,15 +199,15 @@ impl ServiceHub {
     ///
     /// # Errors
     ///
-    /// 账号没有配置好（档案、wxid、数据目录或密钥）时返回配置错误，数据库打不开时返回数据库层的错误，
+    /// 账号没有配置好（档案、wxid、数据目录或密钥）时返回配置错误，数据库打不开或读不出来时返回数据库层的错误，
     /// 没有私聊会话时返回运行时错误。
     pub fn report_available_years(&self) -> AppResult<crate::contract::ReportYears> {
         let (wcdb, _, own_name) = self.report_connect()?;
-        let sessions = self.report_private_sessions(&wcdb, &own_name);
+        let sessions = self.report_private_sessions(&wcdb, &own_name)?;
         if sessions.is_empty() {
             return Err(AppError::runtime("no message sessions found"));
         }
-        if let Ok(Value::Array(native)) = wcdb.available_years(&sessions) {
+        if let Value::Array(native) = read_or_absent(wcdb.available_years(&sessions))? {
             if !native.is_empty() {
                 return Ok(crate::contract::ReportYears {
                     years: Self::normalize_years(native.iter().map(num)),
@@ -213,11 +218,9 @@ impl ServiceHub {
         // 按表扫描
         let mut years: HashSet<i32> = HashSet::new();
         for sid in &sessions {
-            for t in wcdb.message_table_stats(sid).unwrap_or_default() {
+            for t in read_or_absent(wcdb.message_table_stats(sid))? {
                 let db = t.db.to_string_lossy();
-                let Ok(range) = wcdb.message_table_time_range(&db, &t.table) else {
-                    continue;
-                };
+                let range = read_or_absent(wcdb.message_table_time_range(&db, &t.table))?;
                 // 毫秒的时间换成秒
                 let seconds = |time: Option<i64>| match time {
                     Some(t) if t > 1_000_000_000_000 => t / 1000,
@@ -231,17 +234,17 @@ impl ServiceHub {
         if years.is_empty() {
             strategy = "edge-scan";
             for sid in &sessions {
-                let edge = |order: Order| -> i64 {
-                    wcdb.open_message_cursor(sid, 1, order, 0, 0, Columns::Lite)
-                        .and_then(|mut cursor| cursor.next_batch())
-                        .ok()
-                        .and_then(|(rows, _)| rows.first().and_then(|r| r.create_time))
-                        .unwrap_or(0)
+                let edge = |order: Order| -> AppResult<i64> {
+                    let batch = wcdb
+                        .open_message_cursor(sid, 1, order, 0, 0, Columns::Lite)
+                        .and_then(|mut cursor| cursor.next_batch());
+                    let (rows, _) = read_or_absent(batch)?;
+                    Ok(rows.first().and_then(|r| r.create_time).unwrap_or(0))
                 };
                 Self::add_years_from_range(
                     &mut years,
-                    edge(Order::OldestFirst),
-                    edge(Order::NewestFirst),
+                    edge(Order::OldestFirst)?,
+                    edge(Order::NewestFirst)?,
                 );
             }
         }
@@ -257,23 +260,26 @@ impl ServiceHub {
         ids: &[String],
         begin: i64,
         end: i64,
-    ) -> anyhow::Result<Value> {
+    ) -> AppResult<Value> {
         let (b, e) = normalize_range(begin, end);
         wcdb.aggregate_stats(ids, b, e)
+            .map_err(AppError::from_native)
     }
 }
 
 /// 按发送时间从早到晚读会话 `sid` 在 `span`（起止秒数，`0` 为不限）之内的消息，每次从游标取 `batch` 条，
 /// 把取到的每一批交给 `see`；`see` 返回 [`ControlFlow::Break`] 时不再往下取。
 ///
-/// 打不开游标时返回 `None`；取某一批失败时停在那里。
+/// # Errors
+///
+/// 打不开游标或者取某一批失败时返回数据库层的错误：只读到一部分的报告会少算（#1534）。
 fn read_batches(
     wcdb: &Wcdb,
     sid: &str,
     batch: i32,
     (start, end): (i64, i64),
     mut see: impl FnMut(Vec<MsgRow>) -> ControlFlow<()>,
-) -> Option<()> {
+) -> AppResult<()> {
     let cursor = wcdb
         .open_message_cursor(
             sid,
@@ -283,13 +289,13 @@ fn read_batches(
             saturating_i32(end.max(0)),
             Columns::Lite,
         )
-        .ok()?;
-    for rows in cursor.into_batches().map_while(Result::ok) {
-        if see(rows).is_break() {
+        .map_err(AppError::from_native)?;
+    for rows in cursor.into_batches() {
+        if see(rows.map_err(AppError::from_native)?).is_break() {
             break;
         }
     }
-    Some(())
+    Ok(())
 }
 
 #[cfg(test)]

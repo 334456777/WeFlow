@@ -27,7 +27,7 @@ impl ServiceHub {
     ///
     /// # Errors
     ///
-    /// 账号没有配置好时返回配置错误，数据库打不开时返回数据库层的错误。
+    /// 账号没有配置好时返回配置错误，数据库打不开或读不出联系人时返回数据库层的错误。
     pub fn footprint_timeline(
         &self,
         data: &Value,
@@ -49,7 +49,7 @@ impl ServiceHub {
                 }
             }
         }
-        let (names, _) = self.names_and_avatars(&wcdb, &ids);
+        let names = self.read_contact_names(&wcdb, &ids)?;
         Ok(crate::export::footprint_timeline(data, &names))
     }
 

@@ -266,7 +266,12 @@ pub(crate) fn fit_cell(text: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
-/// 把表格写成工作表：先是加粗的表头，然后每行数据一行。
+/// `text` 是否完整地放得进工作簿的一个单元格（[`fit_cell`] 不截断它）。
+pub(crate) fn fits_cell(text: &str) -> bool {
+    text.char_indices().nth(CELL_CHARS).is_none()
+}
+
+/// 把表格写成工作表：先是加粗的表头，然后每行数据一行。返回文字放不进单元格、只写了开头的单元格数。
 ///
 /// # Errors
 ///
@@ -275,9 +280,10 @@ pub fn export_table_excel(
     headers: &[impl AsRef<str>],
     rows: &[Vec<Value>],
     out: &Path,
-) -> Result<()> {
+) -> Result<usize> {
     let mut workbook = rust_xlsxwriter::Workbook::new();
     let worksheet = workbook.add_worksheet();
+    let mut cut = 0usize;
     let bold = rust_xlsxwriter::Format::new().set_bold();
     for (col, header) in headers.iter().enumerate() {
         worksheet.write_string_with_format(0, u16::try_from(col)?, header.as_ref(), &bold)?;
@@ -285,16 +291,23 @@ pub fn export_table_excel(
     for (r, row) in rows.iter().enumerate() {
         for (col, value) in row.iter().enumerate() {
             let (r, col) = (u32::try_from(r + 1)?, u16::try_from(col)?);
-            match value {
-                Value::Number(n) => worksheet.write_number(r, col, n.as_f64().unwrap_or(0.0))?,
-                Value::String(s) => worksheet.write_string(r, col, fit_cell(s))?,
-                Value::Null => worksheet,
-                other => worksheet.write_string(r, col, fit_cell(&other.to_string()))?,
+            let mut write = |text: &str| -> Result<()> {
+                cut += usize::from(!fits_cell(text));
+                worksheet.write_string(r, col, fit_cell(text))?;
+                Ok(())
             };
+            match value {
+                Value::Number(n) => {
+                    worksheet.write_number(r, col, n.as_f64().unwrap_or(0.0))?;
+                }
+                Value::String(s) => write(s)?,
+                Value::Null => {}
+                other => write(&other.to_string())?,
+            }
         }
     }
     workbook.save(out)?;
-    Ok(())
+    Ok(cut)
 }
 
 /// 按本机时区写成 `YYYY-MM-DD HH:MM:SS`，与桌面版一致；时间戳不是正数时为空。
@@ -402,8 +415,14 @@ mod tests {
         // 含这样的文字的表格仍能写出
         let dir = weflow_native::fixture::TestDir::new("weflow-table-long-cell");
         let out = dir.join("t.xlsx");
-        export_table_excel(&["a"], &[vec![Value::String(long)]], &out).unwrap();
+        let rows = [
+            vec![Value::String(long.clone()), json!([long])],
+            vec![Value::String(full.clone()), json!(1)],
+        ];
+        // 截断的单元格数：太长的文字和太长的 JSON
+        assert_eq!(export_table_excel(&["a", "b"], &rows, &out).unwrap(), 2);
         assert!(out.is_file());
+        assert!(fits_cell(&full) && !fits_cell(&long));
     }
 
     #[test]

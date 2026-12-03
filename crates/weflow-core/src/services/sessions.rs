@@ -7,6 +7,7 @@ use std::collections::{HashMap, HashSet};
 
 use serde_json::Value;
 
+use super::identity::read_or_absent;
 use super::session_kind::{is_official, session_kind, SessionKind, NOT_FRIENDS};
 use super::*;
 use crate::chat_msg::{self, ChatMessage};
@@ -263,21 +264,24 @@ impl ServiceHub {
     }
 
     /// 联系人标签：`contact_label` 中标签 ID（`label_id_`）到名称（`label_name_`）的对应表；没有标签时为空。
-    fn contact_label_names(&self, wcdb: &weflow_native::wcdb::Wcdb) -> HashMap<i64, String> {
+    ///
+    /// # Errors
+    ///
+    /// 读不出标签时返回数据库层的错误；没有标签的表不算。
+    fn contact_label_names(
+        &self,
+        wcdb: &weflow_native::wcdb::Wcdb,
+    ) -> AppResult<HashMap<i64, String>> {
         let mut map = HashMap::new();
-        for row in wcdb
-            .exec_query(
-                "contact",
-                "",
-                "select label_id_, label_name_ from contact_label",
-            )
-            .ok()
-            .and_then(|v| v.as_array().cloned())
-            .unwrap_or_default()
-        {
+        let labels = read_or_absent(wcdb.exec_query(
+            "contact",
+            "",
+            "select label_id_, label_name_ from contact_label",
+        ))?;
+        for row in labels.as_array().into_iter().flatten() {
             let (Some(id), name) = (
                 row["label_id_"].as_i64(),
-                first_str(&row, &["label_name_"]).trim().to_string(),
+                first_str(row, &["label_name_"]).trim().to_string(),
             ) else {
                 continue;
             };
@@ -285,7 +289,7 @@ impl ServiceHub {
                 map.insert(id, name);
             }
         }
-        map
+        Ok(map)
     }
 
     /// `chat contacts --parsed`（#205）：好友、群、公众号和曾经的好友，最近联系的在前。
@@ -295,18 +299,18 @@ impl ServiceHub {
     ///
     /// # Errors
     ///
-    /// 账号没有配置好时返回配置错误，读不出联系人表时返回数据库层的错误。
+    /// 账号没有配置好时返回配置错误，读不出联系人、标签或会话列表时返回数据库层的错误。
     pub fn chat_contacts_parsed(&self) -> AppResult<Vec<Contact>> {
         let own_name = self.own_account_name();
         let wcdb = self.open_wcdb()?;
         let rows = wcdb.contacts().map_err(AppError::from_native)?;
         let mut last_contact: HashMap<String, i64> = HashMap::new();
-        for s in wcdb.sessions().unwrap_or_default() {
+        for s in read_or_absent(wcdb.sessions())? {
             if !s.username.is_empty() && s.sort_timestamp != 0 {
                 last_contact.insert(s.username, s.sort_timestamp);
             }
         }
-        let label_names = self.contact_label_names(&wcdb);
+        let label_names = self.contact_label_names(&wcdb)?;
         let mut contacts: Vec<(Contact, i64)> = Vec::new();
         for row in rows {
             let username = row.contact.username.trim().to_string();

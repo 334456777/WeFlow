@@ -279,7 +279,7 @@ fn day_span(day: &str) -> (i64, i64) {
 /// 数据库层给出的最长连续聊天缺少第一天或最后一天时，再逐条读取一遍各会话求它。
 ///
 /// # Errors
-/// 数据库层的回答不符合契约类型时返回运行时错误。
+/// 数据库层的回答不符合契约类型时返回运行时错误；逐条读取时某个会话读不出来，返回数据库层的错误。
 pub(super) fn annual_extras(
     wcdb: &Wcdb,
     sessions: &[String],
@@ -298,14 +298,13 @@ pub(super) fn annual_extras(
         normalize_timestamp(peak_end),
     );
     let Ok(answer) = answer else {
-        return Ok(scan_extras(wcdb, sessions, span, peak_day, owner, done));
+        return scan_extras(wcdb, sessions, span, peak_day, owner, done);
     };
     let mut extras = Extras::from_native(answer, peak_day)?;
     if !extras.streak.is_dated() {
         for sid in sessions {
-            if let Some(days) = read_session(wcdb, sid, STREAK_BATCH, span, |_, _, _| {}) {
-                extras.streak.consider(sid, &days);
-            }
+            let days = read_session(wcdb, sid, STREAK_BATCH, span, |_, _, _| {})?;
+            extras.streak.consider(sid, &days);
         }
     }
     Ok(extras)
@@ -315,14 +314,15 @@ pub(super) fn annual_extras(
 /// 发送时间不为 0 的每条消息连同发送时间和本地时间（本地没有这个时刻时为 `None`）交给 `see`，
 /// 同时求出其中最长的连续聊天。
 ///
-/// 打不开游标时返回 `None`；取某一批失败时停在那里。
+/// # Errors
+/// 读不出来时返回数据库层的错误。
 fn read_session(
     wcdb: &Wcdb,
     sid: &str,
     batch: i32,
     span: (i64, i64),
     mut see: impl FnMut(&MsgRow, i64, Option<DateTime<Local>>),
-) -> Option<DayStreak> {
+) -> AppResult<DayStreak> {
     let mut streak = DayStreak::default();
     read_batches(wcdb, sid, batch, span, |rows| {
         for row in &rows {
@@ -338,11 +338,13 @@ fn read_session(
         }
         ControlFlow::Continue(())
     })?;
-    Some(streak)
+    Ok(streak)
 }
 
-/// 逐条读取各会话的消息求扩展统计：数据库层的查询失败时的后备方式。每读完第 n 个会话调用一次 `done(n)`；
-/// 打不开游标的会话跳过，也不调用 `done`。
+/// 逐条读取各会话的消息求扩展统计：数据库层的查询失败时的后备方式。每读完第 n 个会话调用一次 `done(n)`。
+///
+/// # Errors
+/// 某个会话读不出来时返回数据库层的错误。
 fn scan_extras(
     wcdb: &Wcdb,
     sessions: &[String],
@@ -350,19 +352,17 @@ fn scan_extras(
     peak_day: &str,
     owner: &Owner,
     mut done: impl FnMut(usize),
-) -> Extras {
+) -> AppResult<Extras> {
     let mut scan = ExtrasScan::new(owner, peak_day);
     let mut streak = Streak::default();
     for (i, sid) in sessions.iter().enumerate() {
-        let Some(days) = read_session(wcdb, sid, SCAN_BATCH, span, |row, time, at| {
+        let days = read_session(wcdb, sid, SCAN_BATCH, span, |row, time, at| {
             scan.see(sid, row, time, at);
-        }) else {
-            continue;
-        };
+        })?;
         streak.consider(sid, &days);
         done(i + 1);
     }
-    scan.finish(streak)
+    Ok(scan.finish(streak))
 }
 
 /// [`scan_extras`] 读到目前为止的统计。
@@ -607,7 +607,7 @@ mod tests {
         })
         .unwrap();
         let mut done = Vec::new();
-        let scanned = scan_extras(&wcdb, &sessions, span, peak, &owner, |n| done.push(n));
+        let scanned = scan_extras(&wcdb, &sessions, span, peak, &owner, |n| done.push(n)).unwrap();
         assert_eq!(done, [1, 2, 3]);
 
         let phrases = |e: &Extras| -> Vec<(String, i64)> {
@@ -669,5 +669,18 @@ mod tests {
         assert_eq!(scanned.peak_day, native.peak_day);
         assert_eq!(native.heatmap.iter().flatten().sum::<i64>(), 55);
         assert_eq!(scanned.heatmap, native.heatmap);
+
+        // 一个消息库读不出来：数据库层的查询失败，逐条读取时同样失败，不给出少算了一个库的统计（#1534）
+        let shard = f.db_storage().join("message/message_1.db");
+        let mut bytes = std::fs::read(&shard).unwrap();
+        for page in bytes
+            .chunks_mut(weflow_native::sqlcipher::PAGE_SIZE)
+            .skip(1)
+        {
+            page[100] ^= 0xff;
+        }
+        std::fs::write(&shard, bytes).unwrap();
+        let failed = annual_extras(&wcdb, &sessions, span, peak, &owner, |_| {});
+        assert_eq!(failed.map(|_| ()).unwrap_err().code, "native_error");
     }
 }

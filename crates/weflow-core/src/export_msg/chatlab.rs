@@ -200,7 +200,7 @@ impl Exporter<'_, '_> {
         &mut self,
         out: &Path,
         jsonl: bool,
-        next: &mut dyn FnMut(&mut Self) -> Option<RenderedEntries>,
+        next: &mut dyn FnMut(&mut Self) -> Option<Result<RenderedEntries>>,
         write_if_empty: bool,
     ) -> Result<usize> {
         use std::io::Write;
@@ -210,7 +210,8 @@ impl Exporter<'_, '_> {
         let mut record_seen: HashSet<String> = HashSet::new();
         let mut count = 0usize;
         let separator = if jsonl { "\n" } else { ",\n    " };
-        while let Some(mut page) = next(self) {
+        while let Some(page) = next(self) {
+            let mut page = page?;
             for sender in &page.senders {
                 tally.add(sender);
             }

@@ -38,14 +38,19 @@ impl Exporter<'_, '_> {
         );
     }
 
-    /// 整个 SQL 导出的文字：文件头加上每条消息的 `INSERT`。
-    pub(super) fn render_sql(&mut self, msgs: &[ExportMsg]) -> String {
+    /// 整个 SQL 导出的内容：文件头加上每条消息的 `INSERT`。
+    fn sql_bytes(&mut self, msgs: &[ExportMsg]) -> Vec<u8> {
         let mut sql = Vec::from(Self::SQL_HEADER);
         for msg in msgs {
             self.write_sql_insert(msg, &mut sql);
         }
-        // 各条 INSERT 都由字符串写成，字节一定是 UTF-8
-        String::from_utf8(sql).unwrap_or_default()
+        sql
+    }
+
+    /// 整个 SQL 导出的文字。
+    #[cfg(test)]
+    pub(super) fn render_sql(&mut self, msgs: &[ExportMsg]) -> String {
+        String::from_utf8(self.sql_bytes(msgs)).unwrap()
     }
 
     /// 把 `msgs` 写成 SQL 文件 `out`：先建表，再逐条插入。
@@ -54,8 +59,8 @@ impl Exporter<'_, '_> {
     ///
     /// 无法写入文件时返回错误。
     pub fn write_sql(&mut self, msgs: &[ExportMsg], out: &Path) -> Result<()> {
-        let sql = self.render_sql(msgs);
-        write_bytes(out, sql.as_bytes())
+        let sql = self.sql_bytes(msgs);
+        write_bytes(out, &sql)
     }
 }
 
