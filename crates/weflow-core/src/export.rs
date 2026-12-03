@@ -1,13 +1,14 @@
 //! 聊天记录以外的导出用到的表格和压缩包：SQL 或 Excel 格式的表格、列表页面、打包成 zip 的文件夹。
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
+use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 
 use crate::contract::Footprint;
 use crate::export_msg::sql_escape;
+use crate::fs_atomic::{identity, is_one_of, Temporary};
 use crate::locale::{self, Lang};
 
 /// 把足迹（`export footprint`）排成时间线，用于 CSV 和 Excel（#315）。
@@ -334,16 +335,28 @@ pub fn zip_entry_name(dir: &Path, path: &Path) -> String {
 /// 把 `dir` 下的全部文件打包成 zip 文件 `out`（#342），条目名是相对 `dir`、以 `/` 分隔的路径；
 /// 图片、视频等已经压缩过的文件不再压缩，原样存入。
 ///
+/// zip 先以另一个名字写在 `out` 旁边，完成后才替换 `out`（`out` 是符号链接时替换链接本身）：打包失败时，
+/// `out` 处原有的文件保持不变（#1583）。`out` 位于 `dir` 中时不收进 zip。
+///
 /// # Errors
 ///
-/// 无法读取 `dir`、读取其中的文件或写入 `out` 时返回错误。
+/// `out` 是文件夹，无法读取 `dir`、读取其中的文件、写入 zip，或者无法用它替换 `out` 时返回错误。
 pub fn zip_folder(dir: &Path, out: &Path) -> Result<()> {
-    use std::io::Write;
-    use zip::write::SimpleFileOptions;
-    const STORED: &[&str] = &[
-        "jpg", "jpeg", "png", "gif", "webp", "heic", "mp4", "mov", "mp3", "silk", "amr", "zip",
-        "xlsx",
-    ];
+    ensure!(!out.is_dir(), "{} is a folder", out.display());
+    let files = files_to_zip(dir, out)?;
+    let partial = Temporary::beside(out);
+    // 报错中写要求的文件，而不是它旁边的临时文件
+    let file =
+        fs::File::create(partial.file()).with_context(|| format!("create {}", out.display()))?;
+    write_zip(zip::ZipWriter::new(file), dir, &files)?;
+    partial
+        .replace()
+        .with_context(|| format!("move the zip to {}", out.display()))
+}
+
+/// `dir` 下的全部文件，按路径排列，不包括 `out`（位于 `dir` 中时）。
+fn files_to_zip(dir: &Path, out: &Path) -> Result<Vec<PathBuf>> {
+    let excluded: Vec<PathBuf> = identity(out).into_iter().collect();
     let mut files = Vec::new();
     let mut stack = vec![dir.to_path_buf()];
     while let Some(folder) = stack.pop() {
@@ -351,17 +364,25 @@ pub fn zip_folder(dir: &Path, out: &Path) -> Result<()> {
             let path = entry?.path();
             if path.is_dir() {
                 stack.push(path);
-            } else {
+            } else if !is_one_of(&path, &excluded) {
                 files.push(path);
             }
         }
     }
     files.sort();
-    let mut zip = zip::ZipWriter::new(
-        fs::File::create(out).with_context(|| format!("create {}", out.display()))?,
-    );
+    Ok(files)
+}
+
+/// 把 `dir` 下的 `files` 写进 `zip` 并完成它。
+fn write_zip(mut zip: zip::ZipWriter<fs::File>, dir: &Path, files: &[PathBuf]) -> Result<()> {
+    use std::io::Write;
+    use zip::write::SimpleFileOptions;
+    const STORED: &[&str] = &[
+        "jpg", "jpeg", "png", "gif", "webp", "heic", "mp4", "mov", "mp3", "silk", "amr", "zip",
+        "xlsx",
+    ];
     for path in files {
-        let name = zip_entry_name(dir, &path);
+        let name = zip_entry_name(dir, path);
         let stored = path
             .extension()
             .and_then(|e| e.to_str())
@@ -373,15 +394,15 @@ pub fn zip_folder(dir: &Path, out: &Path) -> Result<()> {
                 zip::CompressionMethod::Deflated
             })
             .large_file(
-                fs::metadata(&path)
+                fs::metadata(path)
                     .map(|m| m.len() >= u64::from(u32::MAX))
                     .unwrap_or(false),
             )
             // 文件自己的修改时间，按 zip 的保存方式写成本地时间（#1215）
-            .last_modified_time(crate::zip_time::file_zip_time(&path));
+            .last_modified_time(crate::zip_time::file_zip_time(path));
         zip.start_file(&name, options)
             .with_context(|| format!("zip {name}"))?;
-        let mut file = fs::File::open(&path).with_context(|| format!("open {}", path.display()))?;
+        let mut file = fs::File::open(path).with_context(|| format!("open {}", path.display()))?;
         std::io::copy(&mut file, &mut zip).with_context(|| format!("zip {name}"))?;
     }
     zip.finish()?.flush()?;
@@ -466,6 +487,152 @@ mod tests {
                 "{name}"
             );
         }
+    }
+
+    /// 文件夹 `dir` 里各条目的名字，按名字排列。
+    fn names_in(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// 建一个打不开的文件 `path`：Windows 上由返回的文件独占打开，Unix 上是断开的符号链接。
+    fn create_unopenable(path: &Path) -> Option<fs::File> {
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            let held = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .share_mode(0)
+                .open(path)
+                .unwrap();
+            Some(held)
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("missing", path).unwrap();
+            None
+        }
+    }
+
+    /// 打包到一半失败时，`out` 处没有只装了一部分文件的 zip：原来没有文件时仍然没有，原来的 zip 保持不变，
+    /// 也不留下临时文件（#1583）。
+    #[test]
+    fn a_folder_that_cannot_be_packed_whole_leaves_the_zip_as_it_was() {
+        let dir = weflow_native::fixture::TestDir::new("weflow-zip-failed");
+        let parts = dir.join("parts");
+        fs::create_dir(&parts).unwrap();
+        // 按名字的先后打包：第一个文件已经写进 zip 之后，才发现第二个打不开
+        fs::write(parts.join("1.txt"), "first").unwrap();
+        let _held = create_unopenable(&parts.join("2.txt"));
+        let out = dir.join("chat.zip");
+
+        let err = zip_folder(&parts, &out).unwrap_err();
+        assert!(format!("{err:#}").contains("2.txt"), "{err:#}");
+        assert_eq!(names_in(&dir), ["parts"]);
+
+        fs::write(&out, b"the zip of an earlier export").unwrap();
+        zip_folder(&parts, &out).unwrap_err();
+        assert_eq!(fs::read(&out).unwrap(), b"the zip of an earlier export");
+        assert_eq!(names_in(&dir), ["chat.zip", "parts"]);
+    }
+
+    /// zip 写在被打包的文件夹里时，不把自己、自己的临时文件和要替换的旧 zip 收进去。
+    #[test]
+    fn a_zip_inside_the_folder_it_packs_does_not_contain_itself() {
+        let dir = weflow_native::fixture::TestDir::new("weflow-zip-itself");
+        fs::write(dir.join("chat.txt"), "hi").unwrap();
+        fs::create_dir(dir.join("media")).unwrap();
+        // 同名、在别的文件夹里的 zip 照样收进去
+        fs::write(dir.join("media").join("chat.zip"), "another zip").unwrap();
+        let out = dir.join("chat.zip");
+        for _ in 0..2 {
+            zip_folder(&dir, &out).unwrap();
+            let zip = zip::ZipArchive::new(fs::File::open(&out).unwrap()).unwrap();
+            let mut names: Vec<&str> = zip.file_names().collect();
+            names.sort_unstable();
+            assert_eq!(names, ["chat.txt", "media/chat.zip"]);
+            assert_eq!(names_in(&dir), ["chat.txt", "chat.zip", "media"]);
+        }
+    }
+
+    /// `out` 是文件夹时不打包，文件夹保持不变。
+    #[test]
+    fn a_folder_at_the_place_of_the_zip_is_refused() {
+        let dir = weflow_native::fixture::TestDir::new("weflow-zip-folder");
+        let parts = dir.join("parts");
+        fs::create_dir(&parts).unwrap();
+        fs::write(parts.join("1.txt"), "first").unwrap();
+        let out = dir.join("chat.zip");
+        fs::create_dir(&out).unwrap();
+        let err = zip_folder(&parts, &out).unwrap_err();
+        assert!(format!("{err:#}").contains("is a folder"), "{err:#}");
+        assert!(out.is_dir());
+        assert_eq!(names_in(&dir), ["chat.zip", "parts"]);
+    }
+
+    /// Windows 上，旧 zip 正被别人打开着或者是只读的，就不能替换：报告 `out` 的路径，旧 zip 保持不变，不留下临时文件。
+    #[cfg(windows)]
+    #[test]
+    fn a_zip_that_cannot_be_replaced_is_left_as_it_was() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = weflow_native::fixture::TestDir::new("weflow-zip-busy");
+        let parts = dir.join("parts");
+        fs::create_dir(&parts).unwrap();
+        fs::write(parts.join("1.txt"), "first").unwrap();
+        let out = dir.join("chat.zip");
+        fs::write(&out, b"earlier").unwrap();
+        let refused = || {
+            let err = zip_folder(&parts, &out).unwrap_err();
+            assert!(format!("{err:#}").contains("chat.zip"), "{err:#}");
+            assert!(!format!("{err:#}").contains(".tmp"), "{err:#}");
+            assert_eq!(fs::read(&out).unwrap(), b"earlier");
+            assert_eq!(names_in(&dir), ["chat.zip", "parts"]);
+        };
+        // 只允许别人读：别人既不能写它，也不能把它换掉
+        let held = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(&out)
+            .unwrap();
+        refused();
+        drop(held);
+        let writable = fs::metadata(&out).unwrap().permissions();
+        let mut read_only = writable.clone();
+        read_only.set_readonly(true);
+        fs::set_permissions(&out, read_only).unwrap();
+        refused();
+        fs::set_permissions(&out, writable).unwrap();
+        zip_folder(&parts, &out).unwrap();
+        assert!(zip::ZipArchive::new(fs::File::open(&out).unwrap()).is_ok());
+    }
+
+    /// Unix 上，符号链接由 zip 替换，它指向的文件保持不变；只读的旧 zip 照样替换，因为改名只看文件夹的权限。
+    #[cfg(unix)]
+    #[test]
+    fn a_link_or_a_read_only_zip_is_replaced() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = weflow_native::fixture::TestDir::new("weflow-zip-link");
+        let parts = dir.join("parts");
+        fs::create_dir(&parts).unwrap();
+        fs::write(parts.join("1.txt"), "first").unwrap();
+        let elsewhere = dir.join("elsewhere.zip");
+        fs::write(&elsewhere, b"earlier").unwrap();
+        let out = dir.join("chat.zip");
+        std::os::unix::fs::symlink(&elsewhere, &out).unwrap();
+        zip_folder(&parts, &out).unwrap();
+        assert!(fs::symlink_metadata(&out).unwrap().is_file());
+        assert_eq!(fs::read(&elsewhere).unwrap(), b"earlier");
+
+        fs::write(&out, b"earlier").unwrap();
+        fs::set_permissions(&out, fs::Permissions::from_mode(0o444)).unwrap();
+        zip_folder(&parts, &out).unwrap();
+        assert!(zip::ZipArchive::new(fs::File::open(&out).unwrap()).is_ok());
+        assert_eq!(names_in(&dir), ["chat.zip", "elsewhere.zip", "parts"]);
     }
 
     #[test]
