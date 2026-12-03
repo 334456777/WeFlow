@@ -41,7 +41,7 @@ Linux、macOS、Windows 都可以开发。命令里的 `VAR=1 命令` 是 POSIX 
 依赖方向：`weflow-cli` → `weflow-core` → `weflow-native` / `weflow-silk`
 - [`weflow-native`](crates/weflow-native)：纯 Rust + 内置 SQLite 的只读数据库层，读取微信 4.x 的 SQLCipher 数据库
   - `cipher_vfs`/`sqlcipher` 负责按页解密，`db` 是账号句柄（`Account`），`wxkey` 处理密钥
-  - `msg`、`contact`、`sns`、`media`、`stats`、`report` 按领域（消息、联系人、朋友圈、媒体、统计、报告）查询，[`wcdb.rs`](crates/weflow-native/src/wcdb.rs) 是给上层用的门面，每个调用都是带类型参数的方法
+  - `msg`、`session`、`contact`、`sns`、`media`、`stats`、`report` 按领域（消息、会话、联系人、朋友圈、媒体、统计、报告）查询，[`wcdb.rs`](crates/weflow-native/src/wcdb.rs) 是给上层用的门面，每个调用都是带类型参数的方法
 - [`weflow-core`](crates/weflow-core)：业务层
   - [`services/`](crates/weflow-core/src/services) 下按领域划分，每个领域一个 `impl ServiceHub`；各领域共用的账号、文件路径和联系人的显示名只在 `identity.rs`，会话种类只在 `session_kind.rs`，群昵称的规则只在 `export_msg/names.rs`（[#1266](https://github.com/334456777/WeFlow/issues/1266)）
   - `reads`：CLI 与命令 API 共用的类型化读取（[#397](https://github.com/334456777/WeFlow/issues/397)）
