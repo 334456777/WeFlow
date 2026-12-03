@@ -27,12 +27,14 @@ use crate::sqlcipher::{self, PageCipher, PAGE_SIZE};
 
 mod failure;
 mod first_page;
+pub mod lock_bytes;
 mod stamp;
 mod wal;
 mod wal_index;
 
 pub(crate) use failure::Failing;
 use failure::ReadFailure;
+use lock_bytes::LOCK_PAGE;
 use stamp::{held, leads_to, main_stamp, MainStamp, Mark};
 use wal::{WalAtOpen, WalHead};
 use wal_index::ShmState;
@@ -42,6 +44,8 @@ const VFS_NAME: &CStr = c"weflow-cipher";
 const NAME_PREFIX: &str = "weflow-cipher:";
 /// 一次从主文件读取的页数（原始的、仍是加密的数据）；全表扫描时读盘和检查的次数减少到 1/16。
 const CHUNK_PAGES: u32 = 16;
+// 锁页是一个块的第一页（`CipherFile::chunk`）
+const _: () = assert!((LOCK_PAGE - 1).is_multiple_of(CHUNK_PAGES));
 /// 每个打开的文件保留的原始块数（`CHUNKS_KEPT * CHUNK_PAGES * 4 KiB` = 2 MiB）。
 const CHUNKS_KEPT: usize = 32;
 /// [`CipherFile::open`] 在文件一直变化时最多尝试的次数。
@@ -107,17 +111,11 @@ impl ChangeGuard {
         {
             *slot = File::open(&self.shm_path).ok();
         }
-        let file = slot.as_ref()?;
-        for _ in 0..3 {
-            let Ok(head) = wal_index::read_head(file) else {
-                *slot = None;
-                return None;
-            };
-            if let Some(s) = ShmState::parse(&head) {
-                return Some(s);
-            }
+        let read = wal_index::read(slot.as_ref()?);
+        if read.is_err() {
+            *slot = None;
         }
-        None
+        read.ok().flatten()
     }
 
     /// 精确的规则：wal-index 描述的是快照的 WAL，且没有 checkpoint 越过快照的帧。
@@ -479,11 +477,13 @@ impl CipherFile {
         }
         let count = CHUNK_PAGES.min(self.main_pages + 1 - first);
         let mut buf = vec![0u8; count as usize * PAGE_SIZE];
-        let at = (u64::from(first) - 1) * PAGE_SIZE as u64;
+        // 锁页不读，当作没有写过：它没有内容，锁住的字节在 Windows 上会让整次读取失败（#1654）
+        let skipped = if first == LOCK_PAGE { PAGE_SIZE } else { 0 };
+        let at = (u64::from(first) - 1) * PAGE_SIZE as u64 + skipped as u64;
         // 页一经读入就在内存中；只要到读完的那一刻还没有 checkpoint 越过快照，它们就属于快照。
-        let read = self
-            .file
-            .with(|file| read_at(file, &mut buf, at).map(|()| self.guard.consistent_read(file)));
+        let read = self.file.with(|file| {
+            read_at(file, &mut buf[skipped..], at).map(|()| self.guard.consistent_read(file))
+        });
         let consistent = match read {
             Ok(consistent) => consistent,
             Err(e) => return Err(self.fail(ReadFailure::unreadable(&self.path, &e))),
