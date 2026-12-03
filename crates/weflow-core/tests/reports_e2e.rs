@@ -353,6 +353,42 @@ fn the_top_stickers_of_a_dual_report_count_one_year_and_keep_the_first_of_a_tie(
     );
 }
 
+/// 好友的 id 恰好是账号目录名时，报告里账号自己的名字和头像仍是裸 wxid 的（#1652）；
+/// 联系人里没有裸 wxid 时才按目录名找。
+#[test]
+fn a_report_names_the_account_by_its_id_before_its_folder_name() {
+    for own in [Some("Me"), None] {
+        let (_root, hub, _f) = common::custom_hub("report-own-name", |f| {
+            let person = |username, name, avatar| ContactSpec {
+                avatar,
+                ..ContactSpec::new(username, 1, name)
+            };
+            let mut contacts = vec![
+                person("wxid_me_ab12", "Folder", "https://avatar.example/folder"),
+                person("wxid_pal", "Pal", "https://avatar.example/pal"),
+            ];
+            contacts.extend(own.map(|name| person("wxid_me", name, "https://avatar.example/me")));
+            f.contact_db(&contacts, &[]);
+            let at = local(2023, 5, 1, 12);
+            f.session_db(&[session("wxid_pal", at)]);
+            let said = vec![MsgSpec::text(1, "wxid_pal", at, "hello")];
+            f.message_shard(0, &[("wxid_pal", said)]);
+        });
+        let (name, avatar) = match own {
+            Some(name) => (name, "https://avatar.example/me"),
+            None => ("Folder", "https://avatar.example/folder"),
+        };
+        let annual = hub.report_annual(2023).unwrap();
+        assert_eq!(annual.self_avatar_url.as_deref(), Some(avatar), "{own:?}");
+        let dual = hub.report_dual("wxid_pal", 2023, &[]).unwrap();
+        assert_eq!(
+            (dual.self_name.as_str(), dual.self_avatar_url.as_deref()),
+            (name, Some(avatar)),
+            "{own:?}"
+        );
+    }
+}
+
 /// 双人报告的名字、头像、第一次聊天和今年的第一次聊天，以及去掉排除词后的常用语和各自独有的常用语。
 /// 账号的 wxid 带着后缀，名字和头像按裸 wxid 找到。
 #[test]

@@ -3,7 +3,9 @@
 use std::path::{Path, PathBuf};
 
 use super::ServiceHub;
-use crate::config::{account_name_in, clean_account_dir_name, resolve_account_dir, ProfileConfig};
+use crate::config::{
+    account_name_in, clean_account_dir_name, resolve_account_dir_opened_by, ProfileConfig,
+};
 use crate::error::{AppError, AppResult};
 use crate::unrecognized::Unrecognized;
 
@@ -156,10 +158,23 @@ impl ServiceHub {
             .ok_or_else(|| AppError::config("missing decrypt_key; run config set decrypt_key"))?;
         let wxid = profile.wxid.clone();
         let account_dir = match &wxid {
-            Some(wxid) => resolve_account_dir(&db_path, wxid),
+            Some(wxid) => self.profile_account_dir(&db_path, wxid),
             None => PathBuf::from(db_path),
         };
         Ok((account_dir, key, wxid))
+    }
+
+    /// 档案中的 `db_path` 和 `wxid` 的账号目录（[`resolve_account_dir_opened_by`]），形似的目录由档案中的密钥分清，
+    /// 没有密钥时不取。
+    pub(super) fn profile_account_dir(&self, db_path: &str, wxid: &str) -> PathBuf {
+        let key = self.profile().ok().and_then(|p| p.decrypt_key.as_deref());
+        resolve_account_dir_opened_by(db_path, wxid, |dir| {
+            key.is_some_and(|key| {
+                weflow_native::wcdb::Wcdb::new()
+                    .test_connection(dir, key)
+                    .is_ok()
+            })
+        })
     }
 
     pub(super) fn profile(&self) -> AppResult<&ProfileConfig> {

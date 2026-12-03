@@ -1144,6 +1144,35 @@ fn clearing_account_data_removes_only_that_account() {
     );
 }
 
+/// 缓存的语音以会话命名：名字以账号的 ID 开头的是别的账号与它聊天的，清除账号时留下（#1652）。
+#[test]
+fn clearing_account_data_keeps_the_voices_of_other_accounts_chats_with_it() {
+    let (_root, hub) = common::mock_hub("n-clear-voices");
+    let voices = hub.voice_cache_dir();
+    let put = |path: std::path::PathBuf| {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, b"x").unwrap();
+        path
+    };
+    let mine = put(voices.join("wxid_me/v.wav"));
+    let theirs = [
+        "wxid_me_1700000000_7.wav",
+        "wxid_me_7.wav",
+        "WXID_ME_1700000000_8.wav",
+        "wxid_bob_1700000000_7.wav",
+    ]
+    .map(|name| put(voices.join(name)));
+    let shown = hub.account_data_paths(&[]).unwrap();
+    for path in &theirs {
+        assert!(!shown.contains(path), "{} in {shown:?}", path.display());
+    }
+    let cleared = hub.clear_current_account_data(&[]).unwrap();
+    assert!(!mine.exists(), "{cleared:?}");
+    for path in &theirs {
+        assert!(path.exists(), "{} is gone", path.display());
+    }
+}
+
 #[test]
 fn clearing_account_data_takes_its_insights_and_hints_wherever_the_cache_is() {
     let root = common::temp_dir("n-clear-cache-path");

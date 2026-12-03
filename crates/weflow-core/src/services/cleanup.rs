@@ -213,6 +213,7 @@ impl ServiceHub {
     ///
     /// 包括 WeFlow 为当前账号保存的缓存（图片、语音、表情、朋友圈、统计、群提示、密钥指纹），
     /// 账号的见解记录（以及记录文件读不出时另存的副本），和 `export_dirs` 中以账号命名的条目。
+    /// 缓存的语音文件以会话命名，分不清是哪个账号的，不在其中。
     ///
     /// WeFlow 7.0.0 及更早版本写的、含所有账号见解记录的文件先拆分成各账号的文件（不改动任何记录），
     /// 列出的就是这个账号自己的文件。
@@ -243,9 +244,15 @@ impl ServiceHub {
         for root in &roots {
             add(root.join(owner.wxid()));
         }
+        let voices = self.voice_cache_dir();
         for root in &roots {
-            matched_entries(root, &owner).into_iter().for_each(&mut add);
+            matched_entries(root, &owner)
+                .into_iter()
+                // 缓存的语音文件以会话命名：以账号的 ID 开头的可能是别的账号与它聊天的（#1652）
+                .filter(|path| *root != voices || path.is_dir())
+                .for_each(&mut add);
         }
+        // 统计和密钥指纹的文件不分账号，删掉不会丢别的账号的东西：前者没有代码读写，后者没有时只是再校验一次密钥
         add(base.join("analytics_cache.json"));
         // `cache_path` 指向别的目录时，主目录的缓存里还有群提示（#1013）
         if let Some(path) = self.legacy_hint_path() {

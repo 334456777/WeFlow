@@ -147,31 +147,36 @@ impl ServiceHub {
         Ok(report)
     }
 
-    /// 双方的显示名和头像：依次读好友和账号的名称（[`Owner::name`]）的显示名，
-    /// 后者没有别的名字时再读裸 wxid 的；最后一次读出三者的头像。
+    /// 双方的显示名和头像。账号自己的先按裸 wxid 找，没有时再按账号的名称（[`Owner::name`]）找：
+    /// 名称是账号目录名时，可能恰好是某个好友的 id（#1652）。显示名各读一次，头像一次读出。
     ///
     /// # Errors
     /// 读不出联系人时返回数据库层的错误。
     fn dual_pair(&self, wcdb: &Wcdb, friend: &str, owner: &Owner) -> AppResult<Pair> {
-        let (own_name, wxid) = (owner.name(), owner.wxid());
-        let name = |username: &str| -> AppResult<Option<String>> {
+        let (wxid, own_name) = (owner.wxid(), owner.name());
+        let name = |username: &str| -> AppResult<String> {
             let mut names = self.read_contact_names(wcdb, &[username.to_string()])?;
-            Ok(names.remove(username))
+            Ok(names
+                .remove(username)
+                .unwrap_or_else(|| username.to_string()))
         };
-        let friend_name = name(friend)?.unwrap_or_else(|| friend.to_string());
-        let mut self_name = name(own_name)?.unwrap_or_else(|| own_name.to_string());
-        if self_name == own_name && !wxid.is_empty() && wxid != own_name {
-            self_name = name(wxid)?.unwrap_or_else(|| wxid.to_string());
+        let friend_name = name(friend)?;
+        let mut self_name = name(wxid)?;
+        if self_name == wxid && own_name != wxid {
+            let by_name = name(own_name)?;
+            if by_name != own_name {
+                self_name = by_name;
+            }
         }
         let mut seen = HashSet::new();
-        let candidates: Vec<String> = [friend, own_name, wxid]
+        let candidates: Vec<String> = [friend, wxid, own_name]
             .into_iter()
             .filter(|s| !s.is_empty() && seen.insert(*s))
             .map(str::to_string)
             .collect();
         let avatars = self.read_contact_avatars(wcdb, &candidates)?;
         Ok(Pair {
-            self_avatar: avatars.get(own_name).or_else(|| avatars.get(wxid)).cloned(),
+            self_avatar: avatars.get(wxid).or_else(|| avatars.get(own_name)).cloned(),
             friend_avatar: avatars.get(friend).cloned(),
             self_name,
             friend_name,

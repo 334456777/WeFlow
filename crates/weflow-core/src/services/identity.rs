@@ -38,7 +38,8 @@ impl ServiceHub {
         )
     }
 
-    /// 只按档案找到的账号目录，不需要数据库密钥：媒体、图片密钥和取密钥的功能从这里读微信的文件。
+    /// 按档案找到的账号目录，不需要数据库密钥（有时用它分清形似的目录，见 [`Self::profile_account_dir`]）：
+    /// 媒体、图片密钥和取密钥的功能从这里读微信的文件。
     ///
     /// 档案没有数据库路径或账号，或者目录不存在时返回配置错误。打开数据库所用的目录见 [`Self::account_dir`]。
     pub(super) fn account_dir_only(&self) -> AppResult<PathBuf> {
@@ -53,7 +54,7 @@ impl ServiceHub {
             .clone()
             .filter(|w| !w.trim().is_empty())
             .ok_or_else(|| AppError::config("no account or database path configured"))?;
-        let dir = crate::config::resolve_account_dir(&db_path, &wxid);
+        let dir = self.profile_account_dir(&db_path, &wxid);
         if dir.exists() {
             Ok(dir)
         } else {
