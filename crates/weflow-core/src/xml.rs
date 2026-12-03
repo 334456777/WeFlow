@@ -256,6 +256,37 @@ pub fn tag_inner<'a>(xml: &'a str, tag: &str) -> Option<&'a str> {
     Some(&xml[start..end])
 }
 
+/// `xml` 最外层的第一个 `<tag>` 元素的文字：在别的元素里面的不算，CDATA 段和注释里写的也不算。
+/// `tag` 必须是 ASCII。它之前的标签不配对、或者没有最外层的 `<tag>` 时为 `None`。
+pub fn child_inner<'a>(xml: &'a str, tag: &str) -> Option<&'a str> {
+    let mut depth = 0_usize;
+    let mut at = 0;
+    while let Some(lt) = memchr::memchr(b'<', &xml.as_bytes()[at..]).map(|i| at + i) {
+        let markup = &xml[lt..];
+        if markup.starts_with("<![CDATA[") {
+            at = lt + markup.find("]]>")? + 3;
+            continue;
+        }
+        if markup.starts_with("<!--") {
+            at = lt + markup.find("-->")? + 3;
+            continue;
+        }
+        let gt = markup.find('>')?;
+        let name = &markup[1..gt];
+        at = lt + gt + 1;
+        if name.starts_with('/') {
+            depth = depth.checked_sub(1)?;
+        } else if !name.ends_with('/') && !name.starts_with(['?', '!']) {
+            if depth == 0 && name.eq_ignore_ascii_case(tag) {
+                let (end, _) = find_tag(xml.as_bytes(), at, tag.as_bytes(), true)?;
+                return Some(&xml[at..end]);
+            }
+            depth += 1;
+        }
+    }
+    None
+}
+
 /// `(?is)<tag>.*?</tag>`：第一个 `tag` 元素，包括它的开始和结束标签。`tag` 必须是 ASCII。
 pub fn tag_element<'a>(xml: &'a str, tag: &str) -> Option<&'a str> {
     let h = xml.as_bytes();
@@ -1056,6 +1087,33 @@ mod tests {
                 refer.replace_all(&s, ""),
                 "{s:?}"
             );
+        }
+    }
+
+    /// 只取不在别的元素里的那一个：嵌套的、CDATA 和注释里的都不算；标签不配对或没有最外层的那个时为 `None`。
+    #[test]
+    fn a_child_is_the_outermost_element_of_its_name() {
+        for (xml, want) in [
+            ("<type>5</type>", Some("5")),
+            ("<TYPE>5</Type>", Some("5")),
+            (
+                "<a><type>1</type></a><type>5</type><type>6</type>",
+                Some("5"),
+            ),
+            ("<a/><b c=\"1\"/><?p?><type>5</type>", Some("5")),
+            (
+                "<a><![CDATA[<type>1</type>]]></a><!-- <type>2</type> --><type>5</type>",
+                Some("5"),
+            ),
+            ("<type><![CDATA[5]]></type>", Some("<![CDATA[5]]>")),
+            ("<a><type>1</type></a>", None),
+            ("</a><type>5</type>", None),
+            ("<a><type>5</type>", None),
+            ("<![CDATA[<type>5</type>", None),
+            ("<type>5", None),
+            ("", None),
+        ] {
+            assert_eq!(child_inner(xml, "type"), want, "{xml}");
         }
     }
 

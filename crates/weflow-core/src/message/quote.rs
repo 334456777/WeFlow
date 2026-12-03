@@ -289,7 +289,7 @@ fn quoted_xml_preview(xml: &str) -> String {
             "6" => with_title("[文件]"),
             "19" => "[聊天记录]".into(),
             "24" => "[笔记]".into(),
-            "33" | "36" => "[小程序]".into(),
+            "33" | "36" | "44" => "[小程序]".into(),
             _ => {
                 if title.is_empty() {
                     "[链接]".into()

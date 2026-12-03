@@ -762,6 +762,8 @@ fn the_html_page_gives_each_kind_of_message_its_fields() {
                  <url>https://example.com/steps</url><appinfo><appname>运动</appname></appinfo></appmsg></msg>"),
         in_room(17, "wxid_bob", 43, "<msg><videomsg md5=\"aabbccddeeff00112233445566778899\" playlength=\"12\"/></msg>"),
         in_room(18, "wxid_bob", 34, "<msg><voicemsg voicelength=\"3200\" length=\"5120\"/></msg>"),
+        in_room(19, "wxid_bob", 49, "<msg><appmsg><title>应用分享的一段文字</title><des>应用分享的一段文字</des>\
+                 <type>1</type><fromopensdk>1</fromopensdk></appmsg></msg>"),
     ];
     let (root, hub, _f) = common::custom_hub("html-kinds", |f| {
         room_contacts(f);
@@ -817,6 +819,8 @@ fn the_html_page_gives_each_kind_of_message_its_fields() {
         // 文件不在时没有 `s`；视频的时长取 `playlength`，语音的取 `voicelength`（毫秒换成秒）
         {"u": 0, "k": 4, "d": 12},
         {"u": 0, "k": 3, "d": 3},
+        // 应用分享的文字按文字消息写
+        {"u": 0, "k": 1, "x": "应用分享的一段文字"},
     ]);
     let expected = expected.as_array().unwrap();
     assert_eq!(msgs.len(), expected.len());

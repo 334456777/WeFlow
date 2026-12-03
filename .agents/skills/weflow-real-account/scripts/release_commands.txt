@@ -3,6 +3,7 @@
 # 覆盖 web/contract/openapi.json 里 /api/ 的 GET 路由和 .github/scripts/pgo-build.sh 的读取，增删读取命令时一起改。
 # 不放的：db detect、db test、db wxid、cache list、config profiles（回答的是本机的路径和配置，不是账号的数据），
 # insight get（要见解记录的 id，隔离的账号里通常没有记录）。
+# db check 扫描整个账号，不在 /api/ 下，放在最后：它的回答只有形状和条数，不同时说明认得的类型、表和列变了。
 chat sessions
 chat contacts
 chat tab-counts
@@ -45,3 +46,4 @@ sns post-counts
 biz accounts
 biz messages {biz} --limit 0
 biz pay-records --limit 0
+db check

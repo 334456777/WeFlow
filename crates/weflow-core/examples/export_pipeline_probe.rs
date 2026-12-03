@@ -14,7 +14,8 @@
 //!   看对同一个数据库文件的读取能并行到什么程度。
 //!   一个数据库只开一个连接（导出给每个工作线程一个），`--connections N` 可以允许更多；
 //! - `keys`：在热快照上测量精确、按索引建键和按发送者过滤三种游标的准备时间和第一批内部数据的时间。
-//!   取批的计时不含校验；行数和按顺序算的 SHA-256 摘要在各次运行和各种游标之间必须一致。
+//!   取批的计时不含校验；行数和按顺序算的 SHA-256 摘要在各次运行和各种游标之间必须一致，
+//!   摘要不含导出游标不读的 `source`。
 //!   这些是内部批次的计时，不代表最终文件可用的时间，也不是冷磁盘上的测量。
 //!
 //! `all`（默认）依次运行 `full`、`stages` 和 `read`，不含 `keys`。
@@ -28,7 +29,6 @@
 use std::path::Path;
 use std::time::Instant;
 
-use sha2::{Digest, Sha256};
 use weflow_core::config::{AppContext, ConfigStore};
 use weflow_core::export_msg::names::{ContactInfo, DisplayPref, NameBook};
 use weflow_core::export_msg::{Exporter, SessionInfo, Settings};
@@ -38,6 +38,7 @@ use weflow_native::fixture::{ContactSpec, Fixture, MsgSpec, RoomSpec, SessionSpe
 use weflow_native::msg::{MessageCursor, Order};
 use weflow_native::msg_row::Columns;
 use weflow_native::msg_row::MsgRow;
+use weflow_native::row_digest::RowDigest;
 use weflow_native::wcdb::Wcdb;
 
 const ROOM: &str = "room_probe@chatroom";
@@ -347,32 +348,26 @@ fn keys(wcdb: &Wcdb, args: &Args) -> anyhow::Result<()> {
             let key_time = started.elapsed();
             let mut fetch_time = std::time::Duration::ZERO;
             let mut first_batch = None;
-            let mut count = 0usize;
-            let mut digest = Sha256::new();
-            let mut sender_digest = Sha256::new();
-            let mut sender_count = 0usize;
+            let mut digest = RowDigest::default();
+            let mut sender_digest = RowDigest::default();
             loop {
                 let t = Instant::now();
                 let (rows, more) = cursor.next_batch()?;
                 fetch_time += t.elapsed();
                 first_batch.get_or_insert_with(|| started.elapsed());
-                count += rows.len();
-                // 校验不计入取批的计时。按游标的顺序对完整的行（包括内容、发送者和分片）求哈希：
-                // 读得少或顺序不对的游标不会被当成更快的
+                // 校验不计入取批的计时；读得少或顺序不对的游标不会被当成更快的
                 for row in &rows {
-                    let bytes = format!("{row:?}");
-                    digest.update(&bytes);
+                    digest.add(row);
                     let name = row.sender.as_deref().unwrap_or("");
                     if name.is_empty() || name == "wxid_m0" {
-                        sender_count += 1;
-                        sender_digest.update(&bytes);
+                        sender_digest.add(row);
                     }
                 }
                 if !more {
                     break;
                 }
             }
-            let checksum = weflow_native::db::hex(&digest.finalize());
+            let (count, checksum) = digest.finish();
             let actual = (count, checksum.clone());
             let expected = if kind == "sender" {
                 &mut sender_reference
@@ -385,10 +380,7 @@ fn keys(wcdb: &Wcdb, args: &Args) -> anyhow::Result<()> {
             );
             if kind == "exact" {
                 anyhow::ensure!(count == usize::try_from(args.messages)?);
-                let selected = (
-                    sender_count,
-                    weflow_native::db::hex(&sender_digest.finalize()),
-                );
+                let selected = sender_digest.finish();
                 anyhow::ensure!(
                     selected == *sender_reference.get_or_insert_with(|| selected.clone()),
                     "sender reference changed"

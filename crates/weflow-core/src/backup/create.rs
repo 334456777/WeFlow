@@ -12,6 +12,7 @@ use walkdir::WalkDir;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
+use crate::fs_atomic::{identity, is_one_of, Temporary};
 use crate::zip_time::{file_zip_time, local_zip_time};
 
 use super::{
@@ -99,19 +100,15 @@ fn create_backup_watched(
     progress_cb: &dyn Fn(usize, usize),
     copied: &dyn Fn(&Path),
 ) -> Result<BackupManifest> {
-    let partial = {
-        let mut name = out_path.as_os_str().to_os_string();
-        name.push(format!(".{}.weflow-partial", std::process::id()));
-        PathBuf::from(name)
-    };
+    let partial = Temporary::beside(out_path);
     // 报错中写要求的文件，而不是它旁边的临时文件
-    let file =
-        fs::File::create(&partial).with_context(|| format!("create {}", out_path.display()))?;
-    let excluded: Vec<PathBuf> = [out_path, &partial]
+    let file = fs::File::create(partial.file())
+        .with_context(|| format!("create {}", out_path.display()))?;
+    let excluded: Vec<PathBuf> = [out_path, partial.file()]
         .into_iter()
         .filter_map(identity)
         .collect();
-    let written = write_backup(
+    let manifest = write_backup(
         ZipWriter::new(file),
         account_dir,
         options,
@@ -120,16 +117,11 @@ fn create_backup_watched(
         &excluded,
         progress_cb,
         copied,
-    )
-    .and_then(|manifest| {
-        fs::rename(&partial, out_path)
-            .with_context(|| format!("move the backup to {}", out_path.display()))?;
-        Ok(manifest)
-    });
-    if written.is_err() {
-        let _ = fs::remove_file(&partial);
-    }
-    written
+    )?;
+    partial
+        .replace()
+        .with_context(|| format!("move the backup to {}", out_path.display()))?;
+    Ok(manifest)
 }
 
 #[expect(
@@ -380,17 +372,6 @@ fn wal_header(path: &Path) -> Option<Vec<u8>> {
     Some(header)
 }
 
-/// `path` 跟随链接后的规范路径；文件还不存在时，由所在文件夹的规范路径加上文件名得出。
-fn identity(path: &Path) -> Option<PathBuf> {
-    fs::canonicalize(path).ok().or_else(|| {
-        let folder = match path.parent() {
-            Some(p) if !p.as_os_str().is_empty() => p,
-            _ => Path::new("."),
-        };
-        Some(fs::canonicalize(folder).ok()?.join(path.file_name()?))
-    })
-}
-
 /// 把数据库和它的 WAL 配成一组：`<name>` 旁边的 `<name>-wal` 跟着它，WAL 索引（`<name>-shm`）不要，
 /// 没有对应数据库的 WAL 仍作为单独的文件。
 fn with_their_wals(files: Vec<Collected>) -> Vec<Collected> {
@@ -428,11 +409,7 @@ fn collect_dir(
         let Ok(relative) = entry.path().strip_prefix(dir) else {
             continue;
         };
-        // 先比较文件名：为每个文件解析规范路径要逐级查一遍路径上的文件夹
-        let maybe_excluded = excluded
-            .iter()
-            .any(|x| x.file_name() == Some(entry.file_name()));
-        if maybe_excluded && identity(entry.path()).is_some_and(|id| excluded.contains(&id)) {
+        if is_one_of(entry.path(), excluded) {
             continue;
         }
         let name = std::iter::once(prefix.to_string())
