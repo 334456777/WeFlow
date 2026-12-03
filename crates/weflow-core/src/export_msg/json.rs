@@ -177,7 +177,7 @@ impl Exporter<'_, '_> {
             image_dat_name: msg.image_dat_name.as_deref().filter(|_| image),
             video_md5: msg.video_md5.as_deref().filter(|_| video),
             platform_message_id: msg.platform_message_id(),
-            reply_to_message_id: x.reply_to_message_id(),
+            reply_to_message_id: x.reply_to_message_id(msg.local_type),
             extra,
             location_lat: msg.location_lat.filter(|_| location),
             location_lng: msg.location_lng.filter(|_| location),

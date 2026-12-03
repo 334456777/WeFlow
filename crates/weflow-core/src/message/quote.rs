@@ -400,12 +400,12 @@ pub fn build_quoted_reply_text(d: &QuotedDisplay) -> String {
 }
 
 /// 消息是否为回复（文字引用）：只有 `local_type` 为 244813135921 的和 `<type>` 为 57 的 app 消息是。
-/// 图片、转发的聊天记录等也可能带 `<refermsg>`，但不是文字引用。
+/// 图片、转发的聊天记录等也可能带 `<refermsg>`，但不是文字引用；文字里写着的 `<type>57</type>` 也不算（#1549）。
 pub fn is_text_quote_message_in(local_type: i64, x: &MsgXml<'_>) -> bool {
     if local_type == 244_813_135_921 {
         return true;
     }
-    if matches!(local_type & 0xFFFF_FFFF, 3 | 34 | 43 | 47) {
+    if super::kind::is_listed_type(local_type) || super::appmsg::is_non_app_type(local_type) {
         return false;
     }
     x.app_type_twice() == "57"
@@ -442,7 +442,7 @@ mod tests {
         let d = MsgXml::new(xml).quoted_display().cloned().unwrap();
         assert_eq!(build_quoted_reply_text(&d), "ok[引用 Bob：hi there]");
         assert_eq!(
-            MsgXml::new(xml).reply_to_message_id().as_deref(),
+            MsgXml::new(xml).reply_to_message_id(49).as_deref(),
             Some("123")
         );
         assert_eq!(
@@ -463,7 +463,7 @@ mod tests {
             );
             let x = MsgXml::new(&xml);
             let d = x.quoted_display().cloned().unwrap();
-            assert_eq!(x.reply_to_message_id().as_deref(), Some("7"), "{refer}");
+            assert_eq!(x.reply_to_message_id(49).as_deref(), Some("7"), "{refer}");
             (
                 build_quoted_reply_text(&d),
                 parse_message_content(&xml, 244_813_135_921, None, None, None).unwrap(),

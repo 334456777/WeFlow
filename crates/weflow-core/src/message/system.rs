@@ -1,7 +1,7 @@
 //! 系统消息：撤回、填上名字的模板、拍一拍和通话（VoIP）。
 
 use super::xml::{
-    decode_text_entities, normalize_app_message_content, rx, sender_prefix_len,
+    decode_text_entities, normalize_app_message_content, own_xml, rx, sender_prefix_len,
     strip_sender_prefix, unescape_whole, xml_text,
 };
 use crate::chat_msg::clean_utf16;
@@ -58,15 +58,11 @@ pub(super) fn extract_revoker_info(content: &str) -> RevokeInfo {
     }
 }
 
-/// 测试中与 [`MsgXml::readable_system_once`](super::xml::MsgXml::readable_system_once) 对照的参考实现。
-#[cfg(test)]
-pub(super) fn is_readable_system_message(local_type: i64, content: &str) -> bool {
-    super::kind::is_system_type(local_type) || has_sysmsg(&unescape_whole(content))
-}
-
-/// 规范化后的内容在发送者前缀之后是否有 `<sysmsg>` 的开始标签。
+/// 规范化后的内容在发送者前缀之后是否有自己的 `<sysmsg>` 的开始标签；它引用的系统消息的不算（#1571）。
 pub(super) fn has_sysmsg(normalized: &str) -> bool {
-    crate::xml::has_open(&normalized[sender_prefix_len(normalized)..], "sysmsg")
+    let has = |xml: &str| crate::xml::has_open(xml, "sysmsg");
+    let text = &normalized[sender_prefix_len(normalized)..];
+    has(text) && has(&own_xml(text))
 }
 
 /// 系统消息给人看的文字，依次取：`<revokemsg>` 的 `<content>`；`<replacemsg>` 的 CDATA；
@@ -289,6 +285,7 @@ pub fn parse_voip_message(content: &str) -> String {
 mod tests {
     use super::*;
     use crate::message::xml::samples::{self, Form};
+    use crate::message::xml::MsgXml;
     use weflow_native::msg_row::MsgRow;
 
     #[test]
@@ -565,8 +562,9 @@ mod tests {
             clean_system_message(&invite),
             "\"Alice\"邀请\"Bob、Carol\"加入了群聊"
         );
-        assert!(is_readable_system_message(10000, "x"));
-        assert!(is_readable_system_message(10002, "x"));
+        for local_type in [10000, 10002] {
+            assert!(MsgXml::new("x").readable_system_once(local_type));
+        }
         let rv = extract_revoker_info("你撤回了一条消息");
         assert!(rv.is_revoke && rv.is_self_revoke);
     }

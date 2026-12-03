@@ -12,6 +12,7 @@ use super::{
 use crate::api::js_parse_int;
 use crate::message::appmsg::is_non_app_type;
 use crate::message::emoji::percent_decode;
+use crate::message::kind::is_listed_type;
 use crate::message::xml::{extract_xml_value, rx, xml_text};
 
 /// [`chat_message`] 转换成消息的各列。
@@ -176,6 +177,8 @@ fn fill_by_local_type(m: &mut ChatMessage, content: &str, packed_info: Option<&[
         34 if has_content => m.voice_duration_seconds = parse_voice_duration_seconds(content),
         42 if has_content => fill_card(m, content),
         48 if has_content => fill_location_message(m, content),
+        // 文字等没有自己的字段，其中写着的标签就是文字（#1549）
+        t if is_listed_type(t) => {}
         t if t == QUOTE || content.contains("<type>57</type>") => fill_quote(m, content),
         _ => {}
     }
@@ -183,7 +186,7 @@ fn fill_by_local_type(m: &mut ChatMessage, content: &str, packed_info: Option<&[
     // 它们不是 app 消息，其中的 `<appmsg>` 是它的 `<refermsg>` 所引用的消息
     if is_non_app_type(m.local_type) {
         fill_quote(m, content);
-    } else if mentions_appmsg(content) {
+    } else if !is_listed_type(m.local_type) && mentions_appmsg(content) {
         fill_from_appmsg(m, content);
     }
 }

@@ -2,6 +2,7 @@
 
 use serde_json::{json, Map, Value};
 
+use super::kind::is_listed_type;
 use super::link::{extract_html_link_card, normalize_http_link_url};
 use super::parse_duration_seconds;
 use super::xml::{
@@ -195,7 +196,7 @@ pub(crate) fn is_link_kind(kind: Option<&str>) -> bool {
     matches!(kind, Some("link" | "official-link"))
 }
 
-/// [`extract_arkme_app_message_meta_in`] 的 `appMsgKind`，不读其他字段；图片、语音、视频、表情和位置不是 app 消息，
+/// [`extract_arkme_app_message_meta_in`] 的 `appMsgKind`，不读其他字段；文字、图片、系统消息等不是 app 消息，
 /// 为 `None`。
 pub fn app_message_kind(content: &str, local_type: i64) -> Option<&'static str> {
     app_message_kind_in(&MsgXml::new(content), local_type)
@@ -206,8 +207,8 @@ pub(crate) fn app_message_kind_in(x: &MsgXml<'_>, local_type: i64) -> Option<&'s
     classify_app_message(x, local_type)?.kind
 }
 
-/// 从消息的 [`MsgXml`] 中取出的 app 消息字段，即 `arkme-json` 和 `json` 额外带的结构化字段。图片、语音、视频、
-/// 表情和位置没有这些字段，它们回复某条消息时只带被引用消息的字段。
+/// 从消息的 [`MsgXml`] 中取出的 app 消息字段，即 `arkme-json` 和 `json` 额外带的结构化字段。
+/// 文字、图片、系统消息等没有这些字段；图片、语音、视频、表情和位置回复某条消息时只带被引用消息的字段。
 pub fn extract_arkme_app_message_meta_in(
     x: &MsgXml<'_>,
     local_type: i64,
@@ -226,6 +227,9 @@ pub fn quote_or_link_app_message_meta_in(
 ) -> Option<Map<String, Value>> {
     if is_non_app_type(local_type) {
         return reply_quote_fields(x);
+    }
+    if is_listed_type(local_type) {
+        return None;
     }
     let content = x.content();
     // 引用有 `<refermsg>`、引用的 `local_type` 或 `<type>` 57，链接有 `<type>`（4、5、49）。
@@ -252,6 +256,12 @@ const NON_APP_TYPES: [i64; 5] = [3, 34, 43, 47, 48];
 /// `<refermsg>`，但它们不是 app 消息。
 pub(crate) fn is_non_app_type(local_type: i64) -> bool {
     NON_APP_TYPES.contains(&(local_type & 0xFFFF_FFFF))
+}
+
+/// `local_type` 的消息是否可以是对别的消息的回复：app 消息和不认识的类型，以及图片、语音、视频、表情和位置。
+/// 文字、名片、通话和系统消息的内容里写着的 `<refermsg>` 不算（#1549）。
+pub(crate) fn can_reply(local_type: i64) -> bool {
+    is_non_app_type(local_type) || !is_listed_type(local_type)
 }
 
 /// [`is_non_app_type`] 的消息回复某条消息时（如用图片回复）的元数据：只有它的 `<refermsg>` 所引用消息的字段，
@@ -283,9 +293,10 @@ fn put_quote(meta: &mut Map<String, Value>, x: &MsgXml<'_>) {
 }
 
 /// [`extract_arkme_app_message_meta_in`] 对 app 消息的第一步：判出种类；消息完全没有 app 消息的元数据时为 `None`，
-/// [`is_non_app_type`] 的消息就没有。这里判出的种类是 app 消息唯一的种类，聊天窗口、命令 API 和导出都读它（#1263）。
+/// 类型表中的类型（[`is_listed_type`]）和 [`is_non_app_type`] 的消息就没有。
+/// 这里判出的种类是 app 消息唯一的种类，聊天窗口、命令 API 和导出都读它（#1263）。
 fn classify_app_message(x: &MsgXml<'_>, local_type: i64) -> Option<AppMessageClass> {
-    if x.content().is_empty() || is_non_app_type(local_type) {
+    if x.content().is_empty() || is_listed_type(local_type) || is_non_app_type(local_type) {
         return None;
     }
     let n = x.once().to_string();
@@ -718,6 +729,13 @@ mod tests {
                 "<msg><location x=\"31.2\" y=\"121.4\" label=\"Bund\" poiname=\"Bund\"/></msg>",
             ),
             (1, "a <msg> in a text"),
+            (
+                1,
+                "<msg><appmsg><title>t</title><type>57</type><refermsg><svrid>1</svrid></refermsg></appmsg></msg>",
+            ),
+            (42, "<msg username=\"a\"/><appmsg><type>5</type></appmsg>"),
+            (50, "<voipmsg/><appmsg><type>5</type></appmsg>"),
+            (10000, "<sysmsg><appmsg><type>5</type></appmsg></sysmsg>"),
         ];
         for (t, xml) in not_apps {
             let x = MsgXml::new(xml);
@@ -852,12 +870,12 @@ mod tests {
         const TYPES: &[&str] = &[
             "57", "5", "49", "6", "3", "51", "2001", "33", "19", "2000", "87", "53", "8", "",
         ];
-        const LOCAL_TYPES: &[i64] = &[1, 3, 47, 49, 10000, 244813135921, 21474836529];
+        const LOCAL_TYPES: &[i64] = &[0, 1, 3, 47, 49, 10000, 12345, 244813135921, 21474836529];
         // 切掉 `<patmsg>` 块之后才出现的 `<type>` 和 `</type>`
         let joined =
             "<msg><appmsg><ty<patmsg>a</patmsg>pe>5</ty<patmsg>b</patmsg>pe></appmsg></msg>";
-        assert_eq!(app_message_kind(joined, 1), Some("link"));
-        assert!(quote_or_link_app_message_meta_in(&MsgXml::new(joined), 1).is_some());
+        assert_eq!(app_message_kind(joined, 0), Some("link"));
+        assert!(quote_or_link_app_message_meta_in(&MsgXml::new(joined), 0).is_some());
         let mut rng = StdRng::seed_from_u64(546);
         let mut kinds: HashMap<Option<&'static str>, usize> = HashMap::new();
         for _ in 0..20_000 {
@@ -881,6 +899,9 @@ mod tests {
                 whole.as_ref().and_then(|m| m.get("appMsgKind")?.as_str()),
                 "{s:?} as {t}"
             );
+            if is_listed_type(t) && !is_non_app_type(t) {
+                assert_eq!(whole, None, "{s:?} as {t}");
+            }
             if is_non_app_type(t) {
                 assert!(
                     whole.iter().flatten().all(|(k, _)| k.starts_with("quoted")),
