@@ -62,6 +62,16 @@ pub fn names_account(name: &str, id: &str) -> bool {
         && (suffix.is_empty() || (suffix.len() == 5 && suffix[0] == b'_'))
 }
 
+/// `path` 处有没有文件。
+///
+/// # Errors
+///
+/// 看不到它在不在（如没有权限）时返回错误，不当作没有（#1584）。
+pub(crate) fn exists(path: &Path) -> Result<bool> {
+    path.try_exists()
+        .with_context(|| format!("cannot read {}", path.display()))
+}
+
 /// 快照用的进程级 SQLite 设置。
 fn configure_sqlite() {
     static ONCE: std::sync::Once = std::sync::Once::new();
@@ -234,10 +244,7 @@ impl Account {
     /// 看不到它在不在（如没有权限）时返回错误，不当作没有（#1584）。
     pub(crate) fn existing_db(&self, rel: &str) -> Result<Option<PathBuf>> {
         let db = self.db_path(rel);
-        let exists = db
-            .try_exists()
-            .with_context(|| format!("cannot read {}", db.display()))?;
-        Ok(exists.then_some(db))
+        Ok(exists(&db)?.then_some(db))
     }
 
     /// 打开（或刷新）`path` 的快照，在其上运行 `f`。
@@ -359,7 +366,8 @@ impl Account {
     }
 
     fn snapshot(&self, path: &Path) -> Result<(Arc<Mutex<Conn>>, Arc<CipherFile>)> {
-        let known_cipher = {
+        // 缓存中已经过期的快照：新的打不开时丢弃
+        let outdated = {
             let mut cache = self
                 .cache
                 .lock()
@@ -389,7 +397,7 @@ impl Account {
                         drop(cache);
                         return self.add_connection(path, file, limit);
                     }
-                    Some(entry.file.cipher()) // 同一个文件 => 同一个盐 => 复用较慢的 KDF 的结果
+                    Some(entry.file.clone())
                 }
                 _ => None,
             }
@@ -397,8 +405,11 @@ impl Account {
 
         // 打开时不持有缓存的锁，这期间其他文件也可以打开。快照打开文件时取文件戳：
         // 这期间发生的变化会让下一次调用重新打开。
-        let file = Arc::new(CipherFile::open(path, &self.raw_key, known_cipher)?);
-        let conn = cipher_vfs::open_connection(file.clone())?;
+        let (conn, file) = self.open_snapshot(path).inspect_err(|_| {
+            if let Some(outdated) = &outdated {
+                self.forget(path, outdated);
+            }
+        })?;
         configure_sqlite();
         let conn = Arc::new(Mutex::new(Conn { conn, sized: false })); // 由 `read_db` 设置页缓存大小
         let mut cache = self
@@ -429,6 +440,15 @@ impl Account {
             };
         }
         Ok((conn, file))
+    }
+
+    /// 打开 `path` 的新快照和它的一个连接，不放进缓存。
+    ///
+    /// 密钥按文件现在的盐取（[`sqlcipher::shared_cipher`]），不沿用缓存的快照的：恢复备份、微信重建数据库之后，
+    /// 这个路径上的文件可能已是另一个盐（#1650）。盐没有变时不会再派生一次。
+    fn open_snapshot(&self, path: &Path) -> Result<(Connection, Arc<CipherFile>)> {
+        let file = Arc::new(CipherFile::open(path, &self.raw_key, None)?);
+        Ok((cipher_vfs::open_connection(file.clone())?, file))
     }
 
     /// 在 `path` 的快照 `file` 上再开一个连接（不用派生密钥：文件已经打开），
@@ -731,6 +751,97 @@ mod tests {
             .set_modified(later)
             .unwrap();
         assert_eq!(count(), 2);
+    }
+
+    /// 一个数据库文件和读它的账号；`raw_key` 只有一个测试用，所以打开时还没有派生过密钥。
+    struct Replaced {
+        path: std::path::PathBuf,
+        acct: super::Account,
+        raw_key: [u8; 32],
+        _dir: crate::fixture::TestDir,
+    }
+
+    impl Replaced {
+        fn new(tag: &str, raw_key: [u8; 32]) -> Self {
+            let dir = crate::fixture::TestDir::new(tag);
+            let path = dir.join("a.db");
+            std::fs::write(&path, b"").unwrap();
+            Self {
+                acct: super::Account::new(dir.path(), &super::hex(&raw_key)).unwrap(),
+                path,
+                raw_key,
+                _dir: dir,
+            }
+        }
+
+        /// 把文件的内容换成用 `raw_key` 和 `salt` 加密的、含有 `row` 的数据库，修改时间一定与之前不同。
+        fn put(&self, raw_key: &[u8; 32], salt: &[u8; 16], row: &str) {
+            use crate::sqlcipher::testutil::{encrypt_db, plain_db};
+            let cipher = crate::sqlcipher::PageCipher::derive(raw_key, salt);
+            let before = std::fs::metadata(&self.path).unwrap().modified().unwrap();
+            std::fs::write(&self.path, encrypt_db(&plain_db(&[row]), &cipher)).unwrap();
+            let file = std::fs::File::options()
+                .write(true)
+                .open(&self.path)
+                .unwrap();
+            file.set_modified(before + std::time::Duration::from_secs(1))
+                .unwrap();
+        }
+
+        /// 读出唯一的一行。
+        fn read(&self) -> anyhow::Result<String> {
+            self.acct.with_db(&self.path, |conn| {
+                Ok(conn.query_row("select v from t", [], |r| r.get(0))?)
+            })
+        }
+
+        /// 缓存的快照用的密钥；没有快照时为 `None`。
+        fn cipher(&self) -> Option<std::sync::Arc<crate::sqlcipher::PageCipher>> {
+            let cache = self.acct.cache.lock().unwrap();
+            Some(cache.entries.get(&self.path)?.file.cipher())
+        }
+    }
+
+    /// 打开着的数据库被换成盐不同的文件（恢复备份、微信重建了数据库）：读到新的内容（#1650）。
+    /// 每个盐只派生一次密钥，盐没有变的改写不再派生。
+    #[test]
+    fn a_database_replaced_by_one_with_another_salt_is_read() {
+        let db = Replaced::new("weflow-snapshot-salt", [0x41; 32]);
+        let (one, other) = (b"one salt 16 byte", b"another 16 bytes");
+        let shown = |salt: &[u8; 16], row: &str| {
+            db.put(&db.raw_key, salt, row);
+            assert_eq!(db.read().unwrap(), row);
+            db.cipher().unwrap()
+        };
+        let same = std::sync::Arc::ptr_eq;
+        let first = shown(one, "first");
+        assert!(same(&first, &shown(one, "written")), "the same salt");
+        let second = shown(other, "replaced");
+        assert!(!same(&first, &second));
+        assert!(same(&second, &shown(other, "written again")));
+        assert!(same(&first, &shown(one, "put back")), "derived only once");
+    }
+
+    /// 换成用另一把密钥加密的文件时报告密钥不对，不留下旧的快照；换回来又读得到。
+    #[test]
+    fn a_database_replaced_by_one_of_another_key_is_refused_until_it_is_put_back() {
+        let db = Replaced::new("weflow-snapshot-key", [0x42; 32]);
+        let salt = b"the first 16 byt";
+        db.put(&db.raw_key, salt, "mine");
+        assert_eq!(db.read().unwrap(), "mine");
+        assert_eq!(db.acct.snapshot_connections(&db.path), 1);
+        db.put(&[0x43; 32], b"the other 16 byt", "theirs");
+        for _ in 0..2 {
+            let why = format!("{:#}", db.read().unwrap_err());
+            let start = format!(
+                "cannot decrypt {} with the configured database key: ",
+                db.path.display()
+            );
+            assert!(why.starts_with(&start), "{why}");
+            assert_eq!(db.acct.snapshot_connections(&db.path), 0);
+        }
+        db.put(&db.raw_key, salt, "mine again");
+        assert_eq!(db.read().unwrap(), "mine again");
     }
 
     /// 没有的数据库是 `None`；看不到在不在的是错误（这里用系统不接受的文件名）。

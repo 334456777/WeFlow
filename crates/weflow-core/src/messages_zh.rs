@@ -306,6 +306,12 @@ const CATALOG: &[(&str, &str)] = &[
     ("{} kept changing while it was being opened", "{} 在打开途中一直在变"),
     ("{} kept changing while it was being read: {}", "{} 在读取途中一直在变：{}"),
     ("{} is damaged or incomplete: {}", "{} 已损坏或不完整：{}"),
+    ("cannot decrypt page 1 of {}: {}", "无法解密 {} 的第 1 页：{}"),
+    ("cannot decrypt {} with the configured database key: {}", "无法用配置的数据库密钥解密 {}：{}"),
+    ("{} is smaller than one page: {}", "{} 不足一页：{}"),
+    ("database key must be 64 hex characters, got {}", "数据库密钥应为 64 个十六进制字符，实际为 {} 个"),
+    ("database key contains a non-hex character", "数据库密钥含有不是十六进制的字符"),
+    ("session.db not found under {}", "{} 下没有 session.db"),
 ];
 
 /// 英文报错 `message` 的中文，填入 `{}` 匹配到的文字；没有条目时为 `None`。
@@ -493,7 +499,7 @@ mod tests {
         );
     }
 
-    /// 数据库文件读不出来的几种报错（#1631）：一直在变、已损坏、系统读不出来。
+    /// 数据库文件读不出来的几种报错（#1631、#1650）：一直在变、已损坏、密钥不对、系统读不出来、没有。
     #[test]
     fn an_unreadable_database_says_why_in_chinese() {
         for (en, zh) in [
@@ -508,6 +514,30 @@ mod tests {
             (
                 "db/a.db is damaged or incomplete: HMAC check failed for page 7: wrong key, or the page is corrupt: disk I/O error",
                 "db/a.db 已损坏或不完整：HMAC check failed for page 7: wrong key, or the page is corrupt: disk I/O error",
+            ),
+            (
+                "cannot decrypt db/a.db with the configured database key: HMAC check failed for page 1: wrong key, or the page is corrupt",
+                "无法用配置的数据库密钥解密 db/a.db：HMAC check failed for page 1: wrong key, or the page is corrupt",
+            ),
+            (
+                "cannot decrypt page 1 of db/a.db: HMAC check failed for page 1: wrong key, or the page is corrupt",
+                "无法解密 db/a.db 的第 1 页：HMAC check failed for page 1: wrong key, or the page is corrupt",
+            ),
+            (
+                "db/a.db is smaller than one page: failed to fill whole buffer",
+                "db/a.db 不足一页：failed to fill whole buffer",
+            ),
+            (
+                "database key must be 64 hex characters, got 3",
+                "数据库密钥应为 64 个十六进制字符，实际为 3 个",
+            ),
+            (
+                "database key contains a non-hex character",
+                "数据库密钥含有不是十六进制的字符",
+            ),
+            (
+                "session.db not found under data/wxid_me_ab12",
+                "data/wxid_me_ab12 下没有 session.db",
             ),
             (
                 "cannot read db/a.db: denied: disk I/O error",
