@@ -92,9 +92,3 @@ export async function listResources(query: ResourceQuery, before: string | null,
   const nextCursor = data?.hasMore ? data.nextCursor ?? null : null;
   return { items: data?.items ?? [], hasMore: nextCursor !== null, nextCursor };
 }
-
-/** 语音消息的时长（秒），取自 XML 里的 `voicelength`（毫秒）。 */
-export function voiceSeconds(item: Resource): number | undefined {
-  const ms = /voicelength\s*=\s*"(\d+)"/.exec(item.content ?? '')?.[1];
-  return ms ? Math.round(Number(ms) / 1000) : undefined;
-}

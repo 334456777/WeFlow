@@ -279,6 +279,8 @@ export interface MessageView {
   imageDatName?: string;
   /** 视频的 MD5，视频文件以它命名，与解析过的消息的 `videoMd5` 相同。 */
   videoMd5?: string;
+  /** 语音的时长，四舍五入到秒，与解析过的消息的 `voiceDurationSeconds` 相同；没有写明时长的和不是语音的省略。 */
+  voiceDurationSeconds?: number;
   /** 表情的 MD5。 */
   emojiMd5?: string;
   /** 表情在微信服务器上的地址。 */
@@ -376,6 +378,8 @@ export interface Resource {
   imageDatName?: string;
   /** 视频的 MD5，视频文件以它命名，与解析过的消息的 `videoMd5` 相同。 */
   videoMd5?: string;
+  /** 语音的时长，四舍五入到秒，与解析过的消息的 `voiceDurationSeconds` 相同；没有写明时长的和不是语音的省略。 */
+  voiceDurationSeconds?: number;
   /** 表情的 MD5。 */
   emojiMd5?: string;
   /** 表情在微信服务器上的地址。 */
@@ -2198,6 +2202,8 @@ export interface MediaStreamItem {
   imageDatName?: string;
   /** 视频的 MD5，视频文件以它命名，与解析过的消息的 `videoMd5` 相同。 */
   videoMd5?: string;
+  /** 语音的时长，四舍五入到秒，与解析过的消息的 `voiceDurationSeconds` 相同；没有写明时长的和不是语音的省略。 */
+  voiceDurationSeconds?: number;
   /** 表情的 MD5。 */
   emojiMd5?: string;
   /** 表情在微信服务器上的地址。 */

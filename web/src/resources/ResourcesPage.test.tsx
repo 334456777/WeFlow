@@ -49,7 +49,9 @@ describe('the resource browser (#206)', () => {
       '': {
         items: [
           item(1, 'image', OCT),
-          item(2, 'voice', OCT, { serverId: '77', content: '<msg><voicemsg voicelength="4200" /></msg>' }),
+          item(2, 'voice', OCT, { serverId: '77', voiceDurationSeconds: 4 }),
+          // 旧的服务端没有这个字段：不从内容里读（#1628）
+          item(5, 'voice', OCT, { serverId: '78', content: '<msg><voicemsg voicelength="9000" /></msg>' }),
           item(3, 'video', SEP, { sessionId: 'room@chatroom', sessionDisplayName: '家人群' }),
           item(4, 'file', SEP, { fileName: '旅行计划.pdf', fileExt: 'pdf', fileSize: 4096 }),
         ],
@@ -61,8 +63,9 @@ describe('the resource browser (#206)', () => {
     page(onPreview, onOpen);
     expect(await screen.findByRole('heading', { name: '2025年10月' })).toBeTruthy();
     expect(screen.getByRole('heading', { name: '2025年9月' })).toBeTruthy();
-    // 语音就地播放，时长从消息里读出
-    expect(screen.getByRole('button', { name: /播放语音，4″/ })).toBeTruthy();
+    // 语音就地播放，时长是回答里的；没有时长的不显示
+    expect(screen.getByRole('button', { name: '播放语音，4″' }).textContent).toBe('4″');
+    expect(screen.getByRole('button', { name: '播放语音' }).textContent).toBe('');
 
     fireEvent.click(screen.getByRole('button', { name: /^播放视频，家人群/ }));
     const preview = onPreview.mock.calls[0][0];
