@@ -135,6 +135,31 @@ fn what_someone_else_recalled_is_pushed_once() {
     assert_eq!(pushed_of(ROOM, &said), all);
 }
 
+/// 名字里说到撤回的人入群、改群名等提示不是撤回，按其他提示推送（#1635）。
+#[test]
+fn a_notice_naming_a_recall_is_not_pushed_as_one() {
+    let at = now() - 60;
+    let old = text(1, BOB, at - 30, "old");
+    let mut world = world("named", ROOM, &old);
+    let notices = [
+        "\"Bob\"邀请\"撤回大师\"加入了群聊",
+        "\"撤回了一条消息\"邀请你加入了群聊",
+        "\"Bob\"修改群名为“撤回了一条消息”",
+        "你修改群名为“你撤回了一条消息”",
+    ];
+    let rows = notices.iter().zip(2..);
+    let rows = rows.map(|(notice, id)| text(id, BOB, at + id, notice).of_type(10_000));
+    let all = std::iter::once(old).chain(rows).collect();
+    write(&world.fixture, &[(ROOM, 0, all)]);
+    let pushed = world.engine.flush_at(true, world.now);
+    let pushed: Vec<_> = pushed
+        .iter()
+        .map(|p| (p["event"].as_str().unwrap(), p["content"].as_str().unwrap()))
+        .collect();
+    assert_eq!(pushed, notices.map(|notice| ("message.new", notice)));
+    assert!(world.round().is_empty());
+}
+
 /// 写在提示里的替换文字不是被撤回的内容，不论是哪种语言。
 #[test]
 fn the_notice_itself_is_not_what_was_recalled() {
