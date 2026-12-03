@@ -65,7 +65,7 @@ argument-hint: "[具体任务] | [其他提示]"
 
 - 同一时间最多一个，它结束后再派下一个；修 bug 的智能体是单独的会话，不算在内。
 - 一个子智能体做一个 issue、开一个 PR，按 [weflow-pr-worker](../../agents/weflow-pr-worker.md) 派出：所在平台能按文件定义子智能体时直接用它，不能时把它的正文连同派活说明交给子智能体。worktree、分支、推送前的检查、开 PR、不做的事和回报都写在那份定义里，派活说明只写 issue 链接、范围和不能碰的文件（还没合并的 PR 和修 bug 的智能体在改的）。
-- 下一个 issue 要改的文件与还没合并的 PR 相同时，等那个 PR 合并后再派。互相依赖的 PR 用 `gh stack`，见 weflow-pr 的「叠层 PR（gh stack）」。
+- 下一个 issue 要改到还没合并的 PR 改过的文件时，等那个 PR 合并后再派。互相依赖的 PR 用 `gh stack`，见 weflow-pr 的「叠层 PR（gh stack）」。
 - 卡住或回报失败的，循环接手或换一个子智能体；同一个 issue 失败两次就写进 `questions.txt`，不无限重试。
 - 循环自己改代码或文档时，也在自己的 worktree 和分支上做，不在共用的工作副本里切换分支。
 
