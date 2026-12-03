@@ -12,12 +12,12 @@ pub(crate) fn temporary_sibling(path: &Path) -> PathBuf {
     PathBuf::from(name)
 }
 
-/// 先写临时文件再改名替换，把 `bytes` 写到 `path`。
+/// 先写临时文件再改名替换，把 `bytes` 写到 `path`；`path` 上已有只读的文件时照样替换。
 /// 其他线程不会看到写了一半的文件（导出的媒体线程会检查另一个线程还在写的图片，#52），
 /// 两个线程同时写时都留下完整的文件。
 pub(crate) fn write_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let tmp = temporary_sibling(path);
-    let written = std::fs::write(&tmp, bytes).and_then(|()| rename_replacing(&tmp, path));
+    let written = std::fs::write(&tmp, bytes).and_then(|()| put_in_place(&tmp, path));
     if written.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
@@ -27,11 +27,35 @@ pub(crate) fn write_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()>
 /// 同 [`write_atomically`]，写入的是 `from` 的副本。
 pub(crate) fn copy_atomically(from: &Path, path: &Path) -> std::io::Result<()> {
     let tmp = temporary_sibling(path);
-    let copied = std::fs::copy(from, &tmp).and_then(|_| rename_replacing(&tmp, path));
+    let copied = std::fs::copy(from, &tmp).and_then(|_| put_in_place(&tmp, path));
     if copied.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
     copied
+}
+
+/// 用写好的 `tmp` 替换 `path`，已有的文件是只读的也替换：从微信目录复制出来的文件带着原来的只读属性（#1534）。
+fn put_in_place(tmp: &Path, path: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    clear_read_only(path);
+    rename_replacing(tmp, path)
+}
+
+/// 去掉文件 `path` 的只读属性，Windows 不允许替换只读的文件。文件不存在或者去不掉时不做什么，由之后的替换报告。
+#[cfg(windows)]
+fn clear_read_only(path: &Path) {
+    let Ok(metadata) = std::fs::metadata(path) else {
+        return;
+    };
+    let mut permissions = metadata.permissions();
+    if metadata.is_file() && permissions.readonly() {
+        #[expect(
+            clippy::permissions_set_readonly_false,
+            reason = "只在 Windows 编译，那里只去掉只读属性"
+        )]
+        permissions.set_readonly(false);
+        let _ = std::fs::set_permissions(path, permissions);
+    }
 }
 
 /// 同 [`write_atomically`]，用于只允许所有者读取的文件（#812）：新文件按 [`crate::private_files::open_options`]
@@ -130,6 +154,31 @@ mod tests {
             .collect();
         names.sort();
         assert_eq!(names, ["a.wav", "src.mp4"], "no temporary file is left");
+    }
+
+    /// 只读的文件照样替换：微信的文件有的是只读的，导出的副本也带着这个属性，重新写它时不能失败。
+    #[test]
+    fn a_read_only_file_is_replaced() {
+        let dir = weflow_native::fixture::TestDir::new("weflow-atomic-read-only");
+        let read_only = |path: &std::path::Path| {
+            let mut permissions = std::fs::metadata(path).unwrap().permissions();
+            permissions.set_readonly(true);
+            std::fs::set_permissions(path, permissions).unwrap();
+        };
+        let path = dir.join("a.mp4");
+        std::fs::write(&path, b"cut off").unwrap();
+        read_only(&path);
+        super::write_atomically(&path, b"whole").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"whole");
+        let src = dir.join("src.mp4");
+        std::fs::write(&src, b"video").unwrap();
+        read_only(&src);
+        // 第二次替换的是第一次复制出来的只读的副本
+        for _ in 0..2 {
+            super::copy_atomically(&src, &path).unwrap();
+            assert_eq!(std::fs::read(&path).unwrap(), b"video");
+        }
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
     }
 
     #[test]
