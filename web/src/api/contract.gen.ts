@@ -44,7 +44,7 @@ export interface ParsedMessage {
   localType: number;
   /** 发送时间。 */
   createTime: number;
-  /** 消息在聊天窗口中的排序位置，通常是毫秒的发送时间加一个计数。 */
+  /** 消息在聊天窗口中的排序位置，通常是毫秒的发送时间加一个计数；微信没有保存时是毫秒的发送时间。 */
   sortSeq: number;
   /** 账号自己发的为 1，收到的为 0。 */
   isSend: number;
@@ -698,7 +698,7 @@ export interface ChatMessage {
   localType: number;
   /** 发送时间。 */
   createTime: number;
-  /** 消息在聊天窗口中的排序位置，通常是毫秒的发送时间加一个计数。 */
+  /** 消息在聊天窗口中的排序位置，通常是毫秒的发送时间加一个计数；微信没有保存时是毫秒的发送时间。 */
   sortSeq: number;
   /** 账号自己发的为 1，收到的为 0。 */
   isSend: number;

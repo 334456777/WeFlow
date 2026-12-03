@@ -1279,7 +1279,7 @@ impl ServiceHub {
         Ok(row.unwrap_or_else(|| json!({})))
     }
 
-    /// 从 `min_time` 起按时间升序读出的一批消息（游标的一次读取）。
+    /// 从 `min_time` 起发送的一批消息，按聊天窗口的顺序从旧到新（游标的一次读取）。
     ///
     /// # Errors
     ///
@@ -1312,12 +1312,10 @@ impl ServiceHub {
             )
             .and_then(|mut cursor| cursor.next_batch())
             .map_err(AppError::from_native)?;
-        let mut msgs = self.chat_messages(rows, session_id);
-        msgs.sort_by(oldest_first);
-        Ok(msgs)
+        Ok(self.chat_messages(rows, session_id))
     }
 
-    /// 最新的 `limit` 条消息（1 到 500），从旧到新排列（按偏移直接读取）。
+    /// 最新的 `limit` 条消息（1 到 500），按聊天窗口的顺序从旧到新（按偏移直接读取）。
     ///
     /// 私聊中只留对方和自己发的消息，全被滤掉时保留全部。
     ///
@@ -1331,9 +1329,10 @@ impl ServiceHub {
     ) -> AppResult<Vec<ChatMessage>> {
         let wcdb = self.open_wcdb()?;
         let page = limit.clamp(1, 500);
-        let rows = wcdb
+        let mut rows = wcdb
             .messages(session_id, crate::num::saturating_i32(page), 0)
             .map_err(AppError::from_native)?;
+        rows.sort_by(MsgRow::oldest_first);
         let mapped = self.chat_messages(rows, session_id);
         let is_group = session_id.contains("@chatroom");
         let visible: Vec<ChatMessage> = mapped
@@ -1347,28 +1346,12 @@ impl ServiceHub {
             })
             .cloned()
             .collect();
-        let mut out = if visible.is_empty() && !mapped.is_empty() {
+        Ok(if visible.is_empty() && !mapped.is_empty() {
             mapped
         } else {
             visible
-        };
-        out.sort_by(oldest_first);
-        Ok(out)
+        })
     }
-}
-
-/// 消息从旧到新的顺序：两条都有排序序号时按它排，否则依次按时间、排序序号、本地 ID 和服务器 ID 排。
-fn oldest_first(a: &ChatMessage, b: &ChatMessage) -> std::cmp::Ordering {
-    let (asq, bsq) = (a.sort_seq.max(0), b.sort_seq.max(0));
-    if asq > 0 && bsq > 0 && asq != bsq {
-        return asq.cmp(&bsq);
-    }
-    a.create_time
-        .max(0)
-        .cmp(&b.create_time.max(0))
-        .then(asq.cmp(&bsq))
-        .then(a.local_id.max(0).cmp(&b.local_id.max(0)))
-        .then(a.server_id.max(0).cmp(&b.server_id.max(0)))
 }
 
 /// 会话表（`Wcdb::sessions`）各行中不是空白的用户名。

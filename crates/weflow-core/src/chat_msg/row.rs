@@ -44,7 +44,7 @@ pub fn map_msg_row(mut row: MsgRow, table_name: &str, my_wxid: &str) -> ChatMess
     chat_message(fields, row.packed_info.as_deref(), src, my_wxid)
 }
 
-/// 类型化的行的各字段，文字从行中移出；没有 `sort_seq` 的行按发送时间排序。
+/// 类型化的行的各字段，文字从行中移出；`sort_seq` 取行在聊天窗口中的位置，没有存 `sort_seq` 的行也有。
 fn typed_fields(row: &mut MsgRow) -> RowFields {
     let create_time = crate::message::msg_row_timestamp(row);
     let server_id = row.server_id.unwrap_or(0);
@@ -65,7 +65,7 @@ fn typed_fields(row: &mut MsgRow) -> RowFields {
         } else {
             "0".into()
         },
-        sort_seq: row.sort_seq.unwrap_or(create_time),
+        sort_seq: row.pos().sort_seq,
     }
 }
 

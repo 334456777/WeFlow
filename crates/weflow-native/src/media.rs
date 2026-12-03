@@ -55,13 +55,9 @@ fn range_sql(begin: i64, end: i64) -> String {
 }
 
 fn sort_key(row: &Value) -> (i64, i64, i64) {
-    let create = int(row, "create_time");
-    (
-        match int(row, "sort_seq") {
-            0 => create * 1000,
-            s => s,
-        },
-        create,
+    crate::msg_row::sort_key(
+        int(row, "sort_seq"),
+        int(row, "create_time"),
         int(row, "local_id"),
     )
 }

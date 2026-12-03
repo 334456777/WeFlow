@@ -14,6 +14,7 @@ use serde_json::{json, Map, Value};
 
 use crate::db::Account;
 use crate::msg::MsgTable;
+use crate::msg_row::sort_key;
 use crate::quote::{reply_text, QUOTE};
 
 /// 静默超过这么多秒后开始新的一轮聊天（或足迹的新一段）。
@@ -259,17 +260,13 @@ impl Account {
             &[],
             || rows.borrow_mut().clear(),
             |r| {
-                let time = int(&r, "t");
-                let seq = match int(&r, "s") {
-                    0 => time * 1000,
-                    s => s,
-                };
+                let (time, local_id) = (int(&r, "t"), int(&r, "l"));
                 let kind = int(&r, "k");
                 rows.borrow_mut().push((
-                    (seq, time, int(&r, "l")),
+                    sort_key(int(&r, "s"), time, local_id),
                     Msg {
                         time,
-                        local_id: int(&r, "l"),
+                        local_id,
                         kind,
                         mine: int(&r, "mine") == 1,
                         hour: usize::try_from(int(&r, "h").clamp(0, 23)).unwrap_or(0),
@@ -363,12 +360,8 @@ impl Account {
                             }
                             (true, crate::leaf_scan::Text::Other) => (None, true),
                         };
-                        let seq = match seq.unwrap_or(0) {
-                            0 => time * 1000,
-                            s => s,
-                        };
                         found.push(Found {
-                            key: (seq, time, row.rowid),
+                            key: sort_key(seq.unwrap_or(0), time, row.rowid),
                             kind: match kind {
                                 None | Some(0) => 1,
                                 Some(k) => *k,
