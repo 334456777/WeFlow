@@ -42,6 +42,7 @@ Linux、macOS、Windows 都可以开发。命令里的 `VAR=1 命令` 是 POSIX 
 - [`weflow-native`](crates/weflow-native)：纯 Rust + 内置 SQLite 的只读数据库层，读取微信 4.x 的 SQLCipher 数据库
   - `cipher_vfs`/`sqlcipher` 负责按页解密，`db` 是账号句柄（`Account`），`wxkey` 处理密钥
   - `msg`、`contact`、`sns`、`media`、`stats`、`report` 按领域（消息、联系人、朋友圈、媒体、统计、报告）查询，[`wcdb.rs`](crates/weflow-native/src/wcdb.rs) 是给上层用的门面，每个调用都是带类型参数的方法
+  - `schema` 的 `KNOWN_TABLES` 列出 WeFlow 读取的表和要用的列：读取新的表或列时登记到这里，`weflow db check` 按它找缺少的；读取时遇到的缺表、缺列、解压不了的内容和类型不对的单元格是 `anomaly` 的 `Anomaly`，交给账号句柄的观察者（[#1532](https://github.com/334456777/WeFlow/issues/1532)）
 - [`weflow-core`](crates/weflow-core)：业务层
   - [`services/`](crates/weflow-core/src/services) 下按领域划分，每个领域一个 `impl ServiceHub`；各领域共用的账号、文件路径和联系人的显示名只在 `identity.rs`，会话种类只在 `session_kind.rs`，群昵称的规则只在 `export_msg/names.rs`（[#1266](https://github.com/334456777/WeFlow/issues/1266)）
   - `reads`：CLI 与命令 API 共用的类型化读取（[#397](https://github.com/334456777/WeFlow/issues/397)）
@@ -50,6 +51,7 @@ Linux、macOS、Windows 都可以开发。命令里的 `VAR=1 命令` 是 POSIX 
     - 消息的种类、文字、标签和引用的预览只在 `message/` 实现一份：子类型表是 `appmsg.rs` 的 `app_type`，种类由 `classify_app_message` 判定；聊天窗口（`chat_msg.rs`）、会话摘要、消息推送、群统计和网页都读它的结果，不另写规则（[#1263](https://github.com/334456777/WeFlow/issues/1263)，见 Wiki [消息导出#消息类型的判定](https://github.com/334456777/WeFlow/wiki/消息导出#消息类型的判定)）
     - HTML 导出的页面模板是 [`export_msg/`](crates/weflow-core/src/export_msg) 下的 `template.html`（聊天记录）、`list.html`（会话列表、联系人）和 `moments.html`（朋友圈），三者共用的配色在 `colours.css`
     - 嵌入程序的 `<模板>.{zh,en}.html` 由 `build.mjs` 生成，CI（[`html-template.yml`](.github/workflows/html-template.yml)）在推送后生成并提交到该分支
+  - `unrecognized`：读取和导出遇到不认识的消息类型、读不出的内容、缺少的表和列时的登记处，按形状去重计数（[#1532](https://github.com/334456777/WeFlow/issues/1532)）；`unrecognized/report` 由它生成贴到 GitHub issue 的报告（[#1533](https://github.com/334456777/WeFlow/issues/1533)），`weflow-cli` 的 `unrecognized.rs` 是命令结束时的提示。登记和报告只有形状（类型的值、标签名、表名和列名、次数），不含 wxid、会话名、消息文字和时间；新加的项也要守住这一条（见 Wiki [命令参考#检查不认识的内容](https://github.com/334456777/WeFlow/wiki/命令参考#检查不认识的内容)）
   - 另有消息推送（`push`）、见解的模型接口（`model_api`，OpenAI 与 Anthropic 两种格式）、配置（`config`，键的取值范围和默认值只在 `config/keys.rs`，[#1265](https://github.com/334456777/WeFlow/issues/1265)）、图片/视频/语音解密等
 - [`weflow-cli`](crates/weflow-cli)：命令行入口（clap），生成二进制 `weflow`
   - [`main.rs`](crates/weflow-cli/src/main.rs) 只是入口（分配器、`run` 的分派、结果汇总和退出码），`cli.rs` 是顶层的 `Cli`、`Commands`，`commands/` 每个子命令一个文件（命令定义和执行它的函数放在一起）
@@ -78,6 +80,7 @@ Linux、macOS、Windows 都可以开发。命令里的 `VAR=1 命令` 是 POSIX 
 - 测试要写文件时用 `weflow_native::fixture::TestDir` 建自己的目录（丢弃时删除，[#685](https://github.com/334456777/WeFlow/issues/685)），不要自己拼 `std::env::temp_dir()` 下的路径；设 `WEFLOW_KEEP_TEST_DIRS` 时保留目录（见[测试目录](https://github.com/334456777/WeFlow/wiki/测试与基准#测试目录)）
 - 性质测试（proptest，[#502](https://github.com/334456777/WeFlow/issues/502)）写在各模块的单元测试里，名字以 `any_` 等开头；设 `PROPTEST_CASES` 调高用例数
 - Kani 证明（[#501](https://github.com/334456777/WeFlow/issues/501)）写在 weflow-native 各模块的 `#[cfg(kani)] mod proofs` 里，只在 Linux/macOS 上跑（Windows 上用 WSL），不进 CI；运行前必须用 `ulimit -v` 限制内存，见 [Kani 证明](https://github.com/334456777/WeFlow/wiki/测试与基准#kani-证明)
+- 模糊测试（cargo-fuzz，[#1536](https://github.com/334456777/WeFlow/issues/1536)）在 [`fuzz/`](fuzz)，是单独的工作区：只在 Linux/macOS 上跑（Windows 上用 WSL），CI 只编译它的目标，`make ci` 不编译。改了它用到的接口，或根目录的 `Cargo.lock`、`[patch.crates-io]`，要同步 `fuzz/`，用 `RUSTFLAGS="--cfg fuzzing" cargo check --locked --manifest-path fuzz/Cargo.toml --all-targets` 检查，见[模糊测试](https://github.com/334456777/WeFlow/wiki/测试与基准#模糊测试)
 - 各 crate 的 `examples/*_probe.rs` 是调研用探针（见[探针](https://github.com/334456777/WeFlow/wiki/测试与基准#探针)）
 - 基准账号：`fixture::bench`（[`bench_account.rs`](crates/weflow-cli/examples/bench_account.rs)）按种子生成与真实账号同规模、同分布的账号，分布和本机校准见[基准账号](https://github.com/334456777/WeFlow/wiki/测试与基准#基准账号)
 - 碰后端的功能 PR 合并前，维护者在真实账号上验证一次，结果只公开汇总
