@@ -8,7 +8,7 @@ use anyhow::Result;
 use rusqlite::ToSql;
 use serde_json::{json, Value};
 
-use crate::anomaly::{is_missing, or_absent};
+use crate::anomaly::or_absent;
 use crate::db::Account;
 use crate::msg_row::{self, range_sql, MsgRow, SortKey, UNSEQUENCED_SQL};
 
@@ -277,20 +277,17 @@ thread_local! {
 const SEARCHABLE_SQL: &str = "(+m.local_type = 1 or (+m.local_type & 4294967295) = 49)";
 
 impl Account {
-    /// 这个账号的微信索引；没有，或者结构不是这里认识的样子时为 `None`。
-    ///
-    /// # Errors
-    ///
-    /// 看不到索引在不在（如没有权限），或者无法读取它（打开、解密或查询失败）时返回错误，不当作没有（#1650）。
-    fn fts_index(&self) -> Result<Option<FtsIndex>> {
-        let Some(path) = self.existing_db(FTS_DB)? else {
-            return Ok(None);
-        };
-        let master = or_absent(self.query(
-            &path,
-            "select name, coalesce(sql, '') as sql from sqlite_master where type = 'table'",
-            &[],
-        ))?;
+    /// 这个账号的微信索引；没有，看不到在不在，无法读取，或者结构不是这里认识的样子时为 `None`：
+    /// 索引只是让搜索更快，没有它时扫描全部消息，不漏消息。
+    fn fts_index(&self) -> Option<FtsIndex> {
+        let path = self.existing_db(FTS_DB).ok()??;
+        let master = self
+            .query(
+                &path,
+                "select name, coalesce(sql, '') as sql from sqlite_master where type = 'table'",
+                &[],
+            )
+            .ok()?;
         let names: std::collections::HashSet<String> =
             master.iter().map(|r| text(r, "name")).collect();
         let (mut tables, mut users) = (Vec::new(), Vec::new());
@@ -315,11 +312,11 @@ impl Account {
                 users.push(name);
             }
         }
-        Ok((!tables.is_empty() && users.len() == 1).then(|| FtsIndex {
+        (!tables.is_empty() && users.len() == 1).then(|| FtsIndex {
             path,
             tables,
             users: users.remove(0),
-        }))
+        })
     }
 
     /// 在 `ix` 中查找 `sessions` 里的结果（给出 `below` 时只取 `sort_seq` 不大于它且不为 0 的），以
@@ -417,7 +414,7 @@ impl Account {
     ///
     /// # Errors
     ///
-    /// 读取会话列表、某个消息库或微信的索引失败（打开、解密或查询失败），或者看不到索引在不在。
+    /// 读取会话列表或某个消息库失败（打开、解密或查询失败）。微信的索引读不了时不算错误，改为扫描全部消息。
     pub fn search_messages(
         &self,
         keyword: &str,
@@ -462,7 +459,7 @@ impl Account {
                 tables.push((sid.clone(), t));
             }
         }
-        let index = self.fts_index()?;
+        let index = self.fts_index();
         // 已删除但索引里还有的消息、重复的结果不列出：前 `k` 个结果里有这样的结果时，多排一些
         let mut k = want;
         let page: Vec<Value> = loop {
@@ -613,17 +610,15 @@ impl Account {
             rows.into_iter().filter(above).for_each(|r| hits.push(r));
             line = Some(l);
         }
+        // 索引读不了时不用索引，改为扫描全部消息
         let mut covered = HashMap::new();
         if let Some(ix) = index {
             let mut found = Newest::new(want);
-            match self.search_index(ix, sessions, like, (begin, end), line, &mut found) {
-                Ok(newest) => {
-                    covered = newest;
-                    hits.absorb(found);
-                }
-                // 索引这期间没有了，与没有索引时一样扫描全部消息
-                Err(e) if is_missing(&e) => {}
-                Err(e) => return Err(e),
+            if let Ok(newest) =
+                self.search_index(ix, sessions, like, (begin, end), line, &mut found)
+            {
+                covered = newest;
+                hits.absorb(found);
             }
         }
         for (at, (sid, t)) in tables.iter().enumerate() {
@@ -1579,36 +1574,33 @@ mod tests {
         TEST_NEWEST_FIRST_ROWS.with(|b| b.set(NEWEST_FIRST_ROWS));
     }
 
-    /// 没有索引的账号扫描全部消息；看不到索引在不在、索引读不出来的报错，不当作没有（#1650）。
+    /// 没有索引的账号扫描全部消息；看不到索引在不在、索引读不出来时也扫描全部消息，结果相同（#1650）。
     #[test]
-    fn an_index_that_cannot_be_read_is_not_taken_as_absent() {
+    fn an_index_that_cannot_be_read_is_replaced_by_reading_every_message() {
         use crate::fixture::FtsSpec;
         let root = TestDir::new("weflow-search-unread");
         let f = Fixture::standard(&root);
         let a = Account::new(f.db_storage(), &f.key_hex()).unwrap();
         let found = |session| a.search_messages("later", session, 50, 0, 0, 0);
-        let refused = |why: &str| {
-            for session in [None, Some("wxid_bob")] {
-                let e = found(session).unwrap_err();
-                assert!(format!("{e:#}").contains("message_fts.db"), "{why}: {e:#}");
-                assert!(!is_missing(&e), "{why}: {e:#}");
-            }
+        let (expected, in_bob) = (found(None).unwrap(), found(Some("wxid_bob")).unwrap());
+        assert!(!expected.is_empty() && !in_bob.is_empty());
+        let scanned = |why: &str| {
+            assert_eq!(found(None).unwrap(), expected, "{why}");
+            assert_eq!(found(Some("wxid_bob")).unwrap(), in_bob, "{why}");
         };
-        let expected = found(None).unwrap();
-        assert!(!expected.is_empty());
         let rel = "message/message_fts.db";
         let index = f.db_storage().join(rel);
         std::fs::create_dir(&index).unwrap();
-        refused("a folder in its place");
+        scanned("a folder in its place");
         std::fs::remove_dir(&index).unwrap();
         // 绕回自己的符号链接：系统报告不了它在不在
         #[cfg(unix)]
         {
             std::os::unix::fs::symlink("message_fts.db", &index).unwrap();
-            refused("a link to itself");
+            scanned("a link to itself");
             std::fs::remove_file(&index).unwrap();
         }
-        assert_eq!(found(None).unwrap(), expected, "no index");
+        scanned("no index");
 
         // 索引收录了一条 sort_seq 很旧的消息，其余的仍从消息表扫描
         f.message_fts_db(&[vec![FtsSpec {
@@ -1619,15 +1611,14 @@ mod tests {
             session: "wxid_bob",
             create_time: T0,
         }]]);
-        assert_eq!(found(None).unwrap(), expected, "an index");
+        scanned("an index");
         let whole = f.damage(rel, |page| page == 1);
-        refused("a damaged first page");
+        scanned("a damaged first page");
         f.overwrite(rel, &whole);
-        assert_eq!(found(None).unwrap(), expected, "restored");
+        scanned("restored");
         // 读得出有哪些表，读不出表里的行
         f.damage(rel, |page| page > 1);
-        let e = found(None).unwrap_err();
-        assert!(format!("{e:#}").contains("message_fts.db"), "{e:#}");
+        scanned("damaged rows");
     }
 
     /// `sort_seq` 不是整数的消息（读作缺失）既在索引里又从消息表扫描得到时只算一条：
