@@ -12,6 +12,7 @@ use crate::config::keys::{self, Setting};
 use crate::error::{AppError, AppResult};
 use crate::insight::fill;
 use crate::locale::tr;
+use crate::message::kind::SYSTEM_ROW;
 use crate::message::xml::rx;
 use crate::read_failures::{or_absent, ReadFailures};
 use crate::services::{ServiceHub, SessionList};
@@ -22,6 +23,8 @@ mod incomplete;
 mod inspect;
 #[cfg(test)]
 mod model;
+#[cfg(test)]
+mod originals;
 mod pending;
 mod recent;
 #[cfg(test)]
@@ -221,22 +224,10 @@ fn recent_revoke_scan_since(listed: i64, baseline: i64) -> i64 {
         .max(0)
 }
 
-/// 能标识 `m` 的各个 ID（服务器 ID、本地 ID 和 XML 中写的消息 ID），按 [`normalize_id_token`] 的写法。
-fn message_id_tokens(m: &ChatMessage) -> HashSet<String> {
-    let mut tokens = HashSet::new();
-    let mut add = |v: &str| {
-        let n = normalize_id_token(v);
-        if !n.is_empty() {
-            tokens.insert(n);
-        }
-    };
-    add(&m.server_id_raw);
-    add(&m.server_id.to_string());
-    add(&m.local_id.to_string());
-    for tag in ["newmsgid", "msgid", "oldmsgid", "svrid"] {
-        add(&push_xml_value(&m.raw_content, tag));
-    }
-    tokens
+/// `m` 的服务器 ID，按 [`normalize_id_token`] 的写法；没有时为空。撤回提示用它指明被撤回的消息：
+/// 本地 ID 是另一套编号，内容里写着的 ID（引用的 `<svrid>`、聊天记录的 `<newmsgid>`）是别的消息的，都不算（#1622）。
+fn server_id_token(m: &ChatMessage) -> String {
+    normalize_id_token(&m.server_id.to_string())
 }
 
 /// 撤回提示 `m` 在 XML 中写的被撤回消息的 ID；没有写时为 `None`。
@@ -710,16 +701,7 @@ impl PushEngine {
         Ok(msgs)
     }
 
-    /// `since` 之后的消息，每个消息表最多 [`DIRECT_REVOKE_SCAN_LIMIT`] 的 4 倍条，用来找被撤回的消息。
-    ///
-    /// # Errors
-    ///
-    /// 同 [`Self::messages_where`]。
-    fn recent_context_messages(&self, session_id: &str, since: i64) -> AppResult<Vec<ChatMessage>> {
-        self.messages_where(session_id, since, "1", DIRECT_REVOKE_SCAN_LIMIT * 4)
-    }
-
-    /// 在数据库中按服务器 ID 查找被撤回的消息，不包括撤回提示 `revoke` 本身和其他系统消息。
+    /// 在数据库中按服务器 ID 查找被撤回的消息，不包括撤回提示和其他系统消息。
     ///
     /// # Errors
     ///
@@ -727,7 +709,6 @@ impl PushEngine {
     fn find_by_server_id_direct(
         &self,
         session_id: &str,
-        revoke: &ChatMessage,
         server_id: &str,
     ) -> AppResult<Option<ChatMessage>> {
         let id = normalize_id_token(server_id);
@@ -735,28 +716,19 @@ impl PushEngine {
             return Ok(None);
         }
         let pred = if id.chars().all(|c| c.is_ascii_digit()) {
-            format!("(m.server_id = {id} OR CAST(m.server_id AS TEXT) = '{id}')")
+            // 正负号不分，同 `normalize_id_token`
+            format!("(m.server_id IN ({id}, -{id}) OR CAST(m.server_id AS TEXT) = '{id}')")
         } else {
             format!("CAST(m.server_id AS TEXT) = '{}'", id.replace('\'', "''"))
         };
-        let local_filter = if revoke.local_id > 0 {
-            format!("AND m.local_id <> {}", revoke.local_id)
-        } else {
-            String::new()
-        };
-        let found = self.messages_where(
-            session_id,
-            0,
-            &format!("{pred} {local_filter} AND m.local_type NOT IN (10000, 10002)"),
-            1,
-        )?;
-        Ok(found.into_iter().find(|m| !is_revoke_system_message(m)))
+        let condition = format!("{pred} AND NOT {SYSTEM_ROW}");
+        let found = self.messages_where(session_id, 0, &condition, 1)?;
+        Ok(found.into_iter().next())
     }
 
-    /// 在 `messages` 中找撤回提示 `revoke` 撤回的消息，即 ID 为 `revoked_id` 的那一条。
+    /// 在 `messages` 中找被撤回的、服务器 ID 为 `revoked_id` 的消息，不包括撤回提示。
     fn find_revoked_in<'a>(
         messages: &'a [ChatMessage],
-        revoke: &ChatMessage,
         revoked_id: &str,
     ) -> Option<&'a ChatMessage> {
         // 只按提示里的 ID 找，找不到时不拿别的消息顶替（#1146、#1358）
@@ -764,15 +736,12 @@ impl PushEngine {
         if target.is_empty() {
             return None;
         }
-        messages.iter().find(|m| {
-            m.message_key != revoke.message_key
-                && !is_revoke_system_message(m)
-                && message_id_tokens(m).contains(&target)
-        })
+        messages
+            .iter()
+            .find(|m| !is_revoke_system_message(m) && server_id_token(m) == target)
     }
 
-    /// 找撤回提示 `revoke` 撤回的、ID 为 `revoked_id` 的原消息：先在 `fetched` 中找，再在数据库中找，
-    /// 最后在提示之前 5 分钟内的消息中找。
+    /// 找被撤回的、服务器 ID 为 `revoked_id` 的原消息：先在 `fetched` 中找，再在数据库中找。
     ///
     /// # Errors
     ///
@@ -780,37 +749,27 @@ impl PushEngine {
     fn find_revoked_original(
         &mut self,
         session_id: &str,
-        revoke: &ChatMessage,
         fetched: &[ChatMessage],
         revoked_id: &str,
     ) -> AppResult<Option<ChatMessage>> {
-        if let Some(m) = Self::find_revoked_in(fetched, revoke, revoked_id) {
+        if let Some(m) = Self::find_revoked_in(fetched, revoked_id) {
             return Ok(Some(m.clone()));
         }
-        if revoke.create_time <= 0 {
-            return Ok(None);
-        }
-        let mut found = self.find_by_server_id_direct(session_id, revoke, revoked_id)?;
-        if found.is_none() {
-            let since = (revoke.create_time - 5 * 60).max(0);
-            let lookup = self.recent_context_messages(session_id, since)?;
-            found = Self::find_revoked_in(&lookup, revoke, revoked_id).cloned();
-        }
+        let found = self.find_by_server_id_direct(session_id, revoked_id)?;
         self.failures.read(Step::Original, session_id);
         Ok(found)
     }
 
-    /// `m` 是否是最近被撤回的消息：它的某个 ID 记在 `recently_revoked` 中，而且不是撤回很久之后才发的。
+    /// `m` 是否是最近被撤回的消息：它的服务器 ID 记在 `recently_revoked` 中，而且不是撤回很久之后才发的。
     fn is_recently_revoked_original(&self, session_id: &str, m: &ChatMessage) -> bool {
         let prefix = session_id.trim();
         if prefix.is_empty() {
             return false;
         }
         let sent_before = m.create_time.saturating_sub(RECENT_REVOKE_SCAN_SECONDS);
-        message_id_tokens(m)
-            .iter()
-            .filter_map(|t| self.recently_revoked.time_of(prefix, t))
-            .any(|revoked_at| sent_before <= revoked_at)
+        self.recently_revoked
+            .time_of(prefix, &server_id_token(m))
+            .is_some_and(|revoked_at| sent_before <= revoked_at)
     }
 
     /// 记下一次撤回涉及的 ID（原消息的、提示中写的和提示自己的服务器 ID），之后读到原消息时不再当新消息推送。
@@ -1005,7 +964,7 @@ impl PushEngine {
         }
         let revoked_id = extract_revoked_message_id(m);
         let found = match &revoked_id {
-            Some(id) => self.find_revoked_original(&session_id, m, fetched, id),
+            Some(id) => self.find_revoked_original(&session_id, fetched, id),
             None => Ok(None),
         };
         let original = match found {
@@ -1286,7 +1245,7 @@ mod tests {
             let mut original = msg(vec![row(3, 90, 1, "hi")]).remove(0);
             original.server_id = id;
             original.server_id_raw = id.to_string();
-            proptest::prop_assert!(want.is_empty() || message_id_tokens(&original).contains(&want));
+            proptest::prop_assert!(want.is_empty() || server_id_token(&original) == want);
         }
     }
 
@@ -1311,12 +1270,12 @@ mod tests {
         assert!(!is_revoke_system_message(&m[0]));
         assert!(is_revoke_system_message(&m[1]));
         assert_eq!(extract_revoked_message_id(&m[1]).as_deref(), Some("555"));
-        let found = PushEngine::find_revoked_in(&m, &m[1], "555").unwrap();
+        let found = PushEngine::find_revoked_in(&m, "555").unwrap();
         assert_eq!(found.local_id, 1);
         assert_eq!(message_display_content(found).as_deref(), Some("secret"));
         // 只按 ID 找：别的 ID 和空的 ID 都不拿之前最近的一条对方消息顶替（#1358）
-        assert!(PushEngine::find_revoked_in(&m, &m[1], "556").is_none());
-        assert!(PushEngine::find_revoked_in(&m, &m[1], "").is_none());
+        assert!(PushEngine::find_revoked_in(&m, "556").is_none());
+        assert!(PushEngine::find_revoked_in(&m, "").is_none());
     }
 
     #[test]
@@ -1856,28 +1815,6 @@ mod tests {
             (&json!("1001"), &json!("Bob"), &json!("other"))
         );
         assert!(pushed[0].get("groupName").is_none(), "{}", pushed[0]);
-    }
-
-    /// 提示中的 ID 不是被撤回消息的服务器 ID（这里是它的本地 ID）时，按服务器 ID 查不到，
-    /// 改在提示之前 5 分钟内的消息中按消息的各个 ID 找。
-    #[test]
-    fn a_revoke_naming_another_id_is_matched_among_the_messages_just_before() {
-        let root = TestDir::new("weflow-push-revoke-context");
-        let notice = MsgSpec::text(3, PEER, 150, &revoke_xml(None, Some(1), "")).of_type(10002);
-        let messages = vec![
-            MsgSpec::text(1, PEER, 40, "早上好"),
-            MsgSpec::text(2, PEER, 60, "在吗"),
-            notice,
-        ];
-        let mut engine = engine_after_100(&root, "\"Bob\" 撤回了一条消息", messages);
-        let pushed = engine.flush(false);
-        assert_eq!(
-            events(&pushed),
-            [(
-                "message.revoke",
-                "对方撤回了一条消息，rawid：1001，内容为“早上好”"
-            )]
-        );
     }
 
     /// 撤回提示的时间早于基线时，读新消息读不到它：未读数减少、摘要显示撤回时，扫描最近的撤回提示，把它推送出去；

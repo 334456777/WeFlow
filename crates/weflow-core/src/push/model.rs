@@ -4,6 +4,7 @@
 //! 写在更早的消息上的撤回提示在那条消息发出两分钟内，未读数随之减少，从上一轮到这一轮没有别的变化。
 //! 读不出联系人时列表里没有企业微信的会话和公众号，读不出公众号的消息库时列表里没有公众号的时间和未读数（#1615）。
 //! 公众号的未读数由消息得出，模型不管它，它的消息只在读得到的地方被撤回。
+//! 消息的服务器 ID 与会话中别的消息的本地 ID 相同，有的消息是引用别的消息的回复（#1622）。
 //! 没有基线的会话、被撤回的消息读不出来、一次读满、没有列出期间更早的消息被撤回的情形在单元测试里。
 
 use std::collections::{BTreeSet, HashSet};
@@ -20,19 +21,25 @@ use super::*;
 const CHATS: [&str; 4] = [BOB, CAROL, CORP, NEWS];
 /// 各个数据库。
 const DATABASES: [&str; 5] = [MESSAGES, CORP_MESSAGES, NEWS_MESSAGES, SESSIONS, CONTACTS];
-/// 每个会话最多用的本地 ID 数，都小于消息的服务器 ID（从 1000 起）。
+/// 每个会话最多用的本地 ID 数。
 const IDS: i64 = 400;
+
+/// 本地 ID 为 `local_id` 的消息的服务器 ID：同一个会话中另一条消息的本地 ID。
+fn server_id(local_id: i64) -> i64 {
+    local_id + 7
+}
 
 /// 两轮之间一个会话中发生的一件事。`ahead` 是新的一行比读新消息的起点晚多少秒（不晚于现在）。
 #[derive(Clone, Copy, Debug)]
 enum Event {
     /// 来了一条消息：`own` 为自己发的，`unread` 为未读数随之增加（否则会话正开着），
-    /// `recalled` 为撤回提示先到的那条消息（有的话）。
+    /// `recalled` 为撤回提示先到的那条消息（有的话），`quotes` 为引用第几条消息的回复。
     Message {
         ahead: i64,
         own: bool,
         unread: bool,
         recalled: bool,
+        quotes: Option<usize>,
     },
     /// 来了一条撤回提示，撤回的是第 `of` 条消息，`early` 时是还没到的消息。
     Recall { ahead: i64, of: usize, early: bool },
@@ -56,13 +63,15 @@ struct Step {
 fn event() -> impl Strategy<Value = Event> {
     let ahead = || prop_oneof![4 => 0..6_i64, 1 => 0..400_i64];
     let of = 0..64_usize;
-    let message = (ahead(), 0..4, any::<bool>(), any::<bool>());
+    let quotes = proptest::option::weighted(0.3, of.clone());
+    let message = (ahead(), 0..4, any::<bool>(), any::<bool>(), quotes);
     prop_oneof![
-        6 => message.prop_map(|(ahead, sender, unread, recalled)| Event::Message {
+        6 => message.prop_map(|(ahead, sender, unread, recalled, quotes)| Event::Message {
             ahead,
             own: sender == 0,
             unread,
             recalled,
+            quotes,
         }),
         3 => (ahead(), of.clone(), any::<bool>())
             .prop_map(|(ahead, of, early)| Event::Recall { ahead, of, early }),
@@ -127,6 +136,21 @@ fn is_notice(m: &MsgSpec) -> bool {
     m.local_type >= 10_000
 }
 
+/// 一条消息，`quoted` 有值时为引用服务器 ID 为它的消息的回复。
+fn said(id: i64, sender: &'static str, at: i64, quoted: Option<i64>) -> MsgSpec {
+    let mut m = match quoted {
+        None => text(id, sender, at, "text"),
+        Some(of) => {
+            let refer = format!("<refermsg><svrid>{of}</svrid></refermsg>");
+            let xml =
+                format!("<msg><appmsg><title>text</title><type>57</type>{refer}</appmsg></msg>");
+            text(id, sender, at, &xml).of_type(49)
+        }
+    };
+    m.server_id = server_id(id);
+    m
+}
+
 /// 撤回提示 `m` 写明的被撤回消息的服务器 ID。
 fn named(m: &MsgSpec) -> Option<i64> {
     let rest = m.content.split_once("<newmsgid>")?.1;
@@ -189,7 +213,7 @@ impl Model {
         for (i, chat) in chats.iter_mut().enumerate() {
             chat.last_id = i64::try_from(i).unwrap() * IDS;
             let id = chat.next_id();
-            chat.rows.push(text(id, CHATS[i], start - 60, "old"));
+            chat.rows.push(said(id, CHATS[i], start - 60, None));
             chat.read(CHATS[i]);
         }
         let listed = chats.iter().zip(CHATS);
@@ -229,6 +253,7 @@ impl Model {
                 own,
                 unread,
                 recalled,
+                quotes,
             } => {
                 let mut late = chat.expected.iter();
                 let late = late.position(|(_, notice)| recalled && !own && *notice >= start);
@@ -240,7 +265,8 @@ impl Model {
                     None => (chat.next_id(), at(ahead)),
                 };
                 let sender = if own { ME } else { CHATS[i] };
-                chat.rows.push(text(id, sender, at, "text"));
+                let quoted = quotes.map(|of| chat.rows[of % chat.rows.len()].server_id);
+                chat.rows.push(said(id, sender, at, quoted));
                 chat.unread += i64::from(unread && !own);
             }
             Event::Recall { ahead, of, early } => {
@@ -250,7 +276,7 @@ impl Model {
                     _ => {
                         let later = chat.next_id();
                         chat.expected.push((later, at(ahead)));
-                        text(later, CHATS[i], now, "").server_id
+                        server_id(later)
                     }
                 };
                 chat.rows.push(recall(id, at(ahead), of));
@@ -262,8 +288,8 @@ impl Model {
                 };
                 let found = m.create_time >= start;
                 if found || (drops && m.create_time >= listed - 120) {
-                    let notice = "\"Bob\" 撤回了一条消息";
-                    *m = text(m.local_id, m.sender, m.create_time, notice).of_type(10_000);
+                    m.content = "\"Bob\" 撤回了一条消息".into();
+                    m.local_type = 10_000;
                     chat.unread -= i64::from(!found);
                     return !found;
                 }

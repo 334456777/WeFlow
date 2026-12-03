@@ -175,8 +175,8 @@ fn revoked_in_batch(batch: &[&ChatMessage], fetched: &[ChatMessage]) -> HashSet<
         if !is_revoke_system_message(m) {
             continue;
         }
-        if let Some(orig) = extract_revoked_message_id(m)
-            .and_then(|id| PushEngine::find_revoked_in(fetched, m, &id))
+        if let Some(orig) =
+            extract_revoked_message_id(m).and_then(|id| PushEngine::find_revoked_in(fetched, &id))
         {
             let k = orig.message_key.trim();
             if !k.is_empty() && push_keys.contains(k) {
