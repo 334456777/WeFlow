@@ -33,7 +33,7 @@ mod wal_index;
 
 pub(crate) use failure::Failing;
 use failure::ReadFailure;
-use stamp::{held, main_stamp, MainStamp};
+use stamp::{held, leads_to, main_stamp, MainStamp, Mark};
 use wal::{WalAtOpen, WalHead};
 use wal_index::ShmState;
 
@@ -159,6 +159,8 @@ pub struct CipherFile {
     cipher: Arc<PageCipher>,
     main_pages: u32,
     total_pages: u32,
+    /// 打开时的主文件，供 [`Self::unchanged`] 使用；那时已被删除或者查不到时为 `None`。
+    mark: Option<Mark>,
     /// 解密并修补过的第 1 页（见 [`sqlcipher::patch_header`]）。
     page1: Box<[u8]>,
     /// 每页在 WAL 中最新的已提交帧的加密副本（打开时复制）。
@@ -269,7 +271,7 @@ impl CipherFile {
     ///
     /// 主文件无法读取或不到一页、`raw_key` 解不开第 1 页、页数超出 SQLite 能编号的范围，
     /// 或者 5 次尝试中 WAL 一直读不出来、wal-index 一直被别的程序占着，或文件一直在变化（WAL 被写入或重置、
-    /// checkpoint 正在进行）时返回错误。第 1 页正在被改写的不算解不开（#1644）。
+    /// checkpoint 正在进行、主文件被换掉）时返回错误。第 1 页正在被改写的不算解不开（#1644）。
     pub fn open(path: &Path, raw_key: &[u8; 32], cipher: Option<Arc<PageCipher>>) -> Result<Self> {
         let mut cipher = cipher;
         let mut attempt = 0;
@@ -294,16 +296,17 @@ impl CipherFile {
     ) -> Result<ControlFlow<Self, anyhow::Error>> {
         let wal_path = sibling(path, "-wal");
         let shm_path = sibling(path, "-shm");
-        // 先取主文件的文件戳，此后的变化都能被发现（`ChangeGuard`、`unchanged`）。
+        // 先记下主文件的样子，此后的变化都能被发现（`ChangeGuard`、`unchanged`）。
         let file = File::open(path).with_context(|| format!("cannot read {}", path.display()))?;
-        let stamp_at_open = main_stamp(&file);
+        let main = held(&file);
+        let stamp_at_open = main.as_ref().map(|h| h.mark.stamp);
         let len = stamp_at_open.map(|s| s.len).unwrap_or(0);
         // 读不出来的 wal-index 或 WAL 可能稍后读得出来（如杀毒软件检查它时）
         let unreadable = |path: &Path, e: &std::io::Error| {
             ControlFlow::Continue(anyhow!(ReadFailure::unreadable(path, e).why))
         };
         // 顺序不能变：先读 wal-index，再读 WAL，这样 WAL 的副本含有索引统计到的每一帧。
-        // WAL 在读取之前先取文件戳，并保持打开，以便之后再取一次。
+        // WAL 在读取之前先记下它的样子，并保持打开，以便之后再看一次。
         let (shm, at_open) = match wal_index::open(&shm_path) {
             Ok(read) => read,
             Err(e) => return Ok(unreadable(&shm_path, &e)),
@@ -380,7 +383,8 @@ impl CipherFile {
             Some(s) => guard.describes_our_wal(s) || s.attempted == s.backfilled || attempt >= 3,
             None => true,
         };
-        if !wal_stable || !index_ok {
+        // 读 WAL 期间主文件被换掉的话，WAL 可能是新的主文件的；此后被换掉由 `unchanged` 发现。
+        if !wal_stable || !index_ok || !leads_to(path, &file) {
             return Ok(ControlFlow::Continue(anyhow!(
                 "{} kept changing while it was being opened",
                 path.display()
@@ -394,6 +398,7 @@ impl CipherFile {
                 format!("{} has more pages than SQLite can number", path.display())
             })?,
             total_pages,
+            mark: main.and_then(|h| h.present()),
             page1: page1.into_boxed_slice(),
             wal_pages,
             wal: wal_at_open,
@@ -405,12 +410,11 @@ impl CipherFile {
         }))
     }
 
-    /// 按大小和修改时间判断主文件和它的 WAL 是否与快照打开时相同：有变化说明微信此后写过，新的快照能看到这些写入。
-    /// 大小和时间通过快照持有的句柄查询，不打开任何文件（在 Windows 上，为查询大小打开一个文件要花几十微秒，
-    /// 而每次读取之前都要检查快照）；打开时不存在的 WAL 按名字查找。此后被删除的 WAL 算作有变化，
-    /// 因为它的路径上可能已经有了新的 WAL（#1153）。
+    /// 主文件和它的 WAL 是否仍是快照打开时的那两个文件，而且没有写过（见 `Mark::holds`）：不是的话，
+    /// 新的快照能看到微信此后的写入，或者换上来的文件。不打开任何文件；打开时不存在的 WAL 按名字查找。
     pub fn unchanged(&self) -> bool {
-        self.file.with(main_stamp) == self.guard.stamp_at_open && self.wal.unchanged()
+        let main = self.mark.is_some_and(|m| m.holds(&self.path, &self.file));
+        main && self.wal.unchanged()
     }
 
     /// 解密这个文件的页所用的密钥，供打开下一个快照时使用，不必重新派生。
