@@ -500,14 +500,16 @@ impl Jobs {
         });
     }
 
-    /// 让 `args`（`weflow` 之后的部分）排队，`limit` 有空位时在子进程中运行，返回新的作业。
-    /// 带 `file_out`（`?return=file`）时，作业保留命令写出的文件，供 `GET /jobs/{id}/file` 取得。
+    /// 让 `args`（`weflow` 之后的部分）排队，`limit` 有空位时在子进程中运行，返回新的作业。`out` 是命令写出的位置：
+    /// 作业被取消时删掉命令留在那里的临时文件。带 `file_out`（`?return=file`）时，作业保留命令写出的文件，
+    /// 供 `GET /jobs/{id}/file` 取得。
     pub(super) fn start(
         self: &Arc<Self>,
         exe: PathBuf,
         args: Vec<String>,
         lang: &'static str,
         limit: Arc<Semaphore>,
+        out: Option<PathBuf>,
         file_out: Option<super::FileOut>,
     ) -> Arc<Job> {
         let command = std::iter::once("weflow".to_string())
@@ -521,7 +523,7 @@ impl Jobs {
         tokio::spawn(async move {
             let unrecognized = &jobs.unrecognized;
             run(&running, limit, cancelled, |job, cancelled| {
-                run_child(job, exe, args, lang, unrecognized, cancelled)
+                run_child(job, exe, args, lang, out, unrecognized, cancelled)
             })
             .await;
             jobs.prune();
@@ -586,17 +588,18 @@ async fn run<'a, W, F>(
 }
 
 /// 在子进程中运行作业的命令：stderr 的每一行成为作业的事件，stdout 成为结果，命令遇到的未识别项并入 `unrecognized`。
-/// 取消时终止进程；自行结束的命令先关闭它的 stdin，[`CLEAN_UP`] 内没有结束才终止。
+/// 取消时终止进程，并删掉它留在 `out` 处的临时文件；自行结束的命令先关闭它的 stdin，[`CLEAN_UP`] 内没有结束才终止。
 async fn run_child(
     job: &Job,
     exe: PathBuf,
     args: Vec<String>,
     lang: &'static str,
+    out: Option<PathBuf>,
     unrecognized: &Unrecognized,
     mut cancelled: watch::Receiver<bool>,
 ) {
-    let mut child = match super::child::spawn(&exe, &args, lang).await {
-        Ok(c) => c,
+    let mut running = match super::child::spawn(&exe, &args, lang, out).await {
+        Ok(running) => running,
         Err(err) => {
             let doc = json!({
                 "success": false,
@@ -606,6 +609,7 @@ async fn run_child(
             return;
         }
     };
+    let child = &mut running.child;
     #[expect(clippy::expect_used, reason = "`spawn` 为 stdout 和 stderr 建了管道")]
     let (mut stdout, stderr) = (
         child.stdout.take().expect("stdout is piped"),
@@ -658,9 +662,15 @@ async fn run_child(
         if !asked || tokio::time::timeout(CLEAN_UP, child.wait()).await.is_err() {
             let _ = child.kill().await;
         }
+        // 进程已经结束：先删掉它留下的临时文件，再让作业结束
+        drop(running);
         job.finish(Status::Cancelled, None, 499, cancelled_result());
         return;
     };
+    if status.as_ref().is_ok_and(std::process::ExitStatus::success) {
+        running.left.nothing();
+    }
+    drop(running);
     let stdout = out.await.unwrap_or_default();
     let stderr_tail = reader.await.unwrap_or_default();
     // 被信号终止时没有退出码
@@ -1015,6 +1025,7 @@ mod tests {
             "en",
             limit,
             None,
+            None,
         );
         tokio::task::yield_now().await;
         assert_eq!(job.status(), Status::Queued);
@@ -1034,6 +1045,40 @@ mod tests {
         assert_eq!(job.to_json_with_result(), doc);
     }
 
+    /// 取消运行中的作业：作业结束时，命令写了一半的临时文件已经删掉，原有的文件保持不变（#1605）。
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_cancelled_job_leaves_no_temporary_file() {
+        let dir = weflow_native::fixture::TestDir::new("weflow-cancelled-job");
+        let out = dir.join("chat.json");
+        std::fs::write(&out, b"an earlier export").unwrap();
+        let script = "echo half > \"$0/chat.json.$$-0.tmp\"; exec sleep 60";
+        let jobs = Arc::new(Jobs::new(Arc::default()));
+        let job = jobs.start(
+            PathBuf::from("sh"),
+            ["-c", script, dir.to_str().unwrap()]
+                .map(String::from)
+                .to_vec(),
+            "en",
+            Arc::new(Semaphore::new(1)),
+            Some(out.clone()),
+            None,
+        );
+        let files = || std::fs::read_dir(&dir).unwrap().count();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while files() < 2 && std::time::Instant::now() < deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert_eq!(files(), 2);
+        assert!(matches!(
+            jobs.cancel_or_forget(&job).await,
+            Ended::Cancelled
+        ));
+        assert_eq!(job.status(), Status::Cancelled);
+        assert_eq!(files(), 1);
+        assert_eq!(std::fs::read(&out).unwrap(), b"an earlier export");
+    }
+
     #[tokio::test]
     async fn a_command_that_cannot_start_fails_its_job() {
         let jobs = Arc::new(Jobs::new(Arc::default()));
@@ -1042,6 +1087,7 @@ mod tests {
             vec!["export".into()],
             "en",
             Arc::new(Semaphore::new(1)),
+            None,
             None,
         );
         let mut live = job.subscribe(0).live;
