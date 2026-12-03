@@ -114,7 +114,7 @@ fn a_check_writes_a_report_and_its_link() {
     assert_no_account_data(&text);
     assert_no_account_data(&decoded(text.lines().last().unwrap()));
     for part in [
-        "报告，不含聊天数据，提交之前可以先看一遍：",
+        "以下是报告（不含聊天数据），提交之前可以先看一遍：",
         "| `appType 999` | app 消息类型 999，显示为「链接消息」 | 2 | `appmsg` `msg` `title` `type` |",
         "打开后填好报告的 GitHub issue 链接，由你在浏览器里提交：",
     ] {
