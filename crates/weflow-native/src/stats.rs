@@ -14,7 +14,7 @@ use serde_json::Value;
 use crate::cell::{opt_text_of, text_of};
 use crate::db::Account;
 use crate::msg::MsgTable;
-use crate::msg_row::range_sql;
+use crate::msg_row::{int_sql, range_sql, sent_sql};
 
 const VOICE: i64 = 34;
 const IMAGE: i64 = 3;
@@ -477,9 +477,10 @@ impl Account {
                 None => {
                     let sql = format!(
                         "select count(*) as n, sum(real_sender_id in ({mine})) as s, max(create_time) as mx \
-                             from \"{table}\" where create_time > 0{range}",
+                             from \"{table}\" where {timed}{range}",
                         mine = mine[&t.db],
                         table = t.table,
+                        timed = sent_sql("create_time"),
                     );
                     let counts = self.query_as(&t.db, &sql, &[], |_| {
                         |row: &Row<'_>| {
@@ -663,11 +664,12 @@ impl Account {
             "select t, {h} as h, {w} as w, {d} as d, s, n, mn, mx from ( \
              select coalesce(nullif(local_type, 0), 1) as t, create_time / 900 * 900 as q, \
              (real_sender_id in ({mine})) as s, count(*) as n, min(create_time) as mn, max(create_time) as mx \
-             from \"{table}\" where create_time > 0{range} group by t, create_time / 900, s)",
+             from \"{table}\" where {timed}{range} group by t, create_time / 900, s)",
             h = local_q("%H"),
             w = local_q("%w"),
             d = local_q("%Y-%m-%d"),
             table = t.table,
+            timed = sent_sql("create_time"),
         );
         self.with_db(&t.db, |conn| {
             let mut stmt = conn
@@ -737,15 +739,31 @@ impl Account {
             .collect()
     }
 
-    /// 数据库 `db` 中消息表 `table` 的消息数，以及最早和最晚的时间。
+    /// 数据库 `db` 中消息表 `table` 的消息数，以及最早和最晚的时间；不是整数的时间是缺失的。
     fn table_extent(&self, db: &Path, table: &str) -> Result<(i64, TimeRange)> {
+        // 每一行都判断类型会慢不少，而时间一般全是整数：最早或最晚的不是整数时，再只从整数中取
+        if let Some(extent) = self.extent_by(db, table, "create_time")? {
+            return Ok(extent);
+        }
+        let time = format!("iif({}, create_time, null)", int_sql("create_time"));
+        Ok(self.extent_by(db, table, &time)?.unwrap_or_default())
+    }
+
+    /// 时间取自 SQL 表达式 `time` 的 [`table_extent`](Self::table_extent)；最早或最晚的时间不是整数时为 `None`。
+    fn extent_by(&self, db: &Path, table: &str, time: &str) -> Result<Option<(i64, TimeRange)>> {
+        use rusqlite::types::ValueRef;
         let sql = format!(
-            "select count(*) as n, min(nullif(create_time, 0)) as mn, max(create_time) as mx from \"{table}\""
+            "select count(*) as n, min(nullif({time}, 0)) as mn, max({time}) as mx from \"{table}\""
         );
         let rows = self.query_as(db, &sql, &[], |_| {
             |row: &Row<'_>| {
-                let times = TimeRange::new(sql_int(row.get_ref(1)?), sql_int(row.get_ref(2)?));
-                Ok((sql_int(row.get_ref(0)?), times))
+                let (first, last) = (row.get_ref(1)?, row.get_ref(2)?);
+                let integer = |v| matches!(v, ValueRef::Integer(_) | ValueRef::Null);
+                if !integer(first) || !integer(last) {
+                    return Ok(None);
+                }
+                let times = TimeRange::new(sql_int(first), sql_int(last));
+                Ok(Some((sql_int(row.get_ref(0)?), times)))
             }
         })?;
         Ok(rows.into_iter().next().unwrap_or_default())
@@ -793,10 +811,11 @@ impl Account {
                 Some(found) => Ok(found),
                 None => {
                     let sql = format!(
-                            "select distinct cast({} as integer) as y from \"{}\" where create_time > 0",
-                            local("%Y"),
-                            t.table
-                        );
+                        "select distinct cast({} as integer) as y from \"{}\" where {}",
+                        local("%Y"),
+                        t.table,
+                        sent_sql("create_time")
+                    );
                     self.query_as(&t.db, &sql, &[], |_| {
                         |row: &Row<'_>| Ok(sql_int(row.get_ref(0)?))
                     })
@@ -910,8 +929,9 @@ impl Account {
              coalesce(sum(local_type = {VIDEO}), 0) as video, coalesce(sum(local_type = {EMOJI}), 0) as emoji, \
              coalesce(sum(local_type = {CALL}), 0) as call, coalesce(sum(local_type = {TRANSFER}), 0) as transfer, \
              coalesce(sum(local_type = {RED_PACKET}), 0) as red, min(create_time) as mn, max(create_time) as mx, \
-             coalesce(sum(real_sender_id in ({mine})), 0) as mine from \"{table}\" where create_time > 0{sent}",
-            table = t.table
+             coalesce(sum(real_sender_id in ({mine})), 0) as mine from \"{table}\" where {timed}{sent}",
+            table = t.table,
+            timed = sent_sql("create_time")
         );
         let rows = self.query_as(&t.db, &sql, &[], |_| {
             |row: &Row<'_>| {
@@ -941,8 +961,9 @@ impl Account {
     fn named_senders(&self, t: &MsgTable, range: (i64, i64)) -> Result<Vec<String>> {
         let sql = format!(
             "select n.user_name from \"{}\" m join Name2Id n on n.rowid = m.real_sender_id \
-             where m.create_time > 0{} group by n.user_name",
+             where {}{} group by n.user_name",
             t.table,
+            sent_sql("m.create_time"),
             range_sql("m.create_time", range.0, range.1)
         );
         let names = self.query_as(&t.db, &sql, &[], |_| {
@@ -986,9 +1007,10 @@ impl Account {
         let sql = format!(
             "select n.user_name as u, coalesce(nullif(m.local_type, 0), 1) as t, {h} as h, count(*) as n \
              from \"{table}\" m left join Name2Id n on n.rowid = m.real_sender_id \
-             where m.create_time > 0{range} group by m.real_sender_id, t, h",
+             where {timed}{range} group by m.real_sender_id, t, h",
             h = local("%H").replace("create_time", "m.create_time"),
             table = t.table,
+            timed = sent_sql("m.create_time"),
         );
         self.query_as(&t.db, &sql, &[], |_| {
             |row: &Row<'_>| {

@@ -78,15 +78,28 @@ pub(crate) const TIME_SEQ_SQL: &str = concat!(
     " * 1000, 9223372036854775807), -9223372036854775808)"
 );
 
+/// 列 `column` 中是整数的 SQL 条件：其他类型读取时是缺失（[`int_cell`]），而在 SQLite 里文字和 BLOB
+/// 比任何数都大，实数与整数比大小，只比大小会留下它们（#1645）。写在比大小的条件之后，比大小不用调用函数。
+pub(crate) fn int_sql(column: &str) -> String {
+    format!("typeof({column}) = 'integer'")
+}
+
+/// 列 `column` 中有发送时间的 SQL 条件：它是正的整数。
+pub(crate) fn sent_sql(column: &str) -> String {
+    format!("{column} > 0 and {}", int_sql(column))
+}
+
 /// 列 `column` 中的发送时间在 `begin` 到 `end` 之间（秒，含两端；不是正数的一端不限）的 SQL 条件，以 ` and` 开头；
-/// 两端都不限时为空。给了任何一端，都不保留时间缺失或为负的消息：不知道它们在不在范围内（#1534、#1633）。
+/// 两端都不限时为空。给了任何一端，都不保留时间缺失、为负或不是整数的消息：不知道它们在不在范围内
+/// （#1534、#1633、#1645）。
 pub(crate) fn range_sql(column: &str, begin: i64, end: i64) -> String {
     let from = begin.max(0);
-    match (from, end) {
-        (0, ..=0) => String::new(),
-        (_, ..=0) => format!(" and {column} >= {from}"),
-        _ => format!(" and {column} >= {from} and {column} <= {end}"),
-    }
+    let to = match (from, end) {
+        (0, ..=0) => return String::new(),
+        (_, ..=0) => String::new(),
+        _ => format!(" and {column} <= {end}"),
+    };
+    format!(" and {column} >= {from}{to} and {}", int_sql(column))
 }
 
 /// 最新在前时的先后：按排序键降序，相同的键按第二项（分片号、列出的序号等）升序。
@@ -480,6 +493,45 @@ mod tests {
             proptest::prop_assert_eq!(row.key(), (seq, time, local_id));
             let pos = row.pos();
             proptest::prop_assert_eq!((pos.sort_seq, pos.create_time, pos.local_id, pos.shard), (seq, time, local_id, shard));
+        }
+    }
+
+    /// 范围条件和有发送时间的条件只留下整数：文字和 BLOB 在 SQLite 里比任何数都大，实数与整数比大小，
+    /// 读取时都是缺失（#1645）。列有没有声明整数类型都一样。
+    #[test]
+    fn only_integer_send_times_are_in_a_range() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        for declared in ["", "integer"] {
+            let cells = "(null), (-5), (0), (5), (7), (6.5), ('x'), ('6x'), (x'36'), (1e30), (9223372036854775807)";
+            conn.execute_batch(&format!(
+                "drop table if exists m; create table m(t {declared}); insert into m values {cells};"
+            ))
+            .unwrap();
+            let kept = |condition: &str| -> Vec<i64> {
+                let sql = format!("select t from m where true{condition} order by t");
+                let mut stmt = conn.prepare(&sql).unwrap();
+                let times = stmt.query_map([], |r| r.get::<_, i64>(0)).unwrap();
+                times.collect::<rusqlite::Result<_>>().unwrap()
+            };
+            for (begin, end, want) in [
+                (0, 6, &[0, 5][..]),
+                (-9, 100, &[0, 5, 7]),
+                (1, 0, &[5, 7, i64::MAX]),
+                (6, -9, &[7, i64::MAX]),
+                (6, 7, &[7]),
+            ] {
+                assert_eq!(
+                    kept(&range_sql("t", begin, end)),
+                    want,
+                    "{begin} to {end} of {declared:?}"
+                );
+            }
+            assert_eq!(range_sql("t", 0, 0), "");
+            assert_eq!(
+                kept(&format!(" and {}", sent_sql("t"))),
+                [5, 7, i64::MAX],
+                "{declared:?}"
+            );
         }
     }
 

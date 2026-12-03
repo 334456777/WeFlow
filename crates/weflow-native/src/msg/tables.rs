@@ -10,7 +10,7 @@ use super::is_message_db;
 use super::page::OffsetPosition;
 use super::{table_name_for, MsgTable, PageFrom};
 use crate::db::Account;
-use crate::msg_row::{Columns, MsgRow, RowContext};
+use crate::msg_row::{int_sql, Columns, MsgRow, RowContext};
 
 impl Account {
     /// `message/` 下的消息库，按编号升序：先是 `message_<n>.db`，然后是 `biz_message_<n>.db`。
@@ -175,7 +175,7 @@ impl Account {
     }
 
     /// `session_id` 在 `since` 及之后发送、`condition`（消息表为 `m` 的 SQL 条件）保留的消息，每张表内最早的在前：
-    /// 每张表最多 `limit` 条，各表依次排列。
+    /// 每张表最多 `limit` 条，各表依次排列。不知道什么时候发送的（时间缺失、为负或不是整数）都不取。
     ///
     /// # Errors
     ///
@@ -189,8 +189,9 @@ impl Account {
     ) -> Result<Vec<MsgRow>> {
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
         let tail = format!(
-            "where m.create_time >= ?1 and ({condition}) \
-             order by m.create_time asc, m.sort_seq asc, m.local_id asc limit ?2"
+            "where m.create_time >= ?1 and ({condition}) and {} \
+             order by m.create_time asc, m.sort_seq asc, m.local_id asc limit ?2",
+            int_sql("m.create_time")
         );
         let mut out = Vec::new();
         for t in self.message_tables(session_id)? {

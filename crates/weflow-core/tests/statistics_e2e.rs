@@ -1106,13 +1106,14 @@ fn odd_cells(f: &Fixture) {
     f.db_from("message/message_0.db", &sql);
 }
 
-/// 读不成整数的格按 0，读不成文字的按空文字，字节先还原压缩；有这样的格的表用 SQL 统计。
+/// 时间不是整数的消息没有时间，不计入统计；不给范围时，群里的 @ 照样列出它们。其余的格，读不成整数的按 0，
+/// 读不成文字的按空文字，字节先还原压缩；有这样的格的表用 SQL 统计。
 #[test]
 fn odd_cells_are_counted_as_zero_or_empty() {
     let (_root, hub, _f) = common::custom_hub("st-odd", odd_cells);
     assert_eq!(
         footprint(&hub, 0, 0),
-        r#"{"summary":{"private_inbound_people":1,"private_replied_people":1,"private_outbound_people":1,"private_reply_rate":1.0,"mention_count":4,"mention_group_count":1},"private_sessions":[{"session_id":"wxid_odd","incoming_count":6,"outgoing_count":9,"replied":true,"first_incoming_ts":1700000010,"first_reply_ts":1700000040,"latest_ts":1700000110,"anchor_local_id":15}],"private_segments":[{"session_id":"wxid_odd","segment_index":1,"start_ts":0,"end_ts":1700000110,"duration_sec":1700000110,"incoming_count":6,"outgoing_count":9,"message_count":15,"replied":true,"first_incoming_ts":1700000010,"first_reply_ts":1700000040,"anchor_local_id":3}],"mentions":[{"session_id":"room@chatroom","local_id":2,"create_time":1700000001,"sender_username":"","message_content":"@","source":"<atuserlist>wxid_me</atuserlist>"},{"session_id":"room@chatroom","local_id":1,"create_time":1700000000,"sender_username":"wxid_amy","message_content":"wxid_amy: @text","source":"<atuserlist>wxid_me</atuserlist>"},{"session_id":"room@chatroom","local_id":5,"create_time":0,"sender_username":"wxid_odd","message_content":"@soon","source":"<atuserlist>wxid_me</atuserlist>"},{"session_id":"room@chatroom","local_id":4,"create_time":0,"sender_username":"","message_content":"@real","source":"<atuserlist>wxid_me</atuserlist>"}],"mention_groups":[{"session_id":"room@chatroom","count":4,"latest_ts":1700000001}],"diagnostics":{"scanned_dbs":1,"elapsed_ms":0,"private_session_count":1,"group_session_count":1}}"#
+        r#"{"summary":{"private_inbound_people":1,"private_replied_people":1,"private_outbound_people":1,"private_reply_rate":1.0,"mention_count":4,"mention_group_count":1},"private_sessions":[{"session_id":"wxid_odd","incoming_count":5,"outgoing_count":8,"replied":true,"first_incoming_ts":1700000010,"first_reply_ts":1700000040,"latest_ts":1700000110,"anchor_local_id":15}],"private_segments":[{"session_id":"wxid_odd","segment_index":1,"start_ts":1700000000,"end_ts":1700000110,"duration_sec":110,"incoming_count":5,"outgoing_count":8,"message_count":13,"replied":true,"first_incoming_ts":1700000010,"first_reply_ts":1700000040,"anchor_local_id":1}],"mentions":[{"session_id":"room@chatroom","local_id":2,"create_time":1700000001,"sender_username":"","message_content":"@","source":"<atuserlist>wxid_me</atuserlist>"},{"session_id":"room@chatroom","local_id":1,"create_time":1700000000,"sender_username":"wxid_amy","message_content":"wxid_amy: @text","source":"<atuserlist>wxid_me</atuserlist>"},{"session_id":"room@chatroom","local_id":5,"create_time":0,"sender_username":"wxid_odd","message_content":"@soon","source":"<atuserlist>wxid_me</atuserlist>"},{"session_id":"room@chatroom","local_id":4,"create_time":0,"sender_username":"","message_content":"@real","source":"<atuserlist>wxid_me</atuserlist>"}],"mention_groups":[{"session_id":"room@chatroom","count":4,"latest_ts":1700000001}],"diagnostics":{"scanned_dbs":1,"elapsed_ms":0,"private_session_count":1,"group_session_count":1}}"#
     );
     let dual = json!(hub.report_dual("wxid_odd", 0, &[]).unwrap());
     let part = |report: &Value, key: &str| report[key].to_string();
@@ -1127,11 +1128,11 @@ fn odd_cells_are_counted_as_zero_or_empty() {
         ]
         .map(|key| part(&dual, key)),
         [
-            r#"{"totalMessages":14,"totalWords":32,"imageCount":0,"voiceCount":0,"emojiCount":0}"#,
-            r#"[{"phrase":"bytes","count":2},{"phrase":"ff00","count":2},{"phrase":"hi","count":2},{"phrase":"again","count":2}]"#,
+            r#"{"totalMessages":13,"totalWords":27,"imageCount":0,"voiceCount":0,"emojiCount":0}"#,
             r#"[{"phrase":"bytes","count":2},{"phrase":"ff00","count":2},{"phrase":"hi","count":2}]"#,
-            r#"[{"phrase":"again","count":2}]"#,
-            r#"{"initiated":1,"received":1}"#,
+            r#"[{"phrase":"bytes","count":2},{"phrase":"ff00","count":2},{"phrase":"hi","count":2}]"#,
+            "[]",
+            r#"{"initiated":1,"received":0}"#,
             r#"{"avg":10,"fastest":9,"slowest":10,"count":3}"#,
         ]
     );
@@ -1146,9 +1147,9 @@ fn odd_cells_are_counted_as_zero_or_empty() {
         ]
         .map(|key| part(&annual, key)),
         [
-            "14",
-            r#"[{"username":"wxid_odd","displayName":"wxid_odd","messageCount":14,"sentCount":8,"receivedCount":6}]"#,
-            r#"{"initiatedChats":1,"receivedChats":1,"initiativeRate":50.0,"topInitiatedFriend":"wxid_odd","topInitiatedCount":1}"#,
+            "13",
+            r#"[{"username":"wxid_odd","displayName":"wxid_odd","messageCount":13,"sentCount":8,"receivedCount":5}]"#,
+            r#"{"initiatedChats":1,"receivedChats":0,"initiativeRate":100.0,"topInitiatedFriend":"wxid_odd","topInitiatedCount":1}"#,
             "null",
             r#"[{"phrase":"bytes","count":2},{"phrase":"ff00","count":2},{"phrase":"hi","count":2}]"#,
         ]
@@ -1156,11 +1157,11 @@ fn odd_cells_are_counted_as_zero_or_empty() {
     let [overall, rankings, _] = analytics(&hub);
     assert_eq!(
         overall,
-        r#"{"totalMessages":14,"textMessages":13,"imageMessages":0,"voiceMessages":0,"videoMessages":0,"emojiMessages":0,"otherMessages":1,"sentMessages":8,"receivedMessages":6,"firstMessageTime":1700000070,"lastMessageTime":1700000110,"activeDays":1,"messageTypeCounts":{"0":1,"1":13}}"#
+        r#"{"totalMessages":13,"textMessages":12,"imageMessages":0,"voiceMessages":0,"videoMessages":0,"emojiMessages":0,"otherMessages":1,"sentMessages":8,"receivedMessages":5,"firstMessageTime":1700000000,"lastMessageTime":1700000110,"activeDays":1,"messageTypeCounts":{"0":1,"1":12}}"#
     );
     assert_eq!(
         rankings,
-        r#"[{"username":"wxid_odd","displayName":"wxid_odd","wechatId":"","messageCount":14,"sentCount":8,"receivedCount":6,"lastMessageTime":1700000110}]"#
+        r#"[{"username":"wxid_odd","displayName":"wxid_odd","wechatId":"","messageCount":13,"sentCount":8,"receivedCount":5,"lastMessageTime":1700000110}]"#
     );
     assert_eq!(
         json!(hub.group_message_ranking("room@chatroom", 0, 0, 0).unwrap()).to_string(),
@@ -1168,11 +1169,11 @@ fn odd_cells_are_counted_as_zero_or_empty() {
     );
     assert_eq!(
         json!(hub.group_media_stats("room@chatroom", 0, 0).unwrap()).to_string(),
-        r#"{"typeCounts":[{"type":1,"name":"Text","count":7},{"type":-1,"name":"Other","count":1}],"total":8}"#
+        r#"{"typeCounts":[{"type":1,"name":"Text","count":6},{"type":-1,"name":"Other","count":1}],"total":7}"#
     );
     let years = hub.report_available_years().unwrap();
     assert_eq!(
         (years.strategy.as_str(), years.years),
-        ("native", vec![2023, 0])
+        ("native", vec![2023])
     );
 }
