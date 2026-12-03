@@ -484,6 +484,7 @@ impl Exporter<'_, '_> {
             ("finder", _) => Kind::Channels,
             ("announcement", _) => Kind::Announcement,
             ("link" | "official-link", _) => Kind::Link,
+            ("text", _) => Kind::Text,
             _ => Kind::App,
         };
         m.k = kind as u8;
@@ -546,6 +547,7 @@ impl Exporter<'_, '_> {
                 m.f = meta_str(&meta, "appMsgSourceName");
             }
             Kind::Sticker => {}
+            Kind::Text => m.x = Some(self.html_message_text(msg, x)),
             _ => {
                 m.ti = title.or_else(|| opt(self.html_message_text(msg, x)));
                 m.x = meta_str(&meta, "appMsgDesc");

@@ -1,7 +1,7 @@
 //! 消息类型：把微信的 `local_type` 换算成导出用的类型码和类型名。
 
 use super::appmsg::{
-    app_message_kind_in, app_type, is_known_app_type, row_kept_in, row_of_kind, AppType,
+    app_message_kind_in, app_type, is_known_app_type, own_row, row_kept_in, row_of_kind, AppType,
 };
 use super::shape::xml_shape;
 use super::xml::MsgXml;
@@ -100,7 +100,8 @@ fn told_type_in(local_type: i64, x: &MsgXml<'_>) -> Option<MessageType> {
 /// app 消息自己的 `<type>` 在表中的那一行（#1180）；表中没有这个 `<type>` 时，
 /// 取 [`app_message_kind_in`] 判出的种类的那一行，与聊天窗口和 `json` 导出的叫法一致（#1263）。
 fn app_row(local_type: i64, x: &MsgXml<'_>) -> Option<AppType> {
-    app_type(x.app_type_twice())
+    own_row(x)
+        .map(|(_, row)| row)
         .or_else(|| app_message_kind_in(x, local_type).and_then(row_of_kind))
 }
 
@@ -148,7 +149,7 @@ fn unlisted_app_in(local_type: i64, x: &MsgXml<'_>) -> Option<Unlisted> {
     if x.content().is_empty() {
         return unknown_kept.map(Unlisted::AppType);
     }
-    if app_type(x.app_type_twice()).is_some() || x.readable_system_once(local_type) {
+    if own_row(x).is_some() || x.readable_system_once(local_type) {
         return None;
     }
     // `card` 是判不出种类的 app 消息；引用只凭 `local_type` 就能判出，它的内容仍要是 XML
@@ -188,6 +189,49 @@ mod tests {
     use crate::message::link::extract_html_link_card;
     use crate::message::quote::is_text_quote_message_in;
     use crate::message::xml::samples::{self, Form};
+
+    /// 较新的 `<type>`：「听一听」的音乐（92）、小程序的卡片（44）和应用分享的一段文字（1），
+    /// 不论存为 49 还是 `(<type> << 32) | 49`，种类、类型名、类型码和文字都与同类的消息相同。
+    #[test]
+    fn newer_app_types_are_read_like_the_messages_they_resemble() {
+        let app = |title: &str, ty: i64, inner: &str| {
+            format!("<msg><appmsg><title>{title}</title><des>d</des><type>{ty}</type>{inner}</appmsg></msg>")
+        };
+        let cases = [
+            (
+                92,
+                app("歌", 92, "<url>https://c.y.qq.com/x</url><tingListenItem><listenId>1</listenId></tingListenItem>"),
+                ("music", "音乐消息", 7, "[音乐] 歌"),
+            ),
+            (
+                44,
+                app("订单", 44, "<weappinfo><pagepath>p</pagepath></weappinfo>"),
+                ("miniapp", "小程序消息", 24, "[小程序] 订单"),
+            ),
+            (
+                1,
+                app("应用分享的一段文字", 1, "<fromopensdk>1</fromopensdk>"),
+                ("text", "文本消息", 0, "应用分享的一段文字"),
+            ),
+            (1, app("", 1, ""), ("text", "文本消息", 0, "[文本]")),
+        ];
+        for (ty, xml, (kind, name, code, text)) in cases {
+            for local_type in [49, (ty << 32) | 49] {
+                let x = MsgXml::new(&xml);
+                let at = format!("{xml} as {local_type}");
+                assert_eq!(app_message_kind_in(&x, local_type), Some(kind), "{at}");
+                assert_eq!(message_type_name_in(local_type, &x), name, "{at}");
+                assert_eq!(convert_message_type_in(local_type, &x), code, "{at}");
+                assert_eq!(
+                    crate::message::parse_message_content(&xml, local_type, None, None, None)
+                        .as_deref(),
+                    Some(text),
+                    "{at}"
+                );
+                assert_eq!(unlisted_in(local_type, &x), None, "{at}");
+            }
+        }
+    }
 
     /// 表中没有的 `<type>` 按 XML 判出的种类命名，与聊天窗口和 `json` 导出一致（#1263）；
     /// 种类在表中没有对应行的（`card`）仍算链接。
@@ -243,12 +287,18 @@ mod tests {
         }
         // 标题里写的类型不是消息的类型
         let spoofed = "<msg><appmsg><title>&lt;type&gt;138001&lt;/type&gt;</title></appmsg></msg>";
-        let unlisted: [(i64, String, Unlisted); 12] = [
+        let unlisted: [(i64, String, Unlisted); 13] = [
             ((57 << 32) | 49, "words".into(), Unlisted::Xml),
             ((5 << 32) | 49, "words".into(), Unlisted::Xml),
             (12345, String::new(), Unlisted::LocalType),
             (12345, "words".into(), Unlisted::LocalType),
             (12345, app("<type>999</type>"), Unlisted::LocalType),
+            // 不在 `<appmsg>` 里的 `<type>` 1 不是应用分享的文字
+            (
+                12345,
+                "<msg><groupinfo><type>1</type></groupinfo></msg>".into(),
+                Unlisted::LocalType,
+            ),
             ((7 << 32) | 3, "words".into(), Unlisted::LocalType),
             (49, app("<type>999</type>"), Unlisted::AppType(999)),
             ((999 << 32) | 49, String::new(), Unlisted::AppType(999)),

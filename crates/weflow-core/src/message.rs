@@ -342,12 +342,13 @@ pub(crate) fn app_message_text_as(
         let place = appmsg::location_label(&appmsg::without_quoted(normalized));
         return Some(format!("[位置] {place}"));
     }
-    let own = x.app_type_twice();
-    let ty = match appmsg::app_type(own) {
-        Some(_) => own,
-        None => kind.and_then(appmsg::type_of_kind)?,
+    let (ty, row) = match appmsg::own_row(x) {
+        Some(own) => own,
+        None => {
+            let ty = kind.and_then(appmsg::type_of_kind)?;
+            (ty, appmsg::app_type(ty)?)
+        }
     };
-    let row = appmsg::app_type(ty)?;
     let title = xml_text(normalized, "title");
     let with_title = |title: &str| {
         if title.is_empty() {
@@ -362,7 +363,10 @@ pub(crate) fn app_message_text_as(
         "24" | "19" if form == TextForm::Line => with_title(&title),
         "24" => note_text(normalized, &title),
         "87" => with_title(&xml_text(normalized, "textannouncement")),
-        "3" | "76" => {
+        // 标题就是全文，不带标签
+        "1" if title.is_empty() => row.tag.into(),
+        "1" => title,
+        "3" | "76" | "92" => {
             let song = xml_text(normalized, "songname");
             with_title(if song.is_empty() { &title } else { &song })
         }
