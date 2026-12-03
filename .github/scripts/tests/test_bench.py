@@ -3,13 +3,16 @@
 bench.py 只在基准 runner（Windows）上运行，测量要用 job object 和 psutil；这里只测不碰系统的函数，
 别的平台上由 `common.load` 换上替身。"""
 import collections
+import contextlib
 import hashlib
+import io
 import json
 import os
 import random
 import types
 import unittest
 import urllib.parse
+from pathlib import Path
 from unittest import mock
 
 from common import TempDir, load, write_json
@@ -241,6 +244,35 @@ class Commands(unittest.TestCase):
         for kind, share in {"messages-any-page": 0.35, "messages-first-page": 0.2, "sessions": 0.15, "search": 0.1,
                             "date-counts": 0.1, "contacts": 0.1}.items():
             self.assertAlmostEqual(shares[kind], share, delta=0.03, msg=kind)
+
+
+class ServeBench(TempDir):
+    """`serve_bench` 由假进程代替：只看退出码和它写的文件怎样带进结果。"""
+
+    def run_with(self, code):
+        for folder in ("logs", "work"):
+            (self.tmp / folder).mkdir(exist_ok=True)
+
+        def started(args, **_):
+            write_json(Path(args[args.index("--save") + 1]), {"results": {"chat messages": {"median": 3.5}}})
+            return types.SimpleNamespace(returncode=code)
+
+        out = io.StringIO()
+        with mock.patch.object(bench.subprocess, "run", started), contextlib.redirect_stdout(out):
+            got = bench.run_serve_bench("serve_bench", "weflow", "home", 3, str(self.tmp), "target")
+        return got, out.getvalue()
+
+    def test_a_failed_check_is_a_warning_and_keeps_the_timings(self):
+        got, printed = self.run_with(1)
+        self.assertEqual(got["exit_code"], 1)
+        self.assertEqual(got["results"]["results"]["chat messages"]["median"], 3.5)
+        self.assertIn("::warning::", printed)
+        self.assertIn("serve-bench-target.txt", printed)
+
+    def test_passed_checks_print_no_warning(self):
+        got, printed = self.run_with(0)
+        self.assertEqual(got["exit_code"], 0)
+        self.assertNotIn("::warning::", printed)
 
 
 class Helpers(TempDir):

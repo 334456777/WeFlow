@@ -615,7 +615,11 @@ def run_serve_bench(tool, exe, home, runs, out, role):
     if os.path.exists(save):
         with open(save, encoding="utf-8") as f:
             doc = json.load(f)
-    # 在它自己的合成账号上检查失败（较旧的 base 可能缺少某个路由）时，计时数据仍然保留
+    # 在它自己的合成账号上检查失败（较旧的 base 可能缺少某个路由）时，计时数据仍然保留；写一条 Actions 的警告，
+    # 否则失败只留在日志里，没有人看到（#1579）
+    if code:
+        print(f"::warning::serve_bench 在 {role} 自己的合成账号上检查未通过（退出码 {code}），计时照常保留，"
+              f"见 serve-bench-{role}.txt", flush=True)
     return {"exit_code": code, "results": doc}
 
 

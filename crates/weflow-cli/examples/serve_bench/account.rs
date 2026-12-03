@@ -32,10 +32,12 @@ fn image_md5(i: i64) -> String {
     format!("{i:032x}")
 }
 
-/// `len` 字节、开头像 JPEG 的文件，像旧格式的 `.dat` 那样与图片的异或密钥做了异或。
+/// `len` 字节、开头和结尾像 JPEG 的文件，像旧格式的 `.dat` 那样与图片的异或密钥做了异或。
+/// 没有结束标记的会被当作还没写完的图片而拒绝（#1579）。
 pub(crate) fn image_dat(len: usize, seed: i64) -> Vec<u8> {
     let mut plain = vec![0xFF, 0xD8, 0xFF, 0xE0];
-    plain.extend((0..len - 4).map(|k| (k as u8).wrapping_mul(7).wrapping_add(seed as u8) | 1));
+    plain.extend((0..len - 6).map(|k| (k as u8).wrapping_mul(7).wrapping_add(seed as u8) | 1));
+    plain.extend([0xFF, 0xD9]);
     plain.iter().map(|b| b ^ XOR_KEY).collect()
 }
 
@@ -226,7 +228,7 @@ pub(crate) fn synthetic_home(weflow: &Path, args: &Args) -> Result<PathBuf> {
         "messages": args.messages,
         "sessions": args.sessions,
         "contacts": args.contacts,
-        "layout": 3,
+        "layout": 4,
         // 写进 home 的配置键变了时加一，旧的 home 跟着重新生成
         "config": 1,
     });
