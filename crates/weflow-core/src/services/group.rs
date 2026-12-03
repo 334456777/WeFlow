@@ -229,16 +229,21 @@ impl ServiceHub {
             .map_err(AppError::from_native)
     }
 
+    /// `usernames` 的联系人，以各个 ID 的小写为键；账号没有联系人时为空。
+    ///
+    /// # Errors
+    ///
+    /// 读不出联系人时返回数据库层的错误。
     fn member_contact_lookup(
         &self,
         wcdb: &weflow_native::wcdb::Wcdb,
         usernames: &[String],
-    ) -> HashMap<String, MemberContact> {
+    ) -> AppResult<HashMap<String, MemberContact>> {
         let mut lookup: HashMap<String, MemberContact> = HashMap::new();
         let refs: Vec<&str> = usernames.iter().map(String::as_str).collect();
         let candidates = build_id_candidates(&refs);
         for batch in candidates.chunks(200) {
-            for row in wcdb.contacts_compact(batch).unwrap_or_default() {
+            for row in read_or_absent(wcdb.contacts_compact(batch))? {
                 let c = MemberContact::from(row);
                 for key in build_id_candidates(&[&c.username, &c.encrypt_username, &c.alias]) {
                     lookup
@@ -247,7 +252,7 @@ impl ServiceHub {
                 }
             }
         }
-        lookup
+        Ok(lookup)
     }
 
     /// 群里每个发送者的消息数，以小写的用户名为键。
@@ -295,7 +300,7 @@ impl ServiceHub {
             return Ok(Vec::new());
         }
         let (names, _) = self.names_and_avatars(wcdb, &usernames);
-        let contact_lookup = self.member_contact_lookup(wcdb, &usernames);
+        let contact_lookup = self.member_contact_lookup(wcdb, &usernames)?;
         let owner = group_owner(&members);
         let counts = if include_counts {
             self.message_count_lookup(wcdb, chatroom_id)?
@@ -392,7 +397,7 @@ impl ServiceHub {
     ///
     /// # Errors
     ///
-    /// `chatroom_id` 为空时返回用法错误；账号没有配置好时返回配置错误；读不出成员时返回数据库层的错误，
+    /// `chatroom_id` 为空时返回用法错误；账号没有配置好时返回配置错误；读不出成员或他们的联系人时返回数据库层的错误，
     /// 带消息数时读不出消息也是。
     pub fn group_members_panel(
         &self,

@@ -2,6 +2,7 @@
 //!
 //! 会话列表显示人、群、账号自己的会话、文件传输助手和类型为 5 的企业微信联系人，并补上会话表里没有的公众号等会话，
 //! 不显示微信的系统会话、文件夹和客服；联系人列表只含好友、群、公众号和曾经的好友，最近联系的在前。
+//! 会话列表没读出来的部分在 `list`。
 
 use std::collections::{HashMap, HashSet};
 
@@ -13,8 +14,17 @@ use super::*;
 use crate::chat_msg::{self, ChatMessage};
 use crate::config::names_account;
 use crate::contract::{Contact, ContactKind, Session};
+use crate::read_failures::or_absent;
+use crate::sync::MutexExt;
 use weflow_native::stats::TableStats;
 use weflow_native::wcdb::Databases;
+
+mod list;
+#[cfg(test)]
+mod unreadable;
+
+pub(super) use list::Part;
+pub(crate) use list::SessionList;
 
 fn first_str(row: &Value, keys: &[&str]) -> String {
     for k in keys {
@@ -39,6 +49,12 @@ fn is_enterprise_openim(username: &str) -> bool {
 
 fn allowed_openim_by_local_type(username: &str, local_type: Option<i64>) -> bool {
     is_enterprise_openim(username) && local_type == Some(5)
+}
+
+/// `username` 是否是 `weixin…` 账号，不是微信自己的 `weixin`。
+fn is_special_weixin(username: &str) -> bool {
+    let l = username.to_lowercase();
+    l.starts_with("weixin") && l != "weixin"
 }
 
 /// 会话列表是否显示会话 `username`。
@@ -80,10 +96,21 @@ impl ServiceHub {
 
     /// 筛选、分类后的会话列表，显示名和头像取自微信的数据库。
     ///
+    /// 会话表以外的读取失败时照样列出能列出的，给出警告；同一个原因连续出现时只警告一次。
+    ///
     /// # Errors
     ///
     /// 账号没有配置好时返回配置错误；读取数据库失败或读不出会话表时返回数据库层的错误。
     pub fn chat_sessions_list(&self) -> AppResult<Vec<Session>> {
+        Ok(self.session_list()?.sessions)
+    }
+
+    /// [`Self::chat_sessions_list`] 连同它没读出来的部分。
+    ///
+    /// # Errors
+    ///
+    /// 同 [`Self::chat_sessions_list`]。
+    pub(crate) fn session_list(&self) -> AppResult<SessionList> {
         let wcdb = self.open_wcdb()?;
         // 列表依次读会话、会话的联系人和消息
         wcdb.prefetch(&[
@@ -92,13 +119,21 @@ impl ServiceHub {
             Databases::Messages,
         ])
         .map_err(AppError::from_native)?;
-        self.sessions_with(&wcdb)
+        let list = self.sessions_with(&wcdb)?;
+        let warnings = list.warnings(&mut self.session_failures.lock_or_panic());
+        for warning in warnings {
+            crate::output::warn(&warning);
+        }
+        Ok(list)
     }
 
-    pub(super) fn sessions_with(
-        &self,
-        wcdb: &weflow_native::wcdb::Wcdb,
-    ) -> AppResult<Vec<Session>> {
+    /// [`Self::session_list`]，不给出警告。
+    ///
+    /// # Errors
+    ///
+    /// 读不出会话表时返回数据库层的错误。
+    pub(super) fn sessions_with(&self, wcdb: &weflow_native::wcdb::Wcdb) -> AppResult<SessionList> {
+        let mut list = SessionList::default();
         // 列表显示会话表的各列，缺的列读作空值
         let rows = wcdb
             .sessions_reporting_gaps()
@@ -108,20 +143,26 @@ impl ServiceHub {
             .map(|r| r.username.trim().to_string())
             .filter(|u| is_enterprise_openim(u))
             .collect();
-        let mut openim_types: HashMap<String, i64> = HashMap::new();
-        if !openim_ids.is_empty() {
-            for row in wcdb.contacts_compact(&openim_ids).unwrap_or_default() {
-                let u = row.username.trim();
-                if let (false, Some(t)) = (u.is_empty(), row.local_type) {
-                    openim_types.insert(u.to_string(), t);
-                }
+        let openim = if openim_ids.is_empty() {
+            Vec::new()
+        } else {
+            list.contacts(wcdb.contacts_compact(&openim_ids))
+        };
+        // 只取可能属于这几类的联系人，而不是每个联系人一行
+        let special = list.contacts(wcdb.contacts_maybe_special());
+        let mut openim_types: HashMap<&str, i64> = HashMap::new();
+        // 单独读不出 `openim` 时用 `special` 中的类型：会话表里有的不能补成没有消息的会话
+        for row in special.iter().chain(&openim) {
+            let u = row.username.trim();
+            if let (false, Some(t)) = (u.is_empty(), row.local_type) {
+                openim_types.insert(u, t);
             }
         }
         let my = self.my_wxid_cleaned();
         let mut sessions: Vec<Session> = Vec::new();
         for row in rows {
             // 会话表的行没有联系人的类型：企业微信联系人的类型取自联系人表
-            let local_type = openim_types.get(&row.username).copied();
+            let local_type = openim_types.get(row.username.as_str()).copied();
             if !should_keep_session(&row.username, local_type) {
                 continue;
             }
@@ -153,17 +194,14 @@ impl ServiceHub {
 
         // 补上会话表里没有的公众号等会话
         let mut existing: HashSet<String> = sessions.iter().map(|s| s.username.clone()).collect();
-        // 只取可能属于这几类的联系人，而不是每个联系人一行
-        for row in wcdb.contacts_maybe_special().unwrap_or_default() {
+        for row in special {
             let username = row.username.trim().to_string();
             if username.is_empty() || existing.contains(&username) {
                 continue;
             }
-            let lowered = username.to_lowercase();
             let official = is_official(&username);
-            let special_weixin = lowered.starts_with("weixin") && lowered != "weixin";
             let special_openim = allowed_openim_by_local_type(&username, row.local_type);
-            if !official && !special_weixin && !special_openim {
+            if !official && !is_special_weixin(&username) && !special_openim {
                 continue;
             }
             existing.insert(username.clone());
@@ -193,17 +231,25 @@ impl ServiceHub {
             .map(|s| s.username.clone())
             .collect();
         // 所有公众号的表在每个数据库的一次列表中找出，而不是为每个公众号搜一遍每个数据库的表结构；
-        // 读不出表的会话保持原样，数据库列不出来时所有会话都保持原样
-        let stats: Vec<Vec<TableStats>> = match wcdb.message_table_stats_of(&official) {
-            Ok(each) => each.into_iter().map(Result::unwrap_or_default).collect(),
-            Err(_) => vec![Vec::new(); official.len()],
-        };
+        // 某个数据库列不出来时，每个公众号都读不出来
+        let stats: Vec<AppResult<Vec<TableStats>>> =
+            match read_or_absent(wcdb.message_table_stats_of(&official)) {
+                Ok(each) => each.into_iter().map(read_or_absent).collect(),
+                Err(why) => vec![Err(why); official.len()],
+            };
         for (s, stats) in sessions
             .iter_mut()
             .filter(|s| official_session(s))
             .zip(stats)
         {
             let name = s.username.clone();
+            let stats = match stats {
+                Ok(stats) => stats,
+                Err(why) => {
+                    list.unreadable(&name, Part::Times, why);
+                    continue;
+                }
+            };
             let total: i64 = stats.iter().map(|t| t.count).sum();
             let last_in_tables = stats.iter().filter_map(|t| t.times.last).max();
             // 置顶或取消置顶时 `sort_timestamp` 也会变，并没有新消息（#894），所以最新的时间不取它
@@ -219,13 +265,17 @@ impl ServiceHub {
             let mut latest_msg: Option<ChatMessage> = None;
             let now = chrono::Utc::now().timestamp();
             if latest > 0 && (now - latest).abs() <= 10 * 60 {
-                if let Ok(msgs) = self.new_messages_with(wcdb, &name, (latest - 1).max(0), 20) {
-                    let fresh: Vec<&ChatMessage> = msgs
-                        .iter()
-                        .filter(|m| m.create_time >= latest && m.is_send != 1)
-                        .collect();
-                    unread = crate::num::count_i64(fresh.len());
-                    latest_msg = fresh.last().map(|m| (*m).clone());
+                let since = (latest - 1).max(0);
+                match or_absent(self.new_messages_with(wcdb, &name, since, 20)) {
+                    Ok(msgs) => {
+                        let fresh: Vec<&ChatMessage> = msgs
+                            .iter()
+                            .filter(|m| m.create_time >= latest && m.is_send != 1)
+                            .collect();
+                        unread = crate::num::count_i64(fresh.len());
+                        latest_msg = fresh.last().map(|m| (*m).clone());
+                    }
+                    Err(why) => list.unreadable(&name, Part::Unread, why),
                 }
             }
             if let Some(m) = latest_msg {
@@ -260,7 +310,8 @@ impl ServiceHub {
                 }
             }
         }
-        Ok(sessions)
+        list.sessions = sessions;
+        Ok(list)
     }
 
     /// 联系人标签：`contact_label` 中标签 ID（`label_id_`）到名称（`label_name_`）的对应表；没有标签时为空。
@@ -318,18 +369,16 @@ impl ServiceHub {
                 continue;
             }
             let local_type = row.contact.local_type.unwrap_or(0);
-            let lowered = username.to_lowercase();
             let openim = is_enterprise_openim(&username);
             if openim && !allowed_openim_by_local_type(&username, Some(local_type)) {
                 continue;
             }
-            let visible_weixin = lowered.starts_with("weixin") && lowered != "weixin";
             let kind = if username.ends_with("@chatroom") {
                 ContactKind::Group
             } else if is_official(&username) {
                 ContactKind::Official
             } else if openim
-                || visible_weixin
+                || is_special_weixin(&username)
                 || (local_type == 1 && !NOT_FRIENDS.contains(&username.as_str()))
             {
                 ContactKind::Friend

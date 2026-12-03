@@ -2,7 +2,9 @@
 //!
 //! 引擎查看过每个会话之后，模型里的消息和撤回才发生，而且都看得到：单独的一行不早于读新消息的起点；
 //! 写在更早的消息上的撤回提示在那条消息发出两分钟内，未读数随之减少，从上一轮到这一轮没有别的变化。
-//! 没有基线的会话、被撤回的消息读不出来、一次读满的情形在单元测试里。
+//! 读不出联系人时列表里没有企业微信的会话和公众号，读不出公众号的消息库时列表里没有公众号的时间和未读数（#1615）。
+//! 公众号的未读数由消息得出，模型不管它，它的消息只在读得到的地方被撤回。
+//! 没有基线的会话、被撤回的消息读不出来、一次读满、没有列出期间更早的消息被撤回的情形在单元测试里。
 
 use std::collections::{BTreeSet, HashSet};
 use std::time::{Duration, SystemTime};
@@ -10,11 +12,14 @@ use std::time::{Duration, SystemTime};
 use proptest::prelude::*;
 use weflow_native::fixture::MsgSpec;
 
-use super::world::{list, recall, text, World, BOB, CAROL, ME, MESSAGES, SESSIONS};
+use super::world::{know, recall, text, World, BOB, CAROL, CORP, ME, NEWS};
+use super::world::{list, write, CONTACTS, CORP_MESSAGES, MESSAGES, NEWS_MESSAGES, SESSIONS};
 use super::*;
 
 /// 各个会话。
-const CHATS: [&str; 2] = [BOB, CAROL];
+const CHATS: [&str; 4] = [BOB, CAROL, CORP, NEWS];
+/// 各个数据库。
+const DATABASES: [&str; 5] = [MESSAGES, CORP_MESSAGES, NEWS_MESSAGES, SESSIONS, CONTACTS];
 /// 每个会话最多用的本地 ID 数，都小于消息的服务器 ID（从 1000 起）。
 const IDS: i64 = 400;
 
@@ -69,14 +74,35 @@ fn event() -> impl Strategy<Value = Event> {
 
 fn step() -> impl Strategy<Value = Step> {
     let gap = prop_oneof![3 => 1..40_i64, 1 => 100..200_i64, 2 => 600..4_000_i64];
-    let failing =
-        prop_oneof![4 => Just(None), 1 => Just(Some(MESSAGES)), 1 => Just(Some(SESSIONS))];
-    let events = proptest::collection::vec((0..CHATS.len(), event()), 0..5);
+    let failing = prop_oneof![
+        4 => Just(None),
+        5 => proptest::sample::select(&DATABASES[..]).prop_map(Some),
+    ];
+    let events = proptest::collection::vec((0..CHATS.len(), event()), 0..6);
     (gap, events, failing).prop_map(|(gap, events, failing)| Step {
         gap,
         events,
         failing,
     })
+}
+
+/// 读不出 `failing` 的一轮里，会话 `id` 在不在会话列表里。
+fn lists(failing: Option<&'static str>, id: &str) -> bool {
+    match failing {
+        Some(SESSIONS) => false,
+        Some(CONTACTS) => ![CORP, NEWS].contains(&id),
+        _ => true,
+    }
+}
+
+/// 读不出 `failing` 的一轮里，会话 `id` 的消息读不读得到。
+fn reads(failing: Option<&'static str>, id: &str) -> bool {
+    let messages = match id {
+        CORP => CORP_MESSAGES,
+        NEWS => NEWS_MESSAGES,
+        _ => MESSAGES,
+    };
+    lists(failing, id) && failing != Some(messages)
 }
 
 /// 一次推送：会话、事件名、消息的服务器 ID（撤回提示里没有写的为空）和时间。
@@ -186,7 +212,7 @@ impl Model {
     /// 引擎看过会话 `i` 的上一次变化，没有留下什么：之后的未读数与上一轮的比较。
     fn is_settled(&self, i: usize) -> bool {
         !self.world.engine.pending.contains_key(CHATS[i])
-            && self.baseline(i).unread_count == self.chats[i].unread
+            && self.baseline(i).unread_count == Some(self.chats[i].unread)
     }
 
     /// 会话 `i` 中发生 `event`。`alone` 时这一轮只发生这一件事，未读数与上一轮的比较；
@@ -248,20 +274,24 @@ impl Model {
         false
     }
 
-    /// 写入会话列表和消息，每次的修改时间都不同。
+    /// 写入联系人、会话列表和消息，每次的修改时间都不同。
     fn write(&mut self) {
         let chats = self.chats.iter().zip(CHATS);
-        let listed = chats.clone().filter(|(chat, _)| !chat.hidden);
-        let listed: Vec<_> = listed
-            .map(|(chat, id)| (id, chat.unread, chat.rows.clone()))
+        let chats: Vec<_> = chats
+            .map(|(chat, id)| (chat.hidden, (id, chat.unread, chat.rows.clone())))
             .collect();
-        let messages: Vec<_> = chats.map(|(chat, id)| (id, chat.rows.clone())).collect();
         let fixture = &self.world.fixture;
+        let all: Vec<_> = chats.iter().map(|(_, chat)| chat.clone()).collect();
+        write(fixture, &all);
+        let listed = chats.into_iter().filter(|(hidden, _)| !hidden);
+        let listed: Vec<_> = listed.map(|(_, chat)| chat).collect();
         list(fixture, &listed);
-        fixture.message_shard(0, &messages);
+        // 企业微信联系人和公众号在联系人里时就列出
+        let ids: Vec<&str> = listed.iter().map(|chat| chat.0).collect();
+        know(fixture, &ids);
         self.writes += 1;
         let modified = SystemTime::now() + Duration::from_secs(10 * self.writes);
-        for rel in [MESSAGES, SESSIONS] {
+        for rel in DATABASES {
             let path = fixture.db_storage().join(rel);
             let file = std::fs::File::options().write(true).open(path).unwrap();
             file.set_modified(modified).unwrap();
@@ -294,7 +324,7 @@ impl Model {
         }
         let mut want = Vec::new();
         for (chat, id) in self.chats.iter_mut().zip(CHATS) {
-            if failing.is_none() && !chat.hidden {
+            if reads(failing, id) && !chat.hidden {
                 want.extend(chat.read(id));
             }
         }
@@ -306,10 +336,10 @@ impl Model {
     /// 发生 `step` 的事，再查一轮。
     fn step(&mut self, step: &Step) -> (Vec<Pushed>, Vec<Pushed>) {
         self.world.now += step.gap;
-        let lists = step.failing != Some(SESSIONS);
         let (mut touched, mut done) = (BTreeSet::new(), BTreeSet::new());
         for &(i, event) in &step.events {
-            let alone = touched.insert(i) && lists && self.is_settled(i);
+            let seen = CHATS[i] != NEWS && lists(step.failing, CHATS[i]);
+            let alone = touched.insert(i) && seen && self.is_settled(i);
             // 会话从列表中消失时，引擎不再补上它没读出来的撤回
             let keeps = matches!(event, Event::Hide) && !self.chats[i].hidden && !alone;
             if !keeps && !done.contains(&i) && self.happen(i, event, alone) {

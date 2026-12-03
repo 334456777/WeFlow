@@ -386,6 +386,47 @@ fn the_relations_of_the_export_statistics_fail_when_they_cannot_be_read() {
     assert_eq!(of(room, ROOM, "groupMutualFriends"), 1);
 }
 
+/// 群成员的联系人读不出来时（读得出有哪些成员），成员面板失败，不把好友说成不是好友。
+#[test]
+fn members_whose_contacts_cannot_be_read_fail_the_panel() {
+    let (_root, hub, f) = hub("panel-contacts");
+    let tables = "contact(id integer primary key, username text, local_type integer, remark text,
+            nick_name text, alias text, big_head_url text, small_head_url text)";
+    let sql = format!(
+        "create table {tables}; create table {};
+         insert into contact values (1, 'wxid_me', 1, null, 'Me', null, null, null),
+             (2, 'wxid_bob', 1, null, 'Bob', null, null, null);
+         create table name2id(username text primary key);
+         insert into name2id(rowid, username) values (1, 'wxid_me'), (2, 'wxid_bob'), (3, 'wxid_far');
+         create table chat_room(id integer primary key, username text, owner text, ext_buffer blob);
+         insert into chat_room values (9, '{ROOM}', 'wxid_bob', null);
+         create table chatroom_member(room_id integer, member_id integer);
+         insert into chatroom_member values (9, 1), (9, 2), (9, 3);",
+        tables.replacen("contact", "stranger", 1)
+    );
+    f.contact_db_from(&sql);
+    let friends = || -> AppResult<Vec<(String, bool)>> {
+        let (members, _) = hub.group_members_panel(ROOM, false)?;
+        Ok(members
+            .into_iter()
+            .map(|m| (m.username, m.is_friend))
+            .collect())
+    };
+    let want = [("wxid_bob", true), ("wxid_me", false), ("wxid_far", false)];
+    let is = |got: AppResult<Vec<(String, bool)>>| {
+        let got = got.unwrap();
+        let got: Vec<(&str, bool)> = got.iter().map(|(u, f)| (u.as_str(), *f)).collect();
+        assert_eq!(got, want);
+    };
+    is(friends());
+    let kept = Kept::of(&f, CONTACTS);
+    // 第 3 页是 `stranger`
+    kept.damage_page(2);
+    assert_unread(vec![("panel", value(friends()))]);
+    kept.restore();
+    is(friends());
+}
+
 /// 没有联系人数据库的账号：群照样列出，成员数为 0。
 #[test]
 fn an_account_without_contacts_lists_its_groups() {

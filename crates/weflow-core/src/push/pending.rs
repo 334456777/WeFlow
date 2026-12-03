@@ -10,8 +10,8 @@ const LOOKUP_PATIENCE: Duration = Duration::from_secs(60);
 /// 读新消息失败的会话这期间的未读数。
 #[derive(Clone, Copy, Debug)]
 struct Unread {
-    /// 最后一轮看到的未读数。
-    last: i64,
+    /// 最后看到的未读数（[`Visit::unread`]）。
+    last: Option<i64>,
     /// 从基线起每次增加的条数之和；这期间在别处已读、未读数减少时不扣。
     arrived: i64,
 }
@@ -32,6 +32,7 @@ pub(super) struct Pending {
 pub(super) struct Round {
     pub(super) now: i64,
     /// 上一次读到会话列表的时间，不晚于 `now`；没有上一次时为 `now`。
+    /// 查看由联系人决定列不列出的会话时，不算读不出联系人的那几次。
     pub(super) listed: i64,
 }
 
@@ -41,7 +42,9 @@ pub(super) struct Visit {
     was: Pending,
     left: Pending,
     pub(super) round: Round,
-    /// 未读数从基线起增加的条数（[`Unread::arrived`]）；没有基线时从 0 起。
+    /// 会话的未读数；这一轮读不出来时是之前看到的，都没有读出来过时为 `None`。
+    pub(super) unread: Option<i64>,
+    /// 未读数从基线起增加的条数（[`Unread::arrived`]）；没有基线时从 0 起，基线没有未读数时从第一次读出来起。
     pub(super) arrived: i64,
     /// 扫描撤回提示的起始时间（Unix 秒）；不扫描时为 `None`。
     pub(super) scan_since: Option<i64>,
@@ -51,27 +54,30 @@ impl Visit {
     /// 在 `round` 查看 `session`：`previous` 是上一次的基线，`was` 是之前没读出来的。
     ///
     /// 有基线的会话未读数减少，或者未读数变了、摘要显示撤回时，扫描撤回提示；未读数与上一次看到的比较，
-    /// 上一次没读出来时也是。
+    /// 上一次没读出来时也是。这一轮未读数读不出来时，不算变了（#1615）。
     pub(super) fn new(
         session: &Session,
         previous: Option<&Baseline>,
         was: Pending,
         round: Round,
     ) -> Self {
-        let unread = session.unread_count;
-        let before = match was.unread {
-            Some(seen) => seen.last,
-            None => previous.map_or(0, |p| p.unread_count),
+        let before = match (was.unread, previous) {
+            (Some(seen), _) => seen.last,
+            (None, Some(baseline)) => baseline.unread_count,
+            (None, None) => Some(0),
         };
-        let scans = previous.filter(|_| {
-            unread < before || (unread != before && is_revoke_session_summary(session))
-        });
+        let before = before.or(session.unread_count);
+        let unread = session.unread_count.or(before);
+        let (now, before) = (unread.unwrap_or(0), before.unwrap_or(0));
+        let scans = previous
+            .filter(|_| now < before || (now != before && is_revoke_session_summary(session)));
         Self {
             was,
             left: Pending::default(),
             round,
+            unread,
             arrived: was.unread.map_or(0, |seen| seen.arrived)
-                + (unread.max(0) - before.max(0)).max(0),
+                + (now.max(0) - before.max(0)).max(0),
             scan_since: scans
                 .map(|p| recent_revoke_scan_since(round.listed, p.last_timestamp))
                 .into_iter()
@@ -80,11 +86,11 @@ impl Visit {
         }
     }
 
-    /// 没读出 `session` 的新消息：连同这一轮要扫描的撤回提示都留到之后。
-    pub(super) fn leave_messages(&mut self, session: &Session) {
+    /// 没读出会话的新消息：连同这一轮要扫描的撤回提示都留到之后。
+    pub(super) fn leave_messages(&mut self) {
         self.left = Pending {
             unread: Some(Unread {
-                last: session.unread_count,
+                last: self.unread,
                 arrived: self.arrived,
             }),
             revokes_since: self.scan_since,
