@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 
 use super::kind::{is_listed_type, is_system_type};
-use super::system::clean_system_message;
+use super::system::{parse_voip_message, system_message_text};
 use super::xml::{
     decode_html_entities_cow, decode_text_entities, extract_xml_value, looks_like_wxid,
     sanitize_quoted_content, strip_sender_prefix, unescape_whole, xml_text, MsgXml,
@@ -206,10 +206,11 @@ pub(super) fn quote_info_of(refer: impl AsRef<str>) -> QuoteInfo {
             .trim_start()
             .starts_with("<sysmsg"),
     };
+    // `<content>` 的原文，CDATA 标记和实体都在
+    let content = || crate::xml::tag_inner(refer, "content").unwrap_or_default();
     let display = if quotes_system {
         // 被引用的是系统消息（撤回提示等）：写提示的文字，不写它的 XML（#1432）
-        let content = crate::xml::tag_inner(refer, "content").unwrap_or_default();
-        text_or_xml_preview(system_quote_text(content), &refer_content)
+        system_quote_text(content())
     } else {
         match quoted_type {
             Some(1) => extract_preferred_quoted_text(refer, &fields),
@@ -219,6 +220,7 @@ pub(super) fn quote_info_of(refer: impl AsRef<str>) -> QuoteInfo {
             Some(47) => "[表情]".into(),
             Some(42) => "[名片]".into(),
             Some(48) => "[位置]".into(),
+            Some(50) => call_quote_text(content(), &refer_content),
             // app 消息按它自己的 XML 写：回复写它的文字，链接写标题，文件写文件名（#1263）
             _ => quoted_other_preview(&refer_content),
         }
@@ -232,36 +234,50 @@ pub(super) fn quote_info_of(refer: impl AsRef<str>) -> QuoteInfo {
     }
 }
 
-/// 被引用的系统消息的文字，`content` 是 `<refermsg>` 的 `<content>` 的原文（CDATA 标记和实体都在）。
-/// 撤回提示的 `replacemsg` 写着发生了什么，有它时只取它（为空时不去取 `<session>` 等其他元素的文字），其他按
-/// [`clean_system_message`]；实体与系统消息自己的文字一样，CDATA 之外的解码一次（#1554）。
-/// 提示为空时写聊天窗口给系统消息的标签「[系统消息]」，不退回到按类型写的预览：类型不是数字时那里会写出 XML（#1469）。
-fn system_quote_text(content: &str) -> String {
-    // 整个放在 CDATA 里的内容（截短的没有结尾）取里面的系统消息
+/// `<refermsg>` 的 `<content>`（`content` 是它的原文，CDATA 标记和实体都在）中被引用的消息，去掉了发送者：
+/// 整个放在 CDATA 里的取里面的，整条转义过的解开这一层。微信会截短较长的内容，没有结尾的 CDATA，
+/// 以及开头是转义过的 XML 声明或 `<element>` 的同样解开。
+fn quoted_message(content: &str, element: &str) -> String {
     let content = content.trim();
     let content = content
         .strip_prefix("<![CDATA[")
         .map(|inner| inner.strip_suffix("]]>").unwrap_or(inner))
         .filter(|inner| !inner.contains("]]>"))
         .unwrap_or(content);
-    // 微信会截短较长的被引用内容：开头是转义过的 XML 的，没有结尾也解开
     let own = strip_sender_prefix(content);
-    let own = own.trim_start();
-    let unescaped = if own.starts_with("&lt;?xml") || own.starts_with("&lt;sysmsg") {
+    let starts_xml = own
+        .trim_start()
+        .strip_prefix("&lt;")
+        .is_some_and(|name| name.starts_with("?xml") || name.starts_with(element));
+    let unescaped = if starts_xml {
         decode_html_entities_cow(content)
     } else {
         unescape_whole(content)
     };
-    let notice = strip_sender_prefix(&unescaped);
-    let text = on_one_line(&if notice.contains("<replacemsg") {
-        xml_text(&notice, "replacemsg")
-    } else {
-        clean_system_message(&notice)
-    });
+    strip_sender_prefix(&unescaped)
+}
+
+/// 被引用的系统消息的文字，与系统消息自己的相同（[`system_message_text`]），`content` 同 [`quoted_message`]。
+/// 纯文字的提示以什么标签开头都是文字（#1638）。
+/// 提示为空时写聊天窗口给系统消息的标签「[系统消息]」，不退回到按类型写的预览：类型不是数字时那里会写出 XML（#1469）。
+fn system_quote_text(content: &str) -> String {
+    let text = on_one_line(&system_message_text(&quoted_message(content, "sysmsg")));
     if text.is_empty() {
         "[系统消息]".into()
     } else {
         text
+    }
+}
+
+/// 被引用的通话的文字，与通话自己的相同（[`parse_voip_message`]），不写它的 XML（#1638）；纯文字的内容就是它，
+/// 没有内容时为「[通话]」。`content` 同 [`quoted_message`]，`refer_content` 同 [`quoted_other_preview`]。
+fn call_quote_text(content: &str, refer_content: &str) -> String {
+    let call = quoted_message(content, "voipmsg");
+    let call = call.trim_start();
+    if call.is_empty() || call.starts_with('<') {
+        on_one_line(&parse_voip_message(call))
+    } else {
+        quoted_other_preview(refer_content)
     }
 }
 
@@ -355,7 +371,7 @@ fn quoted_other_preview(refer_content: &str) -> String {
     }
 }
 
-/// 类型没有说明是文字的被引用内容 `text`：本身是 XML 的换成可读的预览，其他原样返回。
+/// 类型没有说明是什么的被引用内容 `text`：本身是 XML 的换成可读的预览，其他原样返回。
 /// `refer_content` 是它出自的 `<refermsg>` 的 `<content>`（去掉了 CDATA 标记）。
 fn text_or_xml_preview(text: String, refer_content: &str) -> String {
     if !looks_like_xml_payload(&text) {
@@ -415,14 +431,15 @@ pub fn build_quoted_reply_text(d: &QuotedDisplay) -> String {
 
 /// 消息是否为回复（文字引用）：只有 `local_type` 为 244813135921 的和 `<type>` 为 57 的 app 消息是。
 /// 图片、转发的聊天记录等也可能带 `<refermsg>`，但不是文字引用；文字里写着的 `<type>57</type>` 也不算（#1549）。
+/// 内容是系统消息的也不是（#1638）。
 pub fn is_text_quote_message_in(local_type: i64, x: &MsgXml<'_>) -> bool {
-    if local_type == 244_813_135_921 {
-        return true;
-    }
-    if is_listed_type(local_type) || super::appmsg::is_non_app_type(local_type) {
+    if is_listed_type(local_type)
+        || super::appmsg::is_non_app_type(local_type)
+        || x.readable_system_once(local_type)
+    {
         return false;
     }
-    x.app_type_twice() == "57"
+    local_type == 244_813_135_921 || x.app_type_twice() == "57"
 }
 
 #[cfg(test)]
@@ -602,15 +619,17 @@ mod tests {
         }
 
         /// 任意被引用的内容（不论类型，标签不配对的 XML 也一样，只要标题自己不是 XML）都有预览；
-        /// 除了就是文字的（类型 1），预览不是 XML。
+        /// 除了就是文字的（类型 1，以及系统消息的提示），预览不是 XML。
         #[test]
         fn any_quote_has_a_preview_that_is_not_xml(
-            ty in proptest::sample::select(&["1", "3", "34", "42", "43", "47", "48", "49", "57", "10000", "x", ""][..]),
+            ty in proptest::sample::select(
+                &["1", "3", "34", "42", "43", "47", "48", "49", "50", "57", "10000", "10002", "x", ""][..]
+            ),
             pieces in proptest::collection::vec(
                 proptest::sample::select(&[
                     "<msg>", "</msg>", "<appmsg>", "</appmsg>", "<title>t</title>", "<title/>", "</title>", "<type>6</type>",
                     "<type>57</type>", "<img md5=\"a\"/>", "<emoji/>", "<?xml version=\"1.0\"?>", "wxid_abcd:\n", "-", "：", " ",
-                    "hi", "中", "&", "<sysmsg type=\"revokemsg\">", "</sysmsg>",
+                    "hi", "中", "&", "<sysmsg type=\"revokemsg\">", "</sysmsg>", "<voipmsg type=\"x\">", "</voipmsg>",
                 ][..]),
                 0..8,
             ),
@@ -622,7 +641,7 @@ mod tests {
             );
             let d = MsgXml::new(&xml).quoted_display().cloned().unwrap();
             proptest::prop_assert!(!d.quoted_preview.trim().is_empty(), "{}", xml);
-            if ty != "1" {
+            if !matches!(ty, "1" | "10000" | "10002") {
                 proptest::prop_assert!(!looks_like_xml_payload(&d.quoted_preview), "{} from {}", d.quoted_preview, xml);
             }
         }
@@ -1037,6 +1056,68 @@ mod tests {
             let content = escaped("<img> 是什么");
             let refer = format!("{refer_type}<content>{content}</content>");
             assert_eq!(quoted(&refer).0, "[图片]", "{refer}");
+        }
+    }
+
+    /// 被引用的是系统消息时写它的提示，纯文字的提示以什么标签开头都是文字（#1638）。
+    #[test]
+    fn a_quoted_notice_is_text_whatever_it_starts_with() {
+        for said in [
+            "<img> 领取了你的红包",
+            "<msg> 加入了群聊",
+            "<appmsg 的\"邀请你加入了群聊",
+            "<emoji> 撤回了一条消息",
+            "<b> 加入了群聊",
+        ] {
+            for refer_type in ["10000", "10002"] {
+                for content in [escaped(said), format!("1@chatroom:\n{}", escaped(said))] {
+                    let refer = format!("<type>{refer_type}</type><content>{content}</content>");
+                    assert_eq!(quoted(&refer).0, said, "{refer}");
+                }
+            }
+        }
+        // 与系统消息自己的文字一样读：`<plain>`，名字里写着的元素不算
+        for (notice, said) in [
+            (
+                "<sysmsg type=\"x\"><plain>p</plain><title>t</title></sysmsg>",
+                "p",
+            ),
+            (
+                "<sysmsg type=\"revokemsg\"><revokemsg><replacemsg><![CDATA[\"<content>x</content>\" 撤回了一条消息]]>\
+                 </replacemsg></revokemsg></sysmsg>",
+                "\"<content>x</content>\" 撤回了一条消息",
+            ),
+        ] {
+            for refer_type in ["<type>10002</type>", "<type>99</type>", ""] {
+                let refer = format!("{refer_type}<content>{}</content>", escaped(notice));
+                assert_eq!(quoted(&refer).0, said, "{refer}");
+            }
+        }
+    }
+
+    /// 被引用的是通话时写通话的文字，不写它的 XML；截短的、没有内容的写「[通话]」，纯文字的就是它（#1638）。
+    #[test]
+    fn a_quoted_call_is_previewed_as_a_call() {
+        let call =
+            "<voipmsg type=\"VoIPBubbleMsg\"><VoIPBubbleMsg><msg><![CDATA[通话时长 01:23]]></msg>\
+                    <room_type>1</room_type></VoIPBubbleMsg></voipmsg>";
+        for (content, said) in [
+            (escaped(call), "[语音通话] 01:23"),
+            (format!("wxid_bob:\n{}", escaped(call)), "[语音通话] 01:23"),
+            (call.to_string(), "[语音通话] 01:23"),
+            (
+                escaped(&format!("<?xml version=\"1.0\"?>{call}")),
+                "[语音通话] 01:23",
+            ),
+            (
+                escaped("<voipmsg type=\"VoIPBubbleMsg\"><VoIPBubbleMsg><msg><![CDATA[通话"),
+                "[通话]",
+            ),
+            (String::new(), "[通话]"),
+            ("通话时长 01:23".into(), "通话时长 01:23"),
+        ] {
+            let refer = format!("<type>50</type><content>{content}</content>");
+            assert_eq!(quoted(&refer).0, said, "{refer}");
         }
     }
 

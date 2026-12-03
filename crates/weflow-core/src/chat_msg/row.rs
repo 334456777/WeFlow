@@ -128,8 +128,9 @@ fn chat_message(
         ..Default::default()
     };
     let x = MsgXml::new(&content);
-    // 8589934592049 即 `(2000 << 32) | 49`，存成组合类型的转账
-    if (local_type == 49 || local_type == 8589934592049) && !content.is_empty() {
+    // 8589934592049 即 `(2000 << 32) | 49`，存成组合类型的转账；内容是系统消息的不是 app 消息（#1638）
+    let is_app = (local_type == 49 || local_type == 8589934592049) && !content.is_empty();
+    if is_app && !x.readable_system_once(local_type) {
         fill_app_message(&mut m, &x);
     } else {
         fill_by_local_type(&mut m, &x, packed_info);
@@ -180,7 +181,7 @@ fn fill_by_local_type(m: &mut ChatMessage, x: &MsgXml<'_>, packed_info: Option<&
         34 if has_content => m.voice_duration_seconds = voice_seconds(x.own()),
         42 if has_content => fill_card(m, x.once()),
         48 if has_content => fill_location_message(m, x.own()),
-        QUOTE => fill_quote(m, x),
+        QUOTE if !x.readable_system_once(QUOTE) => fill_quote(m, x),
         _ => {}
     }
     // 回复某条消息的图片、语音、视频、表情或位置：被引用的内容，与导出写的预览相同（#1263）。

@@ -18,6 +18,8 @@ pub(crate) mod row;
 pub(crate) mod shape;
 pub(crate) mod system;
 pub mod time;
+#[cfg(test)]
+mod told_tests;
 pub mod transfer;
 pub(crate) mod xml;
 
@@ -30,7 +32,7 @@ use media::{
 };
 use quote::build_quoted_reply_text;
 use row::unsigned_token;
-use system::{clean_system_message, parse_voip_message, pat_text, recaller, Recaller};
+use system::{parse_voip_message, pat_text, recaller, system_message_text, Recaller};
 use time::{normalize_timestamp_seconds, parse_compact_datetime};
 use transfer::{is_same_wxid, transfer_text};
 use xml::{
@@ -222,6 +224,11 @@ fn note_text(x: &MsgXml<'_>, title: &str) -> String {
     }
 }
 
+/// 内容是 `content` 的消息是否是系统消息，与导出的类型名相同：类型是系统消息的、内容是系统消息的，以及拍一拍。
+pub fn is_system_message(content: &str, local_type: i64) -> bool {
+    kind::is_system_message_in(local_type, &MsgXml::new(content))
+}
+
 /// 消息的文字：各格式导出的文字和命令 API 的消息（[`crate::contract::MessageView`]）都在它的基础上写。
 /// 没有可写的文字时为 `None`。
 pub fn parse_message_content(
@@ -265,7 +272,8 @@ pub fn parse_message_content_in(
         47 => Some(format_emoji_semantic_text(emoji_caption)),
         48 => Some(location_text(x.own())),
         50 => Some(parse_voip_message(content)),
-        t if kind::is_system_type(t) => Some(clean_system_message(content)),
+        // 类型是系统消息的，以及内容是系统消息的 app 消息和不认识的类型（#1638）
+        t if x.readable_system_once(t) => Some(system_message_text(content)),
         // 拍一拍的标题带转义的实体：与聊天窗口一样由 `pat_text` 先解码整条内容的实体，再取 `<title>`（#1196）
         266287972401 => Some(pat_text(content)),
         244813135921 => match x.quoted_display() {
@@ -282,7 +290,7 @@ pub fn parse_message_content_in(
         // app 消息：不论 `local_type` 是否在高位保存 `<type>`（微信 4 存为 `(<type> << 32) | 49`），文字都相同（#1180）
         l if l & 0xFFFF_FFFF == 49 => Some(app_text()),
         l => match kind::told_by_content(l, x) {
-            Told::System => Some(clean_system_message(content)),
+            Told::System => Some(system_message_text(content)),
             Told::App => Some(app_text()),
             Told::Other => other_message_text_as(x, TextForm::Full),
         },
@@ -299,9 +307,9 @@ pub(crate) enum TextForm {
 }
 
 /// app 消息的文字。种类（[`appmsg::app_message_kind_in`]）为 `location` 时写 `[位置] <地点>`；其余按它自己的
-/// `<type>` 在 [`appmsg::app_type`] 表中的那一行写，用那一行的标签，`<type>` 不在表中时按种类在表中的那一行；
-/// `<type>` 和种类在表中都没有对应的行时写标题，没有标题时为 `[消息]`。
-/// 聊天窗口和导出都读它，聊天窗口用 [`TextForm::Line`]（#1263）。
+/// `<type>` 在 [`appmsg::app_type`] 表中的那一行写，用那一行的标签；`<type>` 不在表中时按种类在表中的那一行，
+/// 再没有时按 `local_type` 保存的 `<type>` 的那一行，与类型名相同（#1638）。
+/// 表中都没有对应的行时写标题，没有标题时为 `[消息]`。聊天窗口和导出都读它，聊天窗口用 [`TextForm::Line`]（#1263）。
 pub(crate) fn app_message_text_as(
     x: &MsgXml<'_>,
     local_type: i64,
@@ -352,11 +360,16 @@ fn app_row_text_as(
     if kind == Some("location") {
         return Some(format!("[位置] {}", appmsg::location_label(own)));
     }
-    let (ty, row) = match appmsg::own_row(x) {
+    let of_kind = || {
+        let ty = kind.and_then(appmsg::type_of_kind)?;
+        Some((ty, appmsg::app_type(ty)?))
+    };
+    let kept;
+    let (ty, row) = match appmsg::own_row(x).or_else(of_kind) {
         Some(row) => row,
         None => {
-            let ty = kind.and_then(appmsg::type_of_kind)?;
-            (ty, appmsg::app_type(ty)?)
+            kept = appmsg::type_kept_in(local_type)?.to_string();
+            (kept.as_str(), appmsg::app_type(&kept)?)
         }
     };
     let title = xml_text(own, "title");

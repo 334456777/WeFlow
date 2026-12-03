@@ -88,12 +88,13 @@ export function PlayBadge({ size }: { size: number }) {
 /** 整个页面同时只播放一段语音。 */
 let playing: { audio: HTMLAudioElement; stop(): void } | null = null;
 
-/** 语音消息的气泡，按下时播放在服务端解码的语音。 */
+/** 语音消息的气泡，按下时播放在服务端解码的语音；消息没有时长时不显示时长。 */
 export function Voice({ sessionId, message, className = 'message-bubble voice-bubble' }: { sessionId: string; message: ParsedMessage; className?: string }) {
   const [state, setState] = useState<'idle' | 'loading' | 'playing' | 'error'>('idle');
   const audio = useRef<HTMLAudioElement | null>(null);
   useEffect(() => () => { audio.current?.pause(); }, []);
-  const seconds = message.voiceDurationSeconds ?? 0;
+  const seconds = message.voiceDurationSeconds;
+  const duration = seconds === undefined ? '' : formatDuration(seconds);
   const toggle = () => {
     if (state === 'playing' || state === 'loading') { audio.current?.pause(); setState('idle'); return; }
     playing?.stop();
@@ -110,11 +111,14 @@ export function Voice({ sessionId, message, className = 'message-bubble voice-bu
     sound.play().catch(() => setState('error'));
   };
   // 语音越长，气泡越长（最长 220px）。
-  const width = Math.min(220, 72 + seconds * 4);
-  return <button type="button" className={className + ' ' + state} style={className.includes('voice-bubble') ? { width } : undefined} onClick={toggle}
-    aria-label={state === 'playing' ? t('暂停语音，{duration}', { duration: formatDuration(seconds) }) : t('播放语音，{duration}', { duration: formatDuration(seconds) })}>
+  const width = Math.min(220, 72 + (seconds ?? 0) * 4);
+  const label = state === 'playing'
+    ? duration ? t('暂停语音，{duration}', { duration }) : t('暂停语音')
+    : duration ? t('播放语音，{duration}', { duration }) : t('播放语音');
+  const words = state === 'error' ? t('无法播放') : duration;
+  return <button type="button" className={className + ' ' + state} style={className.includes('voice-bubble') ? { width } : undefined} onClick={toggle} aria-label={label}>
     {state === 'error' ? <Warning size={16} /> : state === 'playing' ? <Pause size={16} weight="fill" /> : <Play size={16} weight="fill" />}
     <span className="voice-wave" aria-hidden="true" />
-    <span className="num">{state === 'error' ? t('无法播放') : formatDuration(seconds)}</span>
+    {words && <span className="num">{words}</span>}
   </button>;
 }

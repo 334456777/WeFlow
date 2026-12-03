@@ -6,8 +6,10 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::chat_msg::ChatMessage;
-use crate::message::appmsg::app_message_kind;
-use crate::message::{parse_message_content, ExportMsg};
+use crate::message::appmsg::app_message_kind_in;
+use crate::message::media::voice_seconds;
+use crate::message::xml::MsgXml;
+use crate::message::{parse_message_content_in, ExportMsg};
 
 /// 聊天窗口显示的一条消息（带 `parsed` 的 `chat messages`、`chat message` 和 `chat search`）。
 #[derive(Clone, Debug, Serialize, JsonSchema)]
@@ -156,6 +158,9 @@ pub struct MessageView {
     /// 视频的 MD5，视频文件以它命名，与解析过的消息的 `videoMd5` 相同。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub video_md5: Option<String>,
+    /// 语音的时长，四舍五入到秒，与解析过的消息的 `voiceDurationSeconds` 相同；没有写明时长的和不是语音的省略。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub voice_duration_seconds: Option<i64>,
     /// 表情的 MD5。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub emoji_md5: Option<String>,
@@ -198,14 +203,16 @@ pub struct MessageView {
 impl MessageView {
     /// 把 `m` 写成查询命令列出的样子；`my_wxid` 是账号的 wxid，文字中与账号有关的部分（如转账的方向）按它来写。
     pub fn of(m: &ExportMsg, my_wxid: &str) -> Self {
-        let text = parse_message_content(
-            &m.content,
+        let x = MsgXml::of_export(m);
+        let text = parse_message_content_in(
+            &x,
             m.local_type,
             Some(my_wxid),
             Some(&m.sender_username),
             m.emoji_caption.as_deref(),
         );
-        let app_msg_kind = app_message_kind(&m.content, m.local_type).map(String::from);
+        let app_msg_kind = app_message_kind_in(&x, m.local_type).map(String::from);
+        let is_voice = m.local_type == 34;
         Self {
             local_id: m.local_id,
             server_id: m
@@ -221,6 +228,7 @@ impl MessageView {
             image_md5: m.image_md5.clone(),
             image_dat_name: m.image_dat_name.clone(),
             video_md5: m.video_md5.clone(),
+            voice_duration_seconds: is_voice.then(|| voice_seconds(x.own())).flatten(),
             emoji_md5: m.emoji_md5.clone(),
             emoji_cdn_url: m.emoji_cdn_url.clone(),
             xml_type: m.xml_type.clone(),

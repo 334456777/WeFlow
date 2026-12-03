@@ -365,6 +365,73 @@ fn only_the_files_among_resources_have_an_app_kind() {
     );
 }
 
+/// 列出的语音带着时长，与聊天窗口的相同，不论它的 XML 怎样写；没有写明时长的和别的消息没有这一项（#1628）。
+#[test]
+fn a_listed_voice_says_how_long_it_is() {
+    let voices = [
+        ("<msg><voicemsg voicelength=\"4200\"/></msg>", Some(4)),
+        (
+            "<msg><voicemsg length='5120' voicelength = '60000'/></msg>",
+            Some(60),
+        ),
+        ("<msg><voicemsg voicelength=\"300\"/></msg>", Some(1)),
+        (
+            "&lt;msg&gt;&lt;voicemsg voicelength=&quot;3500&quot;/&gt;&lt;/msg&gt;",
+            Some(4),
+        ),
+        (
+            "<msg><voicemsg xvoicelength=\"9000\" voicelength=\"2000\"/></msg>",
+            Some(2),
+        ),
+        ("<msg><voicemsg length=\"5120\"/></msg>", None),
+        ("", None),
+    ];
+    let (_root, hub, _f) = common::custom_hub("chat-voice-seconds", |f| {
+        f.session_db(&[session("wxid_bob")]);
+        let mut messages: Vec<MsgSpec> = voices
+            .iter()
+            .zip(1..)
+            .map(|((xml, _), id)| MsgSpec::text(id, "wxid_bob", T0 - id, xml).of_type(34))
+            .collect();
+        // 不是语音的，内容里写着时长也没有
+        messages.push(
+            MsgSpec::text(
+                8,
+                "wxid_bob",
+                T0 - 8,
+                "<msg><videomsg/><voicemsg voicelength=\"9000\"/></msg>",
+            )
+            .of_type(43),
+        );
+        f.message_shard(0, &[("wxid_bob", messages)]);
+    });
+    let seconds =
+        |m: &serde_json::Value| m.get("voiceDurationSeconds").map(|s| s.as_i64().unwrap());
+    let want: Vec<Option<i64>> = voices.iter().map(|(_, seconds)| *seconds).collect();
+
+    let listed = hub
+        .chat_resources(&ResourceQuery {
+            limit: 100,
+            ..Default::default()
+        })
+        .unwrap();
+    let listed: Vec<Option<i64>> = listed["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(seconds)
+        .collect();
+    assert_eq!(listed, [&want[..], &[None]].concat());
+    let voices = serde_json::to_value(hub.chat_all_voices("wxid_bob").unwrap()).unwrap();
+    let listed: Vec<Option<i64>> = voices["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(seconds)
+        .collect();
+    assert_eq!(listed, want);
+}
+
 #[test]
 fn group_hint_roundtrip_and_transfer_names() {
     let (_root, hub) = common::mock_hub("chat-hint");

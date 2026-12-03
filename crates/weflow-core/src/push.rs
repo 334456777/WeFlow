@@ -13,7 +13,7 @@ use crate::error::{AppError, AppResult};
 use crate::insight::fill;
 use crate::locale::tr;
 use crate::message::kind::{is_system_type, SYSTEM_ROW};
-use crate::message::system::{is_recall, recaller, tells_of_recall, Recaller};
+use crate::message::system::{is_recall, notice_value, recaller, tells_of_recall, Recaller};
 use crate::message::transfer::is_same_wxid;
 use crate::message::xml::rx;
 use crate::read_failures::{or_absent, ReadFailures};
@@ -172,25 +172,6 @@ fn normalize_id_token(value: &str) -> String {
     }
 }
 
-/// `xml`（先解开实体转义）中第一个 `<tag>` 元素的文字，去掉 CDATA 标记和首尾空白；没有时为空。
-fn push_xml_value(xml: &str, tag: &str) -> String {
-    let decoded = xml
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&apos;", "'")
-        .replace("&amp;", "&");
-    let re = rx(&format!(r"(?is)<{0}>(.*?)</{0}>", regex::escape(tag)));
-    re.captures(&decoded)
-        .map(|c| {
-            c[1].replace("<![CDATA[", "")
-                .replace("]]>", "")
-                .trim()
-                .to_string()
-        })
-        .unwrap_or_default()
-}
-
 /// `m` 是否是撤回的提示（[`is_recall`]）。只可能是微信的系统消息，只是提到撤回的文字或引用回复不算（#1146）。
 fn is_revoke_system_message(m: &ChatMessage) -> bool {
     is_system_type(m.local_type) && is_recall(&m.raw_content)
@@ -221,17 +202,12 @@ fn server_id_token(m: &ChatMessage) -> String {
     normalize_id_token(&m.server_id.to_string())
 }
 
-/// 撤回提示 `m` 在 XML 中写的被撤回消息的 ID；没有写时为 `None`。
+/// 撤回提示 `m` 在 XML 中写的被撤回消息的 ID（[`notice_value`]）；没有写时为 `None`。
 /// 提示自己的服务器 ID 不算：用它去找会找到别的消息（#1146）。
 fn extract_revoked_message_id(m: &ChatMessage) -> Option<String> {
-    let content = if !m.raw_content.is_empty() {
-        &m.raw_content
-    } else {
-        &m.parsed_content
-    };
     ["newmsgid", "msgid", "oldmsgid", "svrid"]
         .into_iter()
-        .map(|tag| normalize_id_token(&push_xml_value(content, tag)))
+        .map(|element| normalize_id_token(&notice_value(&m.raw_content, element)))
         .find(|c| !c.is_empty())
 }
 
@@ -1254,6 +1230,33 @@ mod tests {
         // 只按 ID 找：别的 ID 和空的 ID 都不拿之前最近的一条对方消息顶替（#1358）
         assert!(PushEngine::find_revoked_in(&m, "556").is_none());
         assert!(PushEngine::find_revoked_in(&m, "").is_none());
+    }
+
+    /// 名字里写着的 ID 不是被撤回消息的：提示是纯文字的、写在 CDATA 里的都一样（#1638）。
+    #[test]
+    fn an_id_a_name_mentions_is_not_of_the_recalled_message() {
+        for (xml, id) in [
+            ("\"<newmsgid>555</newmsgid>\" 撤回了一条消息", None),
+            ("\"&lt;msgid&gt;555&lt;/msgid&gt;\" 撤回了一条消息", None),
+            (
+                "<sysmsg type=\"revokemsg\"><revokemsg><content><![CDATA[\"<newmsgid>555</newmsgid>\" 撤回了一条消息]]>\
+                 </content></revokemsg></sysmsg>",
+                None,
+            ),
+            (
+                "<revokemsg><content>\"&lt;newmsgid&gt;555&lt;/newmsgid&gt;\" 撤回了一条消息</content></revokemsg>",
+                None,
+            ),
+            (
+                "1@chatroom:\n<sysmsg type=\"revokemsg\"><revokemsg><replacemsg><![CDATA[\"<newmsgid>555</newmsgid>\" \
+                 撤回了一条消息]]></replacemsg><msgid><![CDATA[7]]></msgid></revokemsg></sysmsg>",
+                Some("7"),
+            ),
+        ] {
+            let notice = msg(vec![row(9, 100, 10002, xml)]).remove(0);
+            assert!(is_revoke_system_message(&notice), "{xml}");
+            assert_eq!(extract_revoked_message_id(&notice).as_deref(), id, "{xml}");
+        }
     }
 
     #[test]

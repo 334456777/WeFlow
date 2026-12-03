@@ -3,7 +3,7 @@
 use super::{opt, quote_of};
 use crate::api::js_parse_int;
 use crate::message::appmsg::{kind_by_keywords, kind_of_app_type, location_label};
-use crate::message::media::coordinates;
+use crate::message::media::{coordinates, file_md5};
 use crate::message::xml::{rx, xml_attr_text, xml_text, MsgXml};
 
 /// app 消息（类型 49）和其他几种消息的 XML 中的信息，取聊天窗口显示的那些。只输出找到的字段。
@@ -241,7 +241,7 @@ fn fill_file(r: &mut Type49Info, x: &AppXml<'_>) {
         let ext = rx(r"\.([^.]+)$").captures(name.as_deref()?)?;
         Some(ext[1].to_string())
     });
-    r.file_md5 = x.first(&["md5", "filemd5"]).map(|md5| md5.to_lowercase());
+    r.file_md5 = file_md5(x.0);
     r.file_name.clone_from(&name);
     r.link_title = name;
 }

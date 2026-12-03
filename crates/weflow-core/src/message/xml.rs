@@ -205,6 +205,8 @@ pub struct MsgXml<'a> {
     once: std::cell::OnceCell<std::borrow::Cow<'a, str>>,
     /// 消息自己的 XML；与 `once` 相同时为 `None`。
     own: std::cell::OnceCell<Option<String>>,
+    /// 是否带自己的 `<sysmsg>`（[`has_sysmsg`]）。
+    sysmsg: std::cell::OnceCell<bool>,
     app_type: std::cell::OnceCell<String>,
     /// `<refermsg>` 块。
     refer: std::cell::OnceCell<Option<String>>,
@@ -228,6 +230,7 @@ impl<'a> MsgXml<'a> {
             content,
             once: Default::default(),
             own: Default::default(),
+            sysmsg: Default::default(),
             app_type: Default::default(),
             refer: Default::default(),
             quote: Default::default(),
@@ -276,10 +279,11 @@ impl<'a> MsgXml<'a> {
     }
 
     /// 消息是否为文字可读的系统消息：类型是系统消息（[`is_system_type`](super::kind::is_system_type)），
-    /// 或者类型不在类型表中（`is_listed_type`）而内容在发送者之后有自己的 `<sysmsg>`。
+    /// 或者类型不在类型表中（`is_listed_type`）而内容是带自己的 `<sysmsg>` 的 XML（`has_sysmsg`）。
     pub fn readable_system_once(&self, local_type: i64) -> bool {
         super::kind::is_system_type(local_type)
-            || (!super::kind::is_listed_type(local_type) && has_sysmsg(self.once()))
+            || (!super::kind::is_listed_type(local_type)
+                && *self.sysmsg.get_or_init(|| has_sysmsg(self.once())))
     }
 
     /// 消息自己的 `<refermsg>` 块，不是聊天记录的条目里的；原文中没有 `refermsg` 这个词就没有
@@ -880,7 +884,10 @@ mod tests {
 
         pub fn is_readable_system_message(content: &str) -> bool {
             let normalized = normalize_app_message_content(content);
-            rx(r"(?i)<sysmsg\b").is_match(&own_xml(&strip_sender_prefix(&normalized)))
+            let own = strip_sender_prefix(&normalized);
+            let own = own_xml(&own);
+            let markup = rx(r"(?is)<!\[CDATA\[.*?\]\]>").replace_all(&own, "");
+            rx(r"^\s*<").is_match(&own) && rx(r"(?i)<sysmsg\b").is_match(&markup)
         }
 
         pub fn sysmsg_body(content: &str) -> Option<String> {

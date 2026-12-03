@@ -6,7 +6,7 @@ import { reasonOf, thumbFailure, videoPlays, Voice } from './MessageMedia';
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); setToken(null); });
 
-const voice = (localId: number, seconds: number): ParsedMessage =>
+const voice = (localId: number, seconds?: number): ParsedMessage =>
   ({ _cursor: 'c' + localId, localId, serverId: '71000' + localId, localType: 34, createTime: 1_792_400_000 + localId, isSend: 0, senderUsername: 'wxid_lin', parsedContent: '[语音]', voiceDurationSeconds: seconds }) as ParsedMessage;
 
 /** 浏览器的 `Audio`：记下每段声音的地址和是否在播放；`refuse` 时 `play()` 被拒绝（如浏览器不许自动播放）。 */
@@ -43,6 +43,18 @@ describe('a voice message (#198)', () => {
     expect(button(/6″$/).classList.contains('loading')).toBe(true);
     act(() => sounds[0].element.onplaying?.());
     expect(button(/^暂停语音，6″$/).classList.contains('playing')).toBe(true);
+  });
+
+  it('shows no duration for a voice without one', () => {
+    const sounds = audio();
+    render(<Voice sessionId="wxid_lin" message={voice(1)} />);
+    expect(button(/^播放语音$/).textContent).toBe('');
+    expect(button(/^播放语音$/).style.width).toBe('72px');
+    fireEvent.click(button(/^播放语音$/));
+    act(() => sounds[0].element.onplaying?.());
+    expect(button(/^暂停语音$/).textContent).toBe('');
+    act(() => sounds[0].element.onerror?.());
+    expect(button(/^播放语音$/).textContent).toBe('无法播放');
   });
 
   it('plays one voice at a time across the page', () => {

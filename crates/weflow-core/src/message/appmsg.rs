@@ -102,14 +102,16 @@ pub(crate) fn is_known_app_type(xml_type: i64) -> bool {
     xml_type == GIFT || app_type(&xml_type).is_some()
 }
 
-/// `local_type` 在低 32 位之上保存的 `<type>` 在表中的那一行（微信 4 把 app 消息存为 `(<type> << 32) | 49`），
-/// 供只按 `local_type` 判断的地方用（#1263）；没有保存 `<type>` 的（49 本身、不是 app 消息的）和表中没有的为 `None`。
+/// `local_type` 在低 32 位之上保存的 `<type>`（微信 4 把 app 消息存为 `(<type> << 32) | 49`）；
+/// 没有保存 `<type>` 的（49 本身、不是 app 消息的）为 `None`。
+pub(crate) fn type_kept_in(local_type: i64) -> Option<i64> {
+    Some(local_type >> 32).filter(|kept| local_type & 0xFFFF_FFFF == 49 && *kept != 0)
+}
+
+/// `local_type` 保存的 `<type>`（[`type_kept_in`]）在表中的那一行，供只按 `local_type` 判断的地方用（#1263）；
+/// 没有保存 `<type>` 的和表中没有的为 `None`。
 pub(crate) fn row_kept_in(local_type: i64) -> Option<AppType> {
-    let kept = local_type >> 32;
-    if local_type & 0xFFFF_FFFF != 49 || kept == 0 {
-        return None;
-    }
-    app_type(&kept.to_string())
+    app_type(&type_kept_in(local_type)?.to_string())
 }
 
 /// 种类为 `kind` 的类型在表中的那一行（[`type_of_kind`]），用于种类由 XML 而不是 `<type>` 判出的消息；
@@ -298,13 +300,14 @@ fn put_quote(meta: &mut Map<String, Value>, x: &MsgXml<'_>) {
 }
 
 /// [`extract_arkme_app_message_meta_in`] 对 app 消息的第一步：判出种类；消息完全没有 app 消息的元数据时为 `None`，
-/// 类型表中的类型（[`is_listed_type`]）、[`is_non_app_type`] 的消息，以及内容是系统消息的不认识的类型就没有。
+/// 类型表中的类型（[`is_listed_type`]）、[`is_non_app_type`] 的消息，以及内容是系统消息的就没有（#1593、#1638）。
 /// 这里判出的种类是 app 消息唯一的种类，聊天窗口、命令 API 和导出都读它（#1263）。
 fn classify_app_message(x: &MsgXml<'_>, local_type: i64) -> Option<AppMessageClass> {
-    if x.content().is_empty() || is_listed_type(local_type) || is_non_app_type(local_type) {
-        return None;
-    }
-    if local_type & 0xFFFF_FFFF != 49 && x.readable_system_once(local_type) {
+    if x.content().is_empty()
+        || is_listed_type(local_type)
+        || is_non_app_type(local_type)
+        || x.readable_system_once(local_type)
+    {
         return None;
     }
     let own = x.own();

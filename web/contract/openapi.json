@@ -5092,6 +5092,11 @@
             "type": "string",
             "description": "视频的 MD5，视频文件以它命名，与解析过的消息的 `videoMd5` 相同。"
           },
+          "voiceDurationSeconds": {
+            "type": "integer",
+            "format": "int64",
+            "description": "语音的时长，四舍五入到秒，与解析过的消息的 `voiceDurationSeconds` 相同；没有写明时长的和不是语音的省略。"
+          },
           "emojiMd5": {
             "type": "string",
             "description": "表情的 MD5。"
@@ -5317,6 +5322,11 @@
           "videoMd5": {
             "type": "string",
             "description": "视频的 MD5，视频文件以它命名，与解析过的消息的 `videoMd5` 相同。"
+          },
+          "voiceDurationSeconds": {
+            "type": "integer",
+            "format": "int64",
+            "description": "语音的时长，四舍五入到秒，与解析过的消息的 `voiceDurationSeconds` 相同；没有写明时长的和不是语音的省略。"
           },
           "emojiMd5": {
             "type": "string",
@@ -10069,6 +10079,11 @@
           "videoMd5": {
             "type": "string",
             "description": "视频的 MD5，视频文件以它命名，与解析过的消息的 `videoMd5` 相同。"
+          },
+          "voiceDurationSeconds": {
+            "type": "integer",
+            "format": "int64",
+            "description": "语音的时长，四舍五入到秒，与解析过的消息的 `voiceDurationSeconds` 相同；没有写明时长的和不是语音的省略。"
           },
           "emojiMd5": {
             "type": "string",

@@ -7,7 +7,7 @@ import type { ReactNode, RefObject } from 'react';
 import { ArrowSquareOut, CaretDown, ChatsCircle, CircleNotch, FilePdf, FileText, MagnifyingGlass, Warning, X } from '@phosphor-icons/react';
 import { apiReason } from '../api/client';
 import type { ChatSession } from '../api/chat';
-import { listResources, voiceSeconds, type Resource, type ResourceQuery, type ResourceType } from '../api/details';
+import { listResources, type Resource, type ResourceQuery, type ResourceType } from '../api/details';
 import { mediaUrl, type ParsedMessage } from '../api/messages';
 import { Avatar } from '../Avatar';
 import { DateRange } from '../calendar/DateRange';
@@ -92,7 +92,7 @@ function usePages(query: ResourceQuery): [Pages, () => void, () => void] {
   return [state, more, () => setRound(r => r + 1)];
 }
 
-const asMessage = (item: Resource) => ({ ...item, voiceDurationSeconds: voiceSeconds(item) }) as unknown as ParsedMessage;
+const asMessage = (item: Resource) => item as unknown as ParsedMessage;
 const sessionOf = (item: Resource) => item.sessionId ?? '';
 const nameOf = (item: Resource) => item.sessionDisplayName || item.sessionId || '';
 const day = (seconds: number) => new Date(seconds * 1000).toLocaleDateString(locale(), { year: 'numeric', month: 'numeric', day: 'numeric' });
