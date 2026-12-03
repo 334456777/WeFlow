@@ -7,8 +7,9 @@
 use std::fs::File;
 use std::path::Path;
 
-use super::{main_stamp, read_at, sibling, wal_index};
-use super::{CipherFile, MainStamp, ShmState, WalHead, PAGE_SIZE};
+use super::stamp::{main_stamp, MainStamp};
+use super::{read_at, sibling, wal_index};
+use super::{CipherFile, ShmState, WalHead, PAGE_SIZE};
 
 /// 快照上的一次读取失败。
 #[derive(Debug)]

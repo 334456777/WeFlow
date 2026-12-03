@@ -5,7 +5,7 @@ use std::fs::{self, File};
 use std::io::{self, ErrorKind, Read};
 use std::path::{Path, PathBuf};
 
-use super::{held_stamp, MainStamp};
+use super::stamp::{held_stamp, MainStamp};
 use crate::shared_file::SharedFile;
 
 /// WAL 头的字节数。
