@@ -18,6 +18,7 @@ use crate::contract::{
 };
 use crate::error::{AppError, AppResult};
 use crate::num::{count_i64, i64_f64, saturating_i32};
+use crate::owner::Owner;
 use crate::services::identity::read_or_absent;
 use crate::services::{normalize_range, ServiceHub};
 use extras::{annual_extras, reply_speed};
@@ -26,12 +27,6 @@ mod extras;
 
 fn round1(v: f64) -> f64 {
     (v * 10.0).round() / 10.0
-}
-
-/// 报告的账号：名称（[`ServiceHub::own_account_name`]）和裸 wxid。
-struct Owner {
-    name: String,
-    wxid: String,
 }
 
 /// 联系人的显示名和头像（[`ServiceHub::report_contacts`]）。
@@ -72,8 +67,7 @@ impl ServiceHub {
     pub fn report_annual(&self, year: i32) -> AppResult<AnnualReport> {
         let year = checked_year(year)?;
         self.emit_progress("annual-report", "connecting…", 5, 100);
-        let (wcdb, wxid, name) = self.report_connect()?;
-        let owner = Owner { name, wxid };
+        let (wcdb, owner) = self.report_connect()?;
         // 报告依次读会话、消息、朋友圈和联系人
         wcdb.prefetch(&[
             Databases::Sessions,
@@ -82,7 +76,7 @@ impl ServiceHub {
             Databases::Contacts,
         ])
         .map_err(AppError::from_native)?;
-        let sessions = self.report_private_sessions(&wcdb, &owner.name)?;
+        let sessions = self.report_private_sessions(&wcdb, owner.name())?;
         if sessions.is_empty() {
             return Err(AppError::runtime("no message sessions found"));
         }
@@ -189,7 +183,7 @@ impl ServiceHub {
         if !is_all || stats.as_ref().is_some_and(|s| s.total_posts > 0) {
             return Ok(stats);
         }
-        let own = read_or_absent(wcdb.sns_export_stats(Some(&owner.name)).map(Some))?;
+        let own = read_or_absent(wcdb.sns_export_stats(Some(owner.name())).map(Some))?;
         let Some(own) = own else {
             return Ok(stats);
         };
@@ -335,10 +329,10 @@ impl ServiceHub {
 /// # Errors
 /// 读不出联系人时返回数据库层的错误。
 fn self_avatar(wcdb: &Wcdb, owner: &Owner) -> AppResult<Option<String>> {
-    let mut avatars = read_or_absent(wcdb.avatar_urls(&[&owner.name, &owner.wxid]))?;
+    let mut avatars = read_or_absent(wcdb.avatar_urls(&[owner.name(), owner.wxid()]))?;
     Ok(avatars
-        .remove(&owner.name)
-        .or_else(|| avatars.remove(&owner.wxid)))
+        .remove(owner.name())
+        .or_else(|| avatars.remove(owner.wxid())))
 }
 
 /// 消息最多的一天和它的消息数；几天一样多时取最早的，没有消息时为 `None`。

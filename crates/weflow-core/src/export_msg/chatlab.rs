@@ -10,7 +10,6 @@ use serde::Serialize;
 #[cfg(test)]
 use serde_json::Value;
 
-use crate::config::names_account;
 use crate::message::forward::RecordKind;
 use crate::message::kind::convert_message_type_in;
 use crate::message::link::LinkStyle;
@@ -130,10 +129,10 @@ impl Exporter<'_, '_> {
         if !self.session.is_group {
             return members;
         }
-        let raw = self.raw_my_wxid.clone();
-        let my = self.my_wxid.clone();
+        let raw = self.owner.name().to_string();
+        let my = self.owner.wxid().to_string();
         for m in &mut members {
-            let extra: Vec<&str> = if names_account(&raw, &m.platform_id) {
+            let extra: Vec<&str> = if self.owner.is(&m.platform_id) {
                 vec![raw.as_str(), my.as_str()]
             } else {
                 Vec::new()

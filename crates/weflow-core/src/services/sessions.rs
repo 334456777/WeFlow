@@ -12,10 +12,10 @@ use super::identity::read_or_absent;
 use super::session_kind::{is_official, session_kind, SessionKind, NOT_FRIENDS};
 use super::*;
 use crate::chat_msg::{self, ChatMessage};
-use crate::config::names_account;
 use crate::contract::{Contact, ContactKind, Session};
 use crate::read_failures::or_absent;
 use crate::sync::MutexExt;
+use weflow_native::db::names_account;
 use weflow_native::stats::TableStats;
 use weflow_native::wcdb::Databases;
 

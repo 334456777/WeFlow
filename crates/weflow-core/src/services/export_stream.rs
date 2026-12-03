@@ -259,11 +259,6 @@ impl PageSource<'_> {
         let fetch = t.elapsed();
         let scanned = rows.len();
         let (start, end) = (self.req.start, self.req.end);
-        let sender = self
-            .opts
-            .sender_filter
-            .map(str::trim)
-            .filter(|f| !f.is_empty());
         let rows: Vec<MsgRow> = rows
             .into_iter()
             .filter(|m| {
@@ -271,18 +266,7 @@ impl PageSource<'_> {
                 start.is_none_or(|s| ts >= s) && end.is_none_or(|e| ts <= e)
             })
             // 解析前先去掉其他发送者的行
-            .filter(|row| {
-                sender.is_none_or(|f| {
-                    crate::message::transfer::is_same_wxid(
-                        &crate::message::msg_row_sender(
-                            row,
-                            self.opts.session_id,
-                            self.opts.my_wxid,
-                        ),
-                        f,
-                    )
-                })
-            })
+            .filter(|row| self.opts.takes_sender_of(row))
             .collect();
         let mut msgs = crate::message::collect_rows(rows, self.opts);
         if msgs.iter().any(is_sticker) {
@@ -747,7 +731,7 @@ mod tests {
             };
             let opts = CollectOptions {
                 session_id: "wxid_bob",
-                my_wxid: "wxid_me",
+                owner: &"wxid_me".into(),
                 start: None,
                 end: None,
                 sender_filter: None,
@@ -829,7 +813,7 @@ mod tests {
         };
         let opts = CollectOptions {
             session_id: "wxid_bob",
-            my_wxid: "wxid_me",
+            owner: &"wxid_me".into(),
             start: None,
             end: None,
             sender_filter: None,

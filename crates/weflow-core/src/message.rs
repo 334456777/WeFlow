@@ -34,11 +34,13 @@ use quote::build_quoted_reply_text;
 use row::unsigned_token;
 use system::{parse_voip_message, pat_text, recaller, system_message_text, Recaller};
 use time::{normalize_timestamp_seconds, parse_compact_datetime};
-use transfer::{is_same_wxid, transfer_text};
+use transfer::transfer_text;
 use xml::{
     decode_html_entities, decode_html_entities_cow, extract_xml_value, rx, strip_sender_line,
     strip_sender_prefix, without_quoted, xml_text, MsgXml,
 };
+
+use crate::owner::{same_wxid, Owner};
 
 // ───────────────────────────── 导出的消息 ─────────────────────────────
 
@@ -234,14 +236,14 @@ pub fn is_system_message(content: &str, local_type: i64) -> bool {
 pub fn parse_message_content(
     content: &str,
     local_type: i64,
-    my_wxid: Option<&str>,
+    owner: Option<&Owner>,
     sender_wxid: Option<&str>,
     emoji_caption: Option<&str>,
 ) -> Option<String> {
     parse_message_content_in(
         &MsgXml::new(content),
         local_type,
-        my_wxid,
+        owner,
         sender_wxid,
         emoji_caption,
     )
@@ -251,7 +253,7 @@ pub fn parse_message_content(
 pub fn parse_message_content_in(
     x: &MsgXml<'_>,
     local_type: i64,
-    my_wxid: Option<&str>,
+    owner: Option<&Owner>,
     sender_wxid: Option<&str>,
     emoji_caption: Option<&str>,
 ) -> Option<String> {
@@ -262,7 +264,7 @@ pub fn parse_message_content_in(
     if content.is_empty() {
         return None;
     }
-    let app_text = || app_message_text_as(x, local_type, my_wxid, sender_wxid, TextForm::Full);
+    let app_text = || app_message_text_as(x, local_type, owner, sender_wxid, TextForm::Full);
     match local_type {
         1 => Some(strip_sender_line(content, sender_wxid)),
         3 => Some("[图片]".into()),
@@ -313,11 +315,11 @@ pub(crate) enum TextForm {
 pub(crate) fn app_message_text_as(
     x: &MsgXml<'_>,
     local_type: i64,
-    my_wxid: Option<&str>,
+    owner: Option<&Owner>,
     sender_wxid: Option<&str>,
     form: TextForm,
 ) -> String {
-    app_row_text_as(x, local_type, my_wxid, sender_wxid, form).unwrap_or_else(|| {
+    app_row_text_as(x, local_type, owner, sender_wxid, form).unwrap_or_else(|| {
         let title = xml_text(x.own(), "title");
         if title.is_empty() {
             "[消息]".into()
@@ -351,7 +353,7 @@ pub(crate) fn other_message_text_as(x: &MsgXml<'_>, form: TextForm) -> Option<St
 fn app_row_text_as(
     x: &MsgXml<'_>,
     local_type: i64,
-    my_wxid: Option<&str>,
+    owner: Option<&Owner>,
     sender_wxid: Option<&str>,
     form: TextForm,
 ) -> Option<String> {
@@ -381,7 +383,7 @@ fn app_row_text_as(
         }
     };
     Some(match ty {
-        "2000" => transfer_text(own, my_wxid, sender_wxid),
+        "2000" => transfer_text(own, owner, sender_wxid),
         "8" => row.tag.into(),
         "24" | "19" if form == TextForm::Line => with_title(&title),
         "24" => note_text(x, &title),
@@ -417,16 +419,31 @@ fn app_row_text_as(
 pub struct CollectOptions<'a> {
     /// 行所属的会话。
     pub session_id: &'a str,
-    /// 账号的 wxid。
-    pub my_wxid: &'a str,
+    /// 账号自己。
+    pub owner: &'a Owner,
     /// Unix 秒：只取这个时间及以后的消息；`None` 或 0 时不限。
     pub start: Option<i64>,
     /// Unix 秒：只取这个时间及以前的消息；`None` 或 0 时不限。
     pub end: Option<i64>,
-    /// 只取这个发送者的消息；为空时不限。
+    /// 只取这个发送者（裸 wxid，见 [`same_wxid`]）的消息；为空时不限。
     pub sender_filter: Option<&'a str>,
     /// 在这里登记取出的消息中没有认出来的（#1532）；为 `None` 时不登记。
     pub unrecognized: Option<&'a crate::unrecognized::Unrecognized>,
+}
+
+impl CollectOptions<'_> {
+    /// 发送者（[`msg_row_sender`]）为 `sender` 的消息是否取出。
+    fn takes_sender(&self, sender: &str) -> bool {
+        self.sender_filter
+            .filter(|f| !f.trim().is_empty())
+            .is_none_or(|f| same_wxid(sender, f))
+    }
+
+    /// 这一行是不是 [`sender_filter`](Self::sender_filter) 要的；不限发送者时都是。
+    pub(crate) fn takes_sender_of(&self, row: &MsgRow) -> bool {
+        self.sender_filter.is_none()
+            || self.takes_sender(&msg_row_sender(row, self.session_id, self.owner))
+    }
 }
 
 /// 导出所写的消息发送者：系统消息和拍一拍中，撤回提示为撤回者，其他为会话本身；其余消息中，账号自己发的为账号，
@@ -437,19 +454,19 @@ fn message_sender(
     is_send: bool,
     sender_username: &str,
     session_id: &str,
-    my_wxid: &str,
+    owner: &Owner,
 ) -> String {
     let is_system = kind::is_system_type(local_type);
     if is_system || local_type == 266287972401 {
         // 拍一拍的发送者是拍的人，不说明撤回
         let sender = if is_system { sender_username } else { "" };
-        match recaller(content, sender, my_wxid) {
-            Some(Recaller::Me) => my_wxid.to_string(),
+        match recaller(content, sender, owner) {
+            Some(Recaller::Me) => owner.wxid().to_string(),
             Some(Recaller::Other(Some(wxid))) => wxid,
             Some(Recaller::Other(None)) | None => session_id.to_string(),
         }
     } else if is_send {
-        my_wxid.to_string()
+        owner.wxid().to_string()
     } else if !sender_username.is_empty() {
         sender_username.to_string()
     } else {
@@ -491,7 +508,7 @@ pub fn msg_row_timestamp(row: &MsgRow) -> i64 {
 }
 
 /// 类型化的消息行的发送者，规则同 `message_sender`。
-pub fn msg_row_sender(row: &MsgRow, session_id: &str, my_wxid: &str) -> String {
+pub fn msg_row_sender(row: &MsgRow, session_id: &str, owner: &Owner) -> String {
     message_sender(
         row.local_type,
         if kind::is_system_type(row.local_type) || row.local_type == 266287972401 {
@@ -502,7 +519,7 @@ pub fn msg_row_sender(row: &MsgRow, session_id: &str, my_wxid: &str) -> String {
         row.is_send,
         row.sender.as_deref().unwrap_or(""),
         session_id,
-        my_wxid,
+        owner,
     )
 }
 
@@ -522,11 +539,9 @@ pub fn collect_rows(rows: Vec<MsgRow>, opts: &CollectOptions<'_>) -> Vec<ExportM
                 continue;
             }
         }
-        let sender = msg_row_sender(&row, opts.session_id, opts.my_wxid);
-        if let Some(filter) = opts.sender_filter.filter(|f| !f.trim().is_empty()) {
-            if !is_same_wxid(&sender, filter.trim()) {
-                continue;
-            }
+        let sender = msg_row_sender(&row, opts.session_id, opts.owner);
+        if !opts.takes_sender(&sender) {
+            continue;
         }
         out.push(export_msg(row, create_time, sender, opts.unrecognized));
     }
@@ -538,10 +553,10 @@ pub fn collect_rows(rows: Vec<MsgRow>, opts: &CollectOptions<'_>) -> Vec<ExportM
     out
 }
 
-/// 会话 `session_id` 的一行转换成的导出消息，不做 [`collect_rows`] 的筛选；`my_wxid` 是账号的 wxid。
-pub fn export_msg_of(row: MsgRow, session_id: &str, my_wxid: &str) -> ExportMsg {
+/// 会话 `session_id` 的一行转换成的导出消息，不做 [`collect_rows`] 的筛选；`owner` 是账号自己。
+pub fn export_msg_of(row: MsgRow, session_id: &str, owner: &Owner) -> ExportMsg {
     let create_time = msg_row_timestamp(&row);
-    let sender = msg_row_sender(&row, session_id, my_wxid);
+    let sender = msg_row_sender(&row, session_id, owner);
     export_msg(row, create_time, sender, None)
 }
 
@@ -675,7 +690,7 @@ mod tests {
             rows.clone(),
             &CollectOptions {
                 session_id: "wxid_b",
-                my_wxid: "wxid_me",
+                owner: &"wxid_me".into(),
                 start: None,
                 end: None,
                 sender_filter: None,
@@ -690,7 +705,7 @@ mod tests {
             rows,
             &CollectOptions {
                 session_id: "wxid_b",
-                my_wxid: "wxid_me",
+                owner: &"wxid_me".into(),
                 start: Some(1700000050),
                 end: None,
                 sender_filter: None,
@@ -729,7 +744,7 @@ mod tests {
             rows,
             &CollectOptions {
                 session_id: "wxid_b",
-                my_wxid: "wxid_me",
+                owner: &"wxid_me".into(),
                 start: None,
                 end: None,
                 sender_filter: None,
@@ -843,7 +858,14 @@ mod tests {
             content,
             time(),
             time(),
-            prop::sample::select(vec![None, Some("wxid_bob"), Some("wxid_me"), Some("")]),
+            prop::sample::select(vec![
+                None,
+                Some("wxid_bob"),
+                Some("wxid_bob_2000"),
+                Some("wxid_me"),
+                Some("wxid_me_2000"),
+                Some(""),
+            ]),
             any::<bool>(),
             prop::option::of(prop::collection::vec(any::<u8>(), 0..48)),
         )
@@ -885,7 +907,7 @@ mod tests {
         ) {
             let opts = CollectOptions {
                 session_id: "room@chatroom",
-                my_wxid: "wxid_me",
+                owner: &"wxid_me".into(),
                 start: None,
                 end: None,
                 sender_filter: None,
@@ -893,7 +915,7 @@ mod tests {
             };
             let mut each: Vec<ExportMsg> = rows
                 .iter()
-                .map(|r| export_msg_of(r.clone(), opts.session_id, opts.my_wxid))
+                .map(|r| export_msg_of(r.clone(), opts.session_id, opts.owner))
                 .collect();
             each.sort_by_key(|m| (m.create_time, m.local_id));
             let collected = collect_rows(rows, &opts);
@@ -911,11 +933,13 @@ mod tests {
             end in proptest::option::of(proptest::prop_oneof![
                 proptest::strategy::Just(0_i64), 900_000_000..2_000_000_000_i64,
             ]),
-            sender in proptest::option::of(proptest::sample::select(&["wxid_bob", "wxid_me", " WXID_ME_1a2b ", "x", " "][..])),
+            sender in proptest::option::of(proptest::sample::select(
+                &["wxid_bob", "wxid_me", " WXID_ME ", "wxid_bob_2000", "wxid_me_2000", "x", " "][..]
+            )),
         ) {
             let all = CollectOptions {
                 session_id: "room@chatroom",
-                my_wxid: "wxid_me",
+                owner: &"wxid_me".into(),
                 start: None,
                 end: None,
                 sender_filter: None,
@@ -926,7 +950,7 @@ mod tests {
                 let t = m.create_time;
                 (t == 0 || start.is_none_or(|s| s == 0 || t >= s))
                     && (t == 0 || end.is_none_or(|e| e == 0 || t <= e))
-                    && sender.is_none_or(|s| s.trim().is_empty() || is_same_wxid(&m.sender_username, s))
+                    && sender.is_none_or(|s| s.trim().is_empty() || m.sender_username.eq_ignore_ascii_case(s.trim()))
             });
             let got = collect_rows(rows, &CollectOptions { start, end, sender_filter: sender, ..all });
             proptest::prop_assert_eq!(format!("{got:#?}"), format!("{want:#?}"));

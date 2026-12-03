@@ -1058,7 +1058,7 @@ impl ServiceHub {
             (&[47], "emoji", opts.emojis),
             (&chat::FILE_APP_TYPES, "file", opts.files),
         ];
-        let my = self.my_wxid_cleaned();
+        let owner = self.owner();
         // 给了任何一端，都不导出时间缺失或为负的消息：不知道它们在不在范围内（#1534）
         let in_range = |row: &MsgRow| {
             let after = |t| t >= start.unwrap_or(0).max(0) && end.is_none_or(|e| t < e);
@@ -1079,7 +1079,7 @@ impl ServiceHub {
                         .messages_by_type(sid, code, Order::NewestFirst)
                         .map_err(AppError::from_native)?;
                     rows.retain(in_range);
-                    for m in chat_msg::map_msg_rows(rows, sid, &my) {
+                    for m in chat_msg::map_msg_rows(rows, sid, &owner) {
                         let of_kind = kind != "file" || is_file_message(m.xml_type());
                         if m.local_type == code
                             && of_kind

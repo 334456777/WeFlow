@@ -9,7 +9,7 @@ use serde_json::{json, Map, Value};
 
 use super::identity::read_or_absent;
 use super::session_kind::may_be_friend;
-use super::{clean_account_dir_name, ServiceHub};
+use super::ServiceHub;
 use crate::chat_msg::{self, ChatMessage};
 use crate::contract::{
     ChatImages, ChatStatus, ExportStats, GroupHint, ImageRef, MediaStream, MediaStreamItem,
@@ -20,6 +20,7 @@ use crate::contract::{
 use crate::error::{AppError, AppResult};
 use crate::message::appmsg::app_message_kind;
 use crate::message::{collect_rows, export_msg_of, CollectOptions, ExportMsg};
+use crate::owner::Owner;
 use weflow_native::media::SessionRow;
 use weflow_native::msg::{table_name_for, Order};
 use weflow_native::msg_row::{Columns, MsgRow};
@@ -84,22 +85,10 @@ fn uniq(ids: &[String]) -> Vec<String> {
     out
 }
 
-/// 查找一个 ID 时用的小写形式：ID 本身，以及去掉账号目录后缀的 ID（`clean_account_dir_name`）。
-///
-/// [`is_same_wxid`](crate::message::transfer::is_same_wxid) 认为是同一个账号的两个 ID 有共同的键：
-/// `john` 和 `john_1a2b` 有，`john` 和 `john_smith` 没有。
-fn identity_keys(raw: &str) -> Vec<String> {
-    let value = raw.trim();
-    if value.is_empty() {
-        return Vec::new();
-    }
-    let lower = value.to_lowercase();
-    let cleaned = clean_account_dir_name(value).to_lowercase();
-    if !cleaned.is_empty() && cleaned != lower {
-        vec![cleaned, lower]
-    } else {
-        vec![lower]
-    }
+/// 按它查找一个裸 wxid 的键：[`same_wxid`](crate::owner::same_wxid) 的两个 ID 的键相同。空的没有键。
+fn wxid_key(wxid: &str) -> Option<String> {
+    let wxid = wxid.trim();
+    (!wxid.is_empty()).then(|| wxid.to_ascii_lowercase())
 }
 
 fn basename(path: &str) -> String {
@@ -123,17 +112,20 @@ pub struct ResourceQuery {
     pub before: Option<String>,
 }
 
+/// 群提示文件名的开头，后面是账号的裸 wxid。
+pub(super) const HINT_FILE_PREFIX: &str = "group_my_message_counts_";
+
 /// `chat resources --type` 接受的消息种类。
 const RESOURCE_TYPES: [&str; 4] = ["image", "video", "voice", "file"];
 
 impl ServiceHub {
     fn normalize_row(&self, rows: Vec<MsgRow>, session_id: &str) -> Vec<ExportMsg> {
-        let my = self.my_wxid_cleaned();
+        let owner = self.owner();
         collect_rows(
             rows,
             &CollectOptions {
                 session_id,
-                my_wxid: &my,
+                owner: &owner,
                 start: None,
                 end: None,
                 sender_filter: None,
@@ -144,16 +136,16 @@ impl ServiceHub {
 
     /// 会话 `session_id` 的行转换成的聊天消息，没有认出来的在 [`unrecognized`](Self::unrecognized) 登记。
     fn chat_messages(&self, rows: Vec<MsgRow>, session_id: &str) -> Vec<ChatMessage> {
-        let messages = chat_msg::map_msg_rows(rows, session_id, &self.my_wxid_cleaned());
+        let messages = chat_msg::map_msg_rows(rows, session_id, &self.owner());
         for message in &messages {
             self.note_chat_message(message);
         }
         messages
     }
 
-    /// 一行的 [`chat_messages`](Self::chat_messages)；`table_name` 是会话的表名，`my_wxid` 是账号的 wxid。
-    pub(super) fn chat_message(&self, row: MsgRow, table_name: &str, my_wxid: &str) -> ChatMessage {
-        let message = chat_msg::map_msg_row(row, table_name, my_wxid);
+    /// 一行的 [`chat_messages`](Self::chat_messages)；`table_name` 是会话的表名，`owner` 是账号自己。
+    pub(super) fn chat_message(&self, row: MsgRow, table_name: &str, owner: &Owner) -> ChatMessage {
+        let message = chat_msg::map_msg_row(row, table_name, owner);
         self.note_chat_message(&message);
         message
     }
@@ -198,8 +190,8 @@ impl ServiceHub {
 
     /// 不带 `parsed` 的 `chat message`：数据库的行，以及查询命令列出时的消息。
     pub fn message_lookup(&self, row: MsgRow, session_id: &str) -> MessageLookup {
-        let my = self.my_wxid_cleaned();
-        let message = MessageView::of(&export_msg_of(row.clone(), session_id, &my), &my);
+        let owner = self.owner();
+        let message = MessageView::of(&export_msg_of(row.clone(), session_id, &owner), &owner);
         MessageLookup {
             row: row.into(),
             message,
@@ -373,17 +365,17 @@ impl ServiceHub {
         })
     }
 
-    /// 好友各自的 [`identity_keys`]。
+    /// 好友各自的 [`wxid_key`]；账号自己那一行和好友一样，也在其中。
     ///
     /// # Errors
     ///
     /// 读不出联系人时返回数据库层的错误。
-    fn friend_identities(&self, wcdb: &weflow_native::wcdb::Wcdb) -> AppResult<HashSet<String>> {
+    fn friend_keys(&self, wcdb: &weflow_native::wcdb::Wcdb) -> AppResult<HashSet<String>> {
         let mut set = HashSet::new();
         for row in read_or_absent(wcdb.contacts())? {
             let username = row.contact.username.trim();
             if may_be_friend(username) && row.contact.local_type == Some(1) {
-                set.extend(identity_keys(username));
+                set.extend(wxid_key(username));
             }
         }
         Ok(set)
@@ -480,8 +472,7 @@ impl ServiceHub {
         let mut private_mutual: HashMap<String, i64> = HashMap::new();
         let mut group_mutual: HashMap<String, i64> = HashMap::new();
         if include_relations {
-            let self_set: HashSet<String> =
-                identity_keys(&self.my_wxid_cleaned()).into_iter().collect();
+            let owner = self.owner();
             let mut relation_groups: Vec<String> = Vec::new();
             if !privates.is_empty() {
                 relation_groups = self.group_session_ids(&wcdb)?;
@@ -496,28 +487,25 @@ impl ServiceHub {
             if !relation_groups.is_empty() {
                 let mut private_index: HashMap<String, Vec<String>> = HashMap::new();
                 for sid in &privates {
-                    for key in identity_keys(sid) {
+                    if let Some(key) = wxid_key(sid) {
                         private_index.entry(key).or_default().push(sid.clone());
                     }
                     private_mutual.insert(sid.clone(), 0);
                 }
-                let friends = self.friend_identities(&wcdb)?;
+                let friends = self.friend_keys(&wcdb)?;
                 for gid in &relation_groups {
                     let members = read_or_absent(wcdb.group_members(gid))?;
                     let mut touched: HashSet<String> = HashSet::new();
                     let mut friend_members: HashSet<String> = HashSet::new();
                     for m in &members {
-                        let keys = identity_keys(&m.username);
-                        let Some(canonical) = keys.first().cloned() else {
+                        let Some(key) = wxid_key(&m.username) else {
                             continue;
                         };
-                        if !self_set.contains(&canonical) && friends.contains(&canonical) {
-                            friend_members.insert(canonical);
+                        for sid in private_index.get(&key).into_iter().flatten() {
+                            touched.insert(sid.clone());
                         }
-                        for key in &keys {
-                            for sid in private_index.get(key).into_iter().flatten() {
-                                touched.insert(sid.clone());
-                            }
+                        if !owner.is(&key) && friends.contains(&key) {
+                            friend_members.insert(key);
                         }
                     }
                     group_mutual.insert(gid.clone(), crate::num::count_i64(friend_members.len()));
@@ -568,7 +556,7 @@ impl ServiceHub {
     fn hint_file_name(&self) -> String {
         let who = self.my_wxid_cleaned();
         let who = if who.is_empty() { "default" } else { &who };
-        format!("group_my_message_counts_{who}.json")
+        format!("{HINT_FILE_PREFIX}{who}.json")
     }
 
     /// 账号的群提示文件，在缓存目录中：设了 `cache_path` 时就在它下面（#1013）。
@@ -779,7 +767,7 @@ impl ServiceHub {
         // 会话最后一条消息的时间以秒为单位，而消息的位置是毫秒级的发送时间再加一点
         const SLACK_SECS: i64 = 10;
         let want = limit + 1;
-        let my = self.my_wxid_cleaned();
+        let owner = self.owner();
         let place = |p: &MsgPos| (p.sort_seq, p.create_time, p.local_id);
         // （位置，会话，消息，种类），按列出的顺序
         let mut items: Vec<(MsgPos, String, ExportMsg, ResourceKind)> = Vec::new();
@@ -826,7 +814,7 @@ impl ServiceHub {
                     if !seen.insert(place(&pos)) {
                         continue;
                     }
-                    let m = export_msg_of(row, sid, &my);
+                    let m = export_msg_of(row, sid, &owner);
                     let Some(kind) = Self::resource_type(&m) else {
                         continue;
                     };
@@ -857,7 +845,7 @@ impl ServiceHub {
         let page: Vec<Resource> = items
             .into_iter()
             .map(|(pos, sid, m, kind)| Resource {
-                message: MessageView::of(&m, &my),
+                message: MessageView::of(&m, &owner),
                 cursor: format!("{}:{sid}", pos.token()),
                 session_display_name: names.get(&sid).cloned().unwrap_or_else(|| sid.clone()),
                 session_id: sid,
@@ -929,14 +917,14 @@ impl ServiceHub {
         let rows = wcdb
             .messages_by_type(session_id, 34, Order::NewestFirst)
             .map_err(AppError::from_native)?;
-        let my = self.my_wxid_cleaned();
+        let owner = self.owner();
         let mut msgs = self.normalize_row(rows, session_id);
         msgs.sort_by_key(|a| std::cmp::Reverse(a.create_time));
         let mut seen = HashSet::new();
         let messages: Vec<MessageView> = msgs
             .into_iter()
             .filter(|m| seen.insert(format!("{}-{}-{}", m.server_id, m.local_id, m.create_time)))
-            .map(|m| MessageView::of(&m, &my))
+            .map(|m| MessageView::of(&m, &owner))
             .collect();
         Ok(VoiceMessages { messages })
     }
@@ -986,15 +974,15 @@ impl ServiceHub {
                 offset,
             )
             .map_err(AppError::from_native)?;
-        let my = self.my_wxid_cleaned();
+        let owner = self.owner();
         let names = self.contact_names(&wcdb, &ids);
         let mut items: Vec<MediaStreamItem> = Vec::new();
         for hit in rows {
             let sid = hit.session_id;
-            let m = export_msg_of(hit.row, &sid, &my);
+            let m = export_msg_of(hit.row, &sid, &owner);
             let kind = if m.local_type == 43 { "video" } else { "image" };
             items.push(MediaStreamItem {
-                message: MessageView::of(&m, &my),
+                message: MessageView::of(&m, &owner),
                 session_display_name: names.get(&sid).cloned().unwrap_or_else(|| sid.clone()),
                 session_id: sid,
                 media_type: kind.into(),
@@ -1025,11 +1013,10 @@ impl ServiceHub {
         } else {
             HashMap::new()
         };
-        let raw_me = self.configured_wxid().unwrap_or_default();
-        let me = clean_account_dir_name(&raw_me);
+        let owner = self.owner();
         let resolve = |username: &str| -> String {
-            if !raw_me.is_empty() && (username == raw_me || username == me) {
-                let g = resolve_group_nickname(&nicks, &[username, raw_me.as_str()]);
+            if owner.is(username) {
+                let g = resolve_group_nickname(&nicks, &[username, owner.name(), owner.wxid()]);
                 if !g.is_empty() {
                     return g;
                 }
@@ -1189,7 +1176,7 @@ impl ServiceHub {
     pub fn parsed_lookup(&self, row: MsgRow, session_id: &str) -> crate::contract::ParsedMessage {
         let cursor = row.pos().token();
         crate::contract::ParsedMessage {
-            message: self.chat_message(row, &table_name_for(session_id), &self.my_wxid_cleaned()),
+            message: self.chat_message(row, &table_name_for(session_id), &self.owner()),
             cursor,
             session_id: None,
         }
@@ -1217,13 +1204,13 @@ impl ServiceHub {
     /// `chat search --parsed`：每条搜到的消息按聊天窗口的样子给出，带上 `_cursor`（从这里翻它所在的会话）
     /// 和 `_session_id`。
     pub fn parsed_hits(&self, hits: Vec<SessionRow>) -> Vec<crate::contract::ParsedMessage> {
-        let my = self.my_wxid_cleaned();
+        let owner = self.owner();
         hits.into_iter()
             .map(|hit| {
                 let cursor = hit.row.pos().token();
                 let table_name = table_name_for(&hit.session_id);
                 crate::contract::ParsedMessage {
-                    message: self.chat_message(hit.row, &table_name, &my),
+                    message: self.chat_message(hit.row, &table_name, &owner),
                     cursor,
                     session_id: Some(hit.session_id),
                 }
@@ -1331,48 +1318,22 @@ impl ServiceHub {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::owner::same_wxid;
 
     proptest::proptest! {
         #![proptest_config(crate::property_cases(256))]
 
-        /// 任意两个身份：有共同的键正好就是 `is_same_wxid` 认为是同一个账号，其中的账号目录名是 id 加微信添加的后缀。
+        /// 任意两个 id 的键相同，正好就是 `same_wxid` 认为是同一个人：只差 `_` 加 4 个字符的是两个人（#1589）。
         #[test]
-        fn any_two_identities_share_a_key_when_they_are_one_account(
-            base in proptest::sample::select(&["wxid_abc", "john", "lily-9", "Wxid_ABC"][..]),
-            other in proptest::sample::select(&["wxid_abc", "wxid_abd", "john", "johnny", "WXID_abc"][..]),
-            folder in proptest::option::of("[0-9a-f]{4}"),
+        fn any_two_ids_share_a_key_when_they_are_one_person(
+            base in proptest::sample::select(&["wxid_abc", "john", "lily-9", "Wxid_ABC", " ", ""][..]),
+            other in proptest::sample::select(&["wxid_abc", "wxid_abd", "john", "john_1a2b", "WXID_abc", ""][..]),
+            suffix in proptest::option::of("[0-9a-f]{4}"),
             space in " {0,1}",
         ) {
-            let a = format!("{space}{base}{}", folder.map_or(String::new(), |f| format!("_{f}")));
-            let keys = identity_keys(&a);
-            let shares = identity_keys(other).iter().any(|k| keys.contains(k));
-            proptest::prop_assert_eq!(
-                shares,
-                crate::message::transfer::is_same_wxid(&a, other),
-                "{:?} {:?}", a, other
-            );
+            let a = format!("{space}{base}{}", suffix.map_or(String::new(), |f| format!("_{f}")));
+            let shares = wxid_key(&a).is_some_and(|key| Some(key) == wxid_key(other));
+            proptest::prop_assert_eq!(shares, same_wxid(&a, other), "{:?} {:?}", a, other);
         }
-    }
-
-    #[test]
-    fn identity_keys_join_an_account_and_its_folder_but_not_another_id() {
-        let shares = |a: &str, b: &str| {
-            let keys = identity_keys(a);
-            identity_keys(b).iter().any(|k| keys.contains(k))
-        };
-        for (a, b, same) in [
-            ("john", "john_1a2b", true),
-            ("WXID_ME", "wxid_me_1a2b", true),
-            ("john", "john_smith", false),
-            ("john_smith", "john", false),
-        ] {
-            assert_eq!(shares(a, b), same, "{a} {b}");
-            assert_eq!(
-                crate::message::transfer::is_same_wxid(a, b),
-                same,
-                "{a} {b}"
-            );
-        }
-        assert!(identity_keys("  ").is_empty());
     }
 }

@@ -2,12 +2,12 @@
 
 use std::borrow::Cow;
 
-use super::transfer::is_same_wxid;
 use super::xml::{
     decode_text_entities, own_xml, rx, sender_prefix_len, strip_sender_prefix, unescape_whole,
     without_quoted, xml_text,
 };
 use crate::chat_msg::clean_utf16;
+use crate::owner::Owner;
 
 /// 撤回提示中说明撤回的文字，各种界面语言的：简体中文（「撤回了一条消息」「撤回了一条成员消息」）、繁体中文、英文。
 const RECALLED: [&str; 3] = ["撤回", "收回了一則訊息", "recalled a message"];
@@ -124,7 +124,7 @@ fn says_recalled(notice: &str) -> bool {
 }
 
 /// 内容是 `content`、发送者是 `sender` 的系统消息是撤回提示时，是谁撤回的；不是撤回提示时为 `None`。
-/// 账号自己（`my_wxid`）撤回的只在这里判定，依次看：
+/// 账号自己（`owner`）撤回的只在这里判定，依次看：
 ///
 /// 1. 提示写明的撤回者 `<fromusername>`；
 /// 2. 文字：以「你撤回」等开头的是账号自己，以引号中的名字开头的是别人。只看开头，群成员的名字里可以有任何文字；
@@ -132,17 +132,16 @@ fn says_recalled(notice: &str) -> bool {
 ///    它的发送者是那条消息的：群主撤回成员的消息时，撤回者是另一个人。
 ///
 /// 别人的用户名取 `<fromusername>`，没有时取像用户名的 `<session>`（私聊的 `<session>` 是对方，群的是群）。
-pub(crate) fn recaller(content: &str, sender: &str, my_wxid: &str) -> Option<Recaller> {
+pub(crate) fn recaller(content: &str, sender: &str, owner: &Owner) -> Option<Recaller> {
     if !is_recall(content) {
         return None;
     }
-    let is_me = |id: &str| is_same_wxid(id, my_wxid);
     let xml = unescape_whole(content);
     let own = &xml[sender_prefix_len(&xml)..];
     let written = notice_markup(own);
     let by = xml_text(&written, "fromusername");
     if !by.is_empty() && !by.ends_with("@chatroom") {
-        return Some(if is_me(&by) {
+        return Some(if owner.is(&by) {
             Recaller::Me
         } else {
             Recaller::Other(Some(by))
@@ -152,12 +151,12 @@ pub(crate) fn recaller(content: &str, sender: &str, my_wxid: &str) -> Option<Rec
     let notice = recall_text(own);
     let says_me = RECALLED_BY_ME.iter().any(|said| notice.starts_with(said));
     let names_someone = notice.starts_with(QUOTES.map(|(open, _)| open));
-    if says_me || (!names_someone && (is_me(sender) || is_me(&session))) {
+    if says_me || (!names_someone && (owner.is(sender) || owner.is(&session))) {
         return Some(Recaller::Me);
     }
     let is_username =
         session.starts_with("wxid_") || rx(r"^[a-zA-Z][a-zA-Z0-9_-]+$").is_match(&session);
-    let of_someone = is_username && !is_me(&session);
+    let of_someone = is_username && !owner.is(&session);
     Some(Recaller::Other(of_someone.then_some(session)))
 }
 
@@ -544,7 +543,7 @@ mod tests {
             );
             proptest::prop_assert_eq!(system_message_text(&xml), notice.as_str());
             let row = MsgRow { local_type: 10002, content: xml.clone(), ..MsgRow::default() };
-            let shown = crate::chat_msg::map_msg_rows(vec![row], "wxid_bob", "wxid_me").remove(0);
+            let shown = crate::chat_msg::map_msg_rows(vec![row], "wxid_bob", &"wxid_me".into()).remove(0);
             proptest::prop_assert_eq!(shown.parsed_content, notice.as_str(), "{}", xml);
         }
 
@@ -560,7 +559,7 @@ mod tests {
             sender in proptest::sample::select(&["", "wxid_bob", "wxid_0000000", "wxid_0000000_ab12"][..]),
             session in "(wxid_[a-z]{1,6}|[a-zA-Z][a-z0-9_-]{1,6}|[0-9]{3,6}@chatroom)",
         ) {
-            const ME: &str = "wxid_0000000";
+            let me = Owner::configured(None, "wxid_0000000_ab12");
             let xml = |notice: &str, by: &str| {
                 let notice = notice.replace("]]", "] ]");
                 let body = match shape {
@@ -577,9 +576,9 @@ mod tests {
                 1 => None,
                 _ => Some("wxid_carol".to_string()),
             };
-            proptest::prop_assert_eq!(recaller(&other, sender, ME), Some(Recaller::Other(known)), "{}", other);
+            proptest::prop_assert_eq!(recaller(&other, sender, &me), Some(Recaller::Other(known)), "{}", other);
             let own = xml(own, "wxid_0000000_ab12");
-            proptest::prop_assert_eq!(recaller(&own, sender, ME), Some(Recaller::Me), "{}", own);
+            proptest::prop_assert_eq!(recaller(&own, sender, &me), Some(Recaller::Me), "{}", own);
         }
 
         /// 任意名字的人撤回的纯文字提示都是撤回提示，撤回者是别人；账号自己撤回的，不论名字，是它撤回的（#1635）。
@@ -603,12 +602,12 @@ mod tests {
             prefix in proptest::sample::select(&["", "1@chatroom:\n"][..]),
             sender in proptest::sample::select(&["", "wxid_bob", "wxid_0000000"][..]),
         ) {
-            const ME: &str = "wxid_0000000";
+            let me = Owner::from("wxid_0000000");
             for name in [name.clone(), Form::Named.write(&name)] {
                 let other = format!("{prefix}{open}{name}{close}{gap}{does}");
-                proptest::prop_assert_eq!(recaller(&other, sender, ME), Some(Recaller::Other(None)), "{}", other);
+                proptest::prop_assert_eq!(recaller(&other, sender, &me), Some(Recaller::Other(None)), "{}", other);
                 let own = format!("{prefix}{own}\"{name}\"的一条消息");
-                proptest::prop_assert_eq!(recaller(&own, sender, ME), Some(Recaller::Me), "{}", own);
+                proptest::prop_assert_eq!(recaller(&own, sender, &me), Some(Recaller::Me), "{}", own);
             }
         }
 
@@ -869,6 +868,7 @@ mod tests {
     #[test]
     fn a_notice_tells_who_recalled() {
         const ME: &str = "wxid_me";
+        let own = Owner::configured(None, "wxid_me_ab12");
         let me = Some(Recaller::Me);
         let other = |who: Option<&str>| Some(Recaller::Other(who.map(str::to_string)));
         for (content, sender, want) in [
@@ -966,8 +966,26 @@ mod tests {
                 None,
             ),
         ] {
-            assert_eq!(recaller(content, sender, ME), want, "{content} {sender}");
+            assert_eq!(recaller(content, sender, &own), want, "{content} {sender}");
             assert_eq!(is_recall(content), want.is_some(), "{content}");
+        }
+    }
+
+    /// 撤回者的 id 与账号自己的只差 `_` 加 4 个字符时是别人，不论写在提示里还是消息的发送者（#1589）。
+    #[test]
+    fn a_recaller_whose_id_is_like_the_account_is_someone_else() {
+        for (folder, others) in [
+            ("lily_ab12", ["lily_2000", "lily_1998"]),
+            ("lily_1998_ab12", ["lily", "lily_2000"]),
+        ] {
+            let own = Owner::configured(None, folder);
+            for other in others {
+                let by = format!("<revokemsg><fromusername>{other}</fromusername></revokemsg>");
+                let in_chat_with = format!("<revokemsg><session>{other}</session></revokemsg>");
+                let of_other = Some(Recaller::Other(Some(other.to_string())));
+                assert_eq!(recaller(&by, own.wxid(), &own), of_other, "{folder}");
+                assert_eq!(recaller(&in_chat_with, other, &own), of_other, "{folder}");
+            }
         }
     }
 
@@ -989,9 +1007,9 @@ mod tests {
                     is_send: sender == "wxid_me",
                     ..MsgRow::default()
                 };
-                let read = crate::message::msg_row_sender(&row, "1@chatroom", "wxid_me");
+                let read = crate::message::msg_row_sender(&row, "1@chatroom", &"wxid_me".into());
                 assert_eq!(read, want, "{content}");
-                let exported = crate::message::export_msg_of(row, "1@chatroom", "wxid_me");
+                let exported = crate::message::export_msg_of(row, "1@chatroom", &"wxid_me".into());
                 assert_eq!(exported.sender_username, want, "{content}");
             }
         }
@@ -1007,7 +1025,7 @@ mod tests {
                 is_send: true,
                 ..MsgRow::default()
             };
-            let read = crate::message::msg_row_sender(&row, "1@chatroom", "wxid_me");
+            let read = crate::message::msg_row_sender(&row, "1@chatroom", &"wxid_me".into());
             assert_eq!(read, "1@chatroom", "{notice}");
         }
     }

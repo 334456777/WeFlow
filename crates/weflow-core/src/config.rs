@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use weflow_native::db::names_account;
 
 use crate::error::{AppError, AppResult};
 
@@ -803,22 +804,14 @@ fn account_folders(root: &Path) -> Vec<(String, PathBuf)> {
     folders
 }
 
-/// 名为 `name` 的账号目录是否属于账号 `id`：名称就是 id，或者是 id 加上 `_<4 个字符>` 的后缀。
-///
-/// 即只按一个方向判断的 [`weflow_native::db::same_identity`]。`id` 是一个更短的 id 加上形似后缀的结尾时，
-/// 以那个更短的 id 命名的目录属于另一个账号，如 `john` 不是 `john_ab-c` 的目录。
-///
-/// 判断数据库中的一个 id 是不是账号自己也用它，`name` 取账号的名称（[`account_name`]）。
-pub(crate) fn names_account(name: &str, id: &str) -> bool {
-    name.trim().len() >= id.trim().len() && weflow_native::db::same_identity(name, id)
-}
-
 /// 配置的账号没有去过后缀的名称：[`resolve_account_dir`] 找到的目录属于 `wxid`（[`names_account`]）时为目录名，
 /// 否则（没有 `db_path`，或没有这样的目录）为配置的 `wxid`；没有配置 `wxid` 时为空。
 ///
 /// `lily_1998` 和 `lily_2000` 去掉后缀都是 `lily`，所以判断一个 id 是不是账号自己时拿这个名称比较：
 /// `lily_1998_ab12` 只属于 `lily_1998`，`lily_ab12` 只属于 `lily`。名称是 `lily_1998` 时分不清 id 是
 /// `lily_1998` 还是 `lily`，两个都算账号自己。
+///
+/// 业务层由 [`Owner`](crate::owner::Owner) 拿它判断。
 pub(crate) fn account_name(db_path: Option<&str>, wxid: &str) -> String {
     match db_path.filter(|path| !path.trim().is_empty()) {
         Some(path) => account_name_in(&resolve_account_dir(path, wxid), wxid),
@@ -839,12 +832,20 @@ pub(crate) fn account_name_in(account_dir: &Path, wxid: &str) -> String {
 /// 配置的账号的 id（裸 wxid）：账号目录名是 `wxid` 加上后缀（[`account_name`]）时，`wxid` 本身就是 id；
 /// 否则 id 是 `wxid` 去掉后缀的部分（[`clean_account_dir_name`]）。
 pub(crate) fn account_wxid(db_path: Option<&str>, wxid: &str) -> String {
+    let cleaned = clean_account_dir_name(wxid);
+    if cleaned == wxid.trim() {
+        return cleaned;
+    }
+    account_wxid_named(&account_name(db_path, wxid), wxid)
+}
+
+/// 已知账号的名称 `name` 时的 [`account_wxid`]。
+pub(crate) fn account_wxid_named(name: &str, wxid: &str) -> String {
     let configured = wxid.trim();
-    let cleaned = clean_account_dir_name(configured);
-    if cleaned != configured && account_name(db_path, configured).len() > configured.len() {
+    if name.len() > configured.len() {
         configured.to_string()
     } else {
-        cleaned
+        clean_account_dir_name(configured)
     }
 }
 

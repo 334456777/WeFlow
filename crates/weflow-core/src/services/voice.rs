@@ -235,9 +235,9 @@ impl ServiceHub {
                 if !is_voice(&row) {
                     return Err(AppError::usage("the message is not a voice message"));
                 }
-                let my = self.my_wxid_cleaned();
+                let owner = self.owner();
                 let table_name = weflow_native::msg::table_name_for(session_id);
-                let m = chat_msg::map_msg_row(row, &table_name, &my);
+                let m = chat_msg::map_msg_row(row, &table_name, &owner);
                 // 找到的就是这条语音：用它的时间、发送者和服务器 ID 替换调用方给的值，它没有的才沿用调用方的
                 create_time = Some(m.create_time).filter(|t| *t != 0).or(create_time);
                 sender = m.sender_username.filter(|s| !s.is_empty()).or(sender);

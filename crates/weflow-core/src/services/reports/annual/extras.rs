@@ -14,10 +14,9 @@ use weflow_native::quote::{reply_text, QUOTE};
 use weflow_native::report::{AnnualExtras, Phrase, Replies, SessionExtras, SessionStreak, Streak};
 use weflow_native::wcdb::Wcdb;
 
-use super::Owner;
-use crate::config::names_account;
 use crate::error::AppResult;
 use crate::num::{count_f64, saturating_i64};
+use crate::owner::Owner;
 use crate::services::reports::{parse_local_day, read_batches, ymd, DayStreak};
 use crate::services::{normalize_range, normalize_timestamp};
 
@@ -245,7 +244,7 @@ impl<'a> ExtrasScan<'a> {
     /// 看会话 `sid` 中在 `time`（本地时间 `at`）发送的消息 `row`。
     fn see(&mut self, sid: &str, row: &MsgRow, time: i64, at: Option<DateTime<Local>>) {
         let sender = row.sender.as_deref().unwrap_or("");
-        let sent = row.is_send || names_account(&self.owner.name, sender);
+        let sent = row.is_send || self.owner.is(sender);
         self.see_round(sid, time, sent);
         if sent {
             self.see_phrase(row);
@@ -349,18 +348,6 @@ mod tests {
     use super::*;
     use crate::services::reports::year_range;
     use weflow_native::fixture::{ContactSpec, Fixture, MsgSpec, SessionSpec, TestDir};
-
-    #[test]
-    fn own_messages_are_told_by_the_account_s_id_not_by_a_prefix() {
-        assert!(names_account("wxid_me_1a2b", "wxid_me"));
-        assert!(names_account("wxid_me_1a2b", "WXID_ME"));
-        assert!(names_account("john_1a2b", "john"));
-        // 好友的自定义 ID 是账号的 ID 加 `_` 和别的字符，以及反过来的情形
-        assert!(!names_account("john_smith", "john"));
-        assert!(!names_account("john", "john_smith"));
-        assert!(!names_account("john", "john_2000"));
-        assert!(!names_account("john", ""));
-    }
 
     /// 本地时间 2023 年 `m` 月 `d` 日 `h:mm` 的 Unix 秒。
     fn local(m: u32, d: u32, h: u32, min: u32) -> i64 {
@@ -472,10 +459,7 @@ mod tests {
         let account = f.db_storage().parent().unwrap().to_path_buf();
         wcdb.open(&account, &f.key_hex(), Some("wxid_me_ab12"))
             .unwrap();
-        let owner = Owner {
-            name: "wxid_me_ab12".into(),
-            wxid: "wxid_me".into(),
-        };
+        let owner = Owner::configured(None, "wxid_me_ab12");
         let sessions: Vec<String> = ["wxid_pal", "wxid_old", "wxid_new"]
             .map(String::from)
             .into();

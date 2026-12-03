@@ -47,18 +47,19 @@ struct Cache {
     tick: u64,
 }
 
-/// 两个 ID 是否属于同一个账号（忽略首尾空白和大小写）：相等，或者其中一个是另一个加上 `_` 和 4 个字符的目录后缀。
-pub fn same_identity(a: &str, b: &str) -> bool {
-    let (a, b) = (a.trim().to_ascii_lowercase(), b.trim().to_ascii_lowercase());
-    if a.is_empty() || b.is_empty() {
+/// 名称为 `name` 的账号的 id 是不是 `id`（忽略首尾空白和大小写）：名称就是 id，
+/// 或者是 id 加上 `_` 和 4 个字符的目录后缀。`name` 是账号目录名，不知道时为配置的 wxid；`id` 为空时不是。
+///
+/// 只按这一个方向判断：`lily_ab12` 是账号 `lily` 的目录名，而 id `lily_2000` 是另一个人，不是账号 `lily`（#1589）。
+/// 消息和联系人里的两个 id 都是裸 wxid，是不是同一个人直接比较是否相等，不用它。
+pub fn names_account(name: &str, id: &str) -> bool {
+    let (name, id) = (name.trim().as_bytes(), id.trim().as_bytes());
+    let Some((head, suffix)) = name.split_at_checked(id.len()) else {
         return false;
-    }
-    let suffixed = |long: &str, short: &str| {
-        long.len() == short.len() + 5
-            && long.starts_with(short)
-            && long.as_bytes()[short.len()] == b'_'
     };
-    a == b || suffixed(&a, &b) || suffixed(&b, &a)
+    !id.is_empty()
+        && head.eq_ignore_ascii_case(id)
+        && (suffix.is_empty() || (suffix.len() == 5 && suffix[0] == b'_'))
 }
 
 /// 快照用的进程级 SQLite 设置。
@@ -84,7 +85,7 @@ pub struct Account {
     db_storage: PathBuf,
     raw_key: [u8; 32],
     cache: Arc<Mutex<Cache>>,
-    /// 账号所有者的身份（wxid，可以带账号目录的后缀 `_xxxx`），用来判断哪些消息是用户自己发的。
+    /// 账号所有者的名称（账号目录名，或者裸 wxid），用来判断哪些消息是用户自己发的。
     my_wxid: Option<String>,
     /// 这个句柄的查询在一个快照上最多使用的连接数（见 [`Account::set_read_connections`]）。
     read_connections: std::sync::atomic::AtomicUsize,
@@ -192,18 +193,17 @@ impl Account {
         self.stale_reruns.load(std::sync::atomic::Ordering::Relaxed)
     }
 
-    /// 设置账号所有者的 wxid（见 [`Account::is_me`]）。
+    /// 设置账号所有者的名称：账号目录名，不知道时为裸 wxid（见 [`Account::is_me`]）。
     pub fn with_my_wxid(mut self, wxid: Option<String>) -> Self {
         self.my_wxid = wxid.map(|w| w.trim().to_string()).filter(|w| !w.is_empty());
         self
     }
 
-    /// `sender` 是否为账号所有者。消息库中保存的是裸 wxid，而账号目录名是 `<wxid>_<4 chars>`，
-    /// 所以裸 wxid 与带后缀的形式互相匹配。
+    /// `sender` 是否为账号所有者（[`names_account`]）：消息库中保存的是裸 wxid，账号目录名是 `<wxid>_<4 chars>`。
     pub fn is_me(&self, sender: &str) -> bool {
         self.my_wxid
             .as_deref()
-            .is_some_and(|me| same_identity(sender, me))
+            .is_some_and(|me| names_account(me, sender))
     }
 
     /// 账号的 `db_storage` 目录。
@@ -632,28 +632,57 @@ mod tests {
     proptest::proptest! {
         #![proptest_config(crate::property_cases(512))]
 
-        /// 任意两个 ID 是不是同一个账号与先后、大小写和首尾空白无关：自己和自己是，id 和它加上微信的目录后缀是，
-        /// 空的和谁都不是；同一个账号的两个 ID 长度相同，或者相差后缀的 5 个字符。
+        /// 任意账号目录名都认得账号的 id 和目录名自己，与大小写和首尾空白无关；别的 id 都不是这个账号的，
+        /// 不论它是这个 id 加上形似后缀的结尾（#1589），还是这个 id 的开头。
         #[test]
-        fn any_two_ids_are_one_account_either_way(
-            a in "[a-c_é]{0,4}(_[a-c0-9]{4})?",
-            b in "[a-c_é]{0,4}(_[a-c0-9]{4})?",
+        fn any_account_folder_names_its_id_and_no_other(
+            id in "[a-c_é]{1,4}(_[a-c0-9]{4})?",
+            other in "[a-c_é]{0,4}(_[a-c0-9]{4})?",
             suffix in "[0-9a-f]{4}",
+            another in "[0-9a-f]{4}",
             space in "[ \n]{0,2}",
         ) {
-            let same = super::same_identity;
-            proptest::prop_assert_eq!(same(&a, &b), same(&b, &a), "{} {}", a, b);
-            let loud = format!("{space}{}{space}", a.to_ascii_uppercase());
-            proptest::prop_assert_eq!(same(&loud, &b), same(&a, &b), "{} {}", a, b);
-            proptest::prop_assert_eq!(same(&a, &loud), !a.is_empty());
-            let folder = format!("{a}_{suffix}");
-            proptest::prop_assert_eq!(same(&a, &folder), !a.is_empty(), "{}", folder);
-            // 只有下划线隔开的才是目录后缀
-            let longer = format!("{a}x{suffix}");
-            proptest::prop_assert!(!same(&a, &longer), "{}", longer);
-            if same(&a, &b) {
-                proptest::prop_assert!(a == b || a.len().abs_diff(b.len()) == 5, "{} {}", a, b);
-                proptest::prop_assert!(a.starts_with(&b) || b.starts_with(&a), "{} {}", a, b);
+            let names = super::names_account;
+            let loud = |text: &str| format!("{space}{}{space}", text.to_ascii_uppercase());
+            let folder = format!("{id}_{suffix}");
+            for own in [&id, &folder] {
+                for (name, own) in [
+                    (folder.clone(), own.clone()),
+                    (folder.clone(), loud(own)),
+                    (loud(&folder), own.clone()),
+                ] {
+                    proptest::prop_assert!(names(&name, &own), "{} {}", name, own);
+                }
+            }
+            for other in [
+                other,
+                format!("{id}_{another}"),
+                format!("{id}x{suffix}"),
+                format!("{folder}_{another}"),
+                format!("{folder}x"),
+            ] {
+                let own = other == id || other == folder;
+                proptest::prop_assert_eq!(names(&folder, &other), own, "{} {}", folder, other);
+            }
+        }
+
+        /// 任意没有后缀的名称只认得它自己，以及它去掉形似后缀的结尾：它恰好以 `_` 加 4 个字符结尾时，
+        /// 分不清是 id 还是目录名。
+        #[test]
+        fn any_account_name_names_itself_and_itself_without_a_suffix(
+            name in "[a-c_é]{1,4}(_[a-c0-9]{4})?",
+            other in "[a-c_é]{0,4}(_[a-c0-9]{4})?",
+            suffix in "[0-9a-f]{4}",
+        ) {
+            let names = super::names_account;
+            proptest::prop_assert!(names(&name, &name), "{}", name);
+            let longer = format!("{name}_{suffix}");
+            proptest::prop_assert!(!names(&name, &longer), "{} {}", name, longer);
+            proptest::prop_assert!(!names("", &name), "{}", name);
+            if names(&name, &other) && other != name {
+                let (head, tail) = name.split_at(other.len());
+                proptest::prop_assert!(!other.is_empty() && head == other, "{} {}", name, other);
+                proptest::prop_assert!(tail.len() == 5 && tail.starts_with('_'), "{} {}", name, other);
             }
         }
     }

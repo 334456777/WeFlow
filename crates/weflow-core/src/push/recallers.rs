@@ -135,6 +135,21 @@ fn what_someone_else_recalled_is_pushed_once() {
     assert_eq!(pushed_of(ROOM, &said), all);
 }
 
+/// 好友的 id 与账号自己的只差 `_` 加 4 个字符时，他的消息和撤回照常推送（#1589）。
+#[test]
+fn what_a_friend_with_an_id_like_the_account_sent_and_recalled_is_pushed() {
+    const LIKE: &str = "wxid_me_2000";
+    let at = now() - 60;
+    let old = text(1, LIKE, at - 30, "old");
+    let mut world = World::new("like", &[(LIKE, 0, vec![old.clone()])], |_| {});
+    assert!(world.round().is_empty());
+    let recalled = text(3, LIKE, at + 1, &stored("…")).of_type(10_000);
+    let all = vec![old, text(2, LIKE, at, "hello"), recalled];
+    write(&world.fixture, &[(LIKE, 2, all)]);
+    assert_eq!(world.round(), ["hello", RECALLED]);
+    assert!(world.round().is_empty());
+}
+
 /// 名字里说到撤回的人入群、改群名等提示不是撤回，按其他提示推送（#1635）。
 #[test]
 fn a_notice_naming_a_recall_is_not_pushed_as_one() {

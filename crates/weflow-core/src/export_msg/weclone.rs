@@ -60,7 +60,7 @@ impl Exporter<'_, '_> {
 
     /// WeClone CSV 的一行（含换行符）；`id` 是行号，从 1 开始。
     fn weclone_row(&mut self, msg: &ExportMsg, id: usize) -> String {
-        let my = self.my_wxid.clone();
+        let my = self.owner.wxid().to_string();
         let type_name = weclone_type_name_in(msg.local_type, &MsgXml::of_export(msg));
         let sender_wxid = if msg.is_send {
             my.clone()
@@ -75,7 +75,7 @@ impl Exporter<'_, '_> {
             self.my_display.clone()
         };
         if self.session.is_group {
-            let raw = self.raw_my_wxid.clone();
+            let raw = self.owner.name().to_string();
             let my_display = if self.my_display.is_empty() {
                 my.clone()
             } else {
@@ -229,7 +229,7 @@ mod tests {
             rows,
             &CollectOptions {
                 session_id: "wxid_bob",
-                my_wxid: "wxid_me",
+                owner: &"wxid_me".into(),
                 start: None,
                 end: None,
                 sender_filter: None,

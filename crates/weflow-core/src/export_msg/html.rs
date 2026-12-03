@@ -295,7 +295,7 @@ impl Exporter<'_, '_> {
             self.session.display_name.clone()
         };
         let username = if msg.is_send {
-            self.my_wxid.as_str()
+            self.owner.wxid()
         } else if self.session.is_group {
             msg.sender_username.as_str()
         } else {

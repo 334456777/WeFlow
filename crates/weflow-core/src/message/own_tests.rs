@@ -189,7 +189,7 @@ fn fields(local_type: i64, content: &str) -> BTreeMap<String, String> {
     let mut put = |name: &str, value: String| {
         out.insert(name.to_string(), value);
     };
-    let chat = map_msg_rows(vec![row()], "wxid_bob", "wxid_me").remove(0);
+    let chat = map_msg_rows(vec![row()], "wxid_bob", &"wxid_me".into()).remove(0);
     put("summary", format!("{:?}", summary_line(&chat)));
     let Value::Object(chat) = serde_json::to_value(&chat).unwrap() else {
         panic!("a message is an object")
@@ -199,7 +199,7 @@ fn fields(local_type: i64, content: &str) -> BTreeMap<String, String> {
             put(&format!("chat.{name}"), value.to_string());
         }
     }
-    let mut export = export_msg_of(row(), "wxid_bob", "wxid_me");
+    let mut export = export_msg_of(row(), "wxid_bob", &"wxid_me".into());
     export.content.clear();
     export.chat_record_list = None;
     put(
@@ -243,7 +243,13 @@ fn fields(local_type: i64, content: &str) -> BTreeMap<String, String> {
             convert_message_type_in(local_type, &x)
         ),
     );
-    let text = parse_message_content(content, local_type, Some("wxid_me"), Some("wxid_bob"), None);
+    let text = parse_message_content(
+        content,
+        local_type,
+        Some(&"wxid_me".into()),
+        Some("wxid_bob"),
+        None,
+    );
     // 聊天记录从第二行起写条目
     let text = text.unwrap_or_default();
     put("text", text.lines().next().unwrap_or_default().to_string());
@@ -404,7 +410,7 @@ fn every_export_format_writes_only_what_the_message_itself_says() {
                     content: xml.replace("{}", &refer(quoted)),
                     ..MsgRow::default()
                 };
-                export_msg_of(row, "wxid_bob", "wxid_me")
+                export_msg_of(row, "wxid_bob", &"wxid_me".into())
             })
             .collect()
     };
@@ -654,7 +660,7 @@ fn the_items_of_a_quoted_record_are_not_the_message_s_own() {
                 content: xml.clone(),
                 ..MsgRow::default()
             };
-            let items = export_msg_of(row, "wxid_bob", "wxid_me").chat_record_list;
+            let items = export_msg_of(row, "wxid_bob", &"wxid_me".into()).chat_record_list;
             let said: Vec<_> = items
                 .iter()
                 .flatten()

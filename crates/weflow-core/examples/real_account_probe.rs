@@ -63,10 +63,7 @@ fn measure_cursors(
                         Order::OldestFirst,
                         (0, 0),
                         Columns::All,
-                        (
-                            &|name| weflow_core::message::transfer::is_same_wxid(name, owner),
-                            true,
-                        ),
+                        (&|name| weflow_native::db::names_account(owner, name), true),
                     )?,
                     _ => account.open_message_cursor(
                         session,

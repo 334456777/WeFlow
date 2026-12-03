@@ -16,6 +16,7 @@ use crate::message::media::{
     video_md5, voice_seconds,
 };
 use crate::message::xml::{extract_xml_attribute, xml_attr_or_text, MsgXml};
+use crate::owner::Owner;
 
 /// [`chat_message`] 转换成消息的各列。
 struct RowFields {
@@ -33,18 +34,18 @@ struct RowFields {
 }
 
 /// 把一个会话的类型化消息行转换成消息（API 和 CLI 用的模型字段）；行的所有权交给它，行的文字直接移进消息。
-pub fn map_msg_rows(rows: Vec<MsgRow>, session_id: &str, my_wxid: &str) -> Vec<ChatMessage> {
+pub fn map_msg_rows(rows: Vec<MsgRow>, session_id: &str, owner: &Owner) -> Vec<ChatMessage> {
     let table_name = weflow_native::msg::table_name_for(session_id);
     rows.into_iter()
-        .map(|row| map_msg_row(row, &table_name, my_wxid))
+        .map(|row| map_msg_row(row, &table_name, owner))
         .collect()
 }
 
 /// 转换一行，同 [`map_msg_rows`]，供逐行转换的调用方用；`table_name` 是会话的表名（`table_name_for`）。
-pub fn map_msg_row(mut row: MsgRow, table_name: &str, my_wxid: &str) -> ChatMessage {
+pub fn map_msg_row(mut row: MsgRow, table_name: &str, owner: &Owner) -> ChatMessage {
     let fields = typed_fields(&mut row);
     let src = typed_source(&row, table_name);
-    chat_message(fields, row.packed_info.as_deref(), src, my_wxid)
+    chat_message(fields, row.packed_info.as_deref(), src, owner)
 }
 
 /// 类型化的行的各字段，文字从行中移出；`sort_seq` 取行在聊天窗口中的位置，没有存 `sort_seq` 的行也有。
@@ -101,7 +102,7 @@ fn chat_message(
     fields: RowFields,
     packed_info: Option<&[u8]>,
     src: SourceInfo,
-    my_wxid: &str,
+    owner: &Owner,
 ) -> ChatMessage {
     let RowFields {
         content,
@@ -115,7 +116,7 @@ fn chat_message(
         sort_seq,
     } = fields;
     let sender_raw = sender.or_else(|| extract_sender_from_content(&content));
-    let is_send = resolve_is_send(raw, sender_raw.as_deref(), my_wxid);
+    let is_send = resolve_is_send(raw, sender_raw.as_deref(), owner);
     let mut m = ChatMessage {
         local_id,
         server_id,
@@ -139,7 +140,7 @@ fn chat_message(
         &content,
         local_type,
         m.sender_username.as_deref(),
-        Some(my_wxid),
+        Some(owner),
     );
     m.raw_content = content;
     m.message_key = build_message_key(
@@ -286,7 +287,12 @@ mod tests {
 
     /// [`row_of`] 组成的消息。
     fn message_of(local_type: i64, content: &str) -> ChatMessage {
-        map_msg_rows(vec![row_of(local_type, content)], "wxid_bob", "wxid_me").remove(0)
+        map_msg_rows(
+            vec![row_of(local_type, content)],
+            "wxid_bob",
+            &"wxid_me".into(),
+        )
+        .remove(0)
     }
 
     /// 名片和位置的值读到包着它的那种引号为止：双引号里的撇号、单引号里的双引号和 `>` 都是值的一部分（#1587）。
@@ -356,7 +362,7 @@ mod tests {
             assert_eq!(m.emoji_md5, md5, "{content}");
             assert_eq!(m.emoji_cdn_url.as_deref(), Some("http://e/a?x=1&y='2'"));
             assert_eq!(m.cdn_thumb_url.as_deref(), Some("http://t"));
-            let export = export_msg_of(row_of(47, &content), "wxid_bob", "wxid_me");
+            let export = export_msg_of(row_of(47, &content), "wxid_bob", &"wxid_me".into());
             assert_eq!(
                 (m.emoji_md5, m.emoji_cdn_url),
                 (export.emoji_md5, export.emoji_cdn_url),
@@ -410,7 +416,7 @@ mod tests {
             for content in [xml.clone(), samples::Form::Named.write(&xml)] {
                 let m = message_of(3, &content);
                 assert_eq!(&m.image_md5, want, "{content}");
-                let export = export_msg_of(row_of(3, &content), "wxid_bob", "wxid_me");
+                let export = export_msg_of(row_of(3, &content), "wxid_bob", &"wxid_me".into());
                 assert_eq!(&export.image_md5, want, "{content}");
             }
         }
@@ -447,7 +453,7 @@ mod tests {
             for content in [xml.clone(), samples::Form::Named.write(&xml)] {
                 let m = message_of(43, &content);
                 assert_eq!(&m.video_md5, want, "{content}");
-                let export = export_msg_of(row_of(43, &content), "wxid_bob", "wxid_me");
+                let export = export_msg_of(row_of(43, &content), "wxid_bob", &"wxid_me".into());
                 assert_eq!(&export.video_md5, want, "{content}");
                 assert_eq!(&crate::video::parse_video_md5(&content), want, "{content}");
             }
@@ -469,7 +475,7 @@ mod tests {
             let xml = format!("<msg><location x=\"{written}\" y=\"{written}\" label=\"L\"/></msg>");
             let m = message_of(48, &xml);
             assert_eq!((m.location_lat, m.location_lng), (want, want), "{xml}");
-            let export = export_msg_of(row_of(48, &xml), "wxid_bob", "wxid_me");
+            let export = export_msg_of(row_of(48, &xml), "wxid_bob", &"wxid_me".into());
             assert_eq!(
                 (export.location_lat, export.location_lng),
                 (want, want),
@@ -539,13 +545,13 @@ mod tests {
             let element_xml = element.as_ref().map_or(String::new(), |e| format!("<md5>{e}</md5>"));
             let image = format!("<msg>{element_xml}<img{attrs}/></msg>");
             let want = first(&[Some(&said["md5"]), element.as_ref()]);
-            let export = export_msg_of(row_of(3, &image), "wxid_bob", "wxid_me");
+            let export = export_msg_of(row_of(3, &image), "wxid_bob", &"wxid_me".into());
             proptest::prop_assert_eq!(&message_of(3, &image).image_md5, &want, "{}", image);
             proptest::prop_assert_eq!(&export.image_md5, &want, "{}", image);
 
             let video = format!("<msg><videomsg{attrs}/>{element_xml}</msg>");
             let want = first(&[Some(&said["md5"]), Some(&said["rawmd5"]), element.as_ref()]);
-            let export = export_msg_of(row_of(43, &video), "wxid_bob", "wxid_me");
+            let export = export_msg_of(row_of(43, &video), "wxid_bob", &"wxid_me".into());
             proptest::prop_assert_eq!(&message_of(43, &video).video_md5, &want, "{}", video);
             proptest::prop_assert_eq!(&export.video_md5, &want, "{}", video);
             proptest::prop_assert_eq!(&crate::video::parse_video_md5(&video), &want, "{}", video);
@@ -573,7 +579,7 @@ mod tests {
                 .or_else(|| some("poiname"))
                 .map_or("[位置]".to_string(), |place| format!("[位置] {place}"));
             proptest::prop_assert_eq!(&m.parsed_content, &line, "{}", xml);
-            let export = export_msg_of(row_of(48, &xml), "wxid_bob", "wxid_me");
+            let export = export_msg_of(row_of(48, &xml), "wxid_bob", &"wxid_me".into());
             proptest::prop_assert_eq!(
                 (m.location_lat, m.location_lng, m.location_label, m.location_poiname),
                 (export.location_lat, export.location_lng, export.location_label, export.location_poiname),

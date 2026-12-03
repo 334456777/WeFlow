@@ -6,8 +6,10 @@ use std::path::{Path, PathBuf};
 
 use walkdir::WalkDir;
 
+use super::chat::HINT_FILE_PREFIX;
 use super::*;
 use crate::contract::CachePart;
+use crate::owner::Owner;
 
 /// `path` 下文件的总字节数和个数（`path` 是文件时就是它自己）；不存在时为 0。
 pub fn disk_usage(path: &Path) -> (u64, u64) {
@@ -20,17 +22,33 @@ pub fn disk_usage(path: &Path) -> (u64, u64) {
         })
 }
 
-/// 文件名或文件夹名中以完整的词出现了某个（小写的）ID 时，它属于这个账号，不区分大小写：`wxid_abc`、
-/// `wxid_abc_1a2b`、`wxid_abc-moments.json` 和 `group_my_message_counts_wxid_abc.json` 属于，
-/// `wxid_abc123.json`（另一个账号）不属于。
-fn account_name_matches(name: &str, ids: &[String]) -> bool {
-    let lowered = name.trim().to_lowercase();
-    ids.iter().any(|id| contains_word(&lowered, id))
+/// 名为 `name` 的文件或文件夹是不是以账号 `owner` 命名的，不区分大小写。会按它删除文件，所以宁可认不出自己的，
+/// 也不把别的账号的认成自己的（#1589）。微信 ID 由 ASCII 字母、数字、`_` 和 `-` 组成，`_` 和 `-` 是不是 ID
+/// 的一部分要看是哪种 ID：
+///
+/// - 微信分配的 ID（[`is_assigned`]）中没有别的 `_` 和 `-`，别人自定义的微信号里也不会有它，所以它们是 ID 的边界：
+///   `wxid_abc`、`wxid_abc_1a2b`、`wxid_abc-moments.json` 和 `group_my_message_counts_wxid_abc.json` 是账号
+///   `wxid_abc` 的，`wxid_abc123.json` 不是；
+/// - 其他 ID 由账号自己取名，`lily_1998` 和 `lily-2026` 都可能是另一个账号，所以由 ID 的字符组成的整个词是账号的
+///   ID 或目录名时才是：`lily`、`lily.json`、`聊天记录 lily`、目录名 `lily_ab12` 是账号 `lily` 的。
+///   群提示文件的名字先去掉它的开头。
+fn is_named_after(name: &str, owner: &Owner) -> bool {
+    let name = name.to_lowercase();
+    if is_assigned(owner.wxid()) {
+        return contains_word(&name, &owner.wxid().to_lowercase());
+    }
+    name.split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-')))
+        .any(|word| owner.is(word.strip_prefix(HINT_FILE_PREFIX).unwrap_or(word)))
 }
 
-/// `id` 是否出现在 `name` 中，且紧挨着的前后都不是 ASCII 字母或数字。
-///
-/// 微信 ID 由 ASCII 字母、数字、`_` 和 `-` 组成，挨着字母或数字说明是另一个更长的 ID；
+/// `wxid` 是否是微信分配的 ID：`wxid_` 后面只有字母和数字。
+fn is_assigned(wxid: &str) -> bool {
+    wxid.to_ascii_lowercase()
+        .strip_prefix("wxid_")
+        .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_alphanumeric()))
+}
+
+/// `id` 是否出现在 `name` 中，且紧挨着的前后都不是 ASCII 字母或数字：挨着字母或数字说明是另一个更长的 ID，
 /// `_`、`-`、`.` 和其他字符都是 ID 的边界。
 fn contains_word(name: &str, id: &str) -> bool {
     if id.is_empty() {
@@ -67,14 +85,14 @@ fn remove_path(path: &Path, removed: &mut Vec<String>, warnings: &mut Vec<String
     }
 }
 
-/// `root` 下以账号命名的条目。
-fn matched_entries(root: &Path, ids: &[String]) -> Vec<PathBuf> {
+/// `root` 下以账号命名的条目（[`is_named_after`]）。
+fn matched_entries(root: &Path, owner: &Owner) -> Vec<PathBuf> {
     let Ok(entries) = std::fs::read_dir(root) else {
         return Vec::new();
     };
     let mut paths: Vec<PathBuf> = entries
         .flatten()
-        .filter(|e| account_name_matches(&e.file_name().to_string_lossy(), ids))
+        .filter(|e| is_named_after(&e.file_name().to_string_lossy(), owner))
         .map(|e| e.path())
         .collect();
     paths.sort();
@@ -203,13 +221,12 @@ impl ServiceHub {
     ///
     /// 没有设置 wxid 时返回配置错误。
     pub fn account_data_paths(&self, export_dirs: &[PathBuf]) -> AppResult<Vec<PathBuf>> {
-        let id = self.my_wxid_cleaned();
-        if id.is_empty() {
+        let owner = self.owner();
+        if owner.wxid().is_empty() {
             return Err(AppError::config(
                 "no current account configured: wxid is not set, so there is nothing to clear",
             ));
         }
-        let ids = [id.to_lowercase()];
         let mut paths: Vec<PathBuf> = Vec::new();
         let mut add = |path: PathBuf| {
             if path.exists() && !paths.contains(&path) {
@@ -224,10 +241,10 @@ impl ServiceHub {
             base.join("Emojis"),
         ];
         for root in &roots {
-            add(root.join(&id));
+            add(root.join(owner.wxid()));
         }
         for root in &roots {
-            matched_entries(root, &ids).into_iter().for_each(&mut add);
+            matched_entries(root, &owner).into_iter().for_each(&mut add);
         }
         add(base.join("analytics_cache.json"));
         // `cache_path` 指向别的目录时，主目录的缓存里还有群提示（#1013）
@@ -243,7 +260,7 @@ impl ServiceHub {
         add(records);
         set_aside.into_iter().for_each(&mut add);
         for dir in export_dirs {
-            matched_entries(dir, &ids).into_iter().for_each(&mut add);
+            matched_entries(dir, &owner).into_iter().for_each(&mut add);
         }
         Ok(paths)
     }
@@ -284,55 +301,144 @@ mod tests {
         }
     }
 
-    #[test]
-    fn names_match_the_account_ids() {
-        let ids = vec!["wxid_abc".to_string()];
-        assert!(account_name_matches("wxid_abc", &ids));
-        assert!(account_name_matches("WXID_ABC_1a2b", &ids));
-        assert!(account_name_matches("export-wxid_abc-2026", &ids));
-        // WeFlow 为账号写的名字：账号的文件夹、以账号命名的文件、群提示文件
-        assert!(account_name_matches("wxid_abc_xxxx", &ids));
-        assert!(account_name_matches("wxid_abc-moments.json", &ids));
-        assert!(account_name_matches("wxid_abc.json", &ids));
-        assert!(account_name_matches(
-            "group_my_message_counts_wxid_abc.json",
-            &ids
-        ));
-        assert!(!account_name_matches("wxid_other", &ids));
-        assert!(!account_name_matches("", &ids));
+    /// 账号目录名为 `folder` 的账号。
+    fn owner(folder: &str) -> Owner {
+        Owner::configured(None, folder)
     }
 
+    /// WeFlow 为账号写的名字（缓存的文件夹、以账号命名的文件、群提示文件），以及导出目录里以账号命名的。
     #[test]
-    fn a_longer_id_is_another_account() {
-        let ids = vec!["wxid_abc".to_string()];
+    fn names_with_the_account_id_are_of_the_account() {
+        let assigned = owner("wxid_abc_1a2b");
         for name in [
-            "wxid_abc123.json",
-            "xwxid_abc",
-            "wxid_abcd_1a2b",
-            "2wxid_abc.json",
+            "wxid_abc",
+            "WXID_ABC_1a2b",
+            "export-wxid_abc-2026",
+            "wxid_abc_xxxx",
+            "wxid_abc-moments.json",
+            "wxid_abc.json",
+            "group_my_message_counts_wxid_abc.json",
+            "聊天记录wxid_abc",
+            // 第一个 `wxid_abc` 是更长的 ID 的一部分，第二个是独立的
+            "wxid_abcd-wxid_abc.json",
         ] {
-            assert!(!account_name_matches(name, &ids), "{name}");
+            assert!(is_named_after(name, &assigned), "{name}");
         }
-        // 老账号自定义的短微信号
-        let ids = vec!["john".to_string()];
-        assert!(account_name_matches("john_1a2b", &ids));
-        assert!(account_name_matches("chat-john.json", &ids));
-        for name in ["johnny.json", "littlejohn", "john2"] {
-            assert!(!account_name_matches(name, &ids), "{name}");
+        let chosen = owner("lily_ab12");
+        for name in [
+            "lily",
+            "LILY_AB12",
+            "lily.json",
+            "lily_ab12.zip",
+            "group_my_message_counts_lily.json",
+            "聊天记录lily",
+            "lily (2).html",
+            "chats of lily 2026.json",
+        ] {
+            assert!(is_named_after(name, &chosen), "{name}");
         }
     }
 
     #[test]
-    fn an_empty_id_matches_nothing() {
-        assert!(!account_name_matches("anything", &[String::new()]));
-        assert!(!account_name_matches("wxid_abc", &[]));
+    fn names_with_a_longer_id_are_of_another_account() {
+        for (folder, names) in [
+            (
+                "wxid_abc_1a2b",
+                &[
+                    "wxid_abc123.json",
+                    "xwxid_abc",
+                    "wxid_abcd_1a2b",
+                    "2wxid_abc.json",
+                    "wxid_other",
+                    "",
+                ][..],
+            ),
+            // 自己取名的 ID：`_` 和 `-` 后面的也可能是另一个账号的 ID（#1589）
+            (
+                "lily_ab12",
+                &[
+                    "lily_1998-moments.json",
+                    "lily_1998",
+                    "lily_1998_ab12",
+                    "lily_ab12_ab12",
+                    "lily-2026.json",
+                    "group_my_message_counts_lily_1998.json",
+                    "chat_lily.json",
+                    "lilyan.json",
+                    "lily2",
+                    "",
+                ],
+            ),
+            (
+                "lily_1998_ab12",
+                &[
+                    "lily",
+                    "lily.json",
+                    "lily_ab12",
+                    "lily_2000",
+                    "group_my_message_counts_lily.json",
+                ],
+            ),
+        ] {
+            for name in names {
+                assert!(!is_named_after(name, &owner(folder)), "{name} of {folder}");
+            }
+        }
+        assert!(!is_named_after("wxid_abc", &Owner::default()));
+        assert!(!is_named_after("", &Owner::default()));
     }
 
-    #[test]
-    fn an_id_is_found_after_a_partial_match() {
-        // 第一个 `wxid_abc` 是更长的 ID 的一部分，第二个是独立的
-        let ids = vec!["wxid_abc".to_string()];
-        assert!(account_name_matches("wxid_abcd-wxid_abc.json", &ids));
-        assert!(account_name_matches("聊天记录wxid_abc", &ids));
+    /// 裸 wxid：微信分配的，或者自己取名的，后者可以以 `_` 加 4 个字符结尾、含有 `-`。
+    fn bare_wxid() -> impl proptest::strategy::Strategy<Value = String> {
+        "wxid_[a-c0-9]{1,3}|[a-c][a-c0-9_-]{0,3}(_[a-c0-9]{4})?"
+    }
+
+    proptest::proptest! {
+        #![proptest_config(crate::property_cases(1024))]
+
+        /// 任意两个不相等的裸 wxid：以其中一个的 ID 或目录名命名的文件和文件夹、它的群提示文件，
+        /// 以及名字以它开头的语音和导出，都不算另一个账号的；前两种都算它自己的。
+        #[test]
+        fn any_file_of_one_account_is_never_of_another(
+            own in bare_wxid(),
+            other in bare_wxid(),
+            like in "[a-c0-9]{4}",
+            suffixes in proptest::array::uniform2("[0-9a-f]{4}"),
+        ) {
+            let [own_folder, other_folder] = [&own, &other].map(|id| {
+                let suffix = if *id == own { &suffixes[0] } else { &suffixes[1] };
+                format!("{id}_{suffix}")
+            });
+            let me = owner(&own_folder);
+            let names_of = |id: &str, folder: &str| [
+                id.to_string(),
+                id.to_uppercase(),
+                folder.to_string(),
+                format!("{id}.json"),
+                format!("{folder}.zip"),
+                format!("group_my_message_counts_{id}.json"),
+                format!("聊天记录{id}"),
+            ];
+            for name in names_of(&own, &own_folder) {
+                proptest::prop_assert!(is_named_after(&name, &me), "{} of {}", name, own_folder);
+            }
+            // 一个账号的目录名恰好是另一个账号的 ID 或目录名时，只看名字分不清
+            let mut others = vec![(other, other_folder)];
+            if !own.starts_with("wxid_") {
+                let longer = format!("{own}_{like}");
+                others.push((longer.clone(), format!("{longer}_{}", suffixes[1])));
+            }
+            for (id, folder) in others {
+                if [&id, &folder].iter().any(|name| **name == own || **name == own_folder) {
+                    continue;
+                }
+                for name in names_of(&id, &folder).into_iter().chain([
+                    format!("{id}_1700000000_1.wav"),
+                    format!("{id}-moments.json"),
+                ]) {
+                    proptest::prop_assert!(!is_named_after(&name, &me), "{} of {}", name, own_folder);
+                }
+            }
+        }
     }
 }

@@ -612,13 +612,13 @@ mod tests {
         /// 与列表的先后、放不放在 CDATA 里无关。
         #[test]
         fn any_mention_list_names_the_owner_or_does_not(
-            others in proptest::collection::vec("wxid_(x|me2|m)", 0..4),
+            others in proptest::collection::vec("wxid_(x|me2|m|me_2000)", 0..4),
             me in proptest::option::of(proptest::sample::select(&["wxid_me", "WXID_ME", " @wxid_me", "notify@all", "wxid_me_ab12"][..])),
             at in proptest::num::usize::ANY,
             cdata in proptest::bool::ANY,
         ) {
             use std::sync::{LazyLock, Mutex};
-            // 只用账号的 wxid，所有用例共用一个账号
+            // 只用账号的名称，所有用例共用一个账号
             static ACCOUNT: LazyLock<Mutex<(TestDir, Account)>> = LazyLock::new(|| Mutex::new(account_for_mentions()));
             let mut list = others;
             if let Some(me) = me {
@@ -634,6 +634,6 @@ mod tests {
 
     fn account_for_mentions() -> (TestDir, Account) {
         let (dir, acct) = world("mentions", &[], &[]);
-        (dir, acct.with_my_wxid(Some("wxid_me".into())))
+        (dir, acct.with_my_wxid(Some("wxid_me_ab12".into())))
     }
 }
