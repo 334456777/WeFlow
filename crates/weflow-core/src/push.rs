@@ -22,6 +22,8 @@ mod pending;
 mod recent;
 #[cfg(test)]
 mod unreadable;
+#[cfg(test)]
+mod world;
 
 use pending::{Pending, Visit};
 use recent::Recent;
