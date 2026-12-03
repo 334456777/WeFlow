@@ -12,7 +12,7 @@ use weflow_core::services::ServiceHub;
 use weflow_core::unrecognized::describe;
 use weflow_core::unrecognized::report::report_here;
 
-use crate::unrecognized::{report_text, summary_of};
+use crate::unrecognized::{report_text, summary_of, Link};
 use crate::VERSION;
 
 #[derive(Args, Debug)]
@@ -47,7 +47,7 @@ pub(crate) enum DbSubcommand {
 #[derive(Args, Debug)]
 pub(crate) struct CheckArgs {
     /// Also write a report of what is not recognized, for a GitHub issue, and a link that opens a new issue filled in
-    /// with it; in a terminal, then asks whether to open the link. Nothing is sent
+    /// with it; in a terminal, asks whether to open the link instead of writing it. Nothing is sent
     #[arg(long)]
     pub(crate) report: bool,
 }
@@ -97,7 +97,7 @@ pub(crate) fn check_summary(data: &Value, paint: Paint) -> Option<String> {
     }
     out.push_str(&items_text(&check.items, paint));
     if let Some(report) = &check.report {
-        out.push_str(&report_text(report, paint));
+        out.push_str(&report_text(report, Link::of_run(), paint));
     }
     Some(out)
 }
@@ -116,7 +116,8 @@ pub(crate) fn unrecognized_summary(data: &Value, paint: Paint) -> Option<String>
     }
     let mut out = items_text(&summary.items, paint);
     if let Some(report) = &summary.report {
-        out.push_str(&report_text(report, paint));
+        // 这里不问要不要打开，所以总是印出链接
+        out.push_str(&report_text(report, Link::Printed, paint));
     }
     Some(out)
 }
