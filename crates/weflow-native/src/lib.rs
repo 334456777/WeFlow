@@ -27,6 +27,8 @@ pub mod msg;
 pub mod msg_row;
 pub mod quote;
 pub mod report;
+#[cfg(any(test, feature = "test-fixtures"))]
+pub mod row_digest;
 pub mod schema;
 pub mod session;
 mod sha512x4;

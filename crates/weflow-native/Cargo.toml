@@ -58,7 +58,7 @@ weflow-silk = { path = "../weflow-silk", features = ["test-encoder"] }
 tempfile.workspace = true
 
 [features]
-# 让其他 crate 的测试也能用合成账号的生成器（src/fixture.rs）。
+# 让其他 crate 的测试和探针也能用合成账号的生成器（src/fixture.rs）和消息行的摘要（src/row_digest.rs）。
 test-fixtures = ["dep:weflow-silk", "dep:tempfile"]
 
 [[example]]

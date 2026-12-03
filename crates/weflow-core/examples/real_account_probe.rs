@@ -4,7 +4,8 @@
 //!
 //! - `real_account_probe <isolated config.json> <private output.json>`：逐个会话统计消息数、最早和最晚的时间、
 //!   `sort_seq / 1000` 与 `create_time` 不符的行、时间异常的行和各类型的条数，写进私有的输出文件；
-//! - 再加 `--compare-bounded`：对 `sort_seq` 与时间不符的那些时刻，比较按索引建键的导出游标和精确游标读出的行；
+//! - 再加 `--compare-bounded`：对 `sort_seq` 与时间不符的那些时刻，比较按索引建键的导出游标和精确游标读出的行
+//!   （不含导出游标不读的 `source`）；
 //! - `… <private output.json> --measure-cursors <private cases.json> [runs]`：对清单中的每个会话，
 //!   测量精确、导出、按发送者三种游标建键和读第一批的耗时（默认各 5 次），样本写进私有的输出文件。
 //!
@@ -13,29 +14,26 @@
 
 use anyhow::{Context, Result};
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use std::path::Path;
 use std::time::Instant;
 use weflow_core::config::{expand_home, resolve_account_dir, ConfigStore};
 use weflow_native::db::Account;
 use weflow_native::msg::{MessageCursor, Order};
 use weflow_native::msg_row::Columns;
+use weflow_native::row_digest::RowDigest;
 
 fn number(row: &Value, field: &str) -> i64 {
     row[field].as_i64().unwrap_or(0)
 }
 
 fn cursor_digest(cursor: MessageCursor<'_>) -> Result<(usize, String)> {
-    let mut count = 0;
-    let mut hash = Sha256::new();
+    let mut digest = RowDigest::default();
     for rows in cursor.into_batches() {
-        let rows = rows?;
-        count += rows.len();
-        for row in &rows {
-            hash.update(format!("{row:?}").as_bytes());
+        for row in &rows? {
+            digest.add(row);
         }
     }
-    Ok((count, weflow_native::db::hex(&hash.finalize())))
+    Ok(digest.finish())
 }
 
 fn measure_cursors(
