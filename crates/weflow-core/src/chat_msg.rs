@@ -561,7 +561,7 @@ fn parse_type49_message(content: &str) -> Type49Info {
                 title
             });
         }
-        "33" | "36" => {
+        "33" | "36" | "44" => {
             r.link_title = opt(title);
             r.link_url = opt(url);
             let thumb = first_non_empty(&[ev("thumburl"), ev("cdnthumburl")]);
@@ -1136,7 +1136,7 @@ mod tests {
                             "{at}: {chat} / {export}"
                         );
                     }
-                    "57" => assert_eq!((chat.as_str(), export.as_str()), ("T", "T"), "{at}"),
+                    "1" | "57" => assert_eq!((chat.as_str(), export.as_str()), ("T", "T"), "{at}"),
                     // 存为 `(62 << 32) | 49` 的拍一拍按系统消息只写标题（#1196）
                     "62" if local_type == kept_as => {
                         assert_eq!((chat.as_str(), export.as_str()), ("T", "T"), "{at}");
@@ -1446,8 +1446,8 @@ mod tests {
             "抢 hongbao 的 <dataurl></dataurl> 文字",
         ];
         for ty in [
-            "51", "2001", "3", "76", "33", "36", "6", "19", "2000", "87", "57", "53", "4", "5",
-            "49",
+            "51", "2001", "3", "76", "92", "33", "36", "44", "1", "6", "19", "2000", "87", "57",
+            "53", "4", "5", "49",
         ] {
             let by_type = kind_of_app_type(ty).unwrap();
             for q in quoted {
@@ -1741,11 +1741,25 @@ mod tests {
                     "<msg><appmsg><title>T</title><type>92</type><url>https://a</url>{finder_template}</appmsg></msg>"
                 ),
                 "92",
-                "card",
+                "music",
+            ),
+            (
+                format!(
+                    "<msg><appmsg><title>T</title><type>1</type>{finder_template}</appmsg></msg>"
+                ),
+                "1",
+                "text",
             ),
             (
                 "<msg><appmsg><title>T</title><type>44</type><url>https://a</url></appmsg></msg>".to_string(),
                 "44",
+                "miniapp",
+            ),
+            (
+                format!(
+                    "<msg><appmsg><title>T</title><type>999</type><url>https://a</url>{finder_template}</appmsg></msg>"
+                ),
+                "999",
                 "card",
             ),
             (

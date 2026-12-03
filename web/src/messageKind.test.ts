@@ -13,8 +13,8 @@ describe('kindOf', () => {
       ['text', 'image', 'voice', 'contact', 'video', 'emoji', 'location', 'call', 'system', 'system', 'text']);
     expect([
       app(57, 'quote'), app(6, 'file'), app(5, 'link'), app(5, 'official-link'), app(51, 'finder'), app(19, 'chat-record'),
-      app(2001, 'red-packet'), app(2000, 'transfer'), app(33, 'miniapp'), app(99, 'something-new'),
-    ].map(kindOf)).toEqual(['quote', 'file', 'link', 'link', 'finder', 'record', 'money', 'money', 'link', 'text']);
+      app(2001, 'red-packet'), app(2000, 'transfer'), app(33, 'miniapp'), app(1, 'text'), app(99, 'something-new'),
+    ].map(kindOf)).toEqual(['quote', 'file', 'link', 'link', 'finder', 'record', 'money', 'money', 'link', 'text', 'text']);
   });
 
   it('draws a pat as a system line, not a card (#1200)', () => {

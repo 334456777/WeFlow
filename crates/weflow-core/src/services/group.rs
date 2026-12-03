@@ -620,9 +620,10 @@ impl ServiceHub {
         let mut others = 0i64;
         for (t, c) in stats.types {
             // 保存为 `(<type> << 32) | 49` 的 app 消息按它的 `<type>` 在子类型表中的种类计数（#1263）：
-            // 链接和文件算作 49，表情算作 47
+            // 链接和文件算作 49，表情算作 47，应用分享的文字算作 1
             let t = match crate::message::appmsg::row_kept_in(t) {
                 Some(row) if matches!(row.kind, Some("link" | "file")) => 49,
+                Some(row) if row.kind == Some("text") => 1,
                 Some(_) if t >> 32 == 8 => 47,
                 Some(_) => t,
                 // 子类型表中没有的 `<type>` 算作 49
@@ -1409,5 +1410,6 @@ mod tests {
         assert_eq!(simple_type_name(10000), "系统");
         assert_eq!(simple_type_name(10002), "系统");
         assert_eq!(simple_type_name(1), "文本");
+        assert_eq!(simple_type_name((1 << 32) | 49), "文本");
     }
 }

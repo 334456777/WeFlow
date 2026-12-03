@@ -8,7 +8,7 @@ export type MessageKind =
 
 const APP_KINDS: Record<string, MessageKind> = {
   quote: 'quote', file: 'file', link: 'link', 'official-link': 'link', music: 'link', miniapp: 'link', announcement: 'text',
-  solitaire: 'text', card: 'link', finder: 'finder', 'chat-record': 'record', 'red-packet': 'money', transfer: 'money',
+  solitaire: 'text', text: 'text', card: 'link', finder: 'finder', 'chat-record': 'record', 'red-packet': 'money', transfer: 'money',
   gift: 'money', location: 'location',
 };
 

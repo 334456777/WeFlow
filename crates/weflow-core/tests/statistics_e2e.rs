@@ -301,13 +301,14 @@ fn group_chat(f: &Fixture) {
                 text(2, "wxid_pal", night + 1).of_type(47),
                 text(3, "wxid_pal", night + 2).of_type(43),
                 text(4, "wxid_amy", night + 3).of_type(49),
-                // app 消息的子类型写在高 32 位：链接、文件、表情、转账和表里没有的
+                // app 消息的子类型写在高 32 位：链接、文件、表情、转账、表里没有的和应用分享的文字
                 text(5, "wxid_amy", night + 4).of_type((5 << 32) | 49),
                 text(6, "wxid_amy", night + 5).of_type((6 << 32) | 49),
                 text(7, "wxid_pal", night + 6).of_type((8 << 32) | 49),
                 text(8, "wxid_pal", night + 7).of_type((2000 << 32) | 49),
                 text(9, "wxid_pal", night + 8).of_type((987_654 << 32) | 49),
                 text(10, "wxid_pal", night + 9).of_type(QUOTE),
+                text(11, "wxid_pal", night + 10).of_type((1 << 32) | 49),
             ],
         )],
     );
@@ -327,17 +328,17 @@ fn group_messages_by_sender_hour_and_kind() {
     assert_eq!(
         of("room@chatroom", 0, 0),
         [
-            r#"[{"member":{"username":"wxid_pal","displayName":"Pal"},"messageCount":8},{"member":{"username":"wxid_amy","displayName":"Amy"},"messageCount":6},{"member":{"username":"wxid_me","displayName":"Me"},"messageCount":2}]"#.to_string(),
-            format!(r#"{{"hourlyDistribution":{}}}"#, hours(&[(9, 7), (23, 10)])),
-            r#"{"typeCounts":[{"type":1,"name":"Text","count":5},{"type":49,"name":"Link/File","count":4},{"type":-1,"name":"Other","count":3},{"type":47,"name":"Sticker","count":2},{"type":3,"name":"Image","count":1},{"type":34,"name":"Voice","count":1},{"type":43,"name":"Video","count":1}],"total":17}"#.to_string(),
+            r#"[{"member":{"username":"wxid_pal","displayName":"Pal"},"messageCount":9},{"member":{"username":"wxid_amy","displayName":"Amy"},"messageCount":6},{"member":{"username":"wxid_me","displayName":"Me"},"messageCount":2}]"#.to_string(),
+            format!(r#"{{"hourlyDistribution":{}}}"#, hours(&[(9, 7), (23, 11)])),
+            r#"{"typeCounts":[{"type":1,"name":"Text","count":6},{"type":49,"name":"Link/File","count":4},{"type":-1,"name":"Other","count":3},{"type":47,"name":"Sticker","count":2},{"type":3,"name":"Image","count":1},{"type":34,"name":"Voice","count":1},{"type":43,"name":"Video","count":1}],"total":18}"#.to_string(),
         ]
     );
     assert_eq!(
         of("room@chatroom", local(6, 1, 0), 0),
         [
-            r#"[{"member":{"username":"wxid_pal","displayName":"Pal"},"messageCount":6},{"member":{"username":"wxid_amy","displayName":"Amy"},"messageCount":4}]"#.to_string(),
-            format!(r#"{{"hourlyDistribution":{}}}"#, hours(&[(23, 10)])),
-            r#"{"typeCounts":[{"type":49,"name":"Link/File","count":4},{"type":47,"name":"Sticker","count":2},{"type":-1,"name":"Other","count":2},{"type":34,"name":"Voice","count":1},{"type":43,"name":"Video","count":1}],"total":10}"#.to_string(),
+            r#"[{"member":{"username":"wxid_pal","displayName":"Pal"},"messageCount":7},{"member":{"username":"wxid_amy","displayName":"Amy"},"messageCount":4}]"#.to_string(),
+            format!(r#"{{"hourlyDistribution":{}}}"#, hours(&[(23, 11)])),
+            r#"{"typeCounts":[{"type":49,"name":"Link/File","count":4},{"type":47,"name":"Sticker","count":2},{"type":-1,"name":"Other","count":2},{"type":1,"name":"Text","count":1},{"type":34,"name":"Voice","count":1},{"type":43,"name":"Video","count":1}],"total":11}"#.to_string(),
         ]
     );
     assert_eq!(
@@ -357,7 +358,7 @@ fn group_messages_by_sender_hour_and_kind() {
     };
     assert_eq!(
         counts(&hub),
-        ["wxid_pal 8", "wxid_amy 6", "wxid_mute 0", "wxid_me 2"]
+        ["wxid_pal 9", "wxid_amy 6", "wxid_mute 0", "wxid_me 2"]
     );
 }
 

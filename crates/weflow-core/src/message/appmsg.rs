@@ -62,15 +62,17 @@ pub(crate) fn app_type(xml_type: &str) -> Option<AppType> {
         chatlab,
     };
     Some(match xml_type {
-        // 76 是较新的音乐分享，字段与 3 相同（#1167）
-        "3" | "76" => row(Some("music"), "[音乐]", "音乐消息", 7),
+        // 应用分享的一段文字，标题就是全文，按文字消息写
+        "1" => row(Some("text"), "[文本]", "文本消息", 0),
+        // 76 是较新的音乐分享，字段与 3 相同（#1167）；92 是「听一听」的音乐分享
+        "3" | "76" | "92" => row(Some("music"), "[音乐]", "音乐消息", 7),
         // 4 是视频的链接
         "4" | "5" | "49" => row(Some("link"), "[链接]", "链接消息", 7),
         "6" => row(Some("file"), "[文件]", "文件消息", 4),
         "8" => row(None, "[表情]", "动画表情", 7),
         "19" => row(Some("chat-record"), "[聊天记录]", "聊天记录", 7),
         "24" => row(None, "[笔记]", "笔记", 7),
-        "33" | "36" => row(Some("miniapp"), "[小程序]", "小程序消息", 24),
+        "33" | "36" | "44" => row(Some("miniapp"), "[小程序]", "小程序消息", 24),
         "51" => row(Some("finder"), "[视频号]", "视频号消息", 7),
         "53" => row(Some("solitaire"), "[接龙]", "接龙", 7),
         "57" => row(Some("quote"), "[引用消息]", "引用消息", 25),
@@ -81,6 +83,16 @@ pub(crate) fn app_type(xml_type: &str) -> Option<AppType> {
         "2001" => row(Some("red-packet"), "[红包]", "红包消息", 7),
         _ => return None,
     })
+}
+
+/// `x` 自己的 `<type>`（[`MsgXml::app_type_twice`]）在表中的那一行，以及这个 `<type>`。
+///
+/// `<type>` 1 只在 `<appmsg>` 中才算：别的消息的 XML 里也有写 1 的 `<type>`，如一次发出的几张图片的 `<groupinfo>`，
+/// 不认识的消息不能因此当作文字。
+pub(crate) fn own_row<'x>(x: &'x MsgXml<'_>) -> Option<(&'x str, AppType)> {
+    let own = x.app_type_twice();
+    let row = app_type(own)?;
+    (row.kind != Some("text") || x.once().contains("<appmsg")).then_some((own, row))
 }
 
 /// 礼物的 `<type>`：表中没有它的一行，种类另外判定（[`classify_app_message`]）。
@@ -111,6 +123,7 @@ pub(crate) fn row_of_kind(kind: &str) -> Option<AppType> {
 /// 表中种类为 `kind` 的一个 `<type>`（公众号文章算链接）；没有对应行的种类（`card`、`gift`、`location`）为 `None`。
 pub(crate) fn type_of_kind(kind: &str) -> Option<&'static str> {
     Some(match kind {
+        "text" => "1",
         "music" => "3",
         "link" | "official-link" => "5",
         "file" => "6",
