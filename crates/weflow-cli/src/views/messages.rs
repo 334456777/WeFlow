@@ -3,6 +3,7 @@
 
 use serde_json::Value;
 use weflow_core::colour::Role;
+use weflow_core::message::is_system_message;
 use weflow_core::render::display_width;
 
 use super::layout::{note, one_line, verbose_hint, with_kind, wrap, Align, Style, Table, Text};
@@ -16,8 +17,11 @@ const MESSAGE_LINES: usize = 6;
 const TEXT_COLUMNS: usize = 20;
 /// 每天的分隔线最多占的列数。
 const RULE_COLUMNS: usize = 44;
-/// 系统提示的消息类型（微信自己的提示、撤回的消息、拍一拍），显示为灰色，不写发送者。
-const NOTICE_TYPES: [i64; 3] = [10000, 10002, 266_287_972_401];
+
+/// `message` 是否是系统提示（微信自己的提示、撤回的消息、拍一拍），显示为灰色，不写发送者。
+fn is_notice(message: &Value) -> bool {
+    is_system_message(text(message, "rawContent"), number(message, "localType"))
+}
 
 /// `message` 的发送者：账号本人为 `我`，否则是发送者在这个聊天里的名字，再否则是用户名；
 /// 私聊中没有发送者时为对方。
@@ -166,7 +170,7 @@ impl<'a> Log<'a> {
             &format!("{:<5}", when::clock(number(message, "createTime"))),
         );
         let room = style.width.saturating_sub(self.lead()).max(TEXT_COLUMNS);
-        let notice = NOTICE_TYPES.contains(&number(message, "localType"));
+        let notice = is_notice(message);
         let who = if self.senders && !notice {
             let who = sender(message, self.session_id, self.names, style).cut(self.sender_width);
             let pad = " ".repeat(self.sender_width - who.width());
@@ -510,6 +514,39 @@ mod tests {
             shown.note.as_deref(),
             Some("更早的消息：weflow chat messages g@chatroom --before c4 · --verbose 显示全部字段\n")
         );
+    }
+
+    /// 系统消息不写发送者，不论是由 `localType` 还是由内容判出的；别的写（#1638）。
+    #[test]
+    fn a_notice_has_no_sender_whatever_tells_it_is_one() {
+        let sysmsg = "<sysmsg type=\"x\"><plain>p</plain></sysmsg>";
+        let pat = "<msg><appmsg><title>t</title><type>62</type></appmsg></msg>";
+        let link = "<msg><appmsg><title><![CDATA[<sysmsg>]]></title><type>5</type></appmsg></msg>";
+        for (local_type, raw, notice) in [
+            (10000, "p", true),
+            (10002, sysmsg, true),
+            ((7_i64 << 32) | 10002, "p", true),
+            (12345, sysmsg, true),
+            (49, sysmsg, true),
+            (49, pat, true),
+            ((62 << 32) | 49, "", true),
+            ((62 << 32) | 49, pat, true),
+            (1, sysmsg, false),
+            (49, link, false),
+            (12345, "p", false),
+            ((7 << 32) | 3, "<msg><img/></msg>", false),
+        ] {
+            let data = json!([{ "localType": local_type, "createTime": at(23, 9, 0), "isSend": 0,
+                "senderUsername": "wxid_a", "parsedContent": "words", "rawContent": raw }]);
+            let shown = page(&data, "g@chatroom", 50, &names(), &style(Lang::Zh, 60)).unwrap();
+            assert!(shown.body.contains("words"), "{}", shown.body);
+            assert_eq!(
+                shown.body.contains("成员A"),
+                !notice,
+                "{raw} as {local_type}: {}",
+                shown.body
+            );
+        }
     }
 
     #[test]

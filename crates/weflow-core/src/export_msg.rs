@@ -11,10 +11,9 @@ use anyhow::Result;
 use crate::config::names_account;
 use crate::locale;
 use crate::message::emoji::format_emoji_semantic_text;
-use crate::message::kind::{is_listed_type, is_system_type};
+use crate::message::kind::{is_listed_type, is_system_message_in};
 use crate::message::link::{format_link_card_export_text, LinkStyle};
 use crate::message::quote::{build_quoted_reply_text, is_text_quote_message_in, QuotedDisplay};
-use crate::message::system::extract_readable_system_message_text;
 use crate::message::transfer::{
     append_transfer_desc, is_transfer_export_content, transfer_parties,
 };
@@ -454,12 +453,6 @@ impl Exporter<'_, '_> {
                 msg.emoji_caption.as_deref(),
             )
         };
-        if x.readable_system_once(msg.local_type) {
-            let t = extract_readable_system_message_text(&msg.content);
-            if !t.is_empty() {
-                content = Some(t);
-            }
-        }
         let quoted = self.quoted_with_names(msg.local_type, x);
         if let Some(q) = &quoted {
             content = Some(build_quoted_reply_text(q));
@@ -487,10 +480,8 @@ impl Exporter<'_, '_> {
             43 => "[视频]".into(),
             _ => String::new(),
         });
-        if wrap_system
-            && (is_system_type(msg.local_type) || msg.local_type == 266_287_972_401)
-            && !text.is_empty()
-        {
+        // 类型名是系统消息的都包起来，包括拍一拍和内容是系统消息的（#1638）
+        if wrap_system && !text.is_empty() && is_system_message_in(msg.local_type, x) {
             return format!("[{}: {text}]", chrome("系统", "System"));
         }
         text
@@ -927,6 +918,48 @@ pub(crate) mod tests {
             "{}",
             t[7]
         );
+    }
+
+    /// 类型名是系统消息的都包在 `[系统: …]` 里，不论是由 `local_type` 还是由内容判出的；别的不包（#1638）。
+    #[test]
+    fn every_system_message_is_wrapped() {
+        let notice = "<sysmsg type=\"x\"><plain>p</plain></sysmsg>";
+        let pat = "<msg><appmsg><title>\"A\" 拍了拍 \"B\"</title><type>62</type></appmsg></msg>";
+        let mentions =
+            "<msg><appmsg><title><![CDATA[<sysmsg>]]></title><type>57</type></appmsg></msg>";
+        for (local_type, content, said) in [
+            (10000, notice, "p"),
+            ((7 << 32) | 10002, "p", "p"),
+            (12345, notice, "p"),
+            (49, notice, "p"),
+            ((5 << 32) | 49, notice, "p"),
+            (244_813_135_921, notice, "p"),
+            (266_287_972_401, pat, "\"A\" 拍了拍 \"B\""),
+            (244_813_135_921, mentions, "<sysmsg>"),
+            (12345, "看 <sysmsg>", "看 <sysmsg>"),
+        ] {
+            let msg = ExportMsg {
+                local_type,
+                content: content.into(),
+                sender_username: "wxid_bob".into(),
+                ..ExportMsg::default()
+            };
+            let at = format!("{content} as {local_type}");
+            with_exporter(false, |ex, _| {
+                let text = ex.message_text(&msg);
+                let system =
+                    kind::message_type_name_in(local_type, &MsgXml::new(content)) == "系统消息";
+                if system {
+                    let wrapped = ["系统", "System"].map(|label| format!("[{label}: {said}]"));
+                    assert!(wrapped.contains(&text), "{at}: {text}");
+                } else {
+                    assert_eq!(text, said, "{at}");
+                }
+                let json = ex.build_json(std::slice::from_ref(&msg), false);
+                assert_eq!(json["messages"][0]["content"], text, "{at}");
+                assert_eq!(system, said == "p" || content == pat, "{at}");
+            });
+        }
     }
 
     /// 各格式共用同一种文字：SQL 和 Excel 的行、导出器的 TXT 与 JSON 一致；ChatLab 把链接写成 Markdown，

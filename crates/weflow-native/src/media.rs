@@ -201,7 +201,7 @@ fn declared_columns(sql: &str) -> Vec<String> {
 /// `sender:\n`；app 消息（链接、文件、引用等）的 `<title>`。
 fn indexed_text(local_type: i64, content: &str, group: bool) -> String {
     if local_type != 1 {
-        return title_of(content).unwrap_or_default();
+        return crate::quote::title_text(content).unwrap_or_default();
     }
     match content.split_once(":\n") {
         Some((sender, text))
@@ -211,26 +211,6 @@ fn indexed_text(local_type: i64, content: &str, group: bool) -> String {
         }
         _ => content.to_string(),
     }
-}
-
-/// app 消息 XML 中第一个 `<title>` 的文字，已解码实体。用普通的字符串查找：搜索读到的每条 app 消息都要运行它。
-fn title_of(xml: &str) -> Option<String> {
-    let start = xml.find("<title>")? + "<title>".len();
-    let raw = &xml[start..start + xml[start..].find("</title>")?];
-    let raw = raw
-        .strip_prefix("<![CDATA[")
-        .and_then(|r| r.strip_suffix("]]>"))
-        .unwrap_or(raw);
-    if !raw.contains('&') {
-        return Some(raw.to_string());
-    }
-    Some(
-        raw.replace("&lt;", "<")
-            .replace("&gt;", ">")
-            .replace("&quot;", "\"")
-            .replace("&apos;", "'")
-            .replace("&amp;", "&"),
-    )
 }
 
 /// [`Account::search_messages`] 的一个结果在哪里：扫描到的写成所在的表和 `local_id`，

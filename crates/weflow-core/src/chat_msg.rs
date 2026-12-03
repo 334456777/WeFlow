@@ -17,11 +17,9 @@ use weflow_native::quote::{reply_text, QUOTE};
 
 use crate::message::appmsg::{location_label, row_kept_in};
 use crate::message::kind::{told_by_content, Told};
-use crate::message::system::{
-    clean_system_message, extract_readable_system_message_text, parse_voip_message, pat_text,
-};
+use crate::message::system::{parse_voip_message, pat_text, system_message_text};
 use crate::message::transfer::is_same_wxid;
-use crate::message::xml::{rx, strip_sender_line, strip_sender_prefix, unescape_whole, MsgXml};
+use crate::message::xml::{rx, strip_sender_line, MsgXml};
 use crate::message::{app_message_text_as, other_message_text_as, TextForm};
 use crate::xml::decode_entities;
 
@@ -114,29 +112,6 @@ pub fn summary_line(m: &ChatMessage) -> Option<String> {
     non_empty(shown)
 }
 
-/// 系统消息的一行：`<sysmsg>` 中的纯文字；没有时为导出从 XML 中读出的提示，即撤回提示、填上名字的模板或标题，
-/// 见 [`clean_system_message`]，读之前去掉前面的发送者和 XML 声明。
-/// `content` 是没有解码过的内容，实体由这两个函数解码（#1554）。
-fn system_message_text(content: &str) -> String {
-    let readable = extract_readable_system_message_text(content);
-    let text = if readable.is_empty() {
-        let notice = strip_sender_prefix(&unescape_whole(content));
-        clean_system_message(&rx(r"(?i)<\?xml[^?]*\?>").replace_all(&notice, ""))
-    } else {
-        readable
-    };
-    clean_utf16(&text)
-}
-
-// ───────────────────────── 类型 49 ─────────────────────────
-
-/// 聊天窗口给 app 消息显示的一行：导出的文字（[`app_message_text_as`]）的 [`TextForm::Line`] 写法，
-/// 所以回复写它本身的文字，聊天记录和笔记写标题（#1263）；`sender` 和 `my_wxid` 用来判断转账的方向（#1185）。
-fn parse_type49(content: &str, sender: Option<&str>, my_wxid: Option<&str>) -> String {
-    let x = MsgXml::new(content);
-    app_message_text_as(&x, 49, my_wxid, sender, TextForm::Line)
-}
-
 /// 文字消息（`local_type` 1）显示的文字：去掉控制字符和 `sender` 的发送者行。
 /// 按输入的原样保留，不做反转义：其中的 `&lt;` 就是输入的文字，与导出相同（#1208）；公众号的纯文字推送也这样读。
 pub(crate) fn text_message_text(content: &str, sender: Option<&str>) -> String {
@@ -155,61 +130,53 @@ fn parsed_content(
     if content.is_empty() {
         return message_type_label(local_type).into();
     }
-    if local_type == QUOTE {
-        let t = reply_text(content);
-        return if t.is_empty() {
-            "[引用消息]".into()
-        } else {
-            t
-        };
+    // 类型是系统消息的，以及内容是系统消息的 app 消息和不认识的类型，写法与导出相同（#1638）
+    if MsgXml::new(content).readable_system_once(local_type) {
+        return system_message_text(content);
     }
-    // 拍一拍，写法与导出相同（#1196）
-    if local_type == 266287972401 {
-        return pat_text(content);
-    }
-    if local_type == 1 {
-        return text_message_text(content, sender);
+    match local_type {
+        1 => return text_message_text(content, sender),
+        QUOTE => {
+            let t = reply_text(content);
+            return if t.is_empty() {
+                "[引用消息]".into()
+            } else {
+                t
+            };
+        }
+        // 拍一拍，写法与导出相同（#1196）
+        266287972401 => return pat_text(content),
+        3 => return "[图片]".into(),
+        34 => return "[语音消息]".into(),
+        42 => return "[名片]".into(),
+        43 => return "[视频]".into(),
+        // 导出的标签，不带聊天窗口不读的表情描述（#1263）
+        47 => return crate::message::emoji::format_emoji_semantic_text(None),
+        50 => return parse_voip_message(&clean_utf16(&decode_entities(content))),
+        _ => {}
     }
     // app 消息的读法与导出相同，实体解码一次（#1263）
     let raw = clean_utf16(content);
-    let content = clean_utf16(&decode_entities(content));
+    let x = MsgXml::new(&raw);
     match local_type {
-        3 => "[图片]".into(),
-        34 => "[语音消息]".into(),
-        42 => "[名片]".into(),
-        43 => "[视频]".into(),
-        // 导出的标签，不带聊天窗口不读的表情描述（#1263）
-        47 => crate::message::emoji::format_emoji_semantic_text(None),
         48 => {
-            let label = location_label(MsgXml::new(&raw).own());
+            let label = location_label(x.own());
             if label.is_empty() {
                 "[位置]".into()
             } else {
                 format!("[位置] {label}")
             }
         }
-        49 => parse_type49(&raw, sender, my_wxid),
-        50 => parse_voip_message(&content),
-        l if crate::message::kind::is_system_type(l) => system_message_text(&raw),
-        // 存为 `(<type> << 32) | 49` 的 app 消息与存为 49 的读法相同（#1180）；没有 `<appmsg>` 的按存下的类型写标签
-        l if l & 0xFFFF_FFFF == 49 => {
-            let has_appmsg = content.contains("<appmsg") || content.contains("&lt;appmsg");
-            if row_kept_in(l).is_some() && !has_appmsg {
-                message_type_label(l).into()
-            } else {
-                parse_type49(&raw, sender, my_wxid)
-            }
-        }
+        // 导出的文字的一行写法：回复写它本身的文字，聊天记录和笔记写标题（#1263）；不论存为 49 还是
+        // `(<type> << 32) | 49`（#1180）
+        l if l & 0xFFFF_FFFF == 49 => app_message_text_as(&x, l, my_wxid, sender, TextForm::Line),
         // 不认识的类型是什么由内容判出，与导出的文字和类型名相同（#1593）
-        l => {
-            let x = MsgXml::new(&raw);
-            match told_by_content(l, &x) {
-                Told::System => system_message_text(&raw),
-                Told::App => app_message_text_as(&x, l, my_wxid, sender, TextForm::Line),
-                Told::Other => other_message_text_as(&x, TextForm::Line)
-                    .unwrap_or_else(|| message_type_label(l).into()),
-            }
-        }
+        l => match told_by_content(l, &x) {
+            Told::System => system_message_text(&raw),
+            Told::App => app_message_text_as(&x, l, my_wxid, sender, TextForm::Line),
+            Told::Other => other_message_text_as(&x, TextForm::Line)
+                .unwrap_or_else(|| message_type_label(l).into()),
+        },
     }
 }
 
@@ -1835,11 +1802,14 @@ mod tests {
         assert_eq!(t.app_msg_kind.as_deref(), Some("quote"));
         assert_eq!(t.quoted_content.as_deref(), Some("hi there"));
         assert_eq!(t.quoted_sender.as_deref(), Some("Bob"));
-        let f = parse_type49_message("<appmsg><title>a.zip</title><type>6</type><totallen>123</totallen><md5>ABC</md5></appmsg>");
+        let md5 = "0A".repeat(16);
+        let f = parse_type49_message(&format!(
+            "<appmsg><title>a.zip</title><type>6</type><totallen>123</totallen><md5>{md5}</md5></appmsg>"
+        ));
         assert_eq!(f.file_name.as_deref(), Some("a.zip"));
         assert_eq!(f.file_size, Some(123));
         assert_eq!(f.file_ext.as_deref(), Some("zip"));
-        assert_eq!(f.file_md5.as_deref(), Some("abc"));
+        assert_eq!(f.file_md5, Some(md5.to_lowercase()));
     }
 
     #[test]
@@ -2212,6 +2182,25 @@ mod tests {
                 "&lt;sysmsg&gt;&lt;title&gt;A &amp;amp; B&lt;/title&gt;&lt;/sysmsg&gt;".into(),
                 "A & B",
             ),
+            (
+                "<sysmsg><plain>A &amp;amp; B</plain></sysmsg>".into(),
+                "A &amp; B",
+            ),
+            (
+                "<sysmsg><plain><![CDATA[A &amp; B]]></plain></sysmsg>".into(),
+                "A &amp; B",
+            ),
+            // 去掉发送者和 XML 声明，整条转义过的也一样（#1638）
+            (
+                "room@chatroom:\n<?xml version=\"1.0\"?><a>A &amp; B</a>".into(),
+                "A & B",
+            ),
+            (
+                "room@chatroom:\n&lt;?xml version=&quot;1.0&quot;?&gt;&lt;a&gt;A &amp;amp; B&lt;/a&gt;".into(),
+                "A & B",
+            ),
+            // 解码得到的控制字符同样去掉
+            ("a&#1;b".into(), "ab"),
         ] {
             assert_eq!(parsed_content(&content, 10000, None), said, "{content}");
             assert_eq!(
@@ -2220,23 +2209,6 @@ mod tests {
                 "{content}"
             );
         }
-        for plain in ["A &amp;amp; B", "<![CDATA[A &amp; B]]>"] {
-            let content = format!("<sysmsg><plain>{plain}</plain></sysmsg>");
-            assert_eq!(
-                parsed_content(&content, 10000, None),
-                "A &amp; B",
-                "{plain}"
-            );
-        }
-        // 去掉发送者和 XML 声明，整条转义过的也一样
-        for content in [
-            "room@chatroom:\n<?xml version=\"1.0\"?><a>A &amp; B</a>",
-            "room@chatroom:\n&lt;?xml version=&quot;1.0&quot;?&gt;&lt;a&gt;A &amp;amp; B&lt;/a&gt;",
-        ] {
-            assert_eq!(parsed_content(content, 10000, None), "A & B", "{content}");
-        }
-        // 解码得到的控制字符同样去掉
-        assert_eq!(parsed_content("a&#1;b", 10000, None), "ab");
     }
 
     /// 不认识的 `local_type`：聊天窗口的一行、导出的文字和类型名说的是同一种消息，种类也与导出的相同；

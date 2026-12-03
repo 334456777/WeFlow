@@ -15,10 +15,14 @@ const APP_KINDS: Record<string, MessageKind> = {
 /** 拍一拍：子类型为 62 的 app 消息，导出时同样当作系统消息（#1200）。 */
 const PAT = 62 * 4_294_967_296 + 49;
 
-/** 消息的种类：按消息类型判定，app 消息再按 `appMsgKind` 判定；不认识的当作文字。 */
+/** 系统消息的基本类型，高 32 位不为 0 的也是系统消息。 */
+const SYSTEM: readonly number[] = [10000, 10002];
+
+/** 消息的种类：按消息类型判定；app 消息和服务端不认识的类型（包括高 32 位不为 0 的图片等，#1638）按 `appMsgKind` 判定，
+ * 没有种类的当作文字。 */
 export function kindOf(message: Pick<ParsedMessage, 'localType' | 'appMsgKind'>): MessageKind {
-  if (message.localType === PAT) return 'system';
-  switch (baseType(message.localType)) {
+  if (message.localType === PAT || SYSTEM.includes(baseType(message.localType))) return 'system';
+  switch (message.localType) {
     case 1: return 'text';
     case 3: return 'image';
     case 34: return 'voice';
@@ -27,8 +31,6 @@ export function kindOf(message: Pick<ParsedMessage, 'localType' | 'appMsgKind'>)
     case 47: return 'emoji';
     case 48: return 'location';
     case 50: return 'call';
-    case 10000: case 10002: return 'system';
-    case 49: return APP_KINDS[message.appMsgKind ?? ''] ?? 'text';
-    default: return 'text';
+    default: return APP_KINDS[message.appMsgKind ?? ''] ?? 'text';
   }
 }

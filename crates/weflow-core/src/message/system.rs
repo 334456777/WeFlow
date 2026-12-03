@@ -1,9 +1,11 @@
 //! 系统消息：撤回、填上名字的模板、拍一拍和通话（VoIP）。
 
+use std::borrow::Cow;
+
 use super::transfer::is_same_wxid;
 use super::xml::{
-    decode_text_entities, extract_xml_value, normalize_app_message_content, own_xml, rx,
-    sender_prefix_len, strip_sender_prefix, unescape_whole, without_quoted, xml_text,
+    decode_text_entities, own_xml, rx, sender_prefix_len, strip_sender_prefix, unescape_whole,
+    without_quoted, xml_text,
 };
 use crate::chat_msg::clean_utf16;
 
@@ -37,23 +39,64 @@ pub(crate) fn tells_of_recall(text: &str) -> bool {
 pub(crate) fn is_recall(content: &str) -> bool {
     let xml = unescape_whole(content);
     let own = &xml[sender_prefix_len(&xml)..];
-    has_recall_element(own) || (tells_of_recall(own) && says_recalled(&recall_text(own)))
+    has_element(own, &["revokemsg", "replacemsg"])
+        || (tells_of_recall(own) && says_recalled(&recall_text(own)))
 }
 
-/// 去掉发送者的系统消息 `own` 是否是 XML；别的是纯文字，其中的名字可以写着标签。
+/// 去掉发送者的内容 `own` 是否是 XML；别的是纯文字，其中的名字可以写着标签。
 fn is_xml(own: &str) -> bool {
     own.trim_start().starts_with('<')
 }
 
-/// 去掉发送者的系统消息 `own` 是否有说明撤回的元素；CDATA 里的是文字（如成员的名字），不算。
-fn has_recall_element(own: &str) -> bool {
+/// 去掉发送者的内容 `own` 是 XML 并且有 `names` 中一个元素的开始标签；CDATA 里的是文字（如成员的名字、消息的标题），
+/// 不算。
+fn has_element(own: &str, names: &[&str]) -> bool {
     if !is_xml(own) {
         return false;
     }
     let markup = crate::xml::remove_blocks(own, "<![CDATA[", "]]>");
-    ["revokemsg", "replacemsg"]
-        .iter()
-        .any(|element| crate::xml::has_open(&markup, element))
+    names.iter().any(|name| crate::xml::has_open(&markup, name))
+}
+
+/// `xml` 中的 CDATA 换成转义过的文字：按名字找元素时只找得到 CDATA 之外的，元素的文字不变。
+fn cdata_as_text(xml: &str) -> Cow<'_, str> {
+    const OPEN: &str = "<![CDATA[";
+    if !xml.contains(OPEN) {
+        return Cow::Borrowed(xml);
+    }
+    let mut out = String::with_capacity(xml.len());
+    let mut rest = xml;
+    while let Some((before, after)) = rest.split_once(OPEN) {
+        let Some((text, after)) = after.split_once("]]>") else {
+            break;
+        };
+        out.push_str(before);
+        out.push_str(
+            &text
+                .replace('&', "&amp;")
+                .replace('<', "&lt;")
+                .replace('>', "&gt;"),
+        );
+        rest = after;
+    }
+    out.push_str(rest);
+    Cow::Owned(out)
+}
+
+/// 去掉发送者的系统消息 `own` 的 XML，供按名字读元素：提示的文字（CDATA 里的，或者整条纯文字的提示）中，
+/// 名字可以写着元素，它们不算（#1638）。
+fn notice_markup(own: &str) -> Cow<'_, str> {
+    if is_xml(own) {
+        cdata_as_text(own)
+    } else {
+        Cow::Borrowed("")
+    }
+}
+
+/// 系统消息 `content` 的 XML（`notice_markup`）中 `<element>` 的文字，去掉首尾空白；没有时为空。
+pub(crate) fn notice_value(content: &str, element: &str) -> String {
+    let xml = unescape_whole(content);
+    xml_text(&notice_markup(&xml[sender_prefix_len(&xml)..]), element)
 }
 
 /// 系统消息的文字 `notice` 是否是撤回提示的写法（#1635）：
@@ -96,14 +139,8 @@ pub(crate) fn recaller(content: &str, sender: &str, my_wxid: &str) -> Option<Rec
     let is_me = |id: &str| is_same_wxid(id, my_wxid);
     let xml = unescape_whole(content);
     let own = &xml[sender_prefix_len(&xml)..];
-    let written = |element: &str| {
-        if is_xml(own) {
-            extract_xml_value(own, element).trim().to_string()
-        } else {
-            String::new()
-        }
-    };
-    let by = written("fromusername");
+    let written = notice_markup(own);
+    let by = xml_text(&written, "fromusername");
     if !by.is_empty() && !by.ends_with("@chatroom") {
         return Some(if is_me(&by) {
             Recaller::Me
@@ -111,7 +148,7 @@ pub(crate) fn recaller(content: &str, sender: &str, my_wxid: &str) -> Option<Rec
             Recaller::Other(Some(by))
         });
     }
-    let session = written("session");
+    let session = xml_text(&written, "session");
     let notice = recall_text(own);
     let says_me = RECALLED_BY_ME.iter().any(|said| notice.starts_with(said));
     let names_someone = notice.starts_with(QUOTES.map(|(open, _)| open));
@@ -124,78 +161,96 @@ pub(crate) fn recaller(content: &str, sender: &str, my_wxid: &str) -> Option<Rec
     Some(Recaller::Other(of_someone.then_some(session)))
 }
 
-/// 去掉发送者的系统消息 `own`（没有整条转义）给人看的文字，去掉首尾空白：有说明撤回的元素时取 `<revokemsg>` 的
-/// `<content>`，没有时为 `<replacemsg>`，再没有时同其他系统消息（[`clean_system_message`]）；
-/// 纯文字的是它本身，其中写着的标签也是文字。
+/// 去掉发送者的系统消息 `own`（没有整条转义）给人看的文字，去掉首尾空白：是 XML 的同其他系统消息
+/// （[`clean_system_message`]）；纯文字的是它本身，其中写着的标签也是文字。
 fn recall_text(own: &str) -> String {
-    if !is_xml(own) {
-        return decode_text_entities(own).trim().to_string();
+    if is_xml(own) {
+        clean_system_message(own).trim().to_string()
+    } else {
+        decode_text_entities(own).trim().to_string()
     }
-    if has_recall_element(own) {
-        let content = crate::xml::elements(own, "revokemsg")
-            .next()
-            .map(|(_, revoke)| xml_text(revoke, "content"));
-        let text = content
-            .filter(|text| !text.is_empty())
-            .unwrap_or_else(|| xml_text(own, "replacemsg"));
-        if !text.is_empty() {
-            return text;
-        }
-    }
-    clean_system_message(own).trim().to_string()
 }
 
-/// 规范化后的内容在发送者前缀之后是否有自己的 `<sysmsg>` 的开始标签；它引用的系统消息的不算（#1571）。
+/// 规范化后的内容在发送者前缀之后是否是带自己的 `<sysmsg>` 的 XML；它引用的系统消息的不算（#1571），
+/// CDATA 里写着的也不算（#1638）。
 pub(super) fn has_sysmsg(normalized: &str) -> bool {
-    let has = |xml: &str| crate::xml::has_open(xml, "sysmsg");
     let text = &normalized[sender_prefix_len(normalized)..];
-    has(text) && has(&own_xml(text))
+    crate::xml::has_open(text, "sysmsg") && has_element(&own_xml(text), &["sysmsg"])
 }
 
-/// 系统消息给人看的文字，依次取：`<revokemsg>` 的 `<content>`；`<replacemsg>` 的 CDATA；
-/// `<template>`，其中的名字按 [`fill_template_links`] 填上；`<title>`；去掉全部标签后的文字，为空时是 `[系统消息]`。
-/// CDATA 之外的实体解码一次（#1554），调用处不再解码。
-pub fn clean_system_message(content: &str) -> String {
+/// 系统消息的文字，聊天窗口、导出、查询命令和引用的预览都写它（#1638）：`<sysmsg>` 中的 `<plain>` 或 `<text>`
+/// （[`extract_readable_system_message_text`]），没有时为提示的文字（[`clean_system_message`]）；
+/// 去掉发送者、XML 声明和控制字符。`content` 没有解码过，实体由这两个函数解码一次（#1554）。
+pub(crate) fn system_message_text(content: &str) -> String {
+    let readable = extract_readable_system_message_text(content);
+    let text = if readable.is_empty() {
+        clean_system_message(content)
+    } else {
+        readable
+    };
+    clean_utf16(&text)
+}
+
+/// 去掉发送者的系统消息 `own` 的 XML：`<sysmsg>` 的内容，没有 `<sysmsg>` 时为全部；纯文字的提示为 `None`。
+fn notice_xml(own: &str) -> Option<&str> {
+    crate::xml::outer_elements(own, "sysmsg")
+        .next()
+        .map(|(_, body)| body)
+        .or_else(|| is_xml(own).then_some(own))
+}
+
+/// 系统消息的提示给人看的文字：XML 中写着的提示（[`written_notice`]）；没有时，以及提示是纯文字时，
+/// 为去掉全部标签后的文字；再为空时是 `[系统消息]`。去掉发送者和 XML 声明，CDATA 之外的实体解码一次（#1554），
+/// 调用处不再解码。
+fn clean_system_message(content: &str) -> String {
     let unescaped = unescape_whole(content);
-    let content = rx(r"(?is)<sysmsg[^>]*>(.*?)</sysmsg>")
-        .captures(&unescaped)
-        .and_then(|c| c.get(1))
-        .map_or(unescaped.as_ref(), |inner| inner.as_str());
-    // 数据库中保存的撤回：`<revokemsg><content>…</content><revoketime>…</revoketime></revokemsg>`，
-    // 后面有时还有别的元素；只有 `<content>` 是提示的文字
-    if let Some((_, revoke)) = crate::xml::elements(content, "revokemsg").next() {
-        let notice = xml_text(revoke, "content");
-        if !notice.is_empty() {
-            return notice;
-        }
+    let own = &unescaped[sender_prefix_len(&unescaped)..];
+    let xml = notice_xml(own);
+    if let Some(notice) = xml.and_then(written_notice) {
+        return notice;
     }
-    if let Some(c) = rx(r"(?i)<replacemsg><!\[CDATA\[(.*?)\]\]></replacemsg>").captures(content) {
-        return c[1].trim().to_string();
-    }
-    if let Some(c) = rx(r"(?i)<template><!\[CDATA\[(.*?)\]\]></template>").captures(content) {
-        // 先去掉模板自己的标签再填名字：成员昵称里的 `<…>` 是昵称的一部分
-        let tag = rx(r"<[^>]+>");
-        let template = fill_template_links(&tag.replace_all(&c[1], ""), content);
-        let filled = rx(r"\$\{([^}]+)\}").replace_all(&template, |caps: &regex::Captures<'_>| {
-            let name = regex::escape(&caps[1]);
-            let pat = format!(r"(?i)<{name}><!\[CDATA\[([^\]]*)\]\]></{name}>");
-            rx(&pat)
-                .captures(content)
-                .map(|m| tag.replace_all(&m[1], "").into_owned())
-                .unwrap_or_default()
-        });
-        return filled.trim().to_string();
-    }
-    let title = xml_text(content, "title");
-    if !title.is_empty() {
-        return title;
-    }
-    let text = text_without_tags(content);
+    let text = rx(r"(?i)<\?xml[^?]*\?>").replace_all(xml.unwrap_or(own), "");
+    let text = text_without_tags(&text);
     if text.is_empty() {
         "[系统消息]".into()
     } else {
         text
     }
+}
+
+/// 系统消息的 XML `body` 中写着的提示，依次取：`<revokemsg>` 的 `<content>`；`<replacemsg>`，为空时就是空的，
+/// 不取 `<session>` 等其他元素的文字；`<template>`，其中的名字按 [`fill_template_links`] 填上；`<title>`。
+/// 都没有时为 `None`。
+fn written_notice(body: &str) -> Option<String> {
+    // 按名字找元素：CDATA 里写着的是文字，如成员的名字（#1638）
+    let markup = cdata_as_text(body);
+    // 数据库中保存的撤回：`<revokemsg><content>…</content><revoketime>…</revoketime></revokemsg>`，
+    // 后面有时还有别的元素；只有 `<content>` 是提示的文字
+    if let Some((_, revoke)) = crate::xml::elements(&markup, "revokemsg").next() {
+        let notice = xml_text(revoke, "content");
+        if !notice.is_empty() {
+            return Some(notice);
+        }
+    }
+    if crate::xml::has_open(&markup, "replacemsg") {
+        return Some(xml_text(&markup, "replacemsg"));
+    }
+    if let Some(c) = rx(r"(?i)<template><!\[CDATA\[(.*?)\]\]></template>").captures(body) {
+        // 先去掉模板自己的标签再填名字：成员昵称里的 `<…>` 是昵称的一部分
+        let tag = rx(r"<[^>]+>");
+        let template = fill_template_links(&tag.replace_all(&c[1], ""), &markup);
+        let filled = rx(r"\$\{([^}]+)\}").replace_all(&template, |caps: &regex::Captures<'_>| {
+            let name = regex::escape(&caps[1]);
+            let pat = format!(r"(?i)<{name}><!\[CDATA\[([^\]]*)\]\]></{name}>");
+            rx(&pat)
+                .captures(body)
+                .map(|m| tag.replace_all(&m[1], "").into_owned())
+                .unwrap_or_default()
+        });
+        return Some(filled.trim().to_string());
+    }
+    let title = xml_text(&markup, "title");
+    (!title.is_empty()).then_some(title)
 }
 
 /// `xml` 去掉全部标签后的文字：CDATA 之外的实体解码一次，连续的空白并成一个空格。
@@ -220,7 +275,6 @@ fn text_without_tags(xml: &str) -> String {
 /// 拍一拍（`(62 << 32) | 49`）的文字，聊天窗口与导出相同（#1196）：把保存的整条消息 `content` 的实体解码一次，
 /// 再取 `<title>`；没有标题时取「拍了拍」那一句，都没有时为「拍一拍」。它所引用的消息的标题不算（#1627）。
 pub(crate) fn pat_text(content: &str) -> String {
-    use std::borrow::Cow;
     let decoded = match unescape_whole(content) {
         // 整条转义过的，这一次解码就是解开这一层
         Cow::Owned(unescaped) => without_quoted(&unescaped).into_owned(),
@@ -305,20 +359,18 @@ fn fill_template_links(template: &str, source: &str) -> String {
     text
 }
 
-/// 可读的系统消息（带 `<sysmsg>` 的消息）的文字：`<sysmsg>` 中的 `<plain>`，没有时取 `<text>`，
-/// CDATA 之外的实体解码一次；去掉发送者前缀，连续的空白并成一个空格。
-pub fn extract_readable_system_message_text(content: &str) -> String {
-    if content.is_empty() {
+/// 可读的系统消息的文字：`<sysmsg>` 中的 `<plain>`，没有时取 `<text>`，CDATA 之外的实体解码一次；
+/// 去掉发送者前缀，连续的空白并成一个空格。不是 XML 时为空。
+fn extract_readable_system_message_text(content: &str) -> String {
+    let unescaped = unescape_whole(content);
+    let own = &unescaped[sender_prefix_len(&unescaped)..];
+    let Some(xml) = notice_xml(own) else {
         return String::new();
-    }
-    let normalized = normalize_app_message_content(content);
-    let stripped = strip_sender_prefix(&normalized);
-    let source = crate::xml::elements(&stripped, "sysmsg")
-        .next()
-        .map_or_else(|| normalized.clone(), |(_, body)| body.to_string());
-    let mut text = xml_text(&source, "plain");
+    };
+    let markup = cdata_as_text(xml);
+    let mut text = xml_text(&markup, "plain");
     if text.is_empty() {
-        text = xml_text(&source, "text");
+        text = xml_text(&markup, "text");
     }
     let text = strip_sender_prefix(&text);
     rx(r"\s+").replace_all(&text, " ").trim().to_string()
@@ -453,8 +505,13 @@ mod tests {
             "A\" 撤回了一条消息",
             "” recalled a message",
             "<revokemsg>",
+            "</revokemsg></sysmsg>",
             "<replacemsg>你撤回了</replacemsg>",
             "<title>你撤回了一条消息</title>",
+            "<content>你撤回了一条消息</content>",
+            "<plain>你撤回了一条消息</plain>",
+            "<fromusername>wxid_0000000</fromusername>",
+            "<session>wxid_0000000</session>",
         ];
         prop_oneof![
             samples::text(),
@@ -469,7 +526,7 @@ mod tests {
         /// 其后的其他元素不算提示的文字。
         #[test]
         fn any_revoke_notice_reads_back(
-            name in samples::text(),
+            name in recaller_name(),
             form in samples::form(),
             replaced in proptest::bool::ANY,
             session in "(wxid_[a-z]{1,6}|[a-zA-Z][a-z0-9_-]{1,6})",
@@ -485,7 +542,7 @@ mod tests {
             let xml = format!(
                 "<sysmsg type=\"revokemsg\"><revokemsg>{body}</revokemsg><extcommoninfo><id>7</id></extcommoninfo></sysmsg>"
             );
-            proptest::prop_assert_eq!(clean_system_message(&xml), notice.as_str());
+            proptest::prop_assert_eq!(system_message_text(&xml), notice.as_str());
             let row = MsgRow { local_type: 10002, content: xml.clone(), ..MsgRow::default() };
             let shown = crate::chat_msg::map_msg_rows(vec![row], "wxid_bob", "wxid_me").remove(0);
             proptest::prop_assert_eq!(shown.parsed_content, notice.as_str(), "{}", xml);
@@ -863,6 +920,25 @@ mod tests {
             ("1@chatroom:\n\"A\" 撤回了一条消息\" 撤回了一条消息", ME, other(None)),
             ("\"<fromusername>wxid_me</fromusername>\" 撤回了一条消息", "", other(None)),
             ("\"<title>你撤回</title>\" 撤回了一条消息", "", other(None)),
+            // 提示放在 CDATA 里时，名字里写着的元素同样是文字（#1638）
+            (
+                "<sysmsg type=\"revokemsg\"><revokemsg><replacemsg><![CDATA[\"<fromusername>wxid_me</fromusername>\" \
+                 撤回了一条消息]]></replacemsg></revokemsg></sysmsg>",
+                "",
+                other(None),
+            ),
+            (
+                "<revokemsg><content><![CDATA[\"<session>carol</session>\" 撤回了一条消息]]></content>\
+                 <session>bob</session></revokemsg>",
+                "",
+                other(Some("bob")),
+            ),
+            (
+                "<revokemsg><replacemsg><![CDATA[\"<content>你撤回了一条消息</content>\" 撤回了一条消息]]></replacemsg>\
+                 </revokemsg>",
+                "",
+                other(None),
+            ),
             ("\"Bob\" 撤回了成员\"Carol\"的一条消息", ME, other(None)),
             ("「Bob」收回了一則訊息", ME, other(None)),
             // 不是撤回提示
@@ -1041,6 +1117,39 @@ mod tests {
         }
         assert_eq!(invite("A", "&amp;"), "\"A&C\"加入了群聊");
         assert_eq!(invite("A", "<![CDATA[&amp;]]>"), "\"A&amp;C\"加入了群聊");
+    }
+
+    /// 名字里写着的元素不是提示的元素：模板里的名字原样保留，纯文字的提示是整条文字去掉标签（#1638）。
+    #[test]
+    fn the_elements_a_name_mentions_are_not_of_the_notice() {
+        for name in [
+            "<plain>p</plain>",
+            "<text>p</text>",
+            "<title>p</title>",
+            "<replacemsg>p</replacemsg>",
+            "<revokemsg><content>p</content></revokemsg>",
+            "</sysmsg>",
+            "</link>",
+        ] {
+            let template = format!(
+                "<sysmsg type=\"sysmsgtemplate\"><sysmsgtemplate><content_template><template><![CDATA[\"$who$\"加入了群聊]]>\
+                 </template><link_list><link name=\"who\"><memberlist><member><nickname><![CDATA[{name}]]></nickname>\
+                 </member></memberlist></link></link_list></content_template></sysmsgtemplate></sysmsg>"
+            );
+            assert_eq!(
+                system_message_text(&template),
+                format!("\"{name}\"加入了群聊")
+            );
+            let said = if name.starts_with("</") { "" } else { "p" };
+            assert_eq!(
+                system_message_text(&format!("\"{name}\"加入了群聊")),
+                format!("\"{said}\"加入了群聊"),
+                "{name}"
+            );
+        }
+        // 发送者写法不同的前缀之后的 `<sysmsg>` 仍是提示
+        let odd = "1@chatroom:<sysmsg type=\"x\"><title>t</title></sysmsg>";
+        assert_eq!(system_message_text(odd), "t");
     }
 
     /// `<plain>`、`<text>` 只解码一次实体，CDATA 里的原样（#1554）。

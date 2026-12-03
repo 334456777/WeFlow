@@ -8,17 +8,17 @@ use crate::entities::decode_entities;
 /// `<refermsg>` 是被引用的消息。
 pub const QUOTE: i64 = 244_813_135_921;
 
-/// 从引用消息的 `content` 取出回复的文字：XML 里第一个 `<title>`（不区分 ASCII 大小写）的内容，去掉 CDATA 标记、
+/// 从引用消息的 `content` 取出回复的文字：它自己的 `<title>`（`own_title`）的内容，去掉 CDATA 标记、
 /// 解码实体、去掉制表符和换行符以外的控制字符，再去掉首尾空白；没有 `<title>` 时为空，
-/// 被引用的消息（`<refermsg>`）的标题不算。只解码标题的内容，所以回复里转义过的 `</title>` 属于回复的文字；
+/// 被引用的消息的标题不算。只解码标题的内容，所以回复里转义过的 `</title>` 属于回复的文字；
 /// 整段 XML 都被转义时（解码前没有 `<title>`）先解开这一层。
 pub fn reply_text(content: &str) -> String {
     let unescaped;
-    let raw = match title(content) {
+    let raw = match own_title(content) {
         Some(raw) => raw,
         None => {
             unescaped = decode_entities(content);
-            title(&unescaped).unwrap_or_default()
+            own_title(&unescaped).unwrap_or_default()
         }
     };
     without_controls(&decode_entities(&without_cdata(raw)))
@@ -26,31 +26,75 @@ pub fn reply_text(content: &str) -> String {
         .to_string()
 }
 
-/// `<refermsg>` 之外第一个 `<title>` 与其后第一个 `</title>` 之间的文字，标签不区分 ASCII 大小写。
-fn title(xml: &str) -> Option<&str> {
+/// app 消息 XML 中它自己的 `<title>`（[`own_title`]）的文字，已解码实体。用普通的字符串查找：搜索读到的每条
+/// app 消息都要运行它。
+pub(crate) fn title_text(xml: &str) -> Option<String> {
+    let raw = own_title(xml)?;
+    let raw = raw
+        .strip_prefix("<![CDATA[")
+        .and_then(|r| r.strip_suffix("]]>"))
+        .unwrap_or(raw);
+    if !raw.contains('&') {
+        return Some(raw.to_string());
+    }
+    Some(
+        raw.replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&quot;", "\"")
+            .replace("&apos;", "'")
+            .replace("&amp;", "&"),
+    )
+}
+
+/// 里面是别的消息的元素：被引用的消息、拍一拍和聊天记录的条目，各写作开始标签（不带 `>`）和结束标签。
+const OTHER_MESSAGES: [(&str, &str); 3] = [
+    ("<refermsg", "</refermsg>"),
+    ("<patmsg", "</patmsg>"),
+    ("<recorditem", "</recorditem>"),
+];
+
+/// 消息自己的第一个 `<title>` 与其后第一个 `</title>` 之间的文字，标签不区分 ASCII 大小写；
+/// [`OTHER_MESSAGES`] 里的是别的消息的，不算。
+fn own_title(xml: &str) -> Option<&str> {
     const OPEN: &str = "<title>";
     const CLOSE: &str = "</title>";
-    const REFER_OPEN: &str = "<refermsg";
-    const REFER_CLOSE: &str = "</refermsg>";
-    let first = find_tag(xml, 0, OPEN)?;
-    let open = match find_tag(&xml[..first], 0, REFER_OPEN) {
-        None => first,
-        // 被引用的消息也可能是回复，它的 `<refermsg>` 原样放在里面，所以到最后一个结束标签为止
-        Some(_) => find_tag(xml, xml.rfind(REFER_CLOSE)?, OPEN)?,
-    };
-    let start = open + OPEN.len();
-    let end = find_tag(xml, start, CLOSE)?;
-    Some(&xml[start..end])
+    let mut from = 0;
+    loop {
+        let open = find_tag(xml, from, OPEN)?;
+        let other = OTHER_MESSAGES
+            .iter()
+            .find(|(start, _)| begins(&xml[from..open], start));
+        let Some((_, close)) = other else {
+            let start = open + OPEN.len();
+            let end = find_tag(xml, start, CLOSE)?;
+            return Some(&xml[start..end]);
+        };
+        // 别的消息里也可能带着别的消息，它的结束标签原样放在里面，所以到最后一个结束标签为止
+        from = tags(xml, from, close).last()? + close.len();
+    }
+}
+
+/// `xml` 中是否有一个不是自闭合的元素的开始标签 `start`（不带 `>`）。
+fn begins(xml: &str, start: &str) -> bool {
+    tags(xml, 0, start).any(|p| {
+        let rest = &xml[p..];
+        !rest.find('>').is_some_and(|gt| rest[..gt].ends_with('/'))
+    })
 }
 
 /// `xml` 中从 `from` 起第一个 `tag`（以 `<` 开头，不区分 ASCII 大小写）的字节偏移。
-/// 匹配从 `<` 开始，所以偏移落在 `char` 的边界上。
 fn find_tag(xml: &str, from: usize, tag: &str) -> Option<usize> {
+    tags(xml, from, tag).next()
+}
+
+/// `xml` 中从 `from` 起每个 `tag`（以 `<` 开头，不区分 ASCII 大小写）的字节偏移。
+/// 匹配从 `<` 开始，所以偏移落在 `char` 的边界上。
+fn tags<'a>(xml: &'a str, from: usize, tag: &'a str) -> impl Iterator<Item = usize> + 'a {
     let bytes = xml.as_bytes();
     xml[from..]
         .match_indices('<')
-        .map(|(i, _)| from + i)
-        .find(|&p| {
+        .map(move |(i, _)| from + i)
+        .filter(move |&p| {
             bytes
                 .get(p..p + tag.len())
                 .is_some_and(|w| w.eq_ignore_ascii_case(tag.as_bytes()))
@@ -137,6 +181,49 @@ mod tests {
         ] {
             assert_eq!(reply_text(content), "", "{content:?}");
         }
+    }
+
+    /// 消息的标题是它自己的，不是它带着的别的消息的，不论那条消息怎样写、写在前面还是后面（#1638）。
+    #[test]
+    fn a_message_is_titled_by_its_own_title() {
+        for tag in ["refermsg", "recorditem", "patMsg"] {
+            for other in [
+                "<content><![CDATA[<title>别的</title>]]></content>".to_string(),
+                "<msg><title>别的</title></msg>".into(),
+                format!("<title>别的</title><{tag}><title>更早</title></{tag}>"),
+            ] {
+                let other = format!("<{tag}>{other}</{tag}>");
+                for (xml, title) in [
+                    (
+                        format!("<msg><appmsg><title>自己</title>{other}</appmsg></msg>"),
+                        Some("自己"),
+                    ),
+                    (
+                        format!("<msg><appmsg>{other}<title>自己</title></appmsg></msg>"),
+                        Some("自己"),
+                    ),
+                    (format!("<msg><appmsg><title/>{other}</appmsg></msg>"), None),
+                    (
+                        format!("<msg><appmsg><title /><{tag}/>{other}</appmsg></msg>"),
+                        None,
+                    ),
+                    (format!("<msg><appmsg>{other}</appmsg></msg>"), None),
+                ] {
+                    assert_eq!(title_text(&xml).as_deref(), title, "{xml}");
+                    assert_eq!(reply_text(&xml), title.unwrap_or_default(), "{xml}");
+                }
+            }
+            // 没有内容的不算
+            for empty in [format!("<{tag}/>"), format!("<{tag} a=\"1\" />")] {
+                let xml = format!("<msg><appmsg>{empty}<title>A &amp;lt; B</title></appmsg></msg>");
+                assert_eq!(title_text(&xml).as_deref(), Some("A &lt; B"), "{xml}");
+            }
+        }
+        assert_eq!(
+            title_text("<msg><title><![CDATA[a &amp; b]]></title></msg>").as_deref(),
+            Some("a & b")
+        );
+        assert_eq!(title_text("<msg/>"), None);
     }
 
     proptest! {

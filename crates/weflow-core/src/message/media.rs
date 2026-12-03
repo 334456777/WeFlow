@@ -2,7 +2,7 @@
 //!
 //! 参数 `own` 都是消息自己的 XML（[`MsgXml::own`]）：它引用的消息也可能是图片、视频等（#1627）。
 
-use super::emoji::{extract_loose_hex_md5, normalize_md5, percent_decode};
+use super::emoji::{normalize_md5, percent_decode};
 use super::xml::{
     extract_xml_attribute, extract_xml_value, last_hex_token, rx, strip_cdata, xml_attr_or_text,
     xml_text, MsgXml,
@@ -107,28 +107,38 @@ fn hex_dat_name(text: &str) -> Option<String> {
         .map(|c| c[1].to_lowercase())
 }
 
-/// `<tag>` 的属性 `names` 中第一个是 MD5 的（[`normalize_md5`]，按完整的属性名读），都不是时取第一个是 MD5 的
-/// `<md5>` 元素；都没有时为 `None`。
-fn md5_in(own: &str, tag: &str, names: &[&str]) -> Option<String> {
+/// `<tag>` 的属性 `names` 中第一个是 MD5 的（[`normalize_md5`]，按完整的属性名读）；都不是时为 `None`。
+fn md5_attribute(own: &str, tag: &str, names: &[&str]) -> Option<String> {
     names
         .iter()
         .filter_map(|name| crate::xml::exact_attribute(own, tag, name))
         .find_map(normalize_md5)
-        .or_else(|| {
-            crate::xml::tag_inners(own, "md5").find_map(|inner| normalize_md5(&strip_cdata(inner)))
-        })
+}
+
+/// 第一个是 MD5（[`normalize_md5`]）的 `<name>` 元素；都不是时为 `None`。
+fn md5_element(own: &str, name: &str) -> Option<String> {
+    crate::xml::tag_inners(own, name).find_map(|inner| normalize_md5(&strip_cdata(inner)))
 }
 
 /// 图片消息的 MD5（32 位十六进制，小写）：`<img>` 的 `md5` 属性，没有时取 `<md5>` 元素。
 /// 聊天窗口、导出和查找文件都用它（#1626）。
 pub(crate) fn image_md5(own: &str) -> Option<String> {
-    md5_in(own, "img", &["md5"])
+    md5_attribute(own, "img", &["md5"]).or_else(|| md5_element(own, "md5"))
 }
 
 /// 视频消息的 MD5（32 位十六进制，小写）：`<videomsg>` 的 `md5` 属性，没有时（自己发的视频）取 `rawmd5` 属性，
 /// 再没有时取 `<md5>` 元素。聊天窗口、导出和查找文件都用它（#1626）。
 pub(crate) fn video_md5(own: &str) -> Option<String> {
-    md5_in(own, "videomsg", &["md5", "rawmd5"])
+    md5_attribute(own, "videomsg", &["md5", "rawmd5"]).or_else(|| md5_element(own, "md5"))
+}
+
+/// app 消息带的文件的 MD5（32 位十六进制，小写）：`<md5>` 元素，没有时取 `<filemd5>`，再没有时取
+/// `<appattach>` 的同名属性。别的 32 位十六进制（密钥、地址、缩略图的 MD5 等）不是它。
+/// 聊天窗口、导出和查找文件都用它（#1638）。
+pub(crate) fn file_md5(own: &str) -> Option<String> {
+    md5_element(own, "md5")
+        .or_else(|| md5_element(own, "filemd5"))
+        .or_else(|| md5_attribute(own, "appattach", &["md5", "filemd5"]))
 }
 
 /// 图片消息的 `<img>` 中写的大小（字节）：属性 `length` 是图片的，`hdlength` 是高清原图的；
@@ -174,13 +184,6 @@ pub(super) fn extract_file_app_message_meta_in(x: &MsgXml<'_>) -> Option<FileMet
     let raw_name = first(&["filename", "title"]);
     let raw_ext = xml_text(own, "fileext");
     let raw_size = first(&["totallen", "datasize", "filesize"]);
-    let mut raw_md5 = extract_xml_value(own, "md5");
-    if raw_md5.is_empty() {
-        raw_md5 = extract_xml_attribute(own, "appattach", "md5");
-    }
-    if raw_md5.is_empty() {
-        raw_md5 = extract_loose_hex_md5(own).unwrap_or_default();
-    }
     let size = raw_size.trim().parse::<i64>().ok().filter(|n| *n > 0);
     // `xml_text` 已经解码过实体（#1199）
     let non_empty = |s: String| (!s.is_empty()).then_some(s);
@@ -189,11 +192,7 @@ pub(super) fn extract_file_app_message_meta_in(x: &MsgXml<'_>) -> Option<FileMet
         file_name: non_empty(raw_name),
         file_size: size,
         file_ext: non_empty(raw_ext),
-        file_md5: if raw_md5.len() == 32 && raw_md5.chars().all(|c| c.is_ascii_hexdigit()) {
-            Some(raw_md5.to_lowercase())
-        } else {
-            None
-        },
+        file_md5: file_md5(own),
     })
 }
 
@@ -512,6 +511,51 @@ mod tests {
             );
             let meta = extract_file_app_message_meta_in(&MsgXml::new(&xml)).unwrap();
             assert_eq!(meta.file_md5.as_deref(), Some(file.as_str()), "{xml}");
+        }
+    }
+
+    /// 文件的 MD5 只取写明是它的：密钥、地址和缩略图等的 32 位十六进制不算，聊天窗口和导出相同（#1638）。
+    #[test]
+    fn the_file_md5_is_not_another_hex_number() {
+        let (file, other) = ("0a".repeat(16), "1B".repeat(16));
+        let md5s = |app: &str| {
+            let xml =
+                format!("<msg><appmsg><title>f.pdf</title><type>6</type>{app}</appmsg></msg>");
+            let row = weflow_native::msg_row::MsgRow {
+                local_type: 49,
+                content: xml,
+                ..Default::default()
+            };
+            let window =
+                crate::chat_msg::map_msg_rows(vec![row.clone()], "wxid_bob", "wxid_me").remove(0);
+            let export = crate::message::export_msg_of(row, "wxid_bob", "wxid_me");
+            (window.file_md5().map(str::to_string), export.file_md5)
+        };
+        for app in [
+            format!("<appattach><aeskey>{other}</aeskey></appattach><md5></md5>"),
+            format!("<appattach><attachid>@cdn_{other}_1</attachid></appattach><md5/>"),
+            format!("<appattach><cdnattachurl>{other}{other}</cdnattachurl></appattach>"),
+            format!("<appattach><cdnthumbmd5>{other}</cdnthumbmd5></appattach>"),
+            format!("<appattach cdnthumbmd5=\"{other}\"/>"),
+            format!("<appattach><emoticonmd5>{other}</emoticonmd5></appattach>"),
+            format!("<thumburl>https://a.example/{other}</thumburl>"),
+            "<md5>abc</md5>".into(),
+        ] {
+            assert_eq!(md5s(&app), (None, None), "{app}");
+        }
+        for written in [
+            format!("<md5>{file}</md5>"),
+            format!("<md5><![CDATA[{}]]></md5>", file.to_uppercase()),
+            format!("<md5/><filemd5>{file}</filemd5>"),
+            format!("<md5></md5><appattach md5=\"{file}\"/>"),
+            format!("<appattach filemd5='{file}'/>"),
+        ] {
+            let app = format!("<appattach><aeskey>{other}</aeskey></appattach>{written}");
+            assert_eq!(
+                md5s(&app),
+                (Some(file.clone()), Some(file.clone())),
+                "{app}"
+            );
         }
     }
 }

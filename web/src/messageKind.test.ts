@@ -17,6 +17,13 @@ describe('kindOf', () => {
     ].map(kindOf)).toEqual(['quote', 'file', 'link', 'link', 'finder', 'record', 'money', 'money', 'link', 'text', 'text']);
   });
 
+  it('draws a message of an unknown type by the kind the server names, not by the low half of its type (#1638)', () => {
+    const high = 7 * 4_294_967_296;
+    expect([1, 3, 34, 42, 43, 47, 48, 50].map(t => kindOf(message(high + t)))).toEqual(Array(8).fill('text'));
+    expect([10000, 10002].map(t => kindOf(message(high + t)))).toEqual(['system', 'system']);
+    expect([high + 42, 12345].map(t => kindOf(message(t, { appMsgKind: 'file' })))).toEqual(['file', 'file']);
+  });
+
   it('draws a pat as a system line, not a card (#1200)', () => {
     expect(kindOf(app(62, 'card', { parsedContent: '"A" 拍了拍 "B"' }))).toBe('system');
   });

@@ -330,7 +330,6 @@ impl Exporter<'_, '_> {
                 m.id = Some(id.to_string());
             }
         }
-        let low = msg.local_type & 0xFFFF_FFFF;
         // 系统消息（包括拍一拍）显示为一行
         let quoted = self.quoted_with_names(msg.local_type, &x);
         if quoted.is_none() && is_system_message_in(msg.local_type, &x) {
@@ -390,7 +389,8 @@ impl Exporter<'_, '_> {
             }
             return self.fill_kind(m, kind, msg, &x);
         }
-        let kind = match low {
+        // 类型表中的类型；高 32 位不为 0 的不在表中，按内容判出的画（#1638）
+        let kind = match msg.local_type {
             3 => Kind::Picture,
             34 => Kind::Voice,
             43 => Kind::Video,
@@ -456,9 +456,11 @@ impl Exporter<'_, '_> {
         m
     }
 
-    /// app 消息（或其他消息）：按 XML 里写的种类填写字段。
+    /// app 消息（或其他消息）：按 XML 里写的种类填写字段；没有种类的写文字。
     fn app_msg(&mut self, mut m: PageMsg, msg: &ExportMsg, x: &MsgXml<'_>) -> PageMsg {
-        let Some(meta) = extract_arkme_app_message_meta_in(x, msg.local_type) else {
+        let meta = extract_arkme_app_message_meta_in(x, msg.local_type)
+            .filter(|meta| meta.contains_key("appMsgKind"));
+        let Some(meta) = meta else {
             m.k = Kind::Text as u8;
             m.x = Some(self.html_message_text(msg, x));
             return m;
@@ -775,6 +777,8 @@ mod tests {
             ((62 << 32) | 49, pat, Kind::System),
             (10000, notice, Kind::System),
             (12345, notice, Kind::System),
+            (49, notice, Kind::System),
+            ((57 << 32) | 49, notice, Kind::System),
         ] {
             let msg = ExportMsg {
                 local_type,
@@ -789,6 +793,54 @@ mod tests {
             if local_type == 1 {
                 assert_eq!(drawn.x.as_deref(), Some(content));
             }
+        }
+    }
+
+    /// 低 32 位是图片、语音、名片等、高 32 位不为 0 的不认识的类型，按内容判出的画：判不出来的写内容，
+    /// 与其他消息的文字相同，不画成图片等；是 app 消息的写它的文字（#1638）。
+    #[test]
+    fn a_message_of_an_unknown_type_is_drawn_as_its_content_tells() {
+        let picture = "<msg><img md5=\"a\"/></msg>";
+        let reply = "<msg><img md5=\"a\"/><extcommoninfo><refermsg><type>1</type><svrid>9</svrid>\
+                     <displayname>Bob</displayname><content>hi</content></refermsg></extcommoninfo></msg>";
+        let file = "<msg><appmsg><title>a.pdf</title><type>6</type></appmsg></msg>";
+        let draw = |local_type, content: &str| {
+            let msg = ExportMsg {
+                local_type,
+                content: content.into(),
+                sender_username: "wxid_bob".into(),
+                ..ExportMsg::default()
+            };
+            with_exporter(false, |ex, _| {
+                ex.page_msg(&mut PageState::default(), &msg, 0)
+            })
+        };
+        // 图片、语音、视频、表情和位置的 XML 可以带 `<refermsg>`，其余的带着它是引用
+        let non_app = [3_i64, 34, 43, 47, 48].map(|base| (7 << 32) | base);
+        let others = [1_i64, 42, 50].map(|base| (7 << 32) | base);
+        for local_type in non_app.into_iter().chain(others) {
+            for content in [picture, reply, "words"] {
+                if content == reply && !non_app.contains(&local_type) {
+                    continue;
+                }
+                let drawn = draw(local_type, content);
+                assert_eq!(drawn.k, Kind::Text as u8, "{content} as {local_type}");
+                assert_eq!(
+                    drawn.x.as_deref(),
+                    Some(content),
+                    "{content} as {local_type}"
+                );
+            }
+        }
+        for local_type in non_app {
+            let drawn = draw(local_type, file);
+            assert_eq!(drawn.k, Kind::Text as u8, "{local_type}");
+            assert_eq!(drawn.x.as_deref(), Some("[文件] a.pdf"), "{local_type}");
+        }
+        for local_type in others {
+            let drawn = draw(local_type, file);
+            assert_eq!(drawn.k, Kind::File as u8, "{local_type}");
+            assert_eq!(drawn.n.as_deref(), Some("a.pdf"), "{local_type}");
         }
     }
 
