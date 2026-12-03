@@ -1,10 +1,8 @@
 //! 系统消息：撤回、填上名字的模板、拍一拍和通话（VoIP）。
 
-use std::borrow::Cow;
-
 use super::xml::{
     decode_text_entities, normalize_app_message_content, rx, sender_prefix_len,
-    strip_sender_prefix, xml_text,
+    strip_sender_prefix, unescape_whole, xml_text,
 };
 use crate::chat_msg::clean_utf16;
 
@@ -63,8 +61,7 @@ pub(super) fn extract_revoker_info(content: &str) -> RevokeInfo {
 /// 测试中与 [`MsgXml::readable_system_once`](super::xml::MsgXml::readable_system_once) 对照的参考实现。
 #[cfg(test)]
 pub(super) fn is_readable_system_message(local_type: i64, content: &str) -> bool {
-    super::kind::is_system_type(local_type)
-        || has_sysmsg(&super::xml::normalize_app_message_cow(content))
+    super::kind::is_system_type(local_type) || has_sysmsg(&unescape_whole(content))
 }
 
 /// 规范化后的内容在发送者前缀之后是否有 `<sysmsg>` 的开始标签。
@@ -72,21 +69,11 @@ pub(super) fn has_sysmsg(normalized: &str) -> bool {
     crate::xml::has_open(&normalized[sender_prefix_len(normalized)..], "sysmsg")
 }
 
-/// 系统消息的内容：整条是转义过的 XML（去掉发送者之后以 `&lt;` 开头、以 `&gt;` 结尾）时解开这一层，其他的原样。
-pub(crate) fn unescape_notice(content: &str) -> Cow<'_, str> {
-    let own = content[sender_prefix_len(content)..].trim();
-    if own.starts_with("&lt;") && own.ends_with("&gt;") {
-        crate::xml::decode_entities(content)
-    } else {
-        Cow::Borrowed(content)
-    }
-}
-
 /// 系统消息给人看的文字，依次取：`<revokemsg>` 的 `<content>`；`<replacemsg>` 的 CDATA；
 /// `<template>`，其中的名字按 [`fill_template_links`] 填上；`<title>`；去掉全部标签后的文字，为空时是 `[系统消息]`。
 /// CDATA 之外的实体解码一次（#1554），调用处不再解码。
 pub fn clean_system_message(content: &str) -> String {
-    let unescaped = unescape_notice(content);
+    let unescaped = unescape_whole(content);
     let content = rx(r"(?is)<sysmsg[^>]*>(.*?)</sysmsg>")
         .captures(&unescaped)
         .and_then(|c| c.get(1))

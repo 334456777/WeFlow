@@ -1,9 +1,12 @@
 //! 引用回复：被引用的内容、它的预览和发送者。
 
-use super::system::{clean_system_message, unescape_notice};
+use std::borrow::Cow;
+
+use super::system::clean_system_message;
 use super::xml::{
-    decode_text_entities, extract_app_message_type, extract_xml_value, looks_like_wxid,
-    normalize_app_message_content, sanitize_quoted_content, strip_sender_prefix, xml_text, MsgXml,
+    decode_html_entities_cow, decode_text_entities, extract_app_message_type, extract_xml_value,
+    looks_like_wxid, sanitize_quoted_content, strip_sender_prefix, unescape_whole, xml_text,
+    MsgXml,
 };
 
 /// 回复中被引用的消息，各项取自 `<refermsg>`，没有时为 `None`。
@@ -30,10 +33,11 @@ impl QuoteInfo {
     }
 }
 
-/// 从已解码实体的内容中取出引用的 `<refermsg>` 块。
+/// 从规范化后的内容中取出引用的 `<refermsg>` 块，其中的值是原文：被引用的内容（`<content>`）和 `<msgsource>`
+/// 转义过的仍是转义的。
 pub(crate) fn refermsg_xml(normalized: &str) -> Option<String> {
     let start = memchr::memmem::find(normalized.as_bytes(), b"<refermsg>")?;
-    // 被引用的消息本身也带引用时（如带引用的图片），它的内容里还有一个（已解码的）<refermsg>：
+    // 被引用的消息本身也带引用时（如带引用的图片），没有转义的内容里还有一个 <refermsg>：
     // 外层的块要到最后一个结束标签为止，否则外层的 type 和 displayname 会被截掉
     let end = memchr::memmem::rfind(normalized.as_bytes(), b"</refermsg>")?;
     if end < start {
@@ -48,8 +52,8 @@ fn extract_partial_quoted_text(xml: &str, full: &str) -> String {
     if xml.is_empty() || full.is_empty() {
         return String::new();
     }
-    let start_char = extract_xml_value(xml, "start");
-    let end_char = extract_xml_value(xml, "end");
+    let start_char = quoted_value(xml, "start");
+    let end_char = quoted_value(xml, "end");
     let start_index = extract_xml_value(xml, "startindex").parse::<i64>().ok();
     let end_index = extract_xml_value(xml, "endindex").parse::<i64>().ok();
     if !start_char.is_empty() && !end_char.is_empty() {
@@ -82,36 +86,37 @@ fn extract_partial_quoted_text(xml: &str, full: &str) -> String {
 }
 
 /// 把 `text` 中表示空白（换行、制表符、空格）的数字实体换成空格。被引用的文字大多像其他 XML 文字一样只转义一次；
-/// 有些把换行和空格写成多转义了一层的 `&#x0A;`、`&#x20;`，解码引用之后仍留在文字里（#1212）。
+/// 有些把换行和空格写成多转义了一两层的 `&#x0A;`、`&#x20;`，解码一次之后仍留下 `&#x0A;` 或 `&amp;#x0A;`（#1212）。
 /// 预览本来就把空白并成一个空格。
-fn white_space_references_as_spaces(text: &str) -> std::borrow::Cow<'_, str> {
+fn white_space_references_as_spaces(text: &str) -> Cow<'_, str> {
     const REFERENCES: [&str; 8] = [
-        "&#x0a;", "&#10;", "&#x0d;", "&#13;", "&#x09;", "&#9;", "&#x20;", "&#32;",
+        "#x0a;", "#10;", "#x0d;", "#13;", "#x09;", "#9;", "#x20;", "#32;",
     ];
-    if !text.contains("&#") {
-        return std::borrow::Cow::Borrowed(text);
+    if !text.contains("&#") && !text.contains("&amp;#") {
+        return Cow::Borrowed(text);
     }
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
-    while let Some(at) = rest.find("&#") {
-        out.push_str(&rest[..at]);
-        let tail = &rest[at..];
+    while let Some((before, after)) = rest.split_once('&') {
+        out.push_str(before);
+        let reference = after.strip_prefix("amp;").unwrap_or(after);
         match REFERENCES.iter().find(|r| {
-            tail.get(..r.len())
+            reference
+                .get(..r.len())
                 .is_some_and(|h| h.eq_ignore_ascii_case(r))
         }) {
             Some(r) => {
                 out.push(' ');
-                rest = &tail[r.len()..];
+                rest = &reference[r.len()..];
             }
             None => {
-                out.push_str("&#");
-                rest = &tail[2..];
+                out.push('&');
+                rest = after;
             }
         }
     }
     out.push_str(rest);
-    std::borrow::Cow::Owned(out)
+    Cow::Owned(out)
 }
 
 /// 并成一行的 `text`：换行和连续的空白（包括 [`white_space_references_as_spaces`] 换成的）并成一个空格，
@@ -127,29 +132,28 @@ fn clean_quoted_text(text: &str) -> String {
     sanitize_quoted_content(&white_space_references_as_spaces(text))
 }
 
+/// `<refermsg>` 块（或其中的 msgsource）里 `<tag>` 的文字：去掉 CDATA 标记，实体解码一次。
+fn quoted_value(xml: &str, tag: &str) -> String {
+    let value = extract_xml_value(xml, tag);
+    decode_text_entities(&value).trim().to_string()
+}
+
 /// `<refermsg>` 块中被引用的文字：回复选了其中一部分时取那一部分（按 `<start>`、`<end>`，下标，
-/// 或 `<selectedcontent>` 等元素），否则取全部。
+/// 或 `<selectedcontent>` 等元素，写在块里或它的 `<msgsource>` 里），否则取全部。
 pub(crate) fn extract_preferred_quoted_text(refer_xml: &str) -> String {
     if refer_xml.is_empty() {
         return String::new();
     }
-    // 块里被引用的文字多转义了一层，数字实体也是，如微信表示换行的 `&#x0A;`（#1212）
-    let mut sources = vec![decode_text_entities(refer_xml).into_owned()];
-    let raw_msgsource = extract_xml_value(refer_xml, "msgsource");
-    if !raw_msgsource.is_empty() {
-        let decoded = decode_text_entities(&raw_msgsource).into_owned();
-        if !decoded.is_empty() {
-            sources.push(decoded);
-        }
-    }
-    let first = if sources[0].is_empty() {
-        refer_xml.to_string()
-    } else {
-        sources[0].clone()
-    };
-    let full = clean_quoted_text(&extract_xml_value(&first, "content"));
-    let partial = extract_partial_quoted_text(&first, &full);
-    if !partial.is_empty() {
+    // `<msgsource>` 是转义过的 XML，解开这一层才看得到其中的元素
+    let msgsource = extract_xml_value(refer_xml, "msgsource");
+    let msgsource = decode_html_entities_cow(&msgsource);
+    let sources = [refer_xml, msgsource.as_ref()];
+    let full = clean_quoted_text(&quoted_value(refer_xml, "content"));
+    let partial = sources
+        .iter()
+        .map(|source| extract_partial_quoted_text(source, &full))
+        .find(|partial| !partial.is_empty());
+    if let Some(partial) = partial {
         return partial;
     }
     let tags = [
@@ -165,9 +169,9 @@ pub(crate) fn extract_preferred_quoted_text(refer_xml: &str) -> String {
         "summary",
         "preview",
     ];
-    for source in &sources {
+    for source in sources {
         for tag in tags {
-            let v = clean_quoted_text(&extract_xml_value(source, tag));
+            let v = clean_quoted_text(&quoted_value(source, tag));
             if !v.is_empty() {
                 return v;
             }
@@ -176,7 +180,7 @@ pub(crate) fn extract_preferred_quoted_text(refer_xml: &str) -> String {
     full
 }
 
-/// 规范化后的内容中的 `<refermsg>` 块所引用的消息。
+/// `<refermsg>` 块（[`refermsg_xml`]）所引用的消息。
 pub(super) fn quote_info_of(refer: impl AsRef<str>) -> QuoteInfo {
     let refer = refer.as_ref();
     let mut sender = xml_text(refer, "displayname");
@@ -191,10 +195,11 @@ pub(super) fn quote_info_of(refer: impl AsRef<str>) -> QuoteInfo {
         || quoted_body.trim_start().starts_with("<sysmsg");
     let display = if quotes_system {
         // 被引用的是系统消息（撤回提示等）：写提示的文字，不写它的 XML（#1432）
-        system_quote_text(crate::xml::tag_inner(refer, "content").unwrap_or_default())
+        let content = crate::xml::tag_inner(refer, "content").unwrap_or_default();
+        text_or_xml_preview(system_quote_text(content), &refer_content)
     } else {
         match refer_type.as_str() {
-            "1" => extract_preferred_quoted_text(refer),
+            "1" => text_or_xml_preview(extract_preferred_quoted_text(refer), &refer_content),
             "3" => "[图片]".into(),
             "34" => "[语音消息]".into(),
             "43" => "[视频]".into(),
@@ -205,12 +210,6 @@ pub(super) fn quote_info_of(refer: impl AsRef<str>) -> QuoteInfo {
             "48" => "[位置]".into(),
             _ => quoted_other_preview(&refer_content),
         }
-    };
-    // 本身是 XML 的被引用文字（如引用了一条带图片的消息）换成可读的预览
-    let display = if looks_like_xml_payload(&display) {
-        quoted_xml_preview(&display)
-    } else {
-        display
     };
     let opt = |s: String| if s.is_empty() { None } else { Some(s) };
     QuoteInfo {
@@ -233,7 +232,15 @@ fn system_quote_text(content: &str) -> String {
         .map(|inner| inner.strip_suffix("]]>").unwrap_or(inner))
         .filter(|inner| !inner.contains("]]>"))
         .unwrap_or(content);
-    let notice = strip_sender_prefix(&unescape_notice(content));
+    // 微信会截短较长的被引用内容：开头是转义过的 XML 的，没有结尾也解开
+    let own = strip_sender_prefix(content);
+    let own = own.trim_start();
+    let unescaped = if own.starts_with("&lt;?xml") || own.starts_with("&lt;sysmsg") {
+        decode_html_entities_cow(content)
+    } else {
+        unescape_whole(content)
+    };
+    let notice = strip_sender_prefix(&unescaped);
     let text = on_one_line(&if notice.contains("<replacemsg") {
         xml_text(&notice, "replacemsg")
     } else {
@@ -246,11 +253,23 @@ fn system_quote_text(content: &str) -> String {
     }
 }
 
-/// 本身是 XML 的被引用内容的可读预览（被引用的是另一条回复、文件、图片、笔记等）。
-fn quoted_xml_preview(content: &str) -> String {
-    let normalized = normalize_app_message_content(content);
-    let title = on_one_line(&extract_xml_value(&normalized, "title"));
-    if normalized.contains("<appmsg") {
+/// 被引用的内容（`<refermsg>` 的 `<content>`，去掉了 CDATA 标记）本身是 XML 时的 XML，去掉了发送者：原样放着的不变，
+/// 转义过的解开这一层（被引用的消息自己也整条转义过时再解开一层），其中文字的实体由读它的地方解码。
+/// 不是 XML 时为 `None`。
+fn quoted_xml(refer_content: &str) -> Option<String> {
+    let as_xml = |content: &str| {
+        Some(strip_sender_prefix(content)).filter(|xml| looks_like_xml_payload(xml))
+    };
+    as_xml(refer_content).or_else(|| {
+        let content = decode_text_entities(refer_content);
+        as_xml(&content).or_else(|| as_xml(&unescape_whole(&content)))
+    })
+}
+
+/// 被引用的 XML（[`quoted_xml`]）的可读预览（被引用的是另一条回复、文件、图片、笔记等）。
+fn quoted_xml_preview(xml: &str) -> String {
+    let title = on_one_line(&xml_text(xml, "title"));
+    if xml.contains("<appmsg") {
         let with_title = |label: &str| {
             if title.is_empty() {
                 label.to_string()
@@ -258,7 +277,7 @@ fn quoted_xml_preview(content: &str) -> String {
                 format!("{label} {title}")
             }
         };
-        return match extract_app_message_type(&normalized).as_str() {
+        return match extract_app_message_type(xml).as_str() {
             "57" => {
                 if title.is_empty() {
                     "[引用消息]".into()
@@ -280,13 +299,13 @@ fn quoted_xml_preview(content: &str) -> String {
             }
         };
     }
-    if normalized.contains("<img") {
+    if xml.contains("<img") {
         "[图片]".into()
-    } else if normalized.contains("<emoji") {
+    } else if xml.contains("<emoji") {
         "[表情]".into()
-    } else if normalized.contains("<voicemsg") {
+    } else if xml.contains("<voicemsg") {
         "[语音消息]".into()
-    } else if normalized.contains("<videomsg") {
+    } else if xml.contains("<videomsg") {
         "[视频]".into()
     } else {
         "[消息]".into()
@@ -311,16 +330,26 @@ fn looks_like_xml_payload(text: &str) -> bool {
 
 /// 被引用内容的文字：XML 换成可读的预览，其他文字解码一次实体、清理后返回；为空或含 wxid 的内容为 `[消息]`。
 fn quoted_other_preview(refer_content: &str) -> String {
-    let decoded = decode_text_entities(refer_content);
-    let body = strip_sender_prefix(&decoded);
-    if looks_like_xml_payload(&body) {
-        return quoted_xml_preview(&body);
+    if let Some(xml) = quoted_xml(refer_content) {
+        return quoted_xml_preview(&xml);
     }
+    let decoded = decode_text_entities(refer_content);
     if decoded.is_empty() || decoded.contains("wxid_") {
         "[消息]".into()
     } else {
-        clean_quoted_text(&decoded)
+        text_or_xml_preview(clean_quoted_text(&decoded), refer_content)
     }
+}
+
+/// 被引用的文字 `text`：本身是 XML 的（如引用了一条带图片的消息）换成可读的预览，其他原样返回。
+/// `refer_content` 是它出自的 `<refermsg>` 的 `<content>`（去掉了 CDATA 标记）。
+fn text_or_xml_preview(text: String, refer_content: &str) -> String {
+    if !looks_like_xml_payload(&text) {
+        return text;
+    }
+    // `text` 的实体已经解码过，XML 从 `<content>` 里取
+    let xml = quoted_xml(refer_content).map_or(text, |xml| clean_quoted_text(&xml));
+    quoted_xml_preview(&xml)
 }
 
 /// [`quote_info_of`] 写不出预览时（如被引用的内容为空或只剩分隔符）按被引用消息的类型 `refer_type` 写的预览：
@@ -581,19 +610,19 @@ mod tests {
             proptest::prop_assert!(!looks_like_xml_payload(&d.quoted_preview), "{} from {}", d.quoted_preview, xml);
         }
 
-        /// 任意文字中表示空白的数字实体换成的结果与正则换成的相同，其他文字不动。
+        /// 任意文字中表示空白的数字实体（`&` 可以多转义一层）换成的结果与正则换成的相同，其他文字不动。
         #[test]
         fn any_white_space_reference_becomes_a_space(
             pieces in proptest::collection::vec(
                 proptest::sample::select(&[
                     "&#x0A;", "&#x0a;", "&#X0D;", "&#10;", "&#13;", "&#9;", "&#x09;", "&#32;", "&#x20;", "&#65;", "&#",
-                    "&", "#", ";", "10;", "x0A;", "中", "a", "&amp;",
+                    "&", "#", ";", "10;", "x0A;", "中", "a", "&amp;", "amp;",
                 ][..]),
                 0..16,
             ),
         ) {
             let text = pieces.concat();
-            let re = regex::Regex::new(r"(?i)&#(?:x0a|10|x0d|13|x09|9|x20|32);").unwrap();
+            let re = regex::Regex::new(r"&(?:amp;)?(?i:#(?:x0a|10|x0d|13|x09|9|x20|32);)").unwrap();
             proptest::prop_assert_eq!(white_space_references_as_spaces(&text), re.replace_all(&text, " "));
         }
     }
@@ -827,5 +856,149 @@ mod tests {
             &escape("<msg><appmsg><title>- a：：b</title><type>5</type></appmsg></msg>"),
             "- a：：b",
         );
+    }
+
+    /// 转义一次的 `xml`。
+    fn escaped(xml: &str) -> String {
+        xml.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+    }
+
+    /// 被引用的文字里写着标签时仍是文字，实体解码一次；选了其中一部分的也一样（#1556）。
+    #[test]
+    fn quoted_text_that_mentions_tags_is_text() {
+        for refer_type in ["1", "99", "x"] {
+            for said in [
+                "a <b> &lt;",
+                "写 </content> 就行",
+                "写 </refermsg> 就行",
+                "在 <svrid>7</svrid> 里",
+                "<type>6</type> 和 <displayname>C</displayname>",
+                "见 <summary>摘要</summary>",
+            ] {
+                let refer = format!(
+                    "<type>{refer_type}</type><content>{}</content><displayname>Bob</displayname>",
+                    escaped(said)
+                );
+                assert_eq!(quoted(&refer), (said.into(), Some("Bob".into())), "{refer}");
+            }
+        }
+        let text = |refer: &str| quoted(&format!("<type>1</type>{refer}")).0;
+        // 选中的一部分：按开始和结束的文字，或者写在 `<refermsg>`、msgsource 里
+        assert_eq!(
+            text(
+                "<content>x &lt;b&gt; &amp;lt; y</content><partialtext><start>&lt;</start><end>&amp;lt;</end></partialtext>"
+            ),
+            "<b> &lt;"
+        );
+        assert_eq!(
+            text("<content>a &lt;b&gt;</content><excerpt>&lt;b&gt; &amp;amp;</excerpt>"),
+            "<b> &amp;"
+        );
+        assert_eq!(
+            text(&format!(
+                "<content>a &lt;b&gt;</content><msgsource>{}</msgsource>",
+                escaped(
+                    "<msgsource><selectedcontent>&lt;b&gt; &amp;amp;</selectedcontent></msgsource>"
+                )
+            )),
+            "<b> &amp;"
+        );
+        assert_eq!(
+            text(&format!(
+                "<content>甲乙丙丁</content><msgsource>{}</msgsource>",
+                escaped("<msgsource><startindex>1</startindex><endindex>2</endindex></msgsource>")
+            )),
+            "乙丙"
+        );
+    }
+
+    /// 被引用的是 XML 时标题里写着的标签是文字，实体解码一次；里面再引用的消息不算（#1556）。
+    #[test]
+    fn a_quoted_message_whose_title_mentions_tags_is_previewed_by_its_title() {
+        let app = |title: &str, rest: &str| {
+            format!("<msg><appmsg><title>{title}</title>{rest}</appmsg></msg>")
+        };
+        for (title, said) in [
+            ("写 &lt;/title&gt; 就行", "写 </title> 就行"),
+            ("&lt;type&gt;6&lt;/type&gt;", "<type>6</type>"),
+            ("&lt;img&gt; 是什么", "<img> 是什么"),
+            ("&lt;a&gt; &amp;lt;b", "<a> &lt;b"),
+            ("<![CDATA[A &amp; <b>]]>", "A &amp; <b>"),
+        ] {
+            for (xml, want) in [
+                (app(title, "<type>5</type>"), said.to_string()),
+                (app(title, "<type>6</type>"), format!("[文件] {said}")),
+                (
+                    app(
+                        title,
+                        &format!(
+                            "<type>57</type><refermsg><type>49</type><content>{}</content></refermsg>",
+                            escaped(&app("里面", "<type>6</type>"))
+                        ),
+                    ),
+                    said.to_string(),
+                ),
+            ] {
+                for refer_type in ["49", "99", "x"] {
+                    for content in [
+                        escaped(&xml),
+                        format!("wxid_bob:\n{}", escaped(&xml)),
+                        // 被引用的消息自己整条转义过
+                        escaped(&escaped(&xml)),
+                    ] {
+                        let refer =
+                            format!("<type>{refer_type}</type><content>{content}</content>");
+                        assert_eq!(quoted(&refer).0, want, "{refer}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// 微信截短的被引用内容没有结尾，仍按 XML 读（#1556）。
+    #[test]
+    fn a_quoted_message_cut_short_is_read_as_xml() {
+        for (refer_type, xml, want) in [
+            (
+                "49",
+                "<msg><appmsg><title>长文章</title><type>5</ty",
+                "长文章",
+            ),
+            ("1", "<msg><img aeskey=\"", "[图片]"),
+            (
+                "10002",
+                "<sysmsg type=\"revokemsg\"><revokemsg><content>\"Bob\" 撤回了一条消息",
+                "\"Bob\" 撤回了一条消息",
+            ),
+            (
+                "10000",
+                "<?xml version=\"1.0\"?><sysmsg><title>群公告</title><x",
+                "群公告",
+            ),
+        ] {
+            let content = escaped(xml);
+            for content in [content.clone(), format!("wxid_bob:\n{content}")] {
+                let refer = format!("<type>{refer_type}</type><content>{content}</content>");
+                assert_eq!(quoted(&refer).0, want, "{refer}");
+            }
+        }
+    }
+
+    proptest::proptest! {
+        #![proptest_config(crate::property_cases(512))]
+
+        /// 任意文字被引用后，预览是清理过的原文；写出的标签和实体都在。文字以「中」开头，不会是空的，也不像 XML。
+        #[test]
+        fn any_quoted_text_is_previewed_as_it_was_said(
+            said in "中([a-z&;<>/ ]|&lt;|&gt;|&amp;|</content>|</refermsg>|<type>6</type>|<msg>|\\n){0,12}",
+        ) {
+            let want = clean_quoted_text(&said);
+            for source in ["", "<msgsource>&lt;msgsource&gt;&lt;/msgsource&gt;</msgsource>"] {
+                let refer = format!("<type>1</type><content>{}</content>{source}", escaped(&said));
+                proptest::prop_assert_eq!(&quoted(&refer).0, &want, "{}", refer);
+            }
+        }
     }
 }

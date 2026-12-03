@@ -18,11 +18,11 @@ use crate::message::appmsg::{kind_by_keywords, kind_of_app_type, row_kept_in, wi
 use crate::message::emoji::percent_decode;
 use crate::message::system::{
     clean_system_message, extract_readable_system_message_text, parse_voip_message, pat_text,
-    unescape_notice,
 };
 use crate::message::transfer::is_same_wxid;
 use crate::message::xml::{
-    decode_text_entities, extract_xml_value, rx, strip_sender_line, strip_sender_prefix, xml_text,
+    decode_text_entities, extract_xml_value, rx, strip_sender_line, strip_sender_prefix,
+    unescape_whole, xml_text,
 };
 use crate::message::{app_message_text_as, TextForm};
 use crate::xml::decode_entities;
@@ -147,7 +147,7 @@ pub fn summary_line(m: &ChatMessage) -> Option<String> {
 fn system_message_text(content: &str) -> String {
     let readable = extract_readable_system_message_text(content);
     let text = if readable.is_empty() {
-        let notice = strip_sender_prefix(&unescape_notice(content));
+        let notice = strip_sender_prefix(&unescape_whole(content));
         clean_system_message(&rx(r"(?i)<\?xml[^?]*\?>").replace_all(&notice, ""))
     } else {
         readable
@@ -2017,8 +2017,9 @@ mod tests {
         assert_eq!(m.location_label.as_deref(), Some("Bund"));
     }
 
-    /// 回复所引用的文字在 `<refermsg>` 中转义了两次，换行写成又转义了一层的 `&#x0A;` 或 `&#10;`：
-    /// 聊天窗口、导出的文字和 Arkme 都显示解码后的文字，换行显示为空格，用户输入的 `&amp;` 不再多解码（#1212）。
+    /// 回复所引用的文字在 `<refermsg>` 中转义一次，有的把换行写成又转义了一两层的 `&#x0A;` 或 `&#10;`：
+    /// 聊天窗口、导出的文字和 Arkme 都显示解码后的文字，换行显示为空格，用户输入的 `&amp;` 不再多解码
+    /// （#1212、#1556）。
     #[test]
     fn a_quoted_text_with_line_breaks_reads_the_same_everywhere() {
         use crate::message::appmsg::extract_arkme_app_message_meta_in;
@@ -2035,7 +2036,7 @@ mod tests {
         for (quoted, text) in [
             ("第一行&amp;#x0A;第二行", "第一行 第二行"),
             ("a&amp;#10;b", "a b"),
-            ("R&amp;amp;amp;D", "R&amp;D"),
+            ("R&amp;amp;D", "R&amp;D"),
             // 与实际数据中换行和空格还多转义了一层的引用一样
             (
                 "第一行&amp;amp;#x0A;第二行&amp;amp;#x20;三",
@@ -2656,6 +2657,203 @@ mod tests {
         }
         // 解码得到的控制字符同样去掉
         assert_eq!(parsed_content("a&#1;b", 10000, None), "ab");
+    }
+
+    /// 标题、回复和被引用的文字里写着标签时仍是文字，实体解码一次；
+    /// 导出、聊天窗口、种类、类型名和 ChatLab 的类型都只按消息自己的标签读。
+    /// 带发送者行、带 XML 声明和整条转义过的也一样（#1556）。
+    #[test]
+    fn a_message_whose_text_mentions_tags_reads_the_same_everywhere() {
+        let app = |title: &str, rest: &str| {
+            format!("<msg><appmsg><title>{title}</title>{rest}</appmsg></msg>")
+        };
+        let link = |title: &str| app(title, "<type>5</type>");
+        let reply = |title: &str, quoted: &str| {
+            app(
+                title,
+                &format!(
+                    "<type>57</type><refermsg><type>1</type><content>{quoted}</content></refermsg>"
+                ),
+            )
+        };
+        let linked = |title: &'static str| (title, title, "link", "链接消息", 7);
+        for (local_type, xml, (export, window, kind, name, code)) in [
+            (
+                49,
+                link("写 &lt;/title&gt; 就行"),
+                linked("[链接] 写 </title> 就行"),
+            ),
+            (
+                QUOTE,
+                reply("写 &lt;/title&gt; 就行", "hi"),
+                (
+                    "写 </title> 就行[引用 hi]",
+                    "写 </title> 就行",
+                    "quote",
+                    "引用消息",
+                    25,
+                ),
+            ),
+            (
+                49,
+                link("&lt;type&gt;6&lt;/type&gt; 的含义"),
+                linked("[链接] <type>6</type> 的含义"),
+            ),
+            (
+                49,
+                link("&lt;refermsg&gt; 是什么"),
+                linked("[链接] <refermsg> 是什么"),
+            ),
+            (49, link("&lt;a&gt; &amp;lt;b"), linked("[链接] <a> &lt;b")),
+            (
+                QUOTE,
+                reply("ok", "a &lt;b&gt; &amp;lt;"),
+                ("ok[引用 a <b> &lt;]", "ok", "quote", "引用消息", 25),
+            ),
+            (
+                49,
+                link("&lt;sysmsg&gt; 是什么"),
+                linked("[链接] <sysmsg> 是什么"),
+            ),
+            (
+                49,
+                link("&lt;label&gt;A&lt;/label&gt;"),
+                linked("[链接] <label>A</label>"),
+            ),
+            (
+                (5 << 32) | 49,
+                link("&lt;/appmsg&gt; 之后"),
+                linked("[链接] </appmsg> 之后"),
+            ),
+            (
+                49,
+                app(
+                    "&lt;finderFeed&gt; 是什么",
+                    "<type>999</type><url>https://a</url>",
+                ),
+                (
+                    "<finderFeed> 是什么",
+                    "<finderFeed> 是什么",
+                    "card",
+                    "链接消息",
+                    7,
+                ),
+            ),
+        ] {
+            for content in [
+                xml.clone(),
+                format!("wxid_bob:\n{xml}"),
+                format!("<?xml version=\"1.0\"?>\n{xml}"),
+                escaped(&xml),
+                format!("wxid_bob:\n{}", escaped(&xml)),
+            ] {
+                let x = crate::message::xml::MsgXml::new(&content);
+                assert_eq!(
+                    crate::message::parse_message_content(&content, local_type, None, None, None)
+                        .as_deref(),
+                    Some(export),
+                    "{content}"
+                );
+                assert_eq!(
+                    parsed_content(&content, local_type, None),
+                    window,
+                    "{content}"
+                );
+                assert_eq!(
+                    crate::message::appmsg::app_message_kind(&content, local_type),
+                    Some(kind),
+                    "{content}"
+                );
+                assert_eq!(
+                    crate::message::kind::message_type_name_in(local_type, &x),
+                    name,
+                    "{content}"
+                );
+                assert_eq!(
+                    crate::message::kind::convert_message_type_in(local_type, &x),
+                    code,
+                    "{content}"
+                );
+            }
+        }
+    }
+
+    /// 位置、转账和群公告的文字里写着标签时也是文字，导出的文字与聊天窗口读出的字段相同（#1556）。
+    #[test]
+    fn the_fields_of_a_message_that_mention_tags_are_text() {
+        let export = |local_type, content: &str| {
+            crate::message::parse_message_content(content, local_type, None, None, None)
+        };
+        for (local_type, xml, text) in [
+            (
+                48,
+                "<msg><location x=\"1\" y=\"2\" poiname=\"A &lt;b&gt;\" label=\"&lt;c&gt; &amp;lt;\"/></msg>",
+                "[位置] A <b> <c> &lt; (1,2)",
+            ),
+            (
+                49,
+                "<msg><appmsg><type>2000</type><wcpayinfo><feedesc>￥1.00</feedesc><paysubtype>1</paysubtype>\
+                 <pay_memo>&lt;/pay_memo&gt; &amp;lt;</pay_memo></wcpayinfo></appmsg></msg>",
+                "[转账] ￥1.00 </pay_memo> &lt;",
+            ),
+            (
+                49,
+                "<msg><appmsg><type>87</type><textannouncement>写 &lt;/textannouncement&gt;</textannouncement>\
+                 </appmsg></msg>",
+                "[群公告] 写 </textannouncement>",
+            ),
+        ] {
+            for content in [xml.to_string(), escaped(xml).replace('"', "&quot;")] {
+                assert_eq!(export(local_type, &content).as_deref(), Some(text), "{content}");
+                if local_type == 49 {
+                    assert_eq!(parsed_content(&content, 49, None), text, "{content}");
+                }
+            }
+        }
+        let record = "<msg><appmsg><title>记录</title><type>19</type><recorditem>&lt;recordinfo&gt;&lt;datalist&gt;\
+                      &lt;dataitem datatype=\"6\"&gt;&lt;label&gt;外滩&lt;/label&gt;&lt;/dataitem&gt;&lt;/datalist&gt;\
+                      &lt;/recordinfo&gt;</recorditem></appmsg></msg>";
+        assert_eq!(
+            crate::message::appmsg::app_message_kind(record, 49),
+            Some("chat-record")
+        );
+    }
+
+    /// 回复自己没有的字段不取被引用消息的；用图片回复一条 app 消息的仍是图片（#1556）。
+    #[test]
+    fn a_reply_takes_no_fields_from_the_message_it_quotes() {
+        use crate::message::appmsg::extract_arkme_app_message_meta_in;
+        use crate::message::xml::MsgXml;
+
+        let quoted = "<msg><appmsg><title>a.pdf</title><des>被引用的描述</des><type>6</type><appname>应用</appname>\
+                      <appattach><totallen>12</totallen><fileext>pdf</fileext></appattach>\
+                      <thumburl>https://t</thumburl></appmsg></msg>";
+        let meta =
+            extract_arkme_app_message_meta_in(&MsgXml::new(&reply_to(quoted)), QUOTE).unwrap();
+        assert_eq!(meta["quotedContent"], "[文件] a.pdf");
+        for key in ["appMsgDesc", "appMsgAppName", "appMsgThumbUrl"] {
+            assert_eq!(meta.get(key), None, "{key}");
+        }
+        let row = |local_type, content: &str| MsgRow {
+            local_type,
+            content: content.into(),
+            ..MsgRow::default()
+        };
+        let reply = crate::message::export_msg_of(row(49, &reply_to(quoted)), "wxid_b", "wxid_me");
+        assert_eq!(reply.xml_type.as_deref(), Some("57"));
+        assert_eq!((reply.file_size, reply.file_ext), (None, None));
+
+        let image = format!(
+            "<msg><img md5=\"x\"/><extcommoninfo><refermsg><type>49</type><content>{}</content></refermsg>\
+             </extcommoninfo></msg>",
+            escaped(quoted)
+        );
+        let x = MsgXml::new(&image);
+        assert_eq!(
+            crate::message::kind::message_type_name_in(3, &x),
+            "图片消息"
+        );
+        assert_eq!(crate::message::kind::convert_message_type_in(3, &x), 1);
     }
 
     /// 消息的 `sort_seq` 是它在聊天窗口中的位置，与游标里的相同：

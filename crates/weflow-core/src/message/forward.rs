@@ -2,7 +2,7 @@
 
 use super::xml::{
     decode_html_entities_cow, extract_app_message_type, extract_xml_value,
-    normalize_app_message_content, normalize_app_message_cow, rx, xml_text,
+    normalize_app_message_content, rx, unescape_whole, xml_text,
 };
 use super::ForwardRecord;
 use std::collections::HashSet;
@@ -77,7 +77,7 @@ fn new_items(
 /// 聊天记录（`<type>` 19 或带 `<recorditem>` 的消息）中的条目：读每个 `<recorditem>`，`dataid` 相同的只算一条；
 /// 都没有读到时直接在内容中找 `<dataitem>`。没有条目时为 `None`。
 pub(super) fn parse_chat_history(content: &str) -> Option<Vec<ForwardRecord>> {
-    let normalized = normalize_app_message_cow(content);
+    let normalized = unescape_whole(content);
     let app_type = extract_app_message_type(&normalized);
     if app_type != "19" && !normalized.contains("<recorditem") {
         return None;
@@ -481,15 +481,10 @@ mod tests {
             let mut ids = 0_u32..;
             let list: String = items.iter().map(|i| i.xml(&mut ids)).collect();
             let info = format!("<recordinfo><datalist>{list}</datalist></recordinfo>");
-            // 记录转义过时整条消息再解开一层，标题里的实体会解码两次（#1556）
-            let mut title = title;
             let info = match form {
                 None => info,
                 Some(samples::Form::Cdata) => samples::Form::Cdata.write(&info),
-                Some(_) => {
-                    title = title.replace('&', "").trim().to_string();
-                    samples::Form::Named.write(&info)
-                }
+                Some(_) => samples::Form::Named.write(&info),
             };
             let xml = format!(
                 "<msg><appmsg><title>{}</title><type>19</type><recorditem>{info}</recorditem></appmsg></msg>",
@@ -759,5 +754,56 @@ mod tests {
         assert_eq!(item.record.chat_record_title.as_deref(), Some("x & y"));
         let list = item.record.chat_record_list.unwrap();
         assert_eq!(list[0].datadesc.as_deref(), Some("1 < 2"));
+    }
+
+    /// 聊天记录和笔记里写着的标签是文字，实体解码一次，不论记录在 CDATA 里、转义过还是原样放着，
+    /// 也不论整条消息是否转义过（#1556）。
+    #[test]
+    fn a_record_whose_texts_mention_tags_reads_the_same_in_every_form() {
+        let escape = |xml: &str| {
+            xml.replace('&', "&amp;")
+                .replace('<', "&lt;")
+                .replace('>', "&gt;")
+        };
+        let info = "<recordinfo><datalist><dataitem datatype=\"1\" dataid=\"a\"><sourcename>&lt;B&gt;</sourcename>\
+                    <datadesc>写 &lt;/datadesc&gt; &amp;lt;</datadesc></dataitem>\
+                    <dataitem datatype=\"5\" dataid=\"b\"><sourcename>C</sourcename>\
+                    <datatitle>&lt;/dataitem&gt; 是什么</datatitle></dataitem></datalist></recordinfo>";
+        for record in [
+            format!("<![CDATA[{info}]]>"),
+            escape(info),
+            info.to_string(),
+        ] {
+            let message = |app_type: &str| {
+                format!(
+                    "<msg><appmsg><title>记 &lt;b&gt; &amp;lt;</title><type>{app_type}</type>\
+                     <recorditem>{record}</recorditem></appmsg></msg>"
+                )
+            };
+            for (xml, want) in [
+                (
+                    message("19"),
+                    "[转发的聊天记录]记 <b> &lt;\n<B>: 写 </datadesc> &lt;\nC: </dataitem> 是什么",
+                ),
+                (message("24"), "[笔记]\n写 </datadesc> &lt;"),
+            ] {
+                for content in [xml.clone(), escape(&xml)] {
+                    assert_eq!(
+                        crate::message::parse_message_content(&content, 49, None, None, None)
+                            .as_deref(),
+                        Some(want),
+                        "{content}"
+                    );
+                }
+            }
+        }
+        // 正文里写着条目的标签的笔记没有条目
+        let note =
+            "<msg><appmsg><title>&lt;dataitem datatype=\"1\"&gt;&lt;datadesc&gt;x&lt;/datadesc&gt;\
+                    &lt;/dataitem&gt;</title><type>24</type></appmsg></msg>";
+        assert_eq!(
+            crate::message::parse_message_content(note, 49, None, None, None).as_deref(),
+            Some("[笔记]\n<dataitem datatype=\"1\"><datadesc>x</datadesc></dataitem>")
+        );
     }
 }
