@@ -29,7 +29,7 @@ use media::{
 };
 use quote::build_quoted_reply_text;
 use row::unsigned_token;
-use system::{clean_system_message, extract_revoker_info, parse_voip_message, pat_text};
+use system::{clean_system_message, parse_voip_message, pat_text, recaller, Recaller};
 use time::{normalize_timestamp_seconds, parse_compact_datetime};
 use transfer::{is_same_wxid, transfer_text};
 use xml::{
@@ -416,14 +416,14 @@ fn message_sender(
     session_id: &str,
     my_wxid: &str,
 ) -> String {
-    if kind::is_system_type(local_type) || local_type == 266287972401 {
-        let info = extract_revoker_info(content);
-        if !info.is_revoke {
-            session_id.to_string()
-        } else if info.is_self_revoke {
-            my_wxid.to_string()
-        } else {
-            info.revoker_wxid.unwrap_or_else(|| session_id.to_string())
+    let is_system = kind::is_system_type(local_type);
+    if is_system || local_type == 266287972401 {
+        // 拍一拍的发送者是拍的人，不说明撤回
+        let sender = if is_system { sender_username } else { "" };
+        match recaller(content, sender, my_wxid) {
+            Some(Recaller::Me) => my_wxid.to_string(),
+            Some(Recaller::Other(Some(wxid))) => wxid,
+            Some(Recaller::Other(None)) | None => session_id.to_string(),
         }
     } else if is_send {
         my_wxid.to_string()

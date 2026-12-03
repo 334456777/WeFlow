@@ -318,7 +318,8 @@ impl PushEngine {
         let before = unprimed && m.create_time < inspection.prev_ts;
         if is_revoke_system_message(m) {
             let pushed = self.pushed_revokes.time_of(&session.username, key);
-            return if pushed.is_some() || (m.is_send == 1 && !seen && !before) {
+            // 账号自己撤回的由 `build_revoke_payload` 认出；提示的 `is_send` 看不出是谁撤回的
+            return if pushed.is_some() {
                 Pick::Skip
             } else {
                 Pick::Candidate

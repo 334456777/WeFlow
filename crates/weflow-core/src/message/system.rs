@@ -1,61 +1,94 @@
 //! 系统消息：撤回、填上名字的模板、拍一拍和通话（VoIP）。
 
+use super::transfer::is_same_wxid;
 use super::xml::{
-    decode_text_entities, normalize_app_message_content, own_xml, rx, sender_prefix_len,
-    strip_sender_prefix, unescape_whole, xml_text,
+    decode_text_entities, extract_xml_value, normalize_app_message_content, own_xml, rx,
+    sender_prefix_len, strip_sender_prefix, unescape_whole, xml_text,
 };
 use crate::chat_msg::clean_utf16;
 
-/// 系统消息是否为撤回提示，以及撤回者。
-pub(super) struct RevokeInfo {
-    /// 是否为撤回提示。
-    pub is_revoke: bool,
-    /// 是否为账号自己撤回的（「你撤回了……」）。
-    pub is_self_revoke: bool,
-    /// 别人撤回时的撤回者；读不出时为 `None`。
-    pub revoker_wxid: Option<String>,
+/// 撤回提示中说明撤回的文字，各种界面语言的：简体中文（「撤回了一条消息」「尝试撤回此消息」）、繁体中文、英文。
+const RECALLED: [&str; 3] = ["撤回", "收回了一則訊息", "recalled a message"];
+/// 账号自己撤回的提示的开头，各种界面语言的。
+const RECALLED_BY_ME: [&str; 3] = ["你撤回", "你收回", "You recalled"];
+/// 别人撤回的提示以引号中的名字开头，这些是前引号。
+const QUOTES: [char; 4] = ['"', '“', '「', '『'];
+
+/// 撤回提示的撤回者。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Recaller {
+    /// 账号自己。
+    Me,
+    /// 别人：提示写明的用户名，没有写明时为 `None`。
+    Other(Option<String>),
 }
 
-/// 读出撤回提示和撤回者：内容含 `revokemsg` 或「撤回」时算撤回提示，含「你撤回」的是账号自己撤回的；
-/// 别人撤回时，撤回者取像用户名的 `<session>`，没有时取 `<fromusername>`。
-pub(super) fn extract_revoker_info(content: &str) -> RevokeInfo {
-    let none = RevokeInfo {
-        is_revoke: false,
-        is_self_revoke: false,
-        revoker_wxid: None,
-    };
-    if content.is_empty() || (!content.contains("revokemsg") && !content.contains("撤回")) {
-        return none;
+/// 文字（撤回提示或会话摘要）是否说到撤回。
+pub(crate) fn tells_of_recall(text: &str) -> bool {
+    RECALLED.iter().any(|said| text.contains(said))
+}
+
+/// 内容是 `content` 的系统消息是否是撤回提示：含 `<revokemsg>` 或 `<replacemsg>` 元素，或者文字说到撤回。
+/// 数据库里的提示可能没有 `<sysmsg>` 外壳，文字可能是认不得的界面语言，所以先看元素。
+pub(crate) fn is_recall(content: &str) -> bool {
+    let xml = unescape_whole(content);
+    ["revokemsg", "replacemsg"]
+        .iter()
+        .any(|element| crate::xml::has_open(&xml, element))
+        || tells_of_recall(content)
+}
+
+/// 内容是 `content`、发送者是 `sender` 的系统消息是撤回提示时，是谁撤回的；不是撤回提示时为 `None`。
+/// 账号自己（`my_wxid`）撤回的只在这里判定，依次看：
+///
+/// 1. 提示写明的撤回者 `<fromusername>`；
+/// 2. 文字：以「你撤回」等开头的是账号自己，以引号中的名字开头的是别人。只看开头，群成员的名字里可以有任何文字；
+/// 3. 认不得的文字：发送者或 `<session>` 是账号自己。放在文字之后，因为提示会写在被撤回的那条消息上，
+///    它的发送者是那条消息的：群主撤回成员的消息时，撤回者是另一个人。
+///
+/// 别人的用户名取 `<fromusername>`，没有时取像用户名的 `<session>`（私聊的 `<session>` 是对方，群的是群）。
+pub(crate) fn recaller(content: &str, sender: &str, my_wxid: &str) -> Option<Recaller> {
+    if !is_recall(content) {
+        return None;
     }
-    if content.contains("你撤回") {
-        return RevokeInfo {
-            is_revoke: true,
-            is_self_revoke: true,
-            revoker_wxid: None,
-        };
+    let is_me = |id: &str| is_same_wxid(id, my_wxid);
+    let xml = unescape_whole(content);
+    let written = |element: &str| extract_xml_value(&xml, element).trim().to_string();
+    let by = written("fromusername");
+    if !by.is_empty() && !by.ends_with("@chatroom") {
+        return Some(if is_me(&by) {
+            Recaller::Me
+        } else {
+            Recaller::Other(Some(by))
+        });
     }
-    if let Some(c) = rx(r"(?i)<session>([^<]+)</session>").captures(content) {
-        let session = c[1].trim().to_string();
-        if session.starts_with("wxid_") || rx(r"^[a-zA-Z][a-zA-Z0-9_-]+$").is_match(&session) {
-            return RevokeInfo {
-                is_revoke: true,
-                is_self_revoke: false,
-                revoker_wxid: Some(session),
-            };
-        }
+    let session = written("session");
+    let notice = recall_text(&xml);
+    let says_me = RECALLED_BY_ME.iter().any(|said| notice.starts_with(said));
+    let names_someone = notice.starts_with(QUOTES);
+    if says_me || (!names_someone && (is_me(sender) || is_me(&session))) {
+        return Some(Recaller::Me);
     }
-    if let Some(c) = rx(r"(?i)<fromusername>([^<]+)</fromusername>").captures(content) {
-        return RevokeInfo {
-            is_revoke: true,
-            is_self_revoke: false,
-            revoker_wxid: Some(c[1].trim().to_string()),
-        };
+    let is_username =
+        session.starts_with("wxid_") || rx(r"^[a-zA-Z][a-zA-Z0-9_-]+$").is_match(&session);
+    let of_someone = is_username && !is_me(&session);
+    Some(Recaller::Other(of_someone.then_some(session)))
+}
+
+/// 撤回提示 `xml`（没有整条转义）给人看的文字，去掉首尾空白：`<revokemsg>` 的 `<content>`，没有时为 `<replacemsg>`，
+/// 再没有时同其他系统消息（[`clean_system_message`]）。
+fn recall_text(xml: &str) -> String {
+    let own = strip_sender_prefix(xml);
+    let content = crate::xml::elements(&own, "revokemsg")
+        .next()
+        .map(|(_, revoke)| xml_text(revoke, "content"));
+    let text = content
+        .filter(|text| !text.is_empty())
+        .unwrap_or_else(|| xml_text(&own, "replacemsg"));
+    if !text.is_empty() {
+        return text;
     }
-    RevokeInfo {
-        is_revoke: true,
-        is_self_revoke: false,
-        revoker_wxid: None,
-    }
+    clean_system_message(&own).trim().to_string()
 }
 
 /// 规范化后的内容在发送者前缀之后是否有自己的 `<sysmsg>` 的开始标签；它引用的系统消息的不算（#1571）。
@@ -341,6 +374,23 @@ mod tests {
             .prop_filter("空的昵称", |t| !t.is_empty())
     }
 
+    /// 性质测试用的撤回者的名字：任意文字，或者像账号自己撤回的提示。
+    fn recaller_name() -> impl proptest::strategy::Strategy<Value = String> {
+        use proptest::prelude::*;
+        const LIKE_MINE: &[&str] = &[
+            "你",
+            "爱你",
+            "你撤回了一条消息",
+            "你收回",
+            "You recalled a message",
+            "收回了一則訊息",
+        ];
+        prop_oneof![
+            samples::text(),
+            prop::sample::select(LIKE_MINE).prop_map(str::to_string),
+        ]
+    }
+
     proptest::proptest! {
         #![proptest_config(crate::property_cases(256))]
 
@@ -365,15 +415,43 @@ mod tests {
                 "<sysmsg type=\"revokemsg\"><revokemsg>{body}</revokemsg><extcommoninfo><id>7</id></extcommoninfo></sysmsg>"
             );
             proptest::prop_assert_eq!(clean_system_message(&xml), notice.as_str());
-            let info = extract_revoker_info(&xml);
-            proptest::prop_assert!(info.is_revoke && !info.is_self_revoke);
-            proptest::prop_assert_eq!(info.revoker_wxid.as_deref(), Some(session.as_str()));
             let row = MsgRow { local_type: 10002, content: xml.clone(), ..MsgRow::default() };
             let shown = crate::chat_msg::map_msg_rows(vec![row], "wxid_bob", "wxid_me").remove(0);
             proptest::prop_assert_eq!(shown.parsed_content, notice.as_str(), "{}", xml);
-            let own = xml.replace(&written, "你撤回了一条消息").replace(&notice, "你撤回了一条消息");
-            let info = extract_revoker_info(&own);
-            proptest::prop_assert!(info.is_revoke && info.is_self_revoke && info.revoker_wxid.is_none());
+        }
+
+        /// 任意名字的人撤回的不是账号自己撤回的，不论界面语言、提示的写法和发送者；账号自己撤回的，不论界面语言、
+        /// 提示的写法、发送者和会话，都是它撤回的（#1621）。
+        #[test]
+        fn any_recall_is_of_the_one_the_notice_says(
+            name in recaller_name(),
+            does in proptest::sample::select(&["撤回了一条消息", "收回了一則訊息", "recalled a message", "…"][..]),
+            own in proptest::sample::select(&["你撤回了一条消息", "你收回了一則訊息", "You recalled a message"][..]),
+            form in samples::form(),
+            shape in 0..3_usize,
+            sender in proptest::sample::select(&["", "wxid_bob", "wxid_0000000", "wxid_0000000_ab12"][..]),
+            session in "(wxid_[a-z]{1,6}|[a-zA-Z][a-z0-9_-]{1,6}|[0-9]{3,6}@chatroom)",
+        ) {
+            const ME: &str = "wxid_0000000";
+            let xml = |notice: &str, by: &str| {
+                let notice = notice.replace("]]", "] ]");
+                let body = match shape {
+                    0 => format!("<session>{session}</session><replacemsg><![CDATA[{notice}]]></replacemsg>"),
+                    1 => format!("<content>{}</content><revoketime>0</revoketime>", form.write(&notice)),
+                    _ => format!("<content>{}</content><fromusername>{by}</fromusername>", form.write(&notice)),
+                };
+                format!("<sysmsg type=\"revokemsg\"><revokemsg>{body}</revokemsg></sysmsg>")
+            };
+            let other = xml(&format!("\"{name}\" {does}"), "wxid_carol");
+            let known = match shape {
+                0 if session.contains('@') => None,
+                0 => Some(session.clone()),
+                1 => None,
+                _ => Some("wxid_carol".to_string()),
+            };
+            proptest::prop_assert_eq!(recaller(&other, sender, ME), Some(Recaller::Other(known)), "{}", other);
+            let own = xml(own, "wxid_0000000_ab12");
+            proptest::prop_assert_eq!(recaller(&own, sender, ME), Some(Recaller::Me), "{}", own);
         }
 
         /// 任意模板：每个 `$名字$` 换成那个 link 的全部成员的昵称，用它的分隔符连接，没有成员的换成空，
@@ -565,8 +643,94 @@ mod tests {
         for local_type in [10000, 10002] {
             assert!(MsgXml::new("x").readable_system_once(local_type));
         }
-        let rv = extract_revoker_info("你撤回了一条消息");
-        assert!(rv.is_revoke && rv.is_self_revoke);
+    }
+
+    /// 系统消息是不是撤回提示、是谁撤回的：各种写法的提示，以及说到撤回以外的系统消息。
+    #[test]
+    fn a_notice_tells_who_recalled() {
+        const ME: &str = "wxid_me";
+        let me = Some(Recaller::Me);
+        let other = |who: Option<&str>| Some(Recaller::Other(who.map(str::to_string)));
+        for (content, sender, want) in [
+            // 纯文字的提示，群里的带发送者前缀
+            ("你撤回了一条消息", "wxid_bob", me.clone()),
+            ("你撤回了成员\"Bob\"的一条消息", "wxid_bob", me.clone()),
+            ("wxid_bob:\n你收回了一則訊息", "", me.clone()),
+            ("You recalled a message", "", me.clone()),
+            ("\"Bob\" recalled a message", ME, other(None)),
+            ("\"Bob\" 收回了一則訊息", ME, other(None)),
+            ("“你撤回” 撤回了一条消息", ME, other(None)),
+            ("&quot;你&quot;撤回了一条消息", ME, other(None)),
+            ("对方尝试撤回此消息", "wxid_bob", other(None)),
+            // 认不得的文字看发送者和 `<session>`
+            ("<revokemsg><content>…</content></revokemsg>", "WXID_ME_ab12", me.clone()),
+            ("<revokemsg><content>…</content></revokemsg>", "wxid_bob", other(None)),
+            ("<revokemsg><session>wxid_me</session></revokemsg>", "", me.clone()),
+            ("<revokemsg><session>bob</session></revokemsg>", "", other(Some("bob"))),
+            ("<sysmsg type=\"revokemsg\"><revokemsg/></sysmsg>", "", other(None)),
+            // 提示写明的撤回者，群本身不算
+            (
+                "<revokemsg><session>bob</session><fromusername><![CDATA[wxid_me]]></fromusername></revokemsg>",
+                "bob",
+                me.clone(),
+            ),
+            (
+                "<revokemsg><session>wxid_me</session><fromusername>1@openim</fromusername></revokemsg>",
+                ME,
+                other(Some("1@openim")),
+            ),
+            (
+                "<revokemsg><fromusername>1@chatroom</fromusername><content>你撤回了一条消息</content></revokemsg>",
+                "",
+                me.clone(),
+            ),
+            // 整条转义的，`<replacemsg>` 没有 CDATA 的
+            (
+                "&lt;sysmsg type=&quot;revokemsg&quot;&gt;&lt;revokemsg&gt;&lt;replacemsg&gt;You recalled a message\
+                 &lt;/replacemsg&gt;&lt;/revokemsg&gt;&lt;/sysmsg&gt;",
+                "",
+                me,
+            ),
+            (
+                "<replacemsg>\"You recalled\" recalled a message</replacemsg>",
+                ME,
+                other(None),
+            ),
+            // 不是撤回提示
+            ("你邀请\"revokemsg\"加入了群聊", ME, None),
+            ("你收回了红包", ME, None),
+            ("You recalled nothing", ME, None),
+            ("", ME, None),
+        ] {
+            assert_eq!(recaller(content, sender, ME), want, "{content} {sender}");
+            assert_eq!(is_recall(content), want.is_some(), "{content}");
+        }
+    }
+
+    /// 导出和聊天窗口写的撤回提示的发送者是撤回者，账号自己撤回的是账号，不论界面语言（#1621）。
+    #[test]
+    fn the_sender_of_a_notice_is_who_recalled() {
+        for (notice, sender, want) in [
+            ("你收回了一則訊息", "wxid_bob", "wxid_me"),
+            ("You recalled a message", "wxid_bob", "wxid_me"),
+            ("\"Bob\" recalled a message", "wxid_bob", "1@chatroom"),
+            ("\"你撤回了\" 撤回了一条消息", "wxid_me", "1@chatroom"),
+        ] {
+            let stored = format!("<revokemsg><content>{notice}</content></revokemsg>");
+            for content in [notice, &stored] {
+                let row = MsgRow {
+                    local_type: 10000,
+                    content: content.into(),
+                    sender: Some(sender.into()),
+                    is_send: sender == "wxid_me",
+                    ..MsgRow::default()
+                };
+                let read = crate::message::msg_row_sender(&row, "1@chatroom", "wxid_me");
+                assert_eq!(read, want, "{content}");
+                let exported = crate::message::export_msg_of(row, "1@chatroom", "wxid_me");
+                assert_eq!(exported.sender_username, want, "{content}");
+            }
+        }
     }
 
     /// 模板中的 `${名字}` 换成提示里同名元素的 CDATA，没有这个元素时换成空；没有模板的提示取 `<title>`，

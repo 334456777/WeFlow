@@ -12,7 +12,9 @@ use crate::config::keys::{self, Setting};
 use crate::error::{AppError, AppResult};
 use crate::insight::fill;
 use crate::locale::tr;
-use crate::message::kind::SYSTEM_ROW;
+use crate::message::kind::{is_system_type, SYSTEM_ROW};
+use crate::message::system::{is_recall, recaller, tells_of_recall, Recaller};
+use crate::message::transfer::is_same_wxid;
 use crate::message::xml::rx;
 use crate::read_failures::{or_absent, ReadFailures};
 use crate::services::{ServiceHub, SessionList};
@@ -26,6 +28,8 @@ mod model;
 #[cfg(test)]
 mod originals;
 mod pending;
+#[cfg(test)]
+mod recallers;
 mod recent;
 #[cfg(test)]
 mod repeats;
@@ -185,34 +189,14 @@ fn push_xml_value(xml: &str, tag: &str) -> String {
         .unwrap_or_default()
 }
 
-/// `m` 是否是微信的系统消息（基础类型，即类型的低 32 位，为 10000 或 10002）：撤回提示只可能是这种消息，
-/// 只是提到撤回的文字或引用回复不算（#1146）。
-fn is_system_notice(m: &ChatMessage) -> bool {
-    crate::message::kind::is_system_type(m.local_type)
-}
-
-/// `m` 是否是撤回的提示：含 `<revokemsg>` 或 `<replacemsg>` 元素，或者文字中有「撤回」的系统消息。
+/// `m` 是否是撤回的提示（[`is_recall`]）。只可能是微信的系统消息，只是提到撤回的文字或引用回复不算（#1146）。
 fn is_revoke_system_message(m: &ChatMessage) -> bool {
-    if !is_system_notice(m) {
-        return false;
-    }
-    let content = format!("{}\n{}", m.raw_content, m.parsed_content);
-    // 数据库里的撤回提示可能没有 `<sysmsg>` 外壳，英文微信的提示是 "… recalled a message"，所以按元素判断
-    let revoke_element = content.contains("<revokemsg") || content.contains("<replacemsg");
-    // 如「撤回了一条消息」「尝试撤回此消息」
-    revoke_element || content.contains("撤回")
+    is_system_type(m.local_type) && is_recall(&m.raw_content)
 }
 
-/// `m` 是否是账号自己撤回消息的提示，这种提示不推送。
-fn is_self_revoke(m: &ChatMessage) -> bool {
-    is_system_notice(m) && format!("{}\n{}", m.raw_content, m.parsed_content).contains("你撤回")
-}
-
-/// 会话摘要是否显示一次撤回：最后一条消息的类型为 10002，或者摘要中有「撤回了一条消息」「尝试撤回此消息」。
+/// 会话摘要是否可能显示一次撤回：最后一条消息是系统消息（提示的文字可能是认不得的界面语言），或者摘要说到撤回。
 fn is_revoke_session_summary(s: &Session) -> bool {
-    s.last_msg_type == 10002
-        || s.summary.trim().contains("撤回了一条消息")
-        || s.summary.trim().contains("尝试撤回此消息")
+    is_system_type(s.last_msg_type) || tells_of_recall(&s.summary)
 }
 
 /// 扫描最近撤回提示的起始时间：上一次读到会话列表的时间 `listed` 和基线时间 `baseline` 中较晚的，
@@ -689,14 +673,7 @@ impl PushEngine {
         let limit = DIRECT_REVOKE_SCAN_LIMIT
             .saturating_mul(spans)
             .clamp(DIRECT_REVOKE_SCAN_LIMIT, WIDEST_REVOKE_SCAN_LIMIT);
-        let mut msgs = self.messages_where(
-            session_id,
-            since,
-            "m.local_type IN (10000, 10002) OR m.message_content LIKE '%撤回%' \
-             OR m.message_content LIKE '%revokemsg%' OR m.message_content LIKE '%<replacemsg%' \
-             OR m.compress_content LIKE '%撤回%' OR m.compress_content LIKE '%revokemsg%'",
-            limit,
-        )?;
+        let mut msgs = self.messages_where(session_id, since, SYSTEM_ROW, limit)?;
         msgs.retain(is_revoke_system_message);
         Ok(msgs)
     }
@@ -959,9 +936,14 @@ impl PushEngine {
         visit: &mut Visit,
     ) -> Option<Value> {
         let session_id = session.username.trim().to_string();
-        if session_id.is_empty() || m.message_key.trim().is_empty() || is_self_revoke(m) {
+        if session_id.is_empty() || m.message_key.trim().is_empty() {
             return None;
         }
+        let me = self.hub.my_wxid_pub();
+        let sender = m.sender_username.as_deref().unwrap_or("");
+        let Some(Recaller::Other(recaller)) = recaller(&m.raw_content, sender, &me) else {
+            return None;
+        };
         let revoked_id = extract_revoked_message_id(m);
         let found = match &revoked_id {
             Some(id) => self.find_revoked_original(&session_id, fetched, id),
@@ -986,19 +968,9 @@ impl PushEngine {
         let content = match &raw_id {
             None => "对方撤回了一条消息".to_string(),
             Some(raw_id) => {
-                let original_content = match &original {
-                    Some(o) => message_display_content(o),
-                    None => {
-                        let content = if !m.raw_content.is_empty() {
-                            &m.raw_content
-                        } else {
-                            &m.parsed_content
-                        };
-                        let rep = push_xml_value(content, "replacemsg");
-                        (!rep.is_empty() && !rep.contains("撤回了一条消息")).then_some(rep)
-                    }
-                };
-                let safe = original_content
+                let safe = original
+                    .as_ref()
+                    .and_then(message_display_content)
                     .map(|c| c.trim().to_string())
                     .filter(|c| !c.is_empty())
                     .unwrap_or_else(|| "未知内容".into());
@@ -1013,20 +985,18 @@ impl PushEngine {
                 .or_else(|| info.as_ref().map(|i| i.1.clone()))
                 .filter(|n| !n.is_empty())
                 .unwrap_or_else(|| session_id.clone());
-            // 撤回的人先取提示 XML 写明的 `<fromusername>`（与导出的撤回者相同），其次是提示这条消息的发送者，
-            // 再次是被撤回的那条消息的发送者；群本身不算，群里标准的撤回提示的 `<session>` 就是群（#1434）。
+            // 撤回的人先取提示写明的（与导出的相同），其次是提示这条消息的发送者，再次是被撤回的那条消息的发送者；
+            // 群本身不算（#1434），账号自己也不算，它的消息可以由群主撤回。
             // 都没有时 `resolve_group_source_name` 取会话摘要中最后发送者的名称
             let revoker = [
-                push_xml_value(&m.raw_content, "fromusername"),
-                m.sender_username.clone().unwrap_or_default(),
-                original
-                    .as_ref()
-                    .and_then(|o| o.sender_username.clone())
-                    .unwrap_or_default(),
+                recaller,
+                m.sender_username.clone(),
+                original.as_ref().and_then(|o| o.sender_username.clone()),
             ]
             .into_iter()
+            .flatten()
             .map(|s| s.trim().to_string())
-            .find(|s| !s.is_empty() && *s != session_id);
+            .find(|s| !s.is_empty() && *s != session_id && !is_same_wxid(s, &me));
             let mut source_msg = m.clone();
             source_msg.sender_username = revoker;
             let source = self.resolve_group_source_name(&session_id, &source_msg, session);
@@ -1299,12 +1269,6 @@ mod tests {
                 m.local_type,
                 m.raw_content
             );
-            assert!(
-                !is_self_revoke(m),
-                "type {} {:?}",
-                m.local_type,
-                m.raw_content
-            );
         }
 
         let notices = msg(vec![
@@ -1346,8 +1310,6 @@ mod tests {
             None,
             "a notice naming no message has no revoked id, not its own server id"
         );
-        assert!(!is_self_revoke(&notices[1]));
-        assert!(is_self_revoke(&notices[3]));
     }
 
     #[test]
