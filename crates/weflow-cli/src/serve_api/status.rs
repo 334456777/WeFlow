@@ -23,6 +23,7 @@ use axum::http::{header, HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use serde_json::{json, Value};
 use tokio::sync::watch;
+use tokio::time::{Interval, MissedTickBehavior};
 
 use super::API_VERSION;
 
@@ -92,7 +93,7 @@ pub(super) fn bye() -> Bytes {
 }
 
 /// 事件流发送 `heartbeat` 的间隔，默认 15 秒；测试用 `WEFLOW_SSE_HEARTBEAT_MS` 另设。
-pub(super) fn heartbeat() -> Duration {
+fn heartbeat_period() -> Duration {
     static EVERY: OnceLock<Duration> = OnceLock::new();
     *EVERY.get_or_init(|| {
         std::env::var("WEFLOW_SSE_HEARTBEAT_MS")
@@ -101,6 +102,16 @@ pub(super) fn heartbeat() -> Duration {
             .filter(|ms| *ms > 0)
             .map_or(Duration::from_secs(15), Duration::from_millis)
     })
+}
+
+/// 事件流发送 `heartbeat` 的定时器，第一次在一个间隔之后。错过的（系统休眠，或者客户端久不读取）只补一次，
+/// 下一次在补的那次的一个间隔之后（#1623）。
+pub(super) async fn heartbeats() -> Interval {
+    let mut beats = tokio::time::interval(heartbeat_period());
+    beats.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    // 第一次立即到点，不发送
+    beats.tick().await;
+    beats
 }
 
 /// `/health` 和 `hello` 报告的服务状态。
@@ -208,11 +219,10 @@ pub(super) fn events(status: Status, farewell: &Farewell) -> Response {
     let mut listening = farewell.listen();
     let stream = async_stream::stream! {
         yield Ok::<_, Infallible>(status.hello());
-        let mut every = tokio::time::interval(heartbeat());
-        every.tick().await;
+        let mut heartbeat = heartbeats().await;
         loop {
             tokio::select! {
-                _ = every.tick() => yield Ok(status.beat()),
+                _ = heartbeat.tick() => yield Ok(status.beat()),
                 () = listening.stopping() => {
                     yield Ok(bye());
                     break;
@@ -221,4 +231,29 @@ pub(super) fn events(status: Status, farewell: &Farewell) -> Response {
         }
     };
     event_stream(Body::from_stream(stream))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 系统休眠了几个间隔，唤醒后只发一次心跳，下一次在一个间隔之后（#1623）。
+    #[tokio::test]
+    async fn a_system_that_slept_gets_one_heartbeat_for_all_it_missed() {
+        let mut beats = heartbeats().await;
+        // 与休眠后一样：下一次心跳的时刻已经过去好几个间隔
+        let asleep = tokio::time::Instant::now()
+            .checked_sub(3 * heartbeat_period())
+            .expect("the clock started before that");
+        beats.reset_at(asleep);
+        let mut due = 0;
+        while due < 5
+            && tokio::time::timeout(Duration::from_millis(20), beats.tick())
+                .await
+                .is_ok()
+        {
+            due += 1;
+        }
+        assert_eq!(due, 1);
+    }
 }

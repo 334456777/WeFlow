@@ -684,10 +684,13 @@ impl Wcdb {
         )
     }
 
-    /// `requests` 请求的每条语音消息的音频，写成小写十六进制，按请求的顺序；
-    /// 没有时为 `None`（见 [`Account::voice_data_batch`]）。
-    pub fn voice_data_batch(&self, requests: &[VoiceRequest]) -> Result<Vec<Option<String>>> {
-        self.account()?.voice_data_batch(requests)
+    /// `requests` 请求的每条语音消息的音频，写成小写十六进制，按请求的顺序；没有时为 `None`，
+    /// 各有各的错误（见 [`Account::voice_data_batch`]）。
+    pub fn voice_data_batch(
+        &self,
+        requests: &[VoiceRequest],
+    ) -> Result<Vec<Result<Option<String>>>> {
+        Ok(self.account()?.voice_data_batch(requests))
     }
 
     /// 在 `begin` 到 `end` 之间，每个会话按类型统计的消息数，以及第一条和最后一条消息的时间，以用户名为键（见

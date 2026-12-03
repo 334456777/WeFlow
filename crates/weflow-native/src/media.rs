@@ -9,7 +9,7 @@ use rusqlite::ToSql;
 use serde_json::{json, Value};
 
 use crate::db::Account;
-use crate::msg_row::{self, MsgRow, SortKey, UNSEQUENCED_SQL};
+use crate::msg_row::{self, range_sql, MsgRow, SortKey, UNSEQUENCED_SQL};
 
 /// 微信的媒体索引。
 const HARDLINK_DB: &str = "hardlink/hardlink.db";
@@ -57,17 +57,6 @@ fn text(row: &Value, key: &str) -> String {
 /// 媒体索引中保存的一个文件夹名或文件名：不为空、不含路径分隔符、不是 `.` 或 `..`，拼出的路径才不会跑出账号目录。
 fn is_plain_name(name: &str) -> bool {
     !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\', ':'])
-}
-
-fn range_sql(begin: i64, end: i64) -> String {
-    let mut s = String::new();
-    if begin > 0 {
-        s.push_str(&format!(" and m.create_time >= {begin}"));
-    }
-    if end > 0 {
-        s.push_str(&format!(" and m.create_time <= {end}"));
-    }
-    s
 }
 
 fn sort_key(row: &Value) -> SortKey {
@@ -379,13 +368,7 @@ impl Account {
         let list = ids.keys().map(i64::to_string).collect::<Vec<_>>().join(",");
         let mut tops = HashMap::<i64, i64>::new();
         for (table, [t, id, seq, s, time]) in &ix.tables {
-            let mut range = String::new();
-            if begin > 0 {
-                range.push_str(&format!(" and {time} >= {begin}"));
-            }
-            if end > 0 {
-                range.push_str(&format!(" and {time} <= {end}"));
-            }
+            let mut range = range_sql(time, begin, end);
             if let Some(below) = below {
                 range.push_str(&format!(" and {seq} <= {below} and {seq} <> 0"));
             }
@@ -443,6 +426,7 @@ impl Account {
 
     /// 文字中含有 `keyword`（不区分大小写）的消息，最新的在前，从第 `offset` 条起取 `limit` 条；
     /// `limit` 不大于 0 时取 50 条，给出 `session_id` 时只在这个会话里搜索。
+    /// 只取 `begin` 到 `end`（秒，不是正数的一端不限）之间发送的；给了任何一端都不取时间缺失或为负的。
     ///
     /// 匹配的文字与微信自己的搜索相同：索引（`message_fts.db`）收录了的消息从索引读取；
     /// 索引还没收录的消息（没有索引时是全部消息）按从消息推断出的同样的文字匹配（`indexed_text`）。
@@ -699,7 +683,7 @@ impl Account {
         unsequenced: bool,
     ) -> Result<(Newest, Option<i64>)> {
         let group = sid.ends_with("@chatroom");
-        let range = range_sql(begin, end);
+        let range = range_sql("m.create_time", begin, end);
         // 只读排序键和文字来匹配。纯文字先在 SQL 里筛选，app 消息的 XML 也一样（标题原样写在里面，
         // 除非关键词含有 XML 会写成实体的字符），blob（zstd）只能解码之后再筛选
         let xml_escaped = if needle.contains(['&', '<', '>', '"', '\'']) {
@@ -777,7 +761,8 @@ impl Account {
     /// `media_type` 为 1 时只取图片，为 2 时只取视频，其他值两者都取。每个会话只给出这些类型最新的
     /// `offset + limit + 1` 行，经 `(local_type, sort_seq)` 索引读取（[`typed_before`](Self::typed_before)），
     /// 所以一页的代价取决于这一页之前的行数，而不是账号里全部的图片和视频。排序键相同的行按 `session_ids`
-    /// 的顺序，再按分片的顺序排列。`limit <= 0` 表示取 `offset` 之后的全部行。
+    /// 的顺序，再按分片的顺序排列。`limit <= 0` 表示取 `offset` 之后的全部行，`begin`、`end` 与
+    /// [`typed_before`](Self::typed_before) 的 `range` 相同。
     ///
     /// # Errors
     ///
@@ -902,12 +887,9 @@ impl Account {
         Ok(String::new())
     }
 
-    /// `requests` 中每个请求的 [`voice_data`](Self::voice_data)，一一对应、顺序相同；没有找到语音时为 `None`。
-    ///
-    /// # Errors
-    ///
-    /// 同 [`voice_data`](Self::voice_data)。
-    pub fn voice_data_batch(&self, requests: &[VoiceRequest]) -> Result<Vec<Option<String>>> {
+    /// `requests` 中每个请求的 [`voice_data`](Self::voice_data)，一一对应、顺序相同；没有找到语音时为 `None`，
+    /// 读不出来时是它自己的错误，不影响其他请求。
+    pub fn voice_data_batch(&self, requests: &[VoiceRequest]) -> Vec<Result<Option<String>>> {
         requests
             .iter()
             .map(|r| {
@@ -1527,6 +1509,69 @@ mod tests {
         assert!(first.content.contains("<refermsg>"));
     }
 
+    /// 给了时间范围的任何一端，时间为负的消息都不列出，从微信的索引读到的和扫描到的一样（#1534、#1633）。
+    #[test]
+    fn a_search_range_with_one_end_leaves_out_messages_sent_before_the_epoch() {
+        use crate::fixture::{Fixture, FtsSpec, MsgSpec, SessionSpec};
+        let root = TestDir::new("weflow-search-one-end");
+        let f = Fixture::new(&root, "wxid_me_ab12");
+        f.session_db(&["wxid_bob", "wxid_amy"].map(|username| SessionSpec {
+            username,
+            summary: "",
+            last_timestamp: T0,
+            unread: 0,
+            last_msg_type: 1,
+            ..Default::default()
+        }));
+        let said = |local_id, create_time, sort_seq| {
+            MsgSpec::text(local_id, "wxid_bob", create_time, "apple").with_sort_seq(sort_seq)
+        };
+        // 索引收录到 sort_seq 为 6000 的消息为止
+        let indexed = [
+            said(1, 5, 5000),
+            said(2, -6, 6000),
+            said(5, 9, 0),
+            said(6, -9, 0),
+        ];
+        let scanned = [said(3, 7, 7000), said(4, -8, 8000)];
+        f.message_shard(0, &[("wxid_bob", [&indexed[..], &scanned].concat())]);
+        f.message_fts_db(&[indexed
+            .iter()
+            .map(|m| FtsSpec {
+                text: m.content.clone(),
+                local_id: m.local_id,
+                sort_seq: m.sort_seq.unwrap(),
+                local_type: 1,
+                session: "wxid_bob",
+                create_time: m.create_time,
+            })
+            .collect()]);
+        let a = Account::new(f.db_storage(), &f.key_hex()).unwrap();
+        for budget in [0, usize::MAX] {
+            TEST_NEWEST_FIRST_ROWS.with(|b| b.set(budget));
+            for session in [None, Some("wxid_bob")] {
+                for ((begin, end), want) in [
+                    ((0, 0), &[5, 4, 3, 2, 1, 6][..]),
+                    ((-9, -9), &[5, 4, 3, 2, 1, 6]),
+                    ((0, 100), &[5, 3, 1]),
+                    ((-9, 7), &[3, 1]),
+                    ((1, 0), &[5, 3, 1]),
+                    ((6, 8), &[3]),
+                ] {
+                    let found = a
+                        .search_messages("apple", session, 50, 0, begin, end)
+                        .unwrap();
+                    let ids: Vec<i64> = found.iter().map(|hit| hit.row.local_id).collect();
+                    assert_eq!(
+                        ids, want,
+                        "{session:?} from {begin} to {end}, budget {budget}"
+                    );
+                }
+            }
+        }
+        TEST_NEWEST_FIRST_ROWS.with(|b| b.set(NEWEST_FIRST_ROWS));
+    }
+
     #[test]
     fn media_stream_pages_images_and_videos() {
         let (_dir, a) = account("media");
@@ -1604,7 +1649,10 @@ mod tests {
                     for t in &tables {
                         let sql = Account::select_sql(
                             t,
-                            &format!("where m.local_type in ({kinds}){}", range_sql(begin, end)),
+                            &format!(
+                                "where m.local_type in ({kinds}){}",
+                                range_sql("m.create_time", begin, end)
+                            ),
                         );
                         every.extend(a.read_rows(t, &sql, &[]).unwrap().into_iter().map(|row| {
                             SessionRow {
@@ -1727,14 +1775,17 @@ mod tests {
             request(1, 99, 5, &[]),
         ];
         assert_eq!(
-            a.voice_data_batch(&requests).unwrap(),
+            a.voice_data_batch(&requests)
+                .into_iter()
+                .collect::<Result<Vec<_>>>()
+                .unwrap(),
             [
                 Some("01020304".to_string()),
                 Some("aabbcc".to_string()),
                 None
             ]
         );
-        assert!(a.voice_data_batch(&[]).unwrap().is_empty());
+        assert!(a.voice_data_batch(&[]).is_empty());
     }
 
     #[test]

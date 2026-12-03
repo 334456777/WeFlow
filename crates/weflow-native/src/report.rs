@@ -13,7 +13,7 @@ use rusqlite::Row;
 use crate::cell::{int_of, text_of};
 use crate::db::Account;
 use crate::msg::MsgTable;
-use crate::msg_row::{sort_key, SortKey};
+use crate::msg_row::{range_sql, sort_key, SortKey};
 use crate::quote::{reply_text, QUOTE};
 
 mod annual;
@@ -66,17 +66,6 @@ struct Msg {
     day: String,
     day_no: i64,
     content: String,
-}
-
-fn range_sql(begin: i64, end: i64) -> String {
-    let mut s = String::new();
-    if begin > 0 {
-        s.push_str(&format!(" and m.create_time >= {begin}"));
-    }
-    if end > 0 {
-        s.push_str(&format!(" and m.create_time <= {end}"));
-    }
-    s
 }
 
 /// 一方的常用语列表：`texts` 是 2..=20 个字符、不含 `http` 和 `<`、不以 `[` 开头的文字（[`is_phrase`]），
@@ -209,7 +198,7 @@ impl Account {
         begin: i64,
         end: i64,
     ) -> Result<Vec<Placed>> {
-        let range = range_sql(begin, end);
+        let range = range_sql("m.create_time", begin, end);
         let local = |f: &str| format!("strftime('{f}', m.create_time, 'unixepoch', 'localtime')");
         let sql = format!(
             "select m.create_time as t, m.sort_seq as s, m.local_id as l, coalesce(nullif(m.local_type, 0), 1) as k, \

@@ -61,9 +61,33 @@ pub(crate) fn time_seq(create_time: i64) -> i64 {
 /// SQL 中消息表 `m` 的行没有 `sort_seq` 的条件：它们在 `sort_seq` 索引里不在自己的位置，另外读取。
 pub(crate) const UNSEQUENCED_SQL: &str = "(m.sort_seq is null or m.sort_seq = 0)";
 
+/// [`TIME_SQL`] 的文字：`concat!` 只接受字面量。
+macro_rules! time_sql {
+    () => {
+        "iif(typeof(m.create_time) = 'integer', m.create_time, 0)"
+    };
+}
+
+/// SQL 中消息表 `m` 的排序键里的 `create_time`：缺失或不是整数时为 0，与 [`MsgRow::key`] 相同（#1633）。
+pub(crate) const TIME_SQL: &str = time_sql!();
+
 /// SQL 中消息表 `m` 的 [`time_seq`]。SQLite 的整数乘法溢出时得到 REAL，所以同样收到 `i64` 的两端之间。
-pub(crate) const TIME_SEQ_SQL: &str =
-    "max(min(m.create_time * 1000, 9223372036854775807), -9223372036854775808)";
+pub(crate) const TIME_SEQ_SQL: &str = concat!(
+    "max(min(",
+    time_sql!(),
+    " * 1000, 9223372036854775807), -9223372036854775808)"
+);
+
+/// 列 `column` 中的发送时间在 `begin` 到 `end` 之间（秒，含两端；不是正数的一端不限）的 SQL 条件，以 ` and` 开头；
+/// 两端都不限时为空。给了任何一端，都不保留时间缺失或为负的消息：不知道它们在不在范围内（#1534、#1633）。
+pub(crate) fn range_sql(column: &str, begin: i64, end: i64) -> String {
+    let from = begin.max(0);
+    match (from, end) {
+        (0, ..=0) => String::new(),
+        (_, ..=0) => format!(" and {column} >= {from}"),
+        _ => format!(" and {column} >= {from} and {column} <= {end}"),
+    }
+}
 
 /// 最新在前时的先后：按排序键降序，相同的键按第二项（分片号、列出的序号等）升序。
 pub(crate) fn newest_first<S: Ord>(a: &(SortKey, S), b: &(SortKey, S)) -> std::cmp::Ordering {

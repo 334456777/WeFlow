@@ -5,10 +5,11 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 
-use super::{range_sql, Msg, GAP, TEXT};
+use super::{Msg, GAP, TEXT};
 use crate::cell::{int_of, text_of};
 use crate::db::Account;
 use crate::msg::MsgTable;
+use crate::msg_row::range_sql;
 
 /// 足迹：一段时间内账号所有者和谁聊过、回复过谁、在哪里被 @，见 [`Account::footprint_stats`]。时间都是 Unix 秒。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -286,7 +287,7 @@ impl Account {
         begin: i64,
         end: i64,
     ) -> Result<Vec<FootprintMention>> {
-        let range = range_sql(begin, end);
+        let range = range_sql("m.create_time", begin, end);
         let sql = format!(
             "select m.local_id as local_id, m.create_time as create_time, m.message_content as message_content, m.source as source, \
              n.user_name as sender_username from \"{}\" m left join Name2Id n on n.rowid = m.real_sender_id \
@@ -558,6 +559,36 @@ mod tests {
         assert_eq!(v.mentions.len(), 1);
         // pal（我在 T0+60 的回复）和 quiet（T0+70）在范围内有消息，lone 的消息都在范围之前
         assert_eq!(people(&v), ["wxid_quiet", "wxid_pal"]);
+    }
+
+    /// 给了时间范围的任何一端，时间为负的 @ 都不计，两端都不限时计入（#1633）。
+    #[test]
+    fn a_footprint_with_one_end_of_a_range_leaves_out_mentions_sent_before_the_epoch() {
+        let mention = |id, at| {
+            MsgSpec::text(
+                id,
+                "wxid_bob",
+                at,
+                "wxid_bob:
+@Me hello",
+            )
+            .with_source("<msgsource><atuserlist>wxid_me</atuserlist></msgsource>")
+        };
+        let (_dir, a) = world(
+            "footprint-one-end",
+            &["g1@chatroom"].map(session),
+            &[("g1@chatroom", vec![mention(1, T0), mention(2, -5)])],
+        );
+        for ((begin, end), want) in [
+            ((0, 0), &[1, 2][..]),
+            ((0, T0 + DAY), &[1]),
+            ((1, 0), &[1]),
+            ((0, T0 - 1), &[]),
+        ] {
+            let mentions = a.footprint_stats(begin, end).unwrap().mentions;
+            let ids: Vec<i64> = mentions.iter().map(|m| m.local_id).collect();
+            assert_eq!(ids, want, "{begin} to {end}");
+        }
     }
 
     #[test]

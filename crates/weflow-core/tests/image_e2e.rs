@@ -642,6 +642,33 @@ async fn export_media_copies_images_of_a_conversation() {
         .is_err());
 }
 
+/// 给了时间范围的任何一端，时间为负的消息都不导出（#1633）。
+#[tokio::test]
+async fn a_media_export_with_one_end_of_a_range_leaves_out_messages_sent_before_the_epoch() {
+    use weflow_native::fixture::{MsgSpec, T0};
+    let (root, hub, _f) = common::custom_hub("img-export-one-end", |f| {
+        let image = |id, at| {
+            let md5 = "aabbccddeeff00112233445566778899";
+            let content = format!("<msg><img md5=\"{md5}\"/></msg>");
+            MsgSpec::text(id, "wxid_bob", at, &content).of_type(3)
+        };
+        f.session_db(&[]);
+        f.message_shard(0, &[("wxid_bob", vec![image(1, T0), image(2, -5)])]);
+    });
+    for (start, end, found) in [
+        (None, None, 2),
+        (None, Some(T0 + 1), 1),
+        (Some(1), None, 1),
+        (None, Some(T0), 0),
+    ] {
+        let media = hub
+            .export_media(Some("wxid_bob"), &root.join("media"), "image", start, end)
+            .await
+            .unwrap();
+        assert_eq!(media.found, found, "{start:?} to {end:?}");
+    }
+}
+
 /// `hub` 的图片缓存中的文件（不含正在写入的）。
 fn cached_images(hub: &weflow_core::services::ServiceHub) -> Vec<std::path::PathBuf> {
     fn walk(dir: &std::path::Path, found: &mut Vec<std::path::PathBuf>) {

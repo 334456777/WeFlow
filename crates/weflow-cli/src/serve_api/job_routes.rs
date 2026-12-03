@@ -127,8 +127,7 @@ fn event_stream(job: Arc<Job>, after: u64) -> Response {
             yield Ok::<_, std::convert::Infallible>(sse(&event));
         }
         if !ended {
-            let mut heartbeat = tokio::time::interval(status::heartbeat());
-            heartbeat.tick().await;
+            let mut heartbeat = status::heartbeats().await;
             loop {
                 tokio::select! {
                     msg = live.recv() => match msg {
@@ -223,8 +222,7 @@ fn changes_stream(jobs: &Arc<Jobs>, farewell: &Farewell) -> Response {
             told.fresh(&change);
             yield Ok::<_, std::convert::Infallible>(change_sse(&change));
         }
-        let mut heartbeat = tokio::time::interval(status::heartbeat());
-        heartbeat.tick().await;
+        let mut heartbeat = status::heartbeats().await;
         loop {
             tokio::select! {
                 msg = live.recv() => match msg {

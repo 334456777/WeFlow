@@ -10,7 +10,7 @@ use super::SenderFilter;
 use super::KEYS_CHANGED;
 use super::{int, sort_keys, Key, MsgTable, Order};
 use crate::db::Account;
-use crate::msg_row::{sort_key, Columns, MsgRow};
+use crate::msg_row::{range_sql, sort_key, Columns, MsgRow};
 
 /// 已经发现 `create_time` 不等于 `sort_seq / 1000` 的表：导出游标从表的行读取它们的键。
 static EXACT_KEY_TABLES: LazyLock<Mutex<HashSet<(PathBuf, String)>>> =
@@ -198,9 +198,9 @@ impl Account {
         let (begin, end) = (i64::from(begin.max(0)), i64::from(end.max(0)));
         let mut keys: Vec<Key> = Vec::new();
         let mut derived: Vec<bool> = Vec::with_capacity(tables.len());
-        let range = (begin > 0 || end > 0).then_some((begin, end));
+        let range = (begin, end);
         for (idx, t) in tables.iter().enumerate() {
-            if derive && range.is_none() && !exact_key_table(t) {
+            if derive && range == (0, 0) && !exact_key_table(t) {
                 keys.extend(self.index_keys(t, idx)?);
                 derived.push(true);
                 continue;
@@ -253,30 +253,22 @@ impl Account {
     }
 
     /// 从行读取 `t` 中 `create_time` 在 `range` 之内的键（`who` 是附加的 `where` 条件）；
-    /// `range` 为 `None` 时列出每一行，不论有没有 `create_time`。
+    /// `range` 两端都不限（0）时列出每一行，不论有没有 `create_time`。
     fn table_keys(
         &self,
         t: &MsgTable,
         idx: usize,
-        range: Option<(i64, i64)>,
+        range: (i64, i64),
         who: &str,
     ) -> Result<Vec<Key>> {
         #[cfg(test)]
         TABLE_SCANS.with(|n| n.set(n.get() + 1));
-        let select = format!(
-            "select sort_seq, create_time, local_id from \"{}\"",
-            t.table
+        let sql = format!(
+            "select sort_seq, create_time, local_id from \"{}\" where true{}{who}",
+            t.table,
+            range_sql("create_time", range.0, range.1)
         );
-        match range {
-            Some((begin, end)) => self.collect_keys(
-                t,
-                idx,
-                &format!("{select} where create_time >= ?1 and (?2 = 0 or create_time <= ?2){who}"),
-                &[&begin, &end],
-                false,
-            ),
-            None => self.collect_keys(t, idx, &format!("{select} where true{who}"), &[], false),
-        }
+        self.collect_keys(t, idx, &sql, false)
     }
 
     /// 只从 `sort_seq` 索引读出 `t` 中每条消息的键（与不带范围的 [`table_keys`](Self::table_keys) 列出的相同；
@@ -287,12 +279,12 @@ impl Account {
             "select sort_seq, local_id from \"{}\" where sort_seq > 0",
             t.table
         );
-        let mut keys = self.collect_keys(t, idx, &sql, &[], true)?;
+        let mut keys = self.collect_keys(t, idx, &sql, true)?;
         let rest = format!(
             "select sort_seq, create_time, local_id from \"{}\" where sort_seq is null or sort_seq <= 0",
             t.table
         );
-        keys.extend(self.collect_keys(t, idx, &rest, &[], false)?);
+        keys.extend(self.collect_keys(t, idx, &rest, false)?);
         Ok(keys)
     }
 
@@ -301,7 +293,6 @@ impl Account {
         t: &MsgTable,
         idx: usize,
         sql: &str,
-        params: &[&dyn rusqlite::ToSql],
         from_index: bool,
     ) -> Result<Vec<Key>> {
         self.with_db(&t.db, |conn| {
@@ -310,7 +301,7 @@ impl Account {
             let mut stmt = conn
                 .prepare(sql)
                 .with_context(|| format!("bad query: {sql}"))?;
-            let mut rows = stmt.query(params)?;
+            let mut rows = stmt.query([])?;
             while let Some(row) = rows.next()? {
                 // 与 int() 一致：只有 SQLite 的整数算数，null 和其他存储类型都算作 0。
                 let integer = |column: usize| -> rusqlite::Result<i64> {
@@ -440,7 +431,7 @@ impl<'a> MessageCursor<'a> {
         for &idx in &fix {
             let t = &self.tables[idx];
             // 键来自索引的游标没有时间范围
-            exact.push((idx, self.account.table_keys(t, idx, None, "")?));
+            exact.push((idx, self.account.table_keys(t, idx, (0, 0), "")?));
         }
         let mut listed = self.listed()?;
         // 行是从可能比游标更新的快照读出的：之后微信新加的行不加入，被删除的行保留原来的键（哪一页都读不到它），
