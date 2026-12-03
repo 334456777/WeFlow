@@ -513,6 +513,10 @@ mod tests {
                 "cannot read db/a.db: denied: disk I/O error",
                 "无法读取 db/a.db：denied: disk I/O error",
             ),
+            (
+                "cannot read db/a.db-wal: denied",
+                "无法读取 db/a.db-wal：denied",
+            ),
         ] {
             assert_eq!(translate(en).as_deref(), Some(zh), "{en}");
         }
