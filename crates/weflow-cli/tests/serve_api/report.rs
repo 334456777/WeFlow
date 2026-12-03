@@ -212,7 +212,8 @@ fn the_link_is_opened_only_when_the_user_agrees() {
         assert_eq!(exit, 0, "{shown}");
         assert!(!shown.contains(QUESTION), "{args:?}: {shown}");
     }
-    let nothing = account_home(&temp_root("report-open-nothing"));
+    let known = temp_root("report-open-nothing");
+    let nothing = account_home(&known);
     let (exit, _, shown) = on_terminal(command(&nothing, REPORT), "y\n");
     assert_eq!(exit, 0, "{shown}");
     assert!(!shown.contains(QUESTION), "{shown}");
