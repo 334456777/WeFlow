@@ -82,8 +82,8 @@ impl Link {
 pub(crate) fn report_text(report: &UnrecognizedReport, link: Link, paint: Paint) -> String {
     let heading = |text: &str| format!("\n{}\n\n", paint.paint(Role::Strong, text));
     let mut out = heading(tr(
-        "Report, without chat data; read it before you submit it:",
-        "以下是不含聊天数据的报告，提交之前可以先看一遍：",
+        "Body of the report to submit to GitHub issues:",
+        "以下是将要提交到 GitHub issues 的报告正文：",
     ));
     out.push_str(&report.body);
     if link == Link::Printed {
@@ -134,8 +134,8 @@ fn open_or_show(
     show: impl FnOnce(&str),
 ) {
     let question = tr(
-        "Open a new GitHub issue filled in with this report in your browser? [y/n, Enter shows the link] ",
-        "在浏览器里打开预填好的 GitHub issue 页吗？[y/n，直接回车显示链接] ",
+        "Open the link filled in with this report in your browser? [y/n, Enter shows the link] ",
+        "在浏览器里打开预填好报告的链接吗？[y/n，直接回车显示链接] ",
     );
     match ask(question).unwrap_or(Reply::No) {
         Reply::Yes => {

@@ -99,7 +99,7 @@ fn a_check_writes_a_report_and_its_link() {
     let (text, stderr) = run(&home, "en", &["db", "check", "--report"]);
     assert_eq!(stderr, "");
     let (_, rest) = text
-        .split_once("\nReport, without chat data; read it before you submit it:\n\n")
+        .split_once("\nBody of the report to submit to GitHub issues:\n\n")
         .unwrap();
     let (printed, link) = rest
         .split_once(
@@ -114,7 +114,7 @@ fn a_check_writes_a_report_and_its_link() {
     assert_no_account_data(&text);
     assert_no_account_data(&decoded(text.lines().last().unwrap()));
     for part in [
-        "以下是不含聊天数据的报告，提交之前可以先看一遍：",
+        "以下是将要提交到 GitHub issues 的报告正文：",
         "| `appType 999` | app 消息类型 999，显示为「链接消息」 | 2 | `appmsg` `msg` `title` `type` |",
         "打开后填好报告的 GitHub issue 链接，由你在浏览器里提交：",
     ] {
@@ -203,7 +203,7 @@ fn the_link_is_opened_only_when_the_user_agrees() {
     use std::time::{Duration, Instant};
 
     const QUESTION: &str =
-        "Open a new GitHub issue filled in with this report in your browser? [y/n, Enter shows the link] ";
+        "Open the link filled in with this report in your browser? [y/n, Enter shows the link] ";
     const REPORT: &[&str] = &["db", "check", "--report"];
 
     let root = temp_root("report-open");
