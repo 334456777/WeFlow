@@ -7,6 +7,7 @@ use super::{export_stream, ServiceHub};
 use crate::error::{AppError, AppResult};
 use crate::export_msg::spool::RenderedEntries;
 use crate::export_msg::{Unplaced, Written};
+use crate::owner::{same_wxid, Owner};
 use weflow_native::contact::ChatroomMember;
 use weflow_native::wcdb::Databases;
 
@@ -138,30 +139,30 @@ impl ServiceHub {
         })
     }
 
-    /// 两种导出共用的准备：检查 `--sender`，打开数据库并预读联系人和消息；返回数据库和账号的 wxid。
+    /// 两种导出共用的准备：检查 `--sender`，打开数据库并预读联系人和消息；返回数据库和账号自己。
     fn export_open(
         &self,
         req: &MessageExportRequest,
-    ) -> AppResult<(weflow_native::wcdb::Wcdb, String)> {
-        let my_wxid = self.my_wxid_cleaned();
-        check_sender(req.sender.as_deref(), &my_wxid)?;
+    ) -> AppResult<(weflow_native::wcdb::Wcdb, Owner)> {
+        let owner = self.owner();
+        check_sender(req.sender.as_deref(), &owner)?;
         let wcdb = self.open_wcdb()?;
         // 导出要从联系人取发送者的名字，再读消息
         wcdb.prefetch(&[Databases::Contacts, Databases::Messages])
             .map_err(AppError::from_native)?;
-        Ok((wcdb, my_wxid))
+        Ok((wcdb, owner))
     }
 
     fn export_collect(
         &self,
         req: &MessageExportRequest,
     ) -> AppResult<(weflow_native::wcdb::Wcdb, Vec<crate::message::ExportMsg>)> {
-        let (wcdb, my_wxid) = self.export_open(req)?;
+        let (wcdb, owner) = self.export_open(req)?;
         // 按导出游标的顺序，与流式导出写出的顺序相同
         let collected = export_stream::collect_export_messages(
             &wcdb,
             req,
-            &collect_options(req, &my_wxid, self.unrecognized()),
+            &collect_options(req, &owner, self.unrecognized()),
         )?;
         if collected.is_empty() {
             return Err(no_messages(req));
@@ -177,8 +178,8 @@ impl ServiceHub {
         req: &MessageExportRequest,
         out: &Path,
     ) -> AppResult<crate::contract::MessagesExported> {
-        let (wcdb, my_wxid) = self.export_open(req)?;
-        let opts = collect_options(req, &my_wxid, self.unrecognized());
+        let (wcdb, owner) = self.export_open(req)?;
+        let opts = collect_options(req, &owner, self.unrecognized());
         let format = req.format.to_ascii_lowercase();
         let render_ahead =
             crate::export_msg::spool::EntryFormat::parse(&format).filter(|f| f.renders_ahead());
@@ -271,7 +272,7 @@ impl ServiceHub {
     ) -> AppResult<ExporterParts> {
         use crate::export_msg::names::build_trusted_group_nicknames;
         use crate::export_msg::*;
-        let my_wxid = self.my_wxid_cleaned();
+        let owner = self.owner();
         let mut names = name_book(wcdb);
         let is_group = session_id.ends_with("@chatroom");
         let (group_nicks, group_members) = if is_group {
@@ -286,7 +287,7 @@ impl ServiceHub {
         };
 
         let session_display = names.display_name(session_id);
-        let my_display = names.display_name(&my_wxid);
+        let my_display = names.display_name(owner.wxid());
         names.check().map_err(export_error)?;
         Ok(ExporterParts {
             session: SessionInfo {
@@ -294,13 +295,12 @@ impl ServiceHub {
                 display_name: session_display,
                 is_group,
             },
-            my_wxid: my_wxid.clone(),
-            raw_my_wxid: self.own_account_name(),
-            my_display: if my_display == my_wxid {
+            my_display: if my_display == owner.wxid() {
                 String::new()
             } else {
                 my_display
             },
+            owner,
             group_nicks,
             group_members,
             settings: Settings {
@@ -419,8 +419,7 @@ pub struct MessageExportRequest {
 /// 渲染同一次导出的各线程各用它建一个导出器。
 struct ExporterParts {
     session: crate::export_msg::SessionInfo,
-    my_wxid: String,
-    raw_my_wxid: String,
+    owner: Owner,
     my_display: String,
     group_nicks: std::collections::HashMap<String, String>,
     group_members: Vec<String>,
@@ -435,8 +434,7 @@ impl ExporterParts {
     ) -> crate::export_msg::Exporter<'a, 'n> {
         crate::export_msg::Exporter {
             session: self.session.clone(),
-            my_wxid: self.my_wxid.clone(),
-            raw_my_wxid: self.raw_my_wxid.clone(),
+            owner: self.owner.clone(),
             my_display: self.my_display.clone(),
             group_nicks: self.group_nicks.clone(),
             group_members: self.group_members.clone(),
@@ -460,12 +458,12 @@ fn again_if_keys_changed<T>(mut export: impl FnMut() -> AppResult<T>) -> AppResu
 /// 导出 `req` 时读哪些消息：它的会话、时间范围和发送者。
 fn collect_options<'a>(
     req: &'a MessageExportRequest,
-    my_wxid: &'a str,
+    owner: &'a Owner,
     unrecognized: &'a crate::unrecognized::Unrecognized,
 ) -> crate::message::CollectOptions<'a> {
     crate::message::CollectOptions {
         session_id: &req.session_id,
-        my_wxid,
+        owner,
         start: req.start,
         end: req.end,
         sender_filter: req.sender.as_deref(),
@@ -475,12 +473,13 @@ fn collect_options<'a>(
 
 /// `--sender` 只接受裸 wxid：它是每条消息都有、唯一且不变的标识。
 ///
-/// 账号目录名（账号所有者的 wxid 加 `_xxxx` 后缀）按身份规则也能匹配，所以拒绝它，并在报错里给出应使用的裸 wxid。
-fn check_sender(sender: Option<&str>, my_wxid: &str) -> AppResult<()> {
+/// 账号目录名（账号所有者的 wxid 加 `_xxxx` 后缀）不是哪条消息的发送者，所以拒绝它，并在报错里给出应使用的裸 wxid。
+fn check_sender(sender: Option<&str>, owner: &Owner) -> AppResult<()> {
     let Some(sender) = sender.map(str::trim).filter(|s| !s.is_empty()) else {
         return Ok(());
     };
-    if sender.len() > my_wxid.len() && crate::message::transfer::is_same_wxid(sender, my_wxid) {
+    let my_wxid = owner.wxid();
+    if owner.is(sender) && !same_wxid(sender, my_wxid) {
         return Err(AppError::usage(format!(
             "--sender takes the bare wxid: use {my_wxid}, not the account folder name {sender}"
         )));

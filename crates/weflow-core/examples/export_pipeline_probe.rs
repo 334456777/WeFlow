@@ -403,7 +403,7 @@ fn keys(wcdb: &Wcdb, args: &Args) -> anyhow::Result<()> {
 fn stages(root: &Path, wcdb: &Wcdb, args: &Args) -> anyhow::Result<()> {
     let opts = CollectOptions {
         session_id: ROOM,
-        my_wxid: "wxid_me",
+        owner: &"wxid_me".into(),
         start: None,
         end: None,
         sender_filter: None,
@@ -463,8 +463,7 @@ fn stages(root: &Path, wcdb: &Wcdb, args: &Args) -> anyhow::Result<()> {
                     display_name: "Probe room".into(),
                     is_group: true,
                 },
-                my_wxid: "wxid_me".into(),
-                raw_my_wxid: OWNER.into(),
+                owner: "wxid_me".into(),
                 my_display: "Me".into(),
                 group_nicks: Default::default(),
                 group_members: Vec::new(),

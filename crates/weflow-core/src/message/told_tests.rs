@@ -38,7 +38,12 @@ fn row(local_type: i64, content: &str) -> MsgRow {
 
 /// 聊天窗口的一条消息。
 fn window(local_type: i64, content: &str) -> ChatMessage {
-    map_msg_rows(vec![row(local_type, content)], "wxid_bob", "wxid_me").remove(0)
+    map_msg_rows(
+        vec![row(local_type, content)],
+        "wxid_bob",
+        &"wxid_me".into(),
+    )
+    .remove(0)
 }
 
 /// 聊天窗口的一行。
@@ -294,8 +299,8 @@ proptest! {
         content = format!("{prefix}{content}");
         prop_assert_eq!(line(local_type, &content), &said[..], "{}", content);
         prop_assert_eq!(text(local_type, &content), &said[..], "{}", content);
-        let m = export_msg_of(row(local_type, &content), "1@chatroom", "wxid_me");
-        prop_assert_eq!(MessageView::of(&m, "wxid_me").text, Some(said), "{}", content);
+        let m = export_msg_of(row(local_type, &content), "1@chatroom", &"wxid_me".into());
+        prop_assert_eq!(MessageView::of(&m, &"wxid_me".into()).text, Some(said), "{}", content);
     }
 
     /// 任意不在类型表中的消息，带着自己的 `<sysmsg>` 时在各处都是系统消息，别的不是（拍一拍除外）；

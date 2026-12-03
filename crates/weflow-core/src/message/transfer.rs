@@ -1,21 +1,14 @@
 //! 转账：文字和收付双方。
 
 use super::xml::{extract_xml_value, xml_text, MsgXml};
-
-/// 两个标识是否为同一个人，按只读数据库层的规则（[`weflow_native::db::same_identity`]）。
-///
-/// 不区分大小写，裸 wxid 与它的账号目录名（`wxid_abc` 与 `wxid_abc_1a2b`）算同一个，
-/// 所以导出与数据库层对谁发了哪条消息的判断一致。
-pub fn is_same_wxid(lhs: &str, rhs: &str) -> bool {
-    weflow_native::db::same_identity(lhs, rhs)
-}
+use crate::owner::{same_wxid, Owner};
 
 /// 转账文字开头的方向：`[转账]` 或 `[转账收款]`。取自 `paysubtype`（1 为转账，3 为收款）；
-/// 没有时按发送者是收款方还是付款方判断，再按本账号；都判断不出时为 `[转账]`。
+/// 没有时按发送者是收款方还是付款方判断，再按账号自己 `owner`；都判断不出时为 `[转账]`。
 /// `own` 是消息自己的 XML（[`MsgXml::own`]）。
 pub(super) fn get_transfer_prefix(
     own: &str,
-    my_wxid: Option<&str>,
+    owner: Option<&Owner>,
     sender_wxid: Option<&str>,
 ) -> &'static str {
     if own.is_empty() {
@@ -29,8 +22,12 @@ pub(super) fn get_transfer_prefix(
     let payer = extract_xml_value(own, "payer_username");
     let receiver = extract_xml_value(own, "receiver_username");
     if let Some(sender) = sender_wxid.filter(|s| !s.is_empty()) {
-        let is_payer = is_same_wxid(sender, &payer);
-        let is_receiver = is_same_wxid(sender, &receiver);
+        let is_sender = |party: &str| match owner {
+            Some(owner) => owner.same_person(sender, party),
+            None => same_wxid(sender, party),
+        };
+        let is_payer = is_sender(&payer);
+        let is_receiver = is_sender(&receiver);
         if is_receiver && !is_payer {
             return "[转账]";
         }
@@ -38,11 +35,11 @@ pub(super) fn get_transfer_prefix(
             return "[转账收款]";
         }
     }
-    if let Some(my) = my_wxid.filter(|s| !s.is_empty()) {
-        if is_same_wxid(my, &receiver) {
+    if let Some(owner) = owner {
+        if owner.is(&receiver) {
             return "[转账]";
         }
-        if is_same_wxid(my, &payer) {
+        if owner.is(&payer) {
             return "[转账收款]";
         }
     }
@@ -51,10 +48,10 @@ pub(super) fn get_transfer_prefix(
 
 /// 转账的文字，导出与聊天窗口相同（#1185）：方向（[`get_transfer_prefix`]），
 /// 然后是金额（`<feedesc>`）和备注（`<pay_memo>`）；没有金额时只写方向。`own` 是消息自己的 XML（[`MsgXml::own`]）。
-pub(crate) fn transfer_text(own: &str, my_wxid: Option<&str>, sender_wxid: Option<&str>) -> String {
+pub(crate) fn transfer_text(own: &str, owner: Option<&Owner>, sender_wxid: Option<&str>) -> String {
     let feedesc = xml_text(own, "feedesc");
     let memo = xml_text(own, "pay_memo");
-    let prefix = get_transfer_prefix(own, my_wxid, sender_wxid);
+    let prefix = get_transfer_prefix(own, owner, sender_wxid);
     match (feedesc.is_empty(), memo.is_empty()) {
         (true, _) => prefix.to_string(),
         (false, true) => format!("{prefix} {feedesc}"),
@@ -156,28 +153,48 @@ mod tests {
             proptest::prop_assert_eq!(with_desc.replacen(" (A 转账给 B)", "", 1), want);
         }
 
-        /// 没有 `paysubtype` 时的方向：收付双方调换，方向也调换；先看发送者是哪一方，与本账号是哪一方无关，
-        /// 发送者不是任何一方时才看本账号。双方和发送者写成账号目录名（`wxid_abc_1a2b`）也一样。
+        /// 没有 `paysubtype` 时的方向：收付双方调换，方向也调换；先看发送者是哪一方，与账号自己是哪一方无关，
+        /// 发送者不是任何一方时才看账号自己。发送者和双方中的账号自己写成账号目录名也一样；
+        /// 双方只差 `_` 加 4 个字符的也是两个人（#1589）。
         #[test]
         fn any_direction_turns_with_the_parties(
-            sender in proptest::option::of(proptest::sample::select(&["wxid_a", "wxid_b", "wxid_c", "WXID_A_1a2b"][..])),
-            my in proptest::option::of(proptest::sample::select(&["wxid_a", "wxid_b", "wxid_c", "wxid_b_9f9f"][..])),
+            (payer, receiver) in proptest::sample::select(&[("wxid_a", "wxid_b"), ("lily", "lily_2000"), ("lily_2000", "lily")][..]),
+            sender in proptest::sample::select(&["", "payer", "receiver", "someone"][..]),
+            own in proptest::sample::select(&["", "payer", "receiver", "someone"][..]),
+            as_folder in proptest::array::uniform2(proptest::bool::ANY),
         ) {
-            let towards = |payer: &str, receiver: &str, my: Option<&str>| {
-                get_transfer_prefix(&transfer_xml("", "", "", (payer, receiver)), my, sender)
+            let id_of = |role: &str| match role {
+                "payer" => payer,
+                "receiver" => receiver,
+                "someone" => "wxid_c",
+                _ => "",
             };
-            let side = |id: Option<&str>| id.map(|id| id.to_lowercase()).and_then(|id| match id {
-                id if id.starts_with("wxid_a") => Some("[转账收款]"),
-                id if id.starts_with("wxid_b") => Some("[转账]"),
+            // 账号自己的 id 在 `written` 为真时写成账号目录名
+            let write = |role: &str, written: bool| match id_of(role) {
+                id if written && role == own && !id.is_empty() => format!("{}_AB12", id.to_uppercase()),
+                id => id.to_string(),
+            };
+            let owner = Owner::configured(None, &format!("{}_ab12", id_of(own)));
+            let owner = (!own.is_empty()).then_some(&owner);
+            let [sender_as_folder, party_as_folder] = as_folder;
+            let sender_id = write(sender, sender_as_folder);
+            let (payer_id, receiver_id) = (write("payer", party_as_folder), write("receiver", party_as_folder));
+            let towards = |payer: &str, receiver: &str, owner: Option<&Owner>| {
+                get_transfer_prefix(&transfer_xml("", "", "", (payer, receiver)), owner, Some(&sender_id))
+            };
+            let side = |role: &str| match role {
+                "payer" => Some("[转账收款]"),
+                "receiver" => Some("[转账]"),
                 _ => None,
-            });
-            let want = side(sender).or_else(|| side(my)).unwrap_or("[转账]");
-            proptest::prop_assert_eq!(towards("wxid_a", "wxid_b", my), want);
-            if side(sender).or_else(|| side(my)).is_some() {
-                proptest::prop_assert_ne!(towards("wxid_b", "wxid_a", my), want);
+            };
+            let decided = side(sender).or_else(|| side(own));
+            let want = decided.unwrap_or("[转账]");
+            proptest::prop_assert_eq!(towards(&payer_id, &receiver_id, owner), want);
+            if decided.is_some() {
+                proptest::prop_assert_ne!(towards(&receiver_id, &payer_id, owner), want);
             }
-            if side(sender).is_some() {
-                proptest::prop_assert_eq!(towards("wxid_a", "wxid_b", None), want);
+            if side(sender).is_some() && as_folder == [false, false] {
+                proptest::prop_assert_eq!(towards(&payer_id, &receiver_id, None), want);
             }
         }
 

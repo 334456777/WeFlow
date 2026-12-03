@@ -10,7 +10,6 @@ use super::identity::read_or_absent;
 use super::session_kind::is_friend;
 use super::*;
 use crate::chat_msg;
-use crate::config::names_account;
 use crate::contract::{
     EmojiCount, GroupChat, GroupExported, GroupHours, GroupMedia, GroupMember, GroupRank,
     MediaCount, MemberAnalytics, MemberMessages, MemberStatistics, PhraseCount, RankedMember,
@@ -18,10 +17,11 @@ use crate::contract::{
 use crate::export_msg::names::{build_trusted_group_nicknames, resolve_group_nickname};
 use crate::export_msg::{csv_text_cell, write_csv};
 use crate::message::kind::{is_system_type, Unlisted};
-use crate::message::transfer::is_same_wxid;
 use crate::message::xml::rx;
 use crate::output_file::save_workbook;
+use crate::owner::Owner;
 use weflow_native::contact::{ChatroomMember, Contact};
+use weflow_native::db::names_account;
 use weflow_native::msg::{MessageCursor, Order};
 use weflow_native::msg_row::{Columns, MsgRow};
 use weflow_native::stats::GroupStats;
@@ -668,9 +668,9 @@ impl ServiceHub {
 
     /// `row` 是谁发的：数据库层标记为自己发的时为账号所有者，否则取它解析出的发送者，
     /// 再没有时取群消息正文开头的 `<sender>:` 一行。
-    fn row_sender(&self, row: &MsgRow, my_wxid: &str) -> String {
-        if row.is_send && !my_wxid.is_empty() {
-            return my_wxid.to_string();
+    fn row_sender(&self, row: &MsgRow, me: &Owner) -> String {
+        if row.is_send && !me.wxid().is_empty() {
+            return me.wxid().to_string();
         }
         if let Some(sender) = row.sender.as_deref().map(str::trim) {
             if !sender.is_empty() {
@@ -704,8 +704,9 @@ impl ServiceHub {
             }
         };
         let (b, e) = (norm(start), norm(end));
-        let ok = |name: &str| is_same_wxid(member, name);
-        let mine = is_same_wxid(member, &self.my_wxid_cleaned());
+        let me = self.owner();
+        let ok = |name: &str| me.same_person(member, name);
+        let mine = me.is(member);
         wcdb.open_message_cursor_for_senders(
             chatroom_id,
             batch,
@@ -732,7 +733,7 @@ impl ServiceHub {
         use chrono::{Datelike, Local, TimeZone, Timelike};
         let wcdb = self.open_wcdb()?;
         let (chatroom_id, member) = (chatroom_id.trim(), member.trim());
-        let my_wxid = self.my_wxid_cleaned();
+        let me = self.owner();
         let cursor = self.member_cursor(
             &wcdb,
             chatroom_id,
@@ -762,9 +763,9 @@ impl ServiceHub {
             }
             for row in &rows {
                 let sender = if row.is_send {
-                    my_wxid.clone()
+                    me.wxid().to_string()
                 } else {
-                    self.row_sender(row, &my_wxid)
+                    self.row_sender(row, &me)
                 };
                 if sender.is_empty() {
                     continue;
@@ -772,7 +773,7 @@ impl ServiceHub {
                 let key = sender.trim().to_lowercase();
                 let matched = *match_cache
                     .entry(key)
-                    .or_insert_with(|| is_same_wxid(member, &sender));
+                    .or_insert_with(|| me.same_person(member, &sender));
                 if !matched {
                     continue;
                 }
@@ -885,7 +886,7 @@ impl ServiceHub {
         start: i64,
         end: i64,
     ) -> AppResult<(Vec<chat_msg::ChatMessage>, usize)> {
-        let my_wxid = self.my_wxid_cleaned();
+        let me = self.owner();
         let table_name = weflow_native::msg::table_name_for(chatroom_id);
         let cursor = self.member_cursor(
             wcdb,
@@ -903,7 +904,9 @@ impl ServiceHub {
             if key.is_empty() {
                 return false;
             }
-            *cache.entry(key).or_insert_with(|| is_same_wxid(member, s))
+            *cache
+                .entry(key)
+                .or_insert_with(|| me.same_person(member, s))
         };
         for rows in cursor.into_batches() {
             let rows = rows.map_err(AppError::from_native)?;
@@ -911,12 +914,12 @@ impl ServiceHub {
                 break;
             }
             for row in rows {
-                let sender = self.row_sender(&row, &my_wxid);
+                let sender = self.row_sender(&row, &me);
                 if !sender.is_empty() && !matches(&sender, &mut cache) {
                     continue;
                 }
                 let unreadable = row.unreadable;
-                let msg = chat_msg::map_msg_row(row, &table_name, &my_wxid);
+                let msg = chat_msg::map_msg_row(row, &table_name, &me);
                 let unlisted = self.note_chat_message(&msg);
                 if matches(msg.sender_username.as_deref().unwrap_or(""), &mut cache) {
                     out.push(msg);
@@ -957,7 +960,7 @@ impl ServiceHub {
             )));
         }
         let wcdb = self.open_wcdb()?;
-        let my_wxid = self.my_wxid_cleaned();
+        let me = self.owner();
         let batch_size = crate::num::saturating_i32((limit * 4).max(240));
         let mut db_cursor = self.member_cursor(
             &wcdb,
@@ -995,15 +998,18 @@ impl ServiceHub {
             let batch_len = rows.len();
             for (index, row) in rows.into_iter().enumerate().skip(start_index) {
                 consumed += 1;
-                let sender = self.row_sender(&row, &my_wxid);
+                let sender = self.row_sender(&row, &me);
                 let is_match = |s: &str, cache: &mut HashMap<String, bool>| -> bool {
                     let key = s.trim().to_lowercase();
-                    !key.is_empty() && *cache.entry(key).or_insert_with(|| is_same_wxid(member, s))
+                    !key.is_empty()
+                        && *cache
+                            .entry(key)
+                            .or_insert_with(|| me.same_person(member, s))
                 };
                 if !sender.is_empty() && !is_match(&sender, &mut cache) {
                     continue;
                 }
-                let msg = self.chat_message(row, &table_name, &my_wxid);
+                let msg = self.chat_message(row, &table_name, &me);
                 if !is_match(msg.sender_username.as_deref().unwrap_or(""), &mut cache) {
                     continue;
                 }
@@ -1074,10 +1080,11 @@ impl ServiceHub {
         );
         // 读不出成员时不写缺了名字、备注和群昵称的文件（#1534）；没有联系人数据库的账号本来就没有这些
         let members = read_or_absent(wcdb.group_members(chatroom_id))?;
+        let me = self.owner();
         if let Some(m) = self
             .member_records(&wcdb, chatroom_id, &members)?
             .iter()
-            .find(|m| is_same_wxid(m["username"].as_str().unwrap_or(""), member))
+            .find(|m| me.same_person(m["username"].as_str().unwrap_or(""), member))
         {
             member_display = pick_str(m, "displayName");
             if member_display.is_empty() {

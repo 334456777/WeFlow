@@ -6,6 +6,7 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
+use weflow_core::owner::Owner;
 use weflow_core::{chat_msg, insight, message};
 use weflow_fuzz::MessageInput;
 use weflow_native::msg_row::MsgRow;
@@ -27,6 +28,7 @@ fuzz_target!(|data: &[u8]| {
         ("wxid_peer", "wxid_peer")
     };
     let sender = if input.sent { ME } else { peer };
+    let me = Owner::from(ME);
     let content = String::from_utf8_lossy(input.content).into_owned();
     let row = MsgRow {
         local_id: 7,
@@ -46,10 +48,10 @@ fuzz_target!(|data: &[u8]| {
     };
 
     let _ =
-        message::parse_message_content(&content, input.local_type, Some(ME), Some(sender), None);
-    let _ = message::export_msg_of(row.clone(), session, ME);
+        message::parse_message_content(&content, input.local_type, Some(&me), Some(sender), None);
+    let _ = message::export_msg_of(row.clone(), session, &me);
     let table = weflow_native::msg::table_name_for(session);
-    let chat = chat_msg::map_msg_row(row, &table, ME);
+    let chat = chat_msg::map_msg_row(row, &table, &me);
     let _ = chat_msg::summary_line(&chat);
     let _ = insight::build_context_section(std::slice::from_ref(&chat), "Peer");
     let _ = message::emoji::extract_emoji_url(&content);

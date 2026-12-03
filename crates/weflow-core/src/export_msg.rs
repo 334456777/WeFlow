@@ -8,7 +8,6 @@ use std::path::Path;
 
 use anyhow::Result;
 
-use crate::config::names_account;
 use crate::locale;
 use crate::message::emoji::format_emoji_semantic_text;
 use crate::message::kind::{is_listed_type, is_system_message_in};
@@ -20,6 +19,7 @@ use crate::message::transfer::{
 use crate::message::xml::{strip_sender_line, MsgXml};
 use crate::message::*;
 use crate::output_file::{PartialFile, WholeFile};
+use crate::owner::Owner;
 
 mod arkme;
 mod chatlab;
@@ -101,10 +101,8 @@ impl Default for Settings {
 pub struct Exporter<'a, 'n> {
     /// 会话。
     pub session: SessionInfo,
-    /// 账号的裸 wxid（不带账号目录名的后缀）。
-    pub my_wxid: String,
-    /// 账号没有去过后缀的名称：账号目录名，找不到账号目录时为配置的 wxid。判断一个 id 是不是账号自己时拿它比较。
-    pub raw_my_wxid: String,
+    /// 账号自己。
+    pub owner: Owner,
     /// 账号自己的名字；除了 wxid 没有别的名字时为空。
     pub my_display: String,
     /// `{ wxid: 群昵称 }`，只含群昵称没有歧义的身份（见
@@ -233,8 +231,8 @@ impl Exporter<'_, '_> {
     }
 
     fn sender_profile_for(&mut self, msg: &ExportMsg) -> Profile {
-        let my = self.my_wxid.clone();
-        let raw = self.raw_my_wxid.clone();
+        let my = self.owner.wxid().to_string();
+        let raw = self.owner.name().to_string();
         let my_display = if self.my_display.is_empty() {
             my.clone()
         } else {
@@ -266,13 +264,13 @@ impl Exporter<'_, '_> {
         }
         if msg.is_send {
             let nick = if self.my_display.is_empty() {
-                self.my_wxid.clone()
+                self.owner.wxid().to_string()
             } else {
                 self.my_display.clone()
             };
             return SenderFields {
                 role: chrome("我", "Me").into(),
-                wxid: self.my_wxid.clone(),
+                wxid: self.owner.wxid().to_string(),
                 nickname: nick,
                 remark: String::new(),
                 group_nickname: String::new(),
@@ -336,13 +334,11 @@ impl Exporter<'_, '_> {
     /// 转账消息的「<付款人> 转账给 <收款人>」：双方先取群昵称，账号所有者没有群昵称时为「我」，其他人取联系人的名字。
     fn transfer_desc(&mut self, content: &str) -> Option<String> {
         let (payer, receiver) = transfer_parties(content)?;
-        let my = self.my_wxid.clone();
-        let raw = self.raw_my_wxid.clone();
         let resolve = |this: &mut Self, username: &str| -> String {
-            if !my.is_empty() && (username == raw || username == my) {
+            if this.owner.is(username) {
                 let g = resolve_group_nickname(
                     &this.group_nicks,
-                    &[username, raw.as_str(), my.as_str()],
+                    &[username, this.owner.name(), this.owner.wxid()],
                 );
                 if !g.is_empty() {
                     return g;
@@ -373,8 +369,8 @@ impl Exporter<'_, '_> {
         let Some(user) = x.quoted_sender_username() else {
             return Some(base);
         };
-        let my = self.my_wxid.clone();
-        let is_self = names_account(&self.raw_my_wxid, &user);
+        let my = self.owner.wxid().to_string();
+        let is_self = self.owner.is(&user);
         let fallback = if is_self {
             if self.my_display.is_empty() {
                 user.clone()
@@ -384,7 +380,7 @@ impl Exporter<'_, '_> {
         } else {
             user.clone()
         };
-        let raw = self.raw_my_wxid.clone();
+        let raw = self.owner.name().to_string();
         let extra: Vec<&str> = if is_self {
             vec![raw.as_str(), my.as_str()]
         } else {
@@ -441,14 +437,13 @@ impl Exporter<'_, '_> {
         link: Option<LinkStyle>,
         wrap_system: bool,
     ) -> String {
-        let my = self.my_wxid.clone();
         let mut content = if msg.local_type == 3 {
             Some("[图片]".to_string())
         } else {
             parse_message_content_in(
                 x,
                 msg.local_type,
-                Some(&my),
+                Some(&self.owner),
                 Some(&msg.sender_username),
                 msg.emoji_caption.as_deref(),
             )
@@ -765,7 +760,7 @@ pub(crate) mod tests {
             rows,
             &CollectOptions {
                 session_id: "wxid_bob",
-                my_wxid: "wxid_me",
+                owner: &"wxid_me".into(),
                 start: None,
                 end: None,
                 sender_filter: None,
@@ -841,8 +836,7 @@ pub(crate) mod tests {
                 display_name: "Bobby".into(),
                 is_group: group,
             },
-            my_wxid: "wxid_me".into(),
-            raw_my_wxid: "wxid_me".into(),
+            owner: "wxid_me".into(),
             my_display: "Me Nick".into(),
             group_nicks: HashMap::new(),
             group_members: Vec::new(),
@@ -878,7 +872,7 @@ pub(crate) mod tests {
             rows,
             &CollectOptions {
                 session_id: "room@chatroom",
-                my_wxid: "wxid_me",
+                owner: &"wxid_me".into(),
                 start: None,
                 end: None,
                 sender_filter: None,
@@ -892,8 +886,7 @@ pub(crate) mod tests {
                 display_name: "Room".into(),
                 is_group: true,
             },
-            my_wxid: "wxid_me".into(),
-            raw_my_wxid: "wxid_me".into(),
+            owner: "wxid_me".into(),
             my_display: "Me Nick".into(),
             group_nicks: HashMap::new(),
             group_members: Vec::new(),
@@ -979,7 +972,7 @@ pub(crate) mod tests {
             rows,
             &CollectOptions {
                 session_id: "wxid_bob",
-                my_wxid: "wxid_me",
+                owner: &"wxid_me".into(),
                 start: None,
                 end: None,
                 sender_filter: None,
@@ -999,8 +992,7 @@ pub(crate) mod tests {
                 display_name: "Bob".into(),
                 is_group: false,
             },
-            my_wxid: "wxid_me".into(),
-            raw_my_wxid: "wxid_me".into(),
+            owner: "wxid_me".into(),
             my_display: "Me".into(),
             group_nicks: HashMap::new(),
             group_members: Vec::new(),
@@ -1076,7 +1068,7 @@ pub(crate) mod tests {
             .zip(1..)
             .map(|(text, id)| row(id, 1_700_000_000 + id, 1, text, Some("wxid_bob")))
             .collect();
-        for m in crate::chat_msg::map_msg_rows(rows.clone(), "wxid_bob", "wxid_me") {
+        for m in crate::chat_msg::map_msg_rows(rows.clone(), "wxid_bob", &"wxid_me".into()) {
             assert_eq!(m.parsed_content, m.raw_content);
             assert!(m.t49.is_none(), "{}: {:?}", m.raw_content, m.t49);
             assert_eq!(m.quoted_content, None, "{}", m.raw_content);
@@ -1085,7 +1077,7 @@ pub(crate) mod tests {
             rows,
             &CollectOptions {
                 session_id: "wxid_bob",
-                my_wxid: "wxid_me",
+                owner: &"wxid_me".into(),
                 start: None,
                 end: None,
                 sender_filter: None,
@@ -1132,7 +1124,7 @@ pub(crate) mod tests {
         let image = export_msg_of(
             row(1, 1_700_000_000, 3, image, Some("wxid_bob")),
             "wxid_bob",
-            "wxid_me",
+            &"wxid_me".into(),
         );
         exporter_with(HashMap::new(), false, |ex| {
             let msgs = [image];
@@ -1201,8 +1193,7 @@ pub(crate) mod tests {
                 display_name: "Room".into(),
                 is_group: true,
             },
-            my_wxid: "wxid_me".into(),
-            raw_my_wxid: "wxid_me".into(),
+            owner: "wxid_me".into(),
             my_display: "Me".into(),
             group_nicks: HashMap::new(),
             group_members: Vec::new(),
@@ -1683,8 +1674,7 @@ pub(crate) mod tests {
                 display_name: "Bobby".into(),
                 is_group: false,
             },
-            my_wxid: "wxid_me".into(),
-            raw_my_wxid: "wxid_me".into(),
+            owner: "wxid_me".into(),
             my_display: "Me Nick".into(),
             group_nicks: HashMap::new(),
             group_members: Vec::new(),
@@ -1714,8 +1704,7 @@ pub(crate) mod tests {
                 display_name: "Bobby".into(),
                 is_group: false,
             },
-            my_wxid: "wxid_me".into(),
-            raw_my_wxid: "wxid_me".into(),
+            owner: "wxid_me".into(),
             my_display: "Me Nick".into(),
             group_nicks: HashMap::new(),
             group_members: Vec::new(),
@@ -1761,7 +1750,7 @@ pub(crate) mod tests {
                 rows,
                 &CollectOptions {
                     session_id: "wxid_bob",
-                    my_wxid: "wxid_me",
+                    owner: &"wxid_me".into(),
                     start: None,
                     end: None,
                     sender_filter: None,

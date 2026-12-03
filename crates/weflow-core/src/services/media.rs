@@ -62,7 +62,7 @@ impl ServiceHub {
         let msg = crate::chat_msg::map_msg_row(
             row,
             &weflow_native::msg::table_name_for(session_id),
-            &self.my_wxid_cleaned(),
+            &self.owner(),
         );
         if msg.local_type != 43 {
             return Err(AppError::usage("the message is not a video"));

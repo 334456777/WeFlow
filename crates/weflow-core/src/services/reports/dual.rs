@@ -16,6 +16,7 @@ use crate::error::{AppError, AppResult};
 use crate::message::emoji::{emoji_md5, emoji_thumb_url, emoji_url};
 use crate::message::xml::MsgXml;
 use crate::num::{count_i64, i64_f64, saturating_i32};
+use crate::owner::Owner;
 use crate::services::identity::read_or_absent;
 use crate::services::{normalize_range, ServiceHub};
 use weflow_native::msg_row::MsgRow;
@@ -49,7 +50,7 @@ fn emoji_of(content: &str) -> (Option<String>, Option<String>) {
 
 /// app 消息的种类（`appMsgKind`）：报告与聊天窗口一样按它称呼消息的种类（#1263）。不是 app 消息时为 `None`。
 fn app_msg_kind_of(row: &MsgRow) -> Option<String> {
-    crate::chat_msg::map_msg_row(row.clone(), "", "")
+    crate::chat_msg::map_msg_row(row.clone(), "", &Owner::default())
         .app_msg_kind()
         .map(str::to_string)
 }
@@ -81,12 +82,12 @@ impl ServiceHub {
     ) -> AppResult<DualReport> {
         let year = checked_year(year)?;
         self.emit_progress("dual-report", "connecting…", 5, 100);
-        let (wcdb, wxid, own_name) = self.report_connect()?;
+        let (wcdb, owner) = self.report_connect()?;
         // 报告先读好友的联系人信息，再读消息
         wcdb.prefetch(&[Databases::Contacts, Databases::Messages])
             .map_err(AppError::from_native)?;
         let span = year_range(year);
-        let pair = self.dual_pair(&wcdb, friend, &own_name, &wxid)?;
+        let pair = self.dual_pair(&wcdb, friend, &owner)?;
 
         self.emit_progress("dual-report", "first messages…", 15, 100);
         let (first_chat, first_chat_messages) = first_chat(&wcdb, friend)?;
@@ -146,12 +147,13 @@ impl ServiceHub {
         Ok(report)
     }
 
-    /// 双方的显示名和头像：依次读好友和账号的名称（[`Self::own_account_name`]）的显示名，
+    /// 双方的显示名和头像：依次读好友和账号的名称（[`Owner::name`]）的显示名，
     /// 后者没有别的名字时再读裸 wxid 的；最后一次读出三者的头像。
     ///
     /// # Errors
     /// 读不出联系人时返回数据库层的错误。
-    fn dual_pair(&self, wcdb: &Wcdb, friend: &str, own_name: &str, wxid: &str) -> AppResult<Pair> {
+    fn dual_pair(&self, wcdb: &Wcdb, friend: &str, owner: &Owner) -> AppResult<Pair> {
+        let (own_name, wxid) = (owner.name(), owner.wxid());
         let name = |username: &str| -> AppResult<Option<String>> {
             let mut names = self.read_contact_names(wcdb, &[username.to_string()])?;
             Ok(names.remove(username))

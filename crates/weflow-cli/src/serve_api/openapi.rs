@@ -1559,7 +1559,7 @@ mod tests {
         ];
         let cursors: Vec<String> = rows.iter().map(|row| row.pos().token()).collect();
         let mut messages =
-            weflow_core::chat_msg::map_msg_rows(rows.to_vec(), "wxid_bob", "wxid_me");
+            weflow_core::chat_msg::map_msg_rows(rows.to_vec(), "wxid_bob", &"wxid_me".into());
         // 超过 i64 的 ID，任何行都存不下，但回答中的字符串可以
         messages[1].server_id_raw = "18446744073709551615".into();
         let parsed: Vec<ParsedMessage> = messages
@@ -1659,7 +1659,7 @@ mod tests {
             ..Default::default()
         };
         let resource = |m: &weflow_core::message::ExportMsg, sort_seq: i64, kind| Resource {
-            message: MessageView::of(m, "wxid_me"),
+            message: MessageView::of(m, &"wxid_me".into()),
             cursor: format!(
                 "{}:wxid_bob",
                 MsgPos {
@@ -1750,7 +1750,7 @@ mod tests {
         }];
         let lookups = [MessageLookup {
             row: message_rows[0].clone(),
-            message: MessageView::of(&image, "wxid_me"),
+            message: MessageView::of(&image, &"wxid_me".into()),
         }];
 
         let error = |code: &str, message: &str, details| weflow_core::error::ErrorPayload {

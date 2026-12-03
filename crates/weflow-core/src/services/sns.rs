@@ -9,7 +9,6 @@ use serde_json::{json, Value};
 
 use super::identity::read_or_absent;
 use super::*;
-use crate::config::names_account;
 use crate::contract::{
     SnsEmojiSaved, SnsPost, SnsResourceHeaders, SnsResourceProbe, SnsStats, UserPosts,
 };
@@ -18,6 +17,7 @@ use crate::isaac64;
 use crate::percent;
 use crate::sns;
 use crate::sync::MutexExt;
+use weflow_native::db::names_account;
 
 mod export;
 

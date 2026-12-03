@@ -5,14 +5,23 @@ use std::path::PathBuf;
 
 use super::*;
 use crate::config::{account_name, account_wxid};
+use crate::owner::Owner;
 use crate::read_failures::or_absent;
 use crate::sns::CachedContact;
 
 impl ServiceHub {
     // ── 账号 ──
 
-    /// 账号的裸 wxid（[`account_wxid`]），没有配置时为空：写出账号自己的 id、按它查找时用。
-    /// 判断一个 id 是不是账号自己用 [`Self::own_account_name`]。
+    /// 账号自己：写出它的 id，判断一个 id 是不是它。没有配置账号时为空。
+    pub fn owner(&self) -> Owner {
+        Owner::configured(
+            self.configured_db_path().as_deref(),
+            &self.configured_wxid().unwrap_or_default(),
+        )
+    }
+
+    /// 账号的裸 wxid（[`Owner::wxid`]），没有配置时为空：写出账号自己的 id、按它查找时用。
+    /// 判断一个 id 是不是账号自己用 [`Self::owner`]。
     pub(super) fn my_wxid_cleaned(&self) -> String {
         account_wxid(
             self.configured_db_path().as_deref(),
@@ -21,7 +30,7 @@ impl ServiceHub {
     }
 
     /// 账号没有去过后缀的名称（[`account_name`]），没有配置时为空：用
-    /// [`names_account`](crate::config::names_account) 和它比较，判断一个 id 是不是账号自己（#1559）。
+    /// [`names_account`](weflow_native::db::names_account) 和它比较，判断一个 id 是不是账号自己（#1559）。
     pub(super) fn own_account_name(&self) -> String {
         account_name(
             self.configured_db_path().as_deref(),

@@ -10,6 +10,7 @@ use crate::message::appmsg::app_message_kind_in;
 use crate::message::media::voice_seconds;
 use crate::message::xml::MsgXml;
 use crate::message::{parse_message_content_in, ExportMsg};
+use crate::owner::Owner;
 
 /// 聊天窗口显示的一条消息（带 `parsed` 的 `chat messages`、`chat message` 和 `chat search`）。
 #[derive(Clone, Debug, Serialize, JsonSchema)]
@@ -201,13 +202,13 @@ pub struct MessageView {
 }
 
 impl MessageView {
-    /// 把 `m` 写成查询命令列出的样子；`my_wxid` 是账号的 wxid，文字中与账号有关的部分（如转账的方向）按它来写。
-    pub fn of(m: &ExportMsg, my_wxid: &str) -> Self {
+    /// 把 `m` 写成查询命令列出的样子；`owner` 是账号自己，文字中与账号有关的部分（如转账的方向）按它来写。
+    pub fn of(m: &ExportMsg, owner: &Owner) -> Self {
         let x = MsgXml::of_export(m);
         let text = parse_message_content_in(
             &x,
             m.local_type,
-            Some(my_wxid),
+            Some(owner),
             Some(&m.sender_username),
             m.emoji_caption.as_deref(),
         );
@@ -535,7 +536,8 @@ mod tests {
             content: "<msg><appmsg><type>6</type><title>a.pdf</title></appmsg></msg>".into(),
             ..Default::default()
         };
-        let message = crate::chat_msg::map_msg_rows(vec![row], "wxid_bob", "wxid_me").remove(0);
+        let message =
+            crate::chat_msg::map_msg_rows(vec![row], "wxid_bob", &"wxid_me".into()).remove(0);
         let doc = json!(ParsedMessage {
             message,
             cursor: "1.2.3".into(),

@@ -14,7 +14,6 @@ use crate::insight::fill;
 use crate::locale::tr;
 use crate::message::kind::{is_system_type, SYSTEM_ROW};
 use crate::message::system::{is_recall, notice_value, recaller, tells_of_recall, Recaller};
-use crate::message::transfer::is_same_wxid;
 use crate::message::xml::rx;
 use crate::read_failures::{or_absent, ReadFailures};
 use crate::services::{ServiceHub, SessionList};
@@ -634,11 +633,7 @@ impl PushEngine {
                 .map_err(AppError::from_native),
         )?;
         rows.sort_by(MsgRow::oldest_first);
-        Ok(chat_msg::map_msg_rows(
-            rows,
-            session_id,
-            &self.hub.my_wxid_pub(),
-        ))
+        Ok(chat_msg::map_msg_rows(rows, session_id, &self.hub.owner()))
     }
 
     /// `since` 到现在（`now`）的撤回提示，每个消息表最多 [`DIRECT_REVOKE_SCAN_LIMIT`] 条，范围更大时更多。
@@ -923,9 +918,9 @@ impl PushEngine {
         if session_id.is_empty() || m.message_key.trim().is_empty() {
             return None;
         }
-        let me = self.hub.my_wxid_pub();
+        let owner = self.hub.owner();
         let sender = m.sender_username.as_deref().unwrap_or("");
-        let Some(Recaller::Other(recaller)) = recaller(&m.raw_content, sender, &me) else {
+        let Some(Recaller::Other(recaller)) = recaller(&m.raw_content, sender, &owner) else {
             return None;
         };
         let revoked_id = extract_revoked_message_id(m);
@@ -980,7 +975,7 @@ impl PushEngine {
             .into_iter()
             .flatten()
             .map(|s| s.trim().to_string())
-            .find(|s| !s.is_empty() && *s != session_id && !is_same_wxid(s, &me));
+            .find(|s| !s.is_empty() && *s != session_id && !owner.is(s));
             let mut source_msg = m.clone();
             source_msg.sender_username = revoker;
             let source = self.resolve_group_source_name(&session_id, &source_msg, session);
@@ -1166,7 +1161,7 @@ mod tests {
     }
 
     fn msg(rows: Vec<MsgRow>) -> Vec<ChatMessage> {
-        chat_msg::map_msg_rows(rows, "wxid_bob", "wxid_me")
+        chat_msg::map_msg_rows(rows, "wxid_bob", &"wxid_me".into())
     }
 
     proptest::proptest! {

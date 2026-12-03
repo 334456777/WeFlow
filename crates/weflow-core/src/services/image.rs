@@ -2155,9 +2155,12 @@ impl ServiceHub {
         if row.local_type & 0xFFFF_FFFF != 3 {
             return Err(AppError::usage("the message is not an image"));
         }
-        let my = self.my_wxid_cleaned();
-        let msg =
-            crate::chat_msg::map_msg_row(row, &weflow_native::msg::table_name_for(session_id), &my);
+        let owner = self.owner();
+        let msg = crate::chat_msg::map_msg_row(
+            row,
+            &weflow_native::msg::table_name_for(session_id),
+            &owner,
+        );
         let md5 = msg.image_md5.clone();
         let dat_name = msg.image_dat_name.clone().filter(|m| !m.is_empty());
         if md5.is_none() && dat_name.is_none() {

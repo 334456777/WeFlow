@@ -9,6 +9,7 @@ use super::identity::read_or_absent;
 use super::session_kind::is_private_session;
 use super::*;
 use crate::num::saturating_i32;
+use crate::owner::Owner;
 use weflow_native::msg::Order;
 use weflow_native::msg_row::{Columns, MsgRow};
 use weflow_native::stats::MessageStats;
@@ -115,13 +116,13 @@ impl DayStreak {
 }
 
 impl ServiceHub {
-    /// 打开的数据库、账号的裸 wxid（[`Self::my_wxid_cleaned`]）和名称（[`Self::own_account_name`]）。
-    fn report_connect(&self) -> AppResult<(Wcdb, String, String)> {
+    /// 打开的数据库和账号自己。
+    fn report_connect(&self) -> AppResult<(Wcdb, Owner)> {
         if self.profile()?.wxid.as_deref().is_none_or(str::is_empty) {
             return Err(AppError::config("wxid is not configured"));
         }
         let wcdb = self.open_wcdb()?;
-        Ok((wcdb, self.my_wxid_cleaned(), self.own_account_name()))
+        Ok((wcdb, self.owner()))
     }
 
     /// 会话列表中的私聊。
@@ -175,8 +176,8 @@ impl ServiceHub {
     /// 账号没有配置好（档案、wxid、数据目录或密钥）时返回配置错误，数据库打不开或读不出来时返回数据库层的错误，
     /// 没有私聊会话时返回运行时错误。
     pub fn report_available_years(&self) -> AppResult<crate::contract::ReportYears> {
-        let (wcdb, _, own_name) = self.report_connect()?;
-        let sessions = self.report_private_sessions(&wcdb, &own_name)?;
+        let (wcdb, owner) = self.report_connect()?;
+        let sessions = self.report_private_sessions(&wcdb, owner.name())?;
         if sessions.is_empty() {
             return Err(AppError::runtime("no message sessions found"));
         }

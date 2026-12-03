@@ -1,6 +1,6 @@
 //! 会话的用户名指的是哪种会话：统计、年度报告和 AI 见解按这里区分私聊和其他会话。
 
-use crate::config::names_account;
+use weflow_native::db::names_account;
 
 /// 会话的用户名所指的会话种类。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

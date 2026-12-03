@@ -18,9 +18,9 @@ use weflow_native::quote::{reply_text, QUOTE};
 use crate::message::appmsg::{location_label, row_kept_in};
 use crate::message::kind::{told_by_content, Told};
 use crate::message::system::{parse_voip_message, pat_text, system_message_text};
-use crate::message::transfer::is_same_wxid;
 use crate::message::xml::{rx, strip_sender_line, MsgXml};
 use crate::message::{app_message_text_as, other_message_text_as, TextForm};
+use crate::owner::Owner;
 use crate::xml::decode_entities;
 
 // ───────────────────────── 文字的辅助函数 ─────────────────────────
@@ -119,13 +119,13 @@ pub(crate) fn text_message_text(content: &str, sender: Option<&str>) -> String {
 }
 
 /// 聊天窗口给任意消息显示的一行（[`ChatMessage::parsed_content`]）。
-/// `sender` 是消息的发送者（[`ChatMessage::sender_username`]），`my_wxid` 是账号的 wxid；
+/// `sender` 是消息的发送者（[`ChatMessage::sender_username`]），`owner` 是账号自己；
 /// 导出的文字见 [`crate::message::parse_message_content`]。
 fn parsed_content(
     content: &str,
     local_type: i64,
     sender: Option<&str>,
-    my_wxid: Option<&str>,
+    owner: Option<&Owner>,
 ) -> String {
     if content.is_empty() {
         return message_type_label(local_type).into();
@@ -169,11 +169,11 @@ fn parsed_content(
         }
         // 导出的文字的一行写法：回复写它本身的文字，聊天记录和笔记写标题（#1263）；不论存为 49 还是
         // `(<type> << 32) | 49`（#1180）
-        l if l & 0xFFFF_FFFF == 49 => app_message_text_as(&x, l, my_wxid, sender, TextForm::Line),
+        l if l & 0xFFFF_FFFF == 49 => app_message_text_as(&x, l, owner, sender, TextForm::Line),
         // 不认识的类型是什么由内容判出，与导出的文字和类型名相同（#1593）
         l => match told_by_content(l, &x) {
             Told::System => system_message_text(&raw),
-            Told::App => app_message_text_as(&x, l, my_wxid, sender, TextForm::Line),
+            Told::App => app_message_text_as(&x, l, owner, sender, TextForm::Line),
             Told::Other => other_message_text_as(&x, TextForm::Line)
                 .unwrap_or_else(|| message_type_label(l).into()),
         },
@@ -451,10 +451,9 @@ fn build_message_key(
 
 // ───────────────────────── isSend 与发送者 ─────────────────────────
 
-/// 发送者就是账号本身（[`is_same_wxid`]）的消息，不论保存的标志是什么都算自己发的；否则按标志。
-fn resolve_is_send(raw: i64, sender: Option<&str>, my_wxid: &str) -> i64 {
-    let sender = sender.unwrap_or("").trim();
-    if !sender.is_empty() && !my_wxid.trim().is_empty() && is_same_wxid(sender, my_wxid) {
+/// 发送者就是账号自己 `owner` 的消息，不论保存的标志是什么都算自己发的；否则按标志。
+fn resolve_is_send(raw: i64, sender: Option<&str>, owner: &Owner) -> i64 {
+    if sender.is_some_and(|sender| owner.is(sender)) {
         1
     } else {
         raw
@@ -858,7 +857,7 @@ mod tests {
             );
             let local_type = if kept { (ty << 32) | 49 } else { 49 };
             let row = MsgRow { local_type, content: content.clone(), ..MsgRow::default() };
-            let m = map_msg_rows(vec![row], "wxid_bob", "wxid_me").remove(0);
+            let m = map_msg_rows(vec![row], "wxid_bob", &"wxid_me".into()).remove(0);
             let some = (!title.is_empty()).then_some(title.as_str());
             prop_assert_eq!(m.link_title(), some, "{}", content);
             prop_assert_eq!(m.file_name(), some.filter(|_| file), "{}", content);
@@ -945,6 +944,8 @@ mod tests {
             ("", "", None, Some("wxid_receiver"), "[转账] ￥12.34"),
         ];
         for (subtype, memo, sender, me, text) in cases {
+            let me = me.map(Owner::from);
+            let me = me.as_ref();
             let xml = transfer(subtype, memo);
             for local_type in [49, (2000 << 32) | 49] {
                 let at = format!("{subtype:?} {sender:?} {me:?} as {local_type}");
@@ -1075,7 +1076,7 @@ mod tests {
                 content: transfer.into(),
                 ..MsgRow::default()
             };
-            summary_line(&map_msg_rows(vec![row], "wxid_bob", "wxid_me")[0])
+            summary_line(&map_msg_rows(vec![row], "wxid_bob", &"wxid_me".into())[0])
         });
         assert_eq!(lines[0], lines[1]);
         assert!(lines[0].take().is_some_and(|l| !l.is_empty()));
@@ -1098,7 +1099,7 @@ mod tests {
                 sender: Some("wxid_bob".into()),
                 ..MsgRow::default()
             };
-            summary_line(&map_msg_rows(vec![row], "room@chatroom", "wxid_me")[0])
+            summary_line(&map_msg_rows(vec![row], "room@chatroom", &"wxid_me".into())[0])
         };
         let card = "<msg username=\"wxid_carol\" nickname=\"Carol &amp; Co\" bigheadimgurl=\"http://h/c\"/>";
         let call =
@@ -1522,7 +1523,7 @@ mod tests {
                     content: content.into(),
                     ..MsgRow::default()
                 };
-                let m = map_msg_rows(vec![row], "wxid_bob", "wxid_me").remove(0);
+                let m = map_msg_rows(vec![row], "wxid_bob", &"wxid_me".into()).remove(0);
                 let t = parse_type49_message(content);
                 assert_eq!(
                     serde_json::to_value(m.t49.as_deref()).unwrap(),
@@ -1551,7 +1552,7 @@ mod tests {
             content: contents[0].into(),
             ..MsgRow::default()
         };
-        let m = map_msg_rows(vec![location], "wxid_bob", "wxid_me").remove(0);
+        let m = map_msg_rows(vec![location], "wxid_bob", &"wxid_me".into()).remove(0);
         assert_eq!((m.location_lat, m.location_lng), (Some(31.2), Some(121.5)));
         assert_eq!(m.location_label.as_deref(), Some("Bund"));
     }
@@ -1590,7 +1591,7 @@ mod tests {
                 content: xml.clone(),
                 ..MsgRow::default()
             };
-            let m = map_msg_rows(vec![row], "wxid_bob", "wxid_me").remove(0);
+            let m = map_msg_rows(vec![row], "wxid_bob", &"wxid_me".into()).remove(0);
             assert_eq!(m.quoted_content.as_deref(), Some(text), "{quoted}");
             assert_eq!(
                 crate::message::parse_message_content(&xml, QUOTE, None, None, None).as_deref(),
@@ -1621,7 +1622,7 @@ mod tests {
                 content: content.into(),
                 ..MsgRow::default()
             };
-            map_msg_rows(vec![row], "wxid_bob", "wxid_me").remove(0)
+            map_msg_rows(vec![row], "wxid_bob", &"wxid_me".into()).remove(0)
         };
         let export = |local_type, content: &str| {
             crate::message::parse_message_content(content, local_type, None, None, None)
@@ -1727,7 +1728,7 @@ mod tests {
                 row("wxid_carol:\nhi", "wxid_carol"),
             ],
             "room@chatroom",
-            "wxid_me",
+            &"wxid_me".into(),
         );
         assert_eq!(messages[0].parsed_content, "PS:\nsee you");
         assert_eq!(messages[1].parsed_content, "hi");
@@ -1814,17 +1815,29 @@ mod tests {
 
     #[test]
     fn is_send_uses_self_identity() {
-        assert_eq!(resolve_is_send(0, Some("wxid_me"), "wxid_me"), 1);
-        assert_eq!(resolve_is_send(0, Some("wxid_bob"), "wxid_me"), 0);
+        let is_send =
+            |raw, sender, folder| resolve_is_send(raw, sender, &Owner::configured(None, folder));
+        assert_eq!(is_send(0, Some("wxid_me"), "wxid_me_1a2b"), 1);
+        assert_eq!(is_send(0, Some("wxid_bob"), "wxid_me_1a2b"), 0);
         // 没有发送者时按保存的标志
-        assert_eq!(resolve_is_send(1, None, "wxid_me"), 1);
-        // 账号目录名的 `_<4 个字符>` 后缀，哪一边带都算
-        assert_eq!(resolve_is_send(0, Some("WXID_ME_1a2b"), "wxid_me"), 1);
-        assert_eq!(resolve_is_send(0, Some("john"), "john_1a2b"), 1);
-        // 自定义的微信号不当作别人的微信号的前缀
-        assert_eq!(resolve_is_send(0, Some("john_smith"), "john"), 0);
-        assert_eq!(resolve_is_send(0, Some("john"), "john_smith"), 0);
-        assert_eq!(resolve_is_send(1, Some("john_smith"), "john"), 1);
+        assert_eq!(is_send(1, None, "wxid_me_1a2b"), 1);
+        // 自己的 id 写成账号目录名也算
+        assert_eq!(is_send(0, Some(" WXID_ME_1a2b "), "wxid_me_1a2b"), 1);
+        assert_eq!(is_send(0, Some("john"), "john_1a2b"), 1);
+        // 自定义的微信号不当作别人的微信号的前缀，只差 `_` 加 4 个字符的也不是（#1589）
+        for (other, folder) in [
+            ("john_smith", "john_1a2b"),
+            ("john", "john_smith_1a2b"),
+            ("lily_2000", "lily_1a2b"),
+            ("lily", "lily_2000_1a2b"),
+            ("lily_1998", "lily_2000_1a2b"),
+        ] {
+            assert_eq!(is_send(0, Some(other), folder), 0, "{other} of {folder}");
+            assert_eq!(is_send(1, Some(other), folder), 1, "{other} of {folder}");
+        }
+        // 没有配置账号时按保存的标志
+        assert_eq!(is_send(0, Some("wxid_me"), ""), 0);
+        assert_eq!(is_send(0, Some(""), ""), 0);
     }
 
     #[test]
@@ -1841,7 +1854,7 @@ mod tests {
         let m = map_msg_rows(
             vec![row(5, None, 10, 0), row(0, Some(77), 12, 1)],
             "wxid_bob",
-            "wxid_me",
+            &"wxid_me".into(),
         );
         let table = weflow_native::msg::table_name_for("wxid_bob");
         assert_eq!(m[0].message_key, format!("message_0:{table}:5"));
@@ -1881,7 +1894,7 @@ mod tests {
                 content: content.clone(),
                 ..MsgRow::default()
             };
-            let m = map_msg_rows(vec![row], "wxid_bob", "wxid_me").remove(0);
+            let m = map_msg_rows(vec![row], "wxid_bob", &"wxid_me".into()).remove(0);
             assert!(m.t49.is_none(), "{content}");
             // 作为资源或在 arkme-json 中也没有 app 消息的种类
             assert_eq!(
@@ -1930,7 +1943,7 @@ mod tests {
                 ..MsgRow::default()
             },
         ];
-        let m = map_msg_rows(rows, "wxid_bob", "wxid_me");
+        let m = map_msg_rows(rows, "wxid_bob", &"wxid_me".into());
         assert_eq!(m[0].sender_username.as_deref(), Some("wxid_bob"));
         assert_eq!(m[0].parsed_content, "hello");
         assert_eq!(m[0].server_id_raw, "9007199254740993");
@@ -1949,7 +1962,7 @@ mod tests {
             content: content.into(),
             ..MsgRow::default()
         };
-        map_msg_rows(vec![row], "wxid_bob", "wxid_me").remove(0)
+        map_msg_rows(vec![row], "wxid_bob", &"wxid_me".into()).remove(0)
     }
 
     /// 表情的地址和缩略图的地址解码实体和百分号转义，MD5 是小写；属性为空时没有地址，没有内容时都没有。
@@ -2025,7 +2038,7 @@ mod tests {
             packed_info: Some(b"\x0a\x20FEDCBA9876543210FEDCBA9876543210\x12".to_vec()),
             ..MsgRow::default()
         };
-        let m = map_msg_rows(vec![packed], "wxid_bob", "wxid_me").remove(0);
+        let m = map_msg_rows(vec![packed], "wxid_bob", &"wxid_me".into()).remove(0);
         assert_eq!(
             m.video_md5.as_deref(),
             Some("fedcba9876543210fedcba9876543210")
@@ -2603,7 +2616,8 @@ mod tests {
             content: content.into(),
             ..MsgRow::default()
         };
-        let reply = crate::message::export_msg_of(row(49, &reply_to(quoted)), "wxid_b", "wxid_me");
+        let reply =
+            crate::message::export_msg_of(row(49, &reply_to(quoted)), "wxid_b", &"wxid_me".into());
         assert_eq!(reply.xml_type.as_deref(), Some("57"));
         assert_eq!((reply.file_size, reply.file_ext), (None, None));
 
@@ -2636,7 +2650,7 @@ mod tests {
                 ..MsgRow::default()
             };
             let pos = row.pos();
-            let m = map_msg_rows(vec![row], "wxid_bob", "wxid_me").remove(0);
+            let m = map_msg_rows(vec![row], "wxid_bob", &"wxid_me".into()).remove(0);
             assert_eq!(m.sort_seq, want, "{sort_seq:?} {create_time}");
             assert_eq!(m.sort_seq, pos.sort_seq, "{sort_seq:?} {create_time}");
         }

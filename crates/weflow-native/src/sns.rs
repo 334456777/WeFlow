@@ -11,7 +11,7 @@ use regex::Regex;
 use rusqlite::Row;
 
 use crate::cell::{int_of, text_of};
-use crate::db::{same_identity, Account};
+use crate::db::{names_account, Account};
 use crate::entities::decode_entities;
 
 #[expect(clippy::expect_used, reason = "调用方只传入固定的正则")]
@@ -425,23 +425,24 @@ impl Account {
         Ok(counts)
     }
 
-    /// 朋友圈的动态数和发过动态的人数；给出 `my_wxid` 时还有他的动态数。
+    /// 朋友圈的动态数和发过动态的人数；给出账号的名称 `own_name` 时还有账号自己（[`names_account`]）的动态数。
     ///
     /// # Errors
     ///
     /// 无法读取 `sns.db`（打开、解密或查询失败）。
-    pub fn sns_export_stats(&self, my_wxid: Option<&str>) -> Result<SnsCounts> {
+    pub fn sns_export_stats(&self, own_name: Option<&str>) -> Result<SnsCounts> {
         let rows = self.sns_rows(&[])?;
         let users: BTreeSet<&str> = rows
             .iter()
             .map(|r| r.1.as_str())
             .filter(|u| !u.is_empty())
             .collect();
-        let me = my_wxid.filter(|me| !me.trim().is_empty());
+        let own_name = own_name.filter(|name| !name.trim().is_empty());
+        let posts_of = |name| rows.iter().filter(|r| names_account(name, &r.1)).count();
         Ok(SnsCounts {
             posts: rows.len(),
             posters: users.len(),
-            mine: me.map(|me| rows.iter().filter(|r| same_identity(&r.1, me)).count()),
+            mine: own_name.map(posts_of),
         })
     }
 

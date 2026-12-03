@@ -535,9 +535,9 @@ impl Wcdb {
         self.account()?.sns_post_counts()
     }
 
-    /// 朋友圈的动态数、发过动态的人数，以及 `my_wxid` 的动态数（见 [`Account::sns_export_stats`]）。
-    pub fn sns_export_stats(&self, my_wxid: Option<&str>) -> Result<SnsCounts> {
-        self.account()?.sns_export_stats(my_wxid)
+    /// 朋友圈的动态数、发过动态的人数，以及名称为 `own_name` 的账号的动态数（见 [`Account::sns_export_stats`]）。
+    pub fn sns_export_stats(&self, own_name: Option<&str>) -> Result<SnsCounts> {
+        self.account()?.sns_export_stats(own_name)
     }
 
     /// 在一个数据库上执行只读语句，以 JSON 对象返回各行（见 [`Account::exec_query`]）。

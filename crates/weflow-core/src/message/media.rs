@@ -527,8 +527,9 @@ mod tests {
                 ..Default::default()
             };
             let window =
-                crate::chat_msg::map_msg_rows(vec![row.clone()], "wxid_bob", "wxid_me").remove(0);
-            let export = crate::message::export_msg_of(row, "wxid_bob", "wxid_me");
+                crate::chat_msg::map_msg_rows(vec![row.clone()], "wxid_bob", &"wxid_me".into())
+                    .remove(0);
+            let export = crate::message::export_msg_of(row, "wxid_bob", &"wxid_me".into());
             (window.file_md5().map(str::to_string), export.file_md5)
         };
         for app in [

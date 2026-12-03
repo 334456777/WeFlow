@@ -5,7 +5,7 @@ use std::path::Path;
 use serde_json::Value;
 use weflow_native::msg_row::MsgRow;
 
-use crate::config::{clean_account_dir_name, AppContext, ConfigStore, ServeSettings};
+use crate::config::{AppContext, ConfigStore, ServeSettings};
 use crate::error::{AppError, AppResult};
 use crate::read_failures::ReadFailures;
 
@@ -189,10 +189,5 @@ impl ServiceHub {
     /// 同 [`Self::db_test`]。
     pub fn open_wcdb_pub(&self) -> AppResult<weflow_native::wcdb::Wcdb> {
         self.open_wcdb()
-    }
-
-    /// 账号的裸 wxid（去掉账号目录名的后缀）；没有设置时为空。
-    pub fn my_wxid_pub(&self) -> String {
-        self.my_wxid_cleaned()
     }
 }
