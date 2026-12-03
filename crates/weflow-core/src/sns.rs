@@ -347,18 +347,10 @@ fn parse_location_from_xml(xml: &str) -> Option<SnsLocation> {
         .map(|c| c[1].to_string())
         .unwrap_or_default();
     let read_attr = |name: &str| -> Option<String> {
-        if attrs.is_empty() {
-            return None;
-        }
-        let re = rx(&format!(
-            r#"(?i){}\s*=\s*["']([\s\S]*?)["']"#,
-            regex::escape(name)
-        ));
-        let m = re.captures(&attrs)?;
-        if m[1].is_empty() {
-            return None;
-        }
-        opt_str(&decode_xml_text(&m[1]))
+        // 按完整的名字读：`y` 不是 `city`、`country` 的值（#1557）
+        let (_, value) =
+            crate::xml::attributes(&attrs).find(|(n, _)| n.eq_ignore_ascii_case(name))?;
+        opt_str(&decode_xml_text(value))
     };
     let read_tag = |name: &str| -> Option<String> {
         let re = rx(&format!(r"(?i)<{0}>([\s\S]*?)</{0}>", regex::escape(name)));
@@ -1422,5 +1414,26 @@ mod tests {
             parse_location_from_xml(r#"<location city=""><label></label></location>"#).is_none()
         );
         assert_eq!(resolve_location_text(None), "");
+    }
+
+    /// 动态的位置按完整的属性名读：没有经度时不把 `city`、`country` 当作 `y`；值里的另一种引号是值的一部分（#1557）。
+    #[test]
+    fn a_location_is_read_by_whole_attribute_names() {
+        let location =
+            parse_location_from_xml(r#"<location city="100" country="86" max="9"/>"#).unwrap();
+        assert_eq!(location.latitude, None);
+        assert_eq!(location.longitude, None);
+        assert_eq!(location.city.as_deref(), Some("100"));
+        for xml in [
+            r#"<location city="100" country="86" y="121.5" x="31.2" poiName="Joe's"/>"#,
+            r#"<location x='31.2' y = '121.5' city='100' country='86' poiName="Joe's"/>"#,
+        ] {
+            let location = parse_location_from_xml(xml).unwrap();
+            let number = |n: Option<serde_json::Number>| n.and_then(|n| n.as_f64());
+            assert_eq!(number(location.latitude), Some(31.2), "{xml}");
+            assert_eq!(number(location.longitude), Some(121.5), "{xml}");
+            assert_eq!(location.country.as_deref(), Some("86"), "{xml}");
+            assert_eq!(location.poi_name.as_deref(), Some("Joe's"), "{xml}");
+        }
     }
 }

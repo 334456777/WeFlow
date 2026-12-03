@@ -5,7 +5,8 @@ use serde_json::{json, Map, Value};
 use super::link::{extract_html_link_card, normalize_http_link_url};
 use super::parse_duration_seconds;
 use super::xml::{
-    extract_xml_value, normalize_app_message_content, rx, xml_attr_text, xml_text, MsgXml,
+    decode_text_entities, extract_xml_value, normalize_app_message_content, rx, xml_attr_text,
+    xml_text, MsgXml,
 };
 
 /// `<finderFeed>` 之后第一个 `<desc>` 的文字，即视频号的描述；没有时为空字符串。
@@ -492,9 +493,9 @@ pub fn extract_arkme_contact_card_meta(
     }
     let n = normalize_app_message_content(content);
     let read = |attr: &str| {
-        let a = xml_attr_text(&n, "msg", attr);
+        let a = crate::xml::exact_attribute(&n, "msg", attr).unwrap_or_default();
         if !a.is_empty() {
-            a
+            decode_text_entities(a).into_owned()
         } else {
             xml_text(&n, attr)
         }
@@ -649,33 +650,50 @@ mod tests {
         }
 
         /// 名片的任意字段，不论各属性按什么顺序写，都是原来的文字；性别是不小于 0 的整数时才有。
-        /// 属性里没有 `encryptusername`：它写在后面时会被当作 `username`（#1557）。
+        /// 名字以它结尾的属性（`encryptusername`）和值里写的「空白、名字、等号」都不算（#1557）。
         #[test]
         fn any_card_reads_back_in_any_order(
-            values in proptest::collection::vec((samples::text(), samples::attribute_form()), 7),
-            order in proptest::strategy::Strategy::prop_shuffle(proptest::strategy::Just((0..8).collect::<Vec<usize>>())),
+            values in proptest::collection::vec(
+                (
+                    samples::text(),
+                    proptest::sample::select(&["", " username=", " sign="][..]),
+                    samples::attribute_form(),
+                ),
+                16,
+            ),
+            order in proptest::strategy::Strategy::prop_shuffle(proptest::strategy::Just((0..18).collect::<Vec<usize>>())),
             sex in -2..4_i64,
         ) {
-            const FIELDS: [(&str, &str); 7] = [
-                ("username", "contactCardWxid"),
-                ("nickname", "contactCardNickname"),
-                ("alias", "contactCardAlias"),
-                ("province", "contactCardProvince"),
-                ("city", "contactCardCity"),
-                ("sign", "contactCardSignature"),
-                ("smallheadimgurl", "contactCardAvatar"),
+            const NAMES: [&str; 16] = [
+                "username", "encryptusername", "fromusername", "nickname", "shortnickname", "alias", "oldalias",
+                "remark", "province", "city", "oldcity", "sign", "brandsign", "smallheadimgurl", "bigheadimgurl",
+                "headimgurl",
             ];
-            let mut attributes: Vec<String> = FIELDS
+            const FIELDS: [(&str, &[&str]); 8] = [
+                ("contactCardWxid", &["username", "encryptusername"]),
+                ("contactCardNickname", &["nickname"]),
+                ("contactCardAlias", &["alias"]),
+                ("contactCardRemark", &["remark"]),
+                ("contactCardProvince", &["province"]),
+                ("contactCardCity", &["city"]),
+                ("contactCardSignature", &["sign"]),
+                ("contactCardAvatar", &["smallheadimgurl", "bigheadimgurl", "headimgurl"]),
+            ];
+            let said: HashMap<&str, String> =
+                NAMES.into_iter().zip(values.iter().map(|(text, look, _)| format!("{text}{look}"))).collect();
+            let mut attributes: Vec<String> = NAMES
                 .iter()
                 .zip(&values)
-                .map(|((name, _), (text, form))| format!(" {name}=\"{}\"", form.write(text)))
+                .map(|(name, (_, _, form))| format!(" {name}=\"{}\"", form.write(&said[name])))
                 .collect();
             attributes.push(format!(" sex=\"{sex}\""));
+            attributes.push(" unisex=\"9\"".into());
             let xml = format!("<msg{}/>", order.iter().map(|&i| attributes[i].as_str()).collect::<String>());
             let meta = extract_arkme_contact_card_meta(&xml, 42).unwrap();
-            for ((_, key), (text, _)) in FIELDS.iter().zip(&values) {
-                let got = meta.get(*key).and_then(Value::as_str).unwrap_or_default();
-                proptest::prop_assert_eq!(got, text.as_str(), "{} in {}", key, xml);
+            for (key, names) in FIELDS {
+                let want = names.iter().map(|name| said[name].as_str()).find(|text| !text.is_empty());
+                let got = meta.get(key).and_then(Value::as_str);
+                proptest::prop_assert_eq!(got, want, "{} in {}", key, xml);
             }
             let gender = meta.get("contactCardGender").and_then(Value::as_i64);
             proptest::prop_assert_eq!(gender, (sex >= 0).then_some(sex));
@@ -891,5 +909,44 @@ mod tests {
             let hits = kinds.get(&kind).copied().unwrap_or(0);
             assert!(hits >= 100, "{kind:?} came up {hits} times");
         }
+    }
+
+    /// 名片的各项按完整的属性名读，与属性的顺序无关：`username` 不是 `encryptusername` 的值，`headimgurl` 不是
+    /// `smallheadimgurl`、`bigheadimgurl` 的值（#1557）。
+    #[test]
+    fn a_card_is_read_by_whole_attribute_names() {
+        let card = |xml: &str| extract_arkme_contact_card_meta(xml, 42).unwrap();
+        for xml in [
+            r#"<msg username="wxid_a" nickname="n" encryptusername="v3_x@stranger"/>"#,
+            r#"<msg encryptusername="v3_x@stranger" username="wxid_a" nickname="n"/>"#,
+            r#"<msg encryptusername="v3_x@stranger" nickname="n" username = 'wxid_a' fromusername="wxid_b"/>"#,
+        ] {
+            assert_eq!(card(xml)["contactCardWxid"], "wxid_a", "{xml}");
+            assert_eq!(card(xml)["contactCardNickname"], "n", "{xml}");
+        }
+        // 没有用户名时取 `encryptusername`
+        for xml in [
+            r#"<msg nickname="n" encryptusername="v3_x@stranger"/>"#,
+            r#"<msg username="" encryptusername="v3_x@stranger"/>"#,
+        ] {
+            assert_eq!(card(xml)["contactCardWxid"], "v3_x@stranger", "{xml}");
+        }
+
+        let avatar = |xml: &str| card(xml).get("contactCardAvatar").cloned();
+        let heads = [
+            r#"smallheadimgurl="https://s""#,
+            r#"bigheadimgurl="https://b""#,
+            r#"headimgurl="https://h""#,
+        ];
+        for [a, b, c] in [[0, 1, 2], [2, 1, 0], [1, 2, 0]] {
+            let xml = format!("<msg {} {} {}/>", heads[a], heads[b], heads[c]);
+            assert_eq!(avatar(&xml), Some(json!("https://s")), "{xml}");
+            // 没有小头像时取大头像，再没有时取 `headimgurl`
+            let xml = xml.replace("https://s", "");
+            assert_eq!(avatar(&xml), Some(json!("https://b")), "{xml}");
+            let xml = xml.replace("https://b", "");
+            assert_eq!(avatar(&xml), Some(json!("https://h")), "{xml}");
+        }
+        assert_eq!(avatar(r#"<msg oldheadimgurl="https://o"/>"#), None);
     }
 }

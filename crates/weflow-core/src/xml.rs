@@ -1,7 +1,8 @@
 //! 快速且尽量不分配内存地扫描微信保存在消息中的 XML 片段。
 //!
 //! 这些函数用普通的字符串搜索替代消息解码中的高频正则（`(?is)<tag>(.*?)</tag>`、属性值、`<tag\b`），结果与正则相同；
-//! 每个函数都写明它替代的正则。标签和属性名都是 ASCII（非 ASCII 的在调用处退回正则），按 ASCII 大小写不敏感比较；
+//! 每个函数都写明它替代的正则，只有 [`attributes`] 和 [`exact_attribute`] 按 XML 的写法读属性，没有对应的正则。
+//! 标签和属性名都是 ASCII（非 ASCII 的在调用处退回正则），按 ASCII 大小写不敏感比较；
 //! 与正则的 `(?i)` 唯一的差别是 `ſ`（U+017F）和开尔文符号（U+212A）不匹配 `s` 和 `k`。
 //! 空白（`\s`）和单词字符（`\b`）与正则一样按 Unicode 判断。匹配总是从 ASCII 字节开始，所以返回的偏移都在 `char`
 //! 的边界上。
@@ -374,7 +375,8 @@ fn word_ends_at(s: &str, i: usize) -> bool {
 /// 双引号里的属性值，与 `(?i)<tag\s+[^>]*attr\s*=\s*"([^"]*)"` 捕获的相同。
 ///
 /// `tag` 和 `attr` 必须是非空的 ASCII。与正则一样，`attr` 可以是另一个属性名的结尾（`cdnthumbmd5` 中的 `md5`），
-/// 而且标签的第一个 `>` 之前的最后一个匹配胜出，因为 `[^>]*` 是贪婪的。
+/// 而且标签的第一个 `>` 之前的最后一个匹配胜出，因为 `[^>]*` 是贪婪的。名字可能是另一个属性名的结尾时，
+/// 用按完整的名字读的 [`exact_attribute`]。
 ///
 /// # Panics
 ///
@@ -403,6 +405,65 @@ pub fn attribute<'a>(xml: &'a str, tag: &str, attr: &str) -> Option<&'a str> {
             .last();
         if value.is_some() {
             return value;
+        }
+    }
+    None
+}
+
+/// 一个开始标签的属性：名字和引号里的原文，按出现的顺序。`text` 从标签名之后开始，到引号外的第一个 `>` 为止。
+///
+/// 单引号、双引号都可以，值里的 `>`、另一种引号和 `名字=` 都是值的一部分。没有用引号写值的名字、
+/// 前面没有空白的名字，以及不属于任何属性的 `=` 和引号都跳过；引号没有闭合时到此为止。
+pub fn attributes(text: &str) -> impl Iterator<Item = (&str, &str)> + '_ {
+    let h = text.as_bytes();
+    let mut i = 0;
+    std::iter::from_fn(move || loop {
+        let start = skip_ws(text, i);
+        let spaced = start > i;
+        let len = text[start..]
+            .find(|c: char| c.is_whitespace() || matches!(c, '=' | '>' | '"' | '\''))
+            .unwrap_or(text.len() - start);
+        if len == 0 {
+            if matches!(h.get(start), None | Some(b'>')) {
+                return None;
+            }
+            i = start + 1;
+            continue;
+        }
+        let end = start + len;
+        i = end;
+        let Some(open) = assignment_end(text, end) else {
+            continue;
+        };
+        let Some(&quote @ (b'"' | b'\'')) = h.get(open) else {
+            continue;
+        };
+        let close = open + 1 + memchr::memchr(quote, &h[open + 1..])?;
+        i = close + 1;
+        if spaced {
+            return Some((&text[start..end], &text[open + 1..close]));
+        }
+    })
+}
+
+/// 第一个有属性 `attr` 的 `<tag>` 的这个属性的原文，按完整的名字读（[`attributes`]，ASCII 大小写不敏感）：
+/// `username` 不会读到 `encryptusername` 的值。`tag` 必须是非空的 ASCII。
+///
+/// # Panics
+///
+/// 调试构建中 `tag` 为空或不是 ASCII 时。
+pub fn exact_attribute<'a>(xml: &'a str, tag: &str, attr: &str) -> Option<&'a str> {
+    debug_assert!(!tag.is_empty() && tag.is_ascii());
+    let mut from = 0;
+    while let Some(p) = find_open(xml.as_bytes(), from, tag.as_bytes()) {
+        from = p + 1;
+        let after = p + 1 + tag.len();
+        if skip_ws(xml, after) == after {
+            continue;
+        }
+        let found = attributes(&xml[after..]).find(|(name, _)| name.eq_ignore_ascii_case(attr));
+        if let Some((_, value)) = found {
+            return Some(value);
         }
     }
     None
@@ -618,6 +679,7 @@ pub use weflow_native::entities::decode_entities;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proptest::strategy::Strategy as _;
     use regex::Regex;
 
     /// 由几种名字、大小写和长度的开始与结束标签（带或不带属性）、残缺的标签（没有 `>` 的 `<`、`<<`、`</>`）、
@@ -1004,5 +1066,93 @@ mod tests {
         assert_eq!(find_ci("ab", 0, "abc"), None);
         assert_eq!(find_ci("ab", 3, "a"), None);
         assert_eq!(find_ci("ab", 2, ""), Some(2));
+    }
+
+    /// 按完整的名字读属性：后缀相同的属性、值里写的 `名字=`、标签之外的文字都不算（#1557）。
+    #[test]
+    fn an_exact_attribute_is_read_by_its_whole_name() {
+        for (xml, want) in [
+            (r#"<t a="1" xa="2"/>"#, Some("1")),
+            (r#"<t xa="2" a="1"/>"#, Some("1")),
+            (r#"<t xa="2"/>"#, None),
+            (r#"<t a-b="2" a:b="3" a1="4"/>"#, None),
+            ("<T\n\tA\u{3000}=\u{3000}'1'>", Some("1")),
+            (r#"<t a="">"#, Some("")),
+            // 值里可以有 `>`、另一种引号和别的属性的样子
+            (r#"<t b="a='2'" a="it's > 0">"#, Some("it's > 0")),
+            (r#"<t b=" a=" a="1">"#, Some("1")),
+            (r#"<t b='" a="2"' a="1">"#, Some("1")),
+            // 没有写值的名字、没有引号的值、前面没有空白的名字
+            (r#"<t b a="1">"#, Some("1")),
+            (r#"<t b=2 a="1">"#, Some("1")),
+            (r#"<t b="2"a="3" a="1">"#, Some("1")),
+            (r#"<t b="2"" a="1">"#, Some("1")),
+            (r"<t a=1>", None),
+            (r#"<t a="1"#, None),
+            // 没有这个属性的标签之后的同名标签；别的标签和标签之外的文字不算
+            (r#"<t b="2"><t a="1">"#, Some("1")),
+            (r#"<t b="2"> a="3" <tt a="4">"#, None),
+            (r#"<ta="1">"#, None),
+            ("<t", None),
+            ("", None),
+        ] {
+            assert_eq!(exact_attribute(xml, "t", "a"), want, "{xml}");
+        }
+    }
+
+    proptest::proptest! {
+        #![proptest_config(crate::property_cases(512))]
+
+        /// 任意一组属性，按任意顺序和写法写进标签，各自读出来都是自己的值，按出现的顺序列出。
+        /// 值里没有 XML 不允许的 `<` 和包着它的那种引号。
+        #[test]
+        fn any_attribute_reads_back_by_its_whole_name(
+            written in proptest::collection::vec(
+                (
+                    "[ab]{1,3}",
+                    proptest::sample::select(&['"', '\''][..]),
+                    "([^<\\pC]|[>'\"&=/ab]| a=){0,8}",
+                    proptest::sample::select(&[" ", "\n\t", "\u{3000}"][..]),
+                )
+                    .prop_map(|(name, quote, value, space)| (name, quote, value.replace(quote, ""), space)),
+                0..8,
+            ),
+        ) {
+            let attrs: String = written
+                .iter()
+                .map(|(name, quote, value, space)| format!("{space}{name}{space}={quote}{value}{quote}"))
+                .collect();
+            let tag = format!("<t{attrs}/> a=\"after\"");
+            let want: Vec<(&str, &str)> =
+                written.iter().map(|(name, _, value, _)| (name.as_str(), value.as_str())).collect();
+            let read: Vec<(&str, &str)> = attributes(&tag["<t".len()..]).collect();
+            proptest::prop_assert_eq!(&read, &want, "{}", tag);
+            for name in ["a", "b", "ab", "aa", "bab"] {
+                proptest::prop_assert_eq!(
+                    exact_attribute(&tag, "t", name),
+                    want.iter().find(|(n, _)| *n == name).map(|(_, v)| *v),
+                    "{} in {}",
+                    name,
+                    tag
+                );
+            }
+        }
+
+        /// 任意文字都读得完，不 panic；读到的名字不为空，也不含空白、`=`、`>` 和引号。
+        #[test]
+        fn any_text_has_well_formed_attributes(
+            text in "(\\PC|[ \n<>'\"&=/ab]| a=\"|中=){0,40}",
+        ) {
+            for (name, _) in attributes(&text) {
+                proptest::prop_assert!(!name.is_empty(), "{}", text);
+                proptest::prop_assert!(
+                    !name.contains(|c: char| c.is_whitespace() || "=>\"'".contains(c)),
+                    "{:?} in {}",
+                    name,
+                    text
+                );
+            }
+            exact_attribute(&text, "a", "a");
+        }
     }
 }

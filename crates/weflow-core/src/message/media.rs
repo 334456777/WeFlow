@@ -151,7 +151,9 @@ pub(super) fn extract_file_app_message_meta_in(x: &MsgXml<'_>) -> Option<FileMet
     let raw_size = first(&["totallen", "datasize", "filesize"]);
     let mut raw_md5 = extract_xml_value(normalized, "md5");
     if raw_md5.is_empty() {
-        raw_md5 = extract_xml_attribute(normalized, "appattach", "md5");
+        raw_md5 = crate::xml::exact_attribute(normalized, "appattach", "md5")
+            .unwrap_or_default()
+            .to_string();
     }
     if raw_md5.is_empty() {
         raw_md5 = extract_loose_hex_md5(normalized).unwrap_or_default();
@@ -172,6 +174,19 @@ pub(super) fn extract_file_app_message_meta_in(x: &MsgXml<'_>) -> Option<FileMet
     })
 }
 
+/// `<location>` 的坐标（纬度，经度）的原文：`x`、`y` 属性，没有时为 `latitude`、`longitude`，都没有时为空。
+/// `x`、`y` 这样短的名字容易是别的属性名的结尾，所以按完整的名字读（#1557）。
+fn raw_coordinates(xml: &str) -> (&str, &str) {
+    let first = |names: [&str; 2]| {
+        names
+            .into_iter()
+            .filter_map(|name| crate::xml::exact_attribute(xml, "location", name))
+            .find(|value| !value.is_empty())
+            .unwrap_or_default()
+    };
+    (first(["x", "latitude"]), first(["y", "longitude"]))
+}
+
 /// 位置消息的（纬度，经度，地点名称，标签）。
 type LocationMeta = (Option<f64>, Option<f64>, Option<String>, Option<String>);
 
@@ -183,14 +198,7 @@ pub(super) fn extract_location_meta(content: &str, local_type: i64) -> Option<Lo
     }
     let n = normalize_app_message_content(content);
     let pick = |a: String, b: String| if !a.is_empty() { a } else { b };
-    let raw_lat = pick(
-        extract_xml_attribute(&n, "location", "x"),
-        extract_xml_attribute(&n, "location", "latitude"),
-    );
-    let raw_lng = pick(
-        extract_xml_attribute(&n, "location", "y"),
-        extract_xml_attribute(&n, "location", "longitude"),
-    );
+    let (raw_lat, raw_lng) = raw_coordinates(&n);
     let poiname = {
         let a = xml_attr_text(&n, "location", "poiname");
         if !a.is_empty() {
@@ -236,14 +244,7 @@ pub(super) fn location_text(content: &str) -> String {
         xml_attr_text(&n, "location", "label"),
         xml_text(&n, "label"),
     ]);
-    let lat = first(vec![
-        extract_xml_attribute(&n, "location", "x"),
-        extract_xml_attribute(&n, "location", "latitude"),
-    ]);
-    let lng = first(vec![
-        extract_xml_attribute(&n, "location", "y"),
-        extract_xml_attribute(&n, "location", "longitude"),
-    ]);
+    let (lat, lng) = raw_coordinates(&n);
     let mut parts: Vec<String> = Vec::new();
     if !poiname.is_empty() {
         parts.push(poiname.clone());
@@ -359,6 +360,45 @@ mod tests {
             let want = Some(name.to_lowercase());
             proptest::prop_assert_eq!(&normalize_image_dat_name_token(&format!("{dir}{name}{ending}")), &want);
             proptest::prop_assert_eq!(normalize_image_dat_name_token(&name.to_lowercase()), want);
+        }
+    }
+
+    /// 坐标按完整的属性名读：名字以 `x`、`y` 结尾的其他属性不算（#1557）。
+    #[test]
+    fn coordinates_are_read_by_whole_attribute_names() {
+        for xml in [
+            r#"<msg><location x="31.2" y="121.4" label="Bund" max="9" poicategory="8"/></msg>"#,
+            r#"<msg><location max="9" poicategory="8" label="Bund" y="121.4" x="31.2"/></msg>"#,
+            r#"<msg><location latitude="31.2" longitude="121.4" label="Bund" max="9" poicategory="8"/></msg>"#,
+        ] {
+            assert_eq!(
+                extract_location_meta(xml, 48),
+                Some((Some(31.2), Some(121.4), None, Some("Bund".into()))),
+                "{xml}"
+            );
+            assert_eq!(location_text(xml), "[位置] Bund (31.2,121.4)", "{xml}");
+        }
+        let nowhere = r#"<msg><location label="Bund" max="9" poicategory="8"/></msg>"#;
+        assert_eq!(
+            extract_location_meta(nowhere, 48),
+            Some((None, None, None, Some("Bund".into())))
+        );
+        assert_eq!(location_text(nowhere), "[位置] Bund");
+    }
+
+    /// 文件的 MD5 按完整的属性名读：缩略图的 `cdnthumbmd5` 不算（#1557）。
+    #[test]
+    fn the_file_md5_is_read_by_its_whole_attribute_name() {
+        let (file, thumb) = ("a".repeat(32), "b".repeat(32));
+        for attrs in [
+            format!(r#"md5="{file}" cdnthumbmd5="{thumb}""#),
+            format!(r#"cdnthumbmd5="{thumb}" md5="{file}""#),
+        ] {
+            let xml = format!(
+                "<msg><appmsg><title>f.pdf</title><type>6</type><appattach {attrs}/></appmsg></msg>"
+            );
+            let meta = extract_file_app_message_meta_in(&MsgXml::new(&xml)).unwrap();
+            assert_eq!(meta.file_md5.as_deref(), Some(file.as_str()), "{xml}");
         }
     }
 }
