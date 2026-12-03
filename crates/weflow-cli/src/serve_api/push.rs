@@ -196,8 +196,7 @@ impl Push {
                 highest = highest.max(id);
                 yield Ok(Bytes::from(body.as_bytes().to_vec()));
             }
-            let mut heartbeat = tokio::time::interval(status::heartbeat());
-            heartbeat.tick().await;
+            let mut heartbeat = status::heartbeats().await;
             loop {
                 tokio::select! {
                     events = next_events(&broker, &mut rx, &mut highest) => match events {
