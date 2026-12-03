@@ -17,6 +17,7 @@ use weflow_native::quote::{reply_text, QUOTE};
 
 use crate::message::appmsg::row_kept_in;
 use crate::message::emoji::percent_decode;
+use crate::message::media::raw_coordinates;
 use crate::message::system::{
     clean_system_message, extract_readable_system_message_text, parse_voip_message, pat_text,
 };
@@ -26,6 +27,7 @@ use crate::message::xml::{
     unescape_whole, xml_text,
 };
 use crate::message::{app_message_text_as, TextForm};
+use crate::sns::parse_float;
 use crate::xml::decode_entities;
 
 // ───────────────────────── 文字的辅助函数 ─────────────────────────
@@ -296,9 +298,10 @@ fn parsed_content(
     }
 }
 
-/// 像 JavaScript 的 `parseFloat` 一样读出开头的数字。
-fn parse_js_float(s: &str) -> Option<f64> {
-    crate::sns::parse_float(s)
+/// `<location>` 的（纬度，经度），像 JavaScript 的 `parseFloat` 一样读出开头的数字。
+fn coordinates(xml: &str) -> (Option<f64>, Option<f64>) {
+    let (lat, lng) = raw_coordinates(xml);
+    (parse_float(lat), parse_float(lng))
 }
 
 /// 回复所引用的内容和发送者 `(content, sender)`：即导出写在回复后面的预览（#1263）。

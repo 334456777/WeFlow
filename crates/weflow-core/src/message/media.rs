@@ -176,7 +176,7 @@ pub(super) fn extract_file_app_message_meta_in(x: &MsgXml<'_>) -> Option<FileMet
 
 /// `<location>` 的坐标（纬度，经度）的原文：`x`、`y` 属性，没有时为 `latitude`、`longitude`，都没有时为空。
 /// `x`、`y` 这样短的名字容易是别的属性名的结尾，所以按完整的名字读（#1557）。
-fn raw_coordinates(xml: &str) -> (&str, &str) {
+pub(crate) fn raw_coordinates(xml: &str) -> (&str, &str) {
     let first = |names: [&str; 2]| {
         names
             .into_iter()
