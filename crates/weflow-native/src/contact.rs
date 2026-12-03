@@ -691,6 +691,7 @@ mod tests {
     use crate::fixture::TestDir;
     use crate::sqlcipher::testutil::{encrypt_db, plain_db_with, KEY, SALT};
     use crate::sqlcipher::PageCipher;
+    use proptest::strategy::Strategy as _;
     use rusqlite::{params, Connection};
 
     /// `ext_buffer` 中保存的一个成员条目：字段 1 包着 `0x0a id 0x12 nick 0x18 0`。
@@ -1008,6 +1009,118 @@ mod tests {
         );
         assert!(acct.group_members("x@chatroom").unwrap().is_empty());
         assert!(acct.group_nicknames("x@chatroom").unwrap().is_empty());
+    }
+
+    /// `n` 的 protobuf varint。
+    fn varint(mut n: usize) -> Vec<u8> {
+        let mut out = Vec::new();
+        while n >= 0x80 {
+            out.push((n & 0x7f) as u8 | 0x80);
+            n >>= 7;
+        }
+        out.push(n as u8);
+        out
+    }
+
+    /// 一个 protobuf 字段：标签、长度和内容。
+    fn field(tag: u8, body: &[u8]) -> Vec<u8> {
+        [&[tag][..], &varint(body.len()), body].concat()
+    }
+
+    proptest::proptest! {
+        #![proptest_config(crate::property_cases(512))]
+
+        /// 任意成员列表写成的 `ext_buffer` 读出的正是每个成员的群昵称：没有群昵称、群昵称是空白的不在其中，
+        /// 同一个成员取第一次出现的，其余字段不影响。
+        #[test]
+        fn any_member_list_reads_back(
+            members in proptest::collection::vec(
+                (
+                    "[a-zA-Z][a-zA-Z0-9_.@-]{3,40}",
+                    // 最后一种的字节像另一个成员的条目
+                    proptest::option::of(
+                        "( ?[a-zA-Z0-9中文é🙂]{0,20} ?|[\u{1}\n]{0,3}[a-z]{0,4}|\n\u{6}wxid_z\u{12}\u{1}q)",
+                    ),
+                    proptest::bool::ANY,
+                    proptest::option::of(0..300_u32),
+                ),
+                0..6,
+            ),
+            head in proptest::bool::ANY,
+        ) {
+            let mut buf = if head { vec![0x08, 0x01] } else { Vec::new() };
+            let mut want = BTreeMap::new();
+            for (id, nick, repeated, flags) in &members {
+                let mut inner = field(0x0a, id.as_bytes());
+                if let Some(nick) = nick {
+                    inner.extend(field(0x12, nick.as_bytes()));
+                }
+                if let Some(flags) = flags {
+                    inner.push(0x18);
+                    inner.extend(varint(*flags as usize));
+                }
+                for _ in 0..1 + usize::from(*repeated) {
+                    buf.extend(field(0x0a, &inner));
+                }
+                let nick: String = nick.iter().flat_map(|n| n.chars()).filter(|c| !c.is_control()).collect();
+                if !nick.trim().is_empty() {
+                    want.entry(id.clone()).or_insert_with(|| nick.trim().to_string());
+                }
+            }
+            proptest::prop_assert_eq!(parse_group_nicknames(&buf), want, "{:?}", buf);
+        }
+
+        /// 任意字节都不会读出不像用户名的成员，也不会读出空的、有首尾空白或控制字符的群昵称。
+        #[test]
+        fn any_bytes_give_only_members_with_nicknames(
+            pieces in proptest::collection::vec(
+                proptest::prop_oneof![
+                    proptest::collection::vec(proptest::num::u8::ANY, 0..4),
+                    proptest::sample::select(&["\n", "\u{12}", "\u{6}wxid_a", "\u{d}room@chatroom", "\u{3}abc", "\u{80}"][..])
+                        .prop_map(|piece| piece.as_bytes().to_vec()),
+                ],
+                0..24,
+            ),
+        ) {
+            for (id, nick) in parse_group_nicknames(&pieces.concat()) {
+                proptest::prop_assert!(is_member_id(&id) && !id.contains("@chatroom"), "{:?}", id);
+                proptest::prop_assert!(!nick.is_empty() && nick.trim() == nick && !nick.contains(char::is_control), "{:?}", nick);
+            }
+        }
+
+        /// 任意数写成的 varint 读回的就是它，并指出后面从哪里开始；截断的读不出。
+        #[test]
+        fn any_varint_reads_back(
+            n in 0..1_usize << 35,
+            before in proptest::collection::vec(proptest::num::u8::ANY, 0..4),
+            after in proptest::collection::vec(proptest::num::u8::ANY, 0..4),
+        ) {
+            let bytes = varint(n);
+            let buf = [&before[..], &bytes, &after].concat();
+            proptest::prop_assert_eq!(read_varint(&buf, before.len()), Some((n, before.len() + bytes.len())));
+            proptest::prop_assert_eq!(read_varint(&bytes[..bytes.len() - 1], 0), None);
+        }
+
+        /// 任意用户名列表去重之后每个恰好一次，去掉空白和空的，先后是第一次出现的先后；再去重一次不变。
+        #[test]
+        fn any_usernames_are_listed_once(names in proptest::collection::vec(" ?[ab]{0,2} ?", 0..10)) {
+            let distinct = distinct_usernames(&names);
+            let first = |name: &str| names.iter().position(|n| n.trim() == name);
+            proptest::prop_assert!(distinct.windows(2).all(|w| first(&w[0]) < first(&w[1])), "{:?}", distinct);
+            for name in &names {
+                let name = name.trim();
+                proptest::prop_assert_eq!(distinct.iter().any(|d| d == name), !name.is_empty(), "{:?}", name);
+            }
+            proptest::prop_assert_eq!(distinct_usernames(&distinct), distinct);
+        }
+
+        /// 任意字节写成的十六进制读回的就是它，大写小写都一样。
+        #[test]
+        fn any_hex_reads_back(bytes in proptest::collection::vec(proptest::num::u8::ANY, 0..32)) {
+            let text = hex(&bytes);
+            proptest::prop_assert_eq!(decode_hex(&text), &bytes[..]);
+            proptest::prop_assert_eq!(decode_hex(&text.to_uppercase()), bytes);
+        }
     }
 
     #[test]

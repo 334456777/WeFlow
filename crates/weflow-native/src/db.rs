@@ -591,6 +591,35 @@ impl Account {
 
 #[cfg(test)]
 mod tests {
+    proptest::proptest! {
+        #![proptest_config(crate::property_cases(512))]
+
+        /// 任意两个 ID 是不是同一个账号与先后、大小写和首尾空白无关：自己和自己是，id 和它加上微信的目录后缀是，
+        /// 空的和谁都不是；同一个账号的两个 ID 长度相同，或者相差后缀的 5 个字符。
+        #[test]
+        fn any_two_ids_are_one_account_either_way(
+            a in "[a-c_é]{0,4}(_[a-c0-9]{4})?",
+            b in "[a-c_é]{0,4}(_[a-c0-9]{4})?",
+            suffix in "[0-9a-f]{4}",
+            space in "[ \n]{0,2}",
+        ) {
+            let same = super::same_identity;
+            proptest::prop_assert_eq!(same(&a, &b), same(&b, &a), "{} {}", a, b);
+            let loud = format!("{space}{}{space}", a.to_ascii_uppercase());
+            proptest::prop_assert_eq!(same(&loud, &b), same(&a, &b), "{} {}", a, b);
+            proptest::prop_assert_eq!(same(&a, &loud), !a.is_empty());
+            let folder = format!("{a}_{suffix}");
+            proptest::prop_assert_eq!(same(&a, &folder), !a.is_empty(), "{}", folder);
+            // 只有下划线隔开的才是目录后缀
+            let longer = format!("{a}x{suffix}");
+            proptest::prop_assert!(!same(&a, &longer), "{}", longer);
+            if same(&a, &b) {
+                proptest::prop_assert!(a == b || a.len().abs_diff(b.len()) == 5, "{} {}", a, b);
+                proptest::prop_assert!(a.starts_with(&b) || b.starts_with(&a), "{} {}", a, b);
+            }
+        }
+    }
+
     #[test]
     fn hex_is_lowercase_two_digits_per_byte() {
         assert_eq!(super::hex(&[]), "");

@@ -141,4 +141,43 @@ mod tests {
         assert!(is_official("gh_abc") && !is_official("wxid_gh_abc"));
         assert!(is_system_conversation("notifymessage") && !is_system_conversation("wxid_a"));
     }
+
+    proptest::proptest! {
+        #![proptest_config(crate::property_cases(256))]
+
+        /// 任意用户名的会话种类：大小写不同的自己还是自己，群、公众号和系统会话都不是私聊；会话是私聊的，
+        /// 除了微信自己的账号都可能是好友，不可能是好友的不论类型都不是好友，账号自己也不是。
+        /// 账号的 id 不以 `_` 加 4 个字符结尾：那样的会被当作带后缀的目录名（#1559）。
+        #[test]
+        fn any_username_is_of_one_kind_of_conversation(
+            own in "wxid_[a-z0-9]{3,8}",
+            name in "[a-z][a-z0-9-]{4,10}",
+            prefix in proptest::sample::select(&["", "wxid_", "gh_", "service_", "notifymessage", "qqmail"][..]),
+            suffix in proptest::sample::select(&["", "@chatroom", "@openim", "@kefu.openim"][..]),
+            local_type in 0..4_i64,
+        ) {
+            let username = format!("{prefix}{name}{suffix}");
+            proptest::prop_assume!(username != own && !is_system_conversation(&name));
+            let kind = session_kind(&username, &own);
+            let want = match (prefix, suffix) {
+                (_, "@chatroom") => SessionKind::Group,
+                ("" | "wxid_", "") if name != "weixin" && name != "filehelper" => SessionKind::Private,
+                _ => SessionKind::Service,
+            };
+            proptest::prop_assert_eq!(kind, want, "{}", username);
+            proptest::prop_assert_eq!(is_private_session(&username, &own), want == SessionKind::Private);
+            proptest::prop_assert_eq!(session_kind(&own.to_uppercase(), &own), SessionKind::Own);
+            if want == SessionKind::Private {
+                proptest::prop_assert_eq!(may_be_friend(&username), !NOT_FRIENDS.contains(&username.as_str()));
+            }
+            proptest::prop_assert_eq!(
+                is_friend(&username, local_type, &own),
+                local_type == 1 && may_be_friend(&username),
+                "{}", username
+            );
+            proptest::prop_assert!(!is_friend(&own, 1, &own));
+            let folder = format!("{own}_1a2b");
+            proptest::prop_assert!(!is_friend(&folder, 1, &own));
+        }
+    }
 }

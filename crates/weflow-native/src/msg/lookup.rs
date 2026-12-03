@@ -92,9 +92,53 @@ impl Account {
 
 #[cfg(test)]
 mod tests {
-    use crate::msg::tests::account;
+    use crate::msg::tests::{account, keyed_account};
     use crate::msg::tests::{texts, DAY, T0};
     use crate::msg::Order;
+    use crate::msg_row::MsgRow;
+
+    proptest::proptest! {
+        #![proptest_config(crate::property_cases(24))]
+
+        /// 任意一条消息按它的本地 ID（和发送时间）都找得到，找到的全是这个 ID 的消息，一条不少，后面的分片在前；
+        /// 按类型列出的两个方向都是全部消息，相同的键都按分片号升序，除此之外互为倒序。
+        #[test]
+        fn any_message_is_found_by_its_local_id(
+            shards in proptest::collection::vec(
+                proptest::collection::btree_map(1i64..9, (0i64..4, 0i64..4), 0..6),
+                1..=3,
+            ),
+        ) {
+            let shards: Vec<Vec<(i64, String, String)>> = shards
+                .iter()
+                .map(|rows| {
+                    rows.iter()
+                        .map(|(&id, &(seq, time))| (id, (seq * 1000).to_string(), (T0 + time).to_string()))
+                        .collect()
+                })
+                .collect();
+            let (_dir, acct) = keyed_account("any-local-id", &shards);
+            let every = acct.messages("wxid_bob", 0, 0).unwrap();
+            for id in 0..10 {
+                let mut want: Vec<MsgRow> = every.iter().filter(|r| r.local_id == id).cloned().collect();
+                want.sort_by_key(|r| std::cmp::Reverse(r.shard));
+                proptest::prop_assert_eq!(&acct.messages_by_local_id("wxid_bob", id, None).unwrap(), &want);
+                for time in 0..4 {
+                    let sent: Vec<MsgRow> =
+                        want.iter().filter(|r| r.create_time == Some(T0 + time)).cloned().collect();
+                    proptest::prop_assert_eq!(
+                        acct.messages_by_local_id("wxid_bob", id, Some(T0 + time)).unwrap(),
+                        sent
+                    );
+                }
+            }
+            let newest = acct.messages_by_type("wxid_bob", 1, Order::NewestFirst).unwrap();
+            proptest::prop_assert_eq!(&newest, &every);
+            let mut oldest = every;
+            oldest.sort_by_key(|r| (r.key(), r.shard));
+            proptest::prop_assert_eq!(acct.messages_by_type("wxid_bob", 1, Order::OldestFirst).unwrap(), oldest);
+        }
+    }
 
     #[test]
     fn lookups_by_type_and_id() {
@@ -151,7 +195,7 @@ mod tests {
     #[test]
     fn messages_by_type_follow_the_chat_order() {
         let row = |id: i64, seq: String, create: i64| (id, seq, create.to_string());
-        let (_dir, acct) = crate::msg::tests::keyed_account(
+        let (_dir, acct) = keyed_account(
             "by-type-order",
             &[
                 vec![

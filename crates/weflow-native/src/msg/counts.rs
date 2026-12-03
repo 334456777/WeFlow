@@ -158,7 +158,7 @@ mod tests {
     use crate::db::hex;
     use crate::fixture::TestDir;
     use crate::msg::table_name_for;
-    use crate::msg::tests::{account, shard, CIPHER, T0};
+    use crate::msg::tests::{account, keyed_account, shard, CIPHER, T0};
     use crate::sqlcipher::testutil::{
         encrypt_db, encrypt_page, encrypted_wal_header, plain_connection, plain_db_with,
         plain_image, push_wal_frame, KEY,
@@ -567,6 +567,47 @@ mod tests {
                 .unwrap(),
             json!({"wxid_bob": 5, "x": 0})
         );
+    }
+
+    proptest::proptest! {
+        #![proptest_config(crate::property_cases(24))]
+
+        /// 任意会话每天的消息数加起来是全部（有时间的）消息，每天的数是本地日期为这一天的消息数，
+        /// 列出的日期按先后排列、恰好是有消息的那些；消息总数把没有时间的也算在内。
+        #[test]
+        fn any_days_add_up_to_the_messages(
+            shards in proptest::collection::vec(
+                proptest::collection::vec(
+                    proptest::prop_oneof![
+                        3 => T0 - 400_000..T0 + 400_000,
+                        1 => 1..4_000_000_000_i64,
+                        1 => proptest::strategy::Just(0_i64),
+                    ],
+                    0..20,
+                ),
+                1..=3,
+            ),
+        ) {
+            let rows: Vec<Vec<(i64, String, String)>> = shards
+                .iter()
+                .map(|times| (1i64..).zip(times).map(|(id, t)| (id, "0".into(), t.to_string())).collect())
+                .collect();
+            let (_dir, acct) = keyed_account("any-days", &rows);
+            let sqlite = Connection::open_in_memory().unwrap();
+            let mut want: std::collections::BTreeMap<String, i64> = Default::default();
+            for time in shards.iter().flatten().filter(|t| **t > 0) {
+                let day: String = sqlite
+                    .query_row("select date(?1, 'unixepoch', 'localtime')", [time], |r| r.get(0))
+                    .unwrap();
+                *want.entry(day).or_default() += 1;
+            }
+            let days = want.keys().map(|d| json!(d)).collect::<Vec<_>>();
+            proptest::prop_assert_eq!(acct.message_dates("wxid_bob").unwrap(), Value::Array(days));
+            let counts: Map<String, Value> = want.into_iter().map(|(d, n)| (d, json!(n))).collect();
+            proptest::prop_assert_eq!(acct.session_message_date_counts("wxid_bob").unwrap(), Value::Object(counts));
+            let total: usize = shards.iter().map(Vec::len).sum();
+            proptest::prop_assert_eq!(usize::try_from(acct.message_count("wxid_bob").unwrap()).unwrap(), total);
+        }
     }
 
     #[test]

@@ -277,7 +277,7 @@ pub(super) fn format_forward_chat_record_content(content: &str) -> String {
 mod tests {
     use super::*;
     use crate::message::kind::convert_message_type_in;
-    use crate::message::xml::MsgXml;
+    use crate::message::xml::{samples, MsgXml};
 
     #[test]
     fn forward_chat_records() {
@@ -354,6 +354,190 @@ mod tests {
              <datalist count=\"{}\">{list}</datalist></recordinfo>]]></recorditem></appmsg></msg>",
             items.len()
         )
+    }
+
+    /// 性质测试用的聊天记录的一个条目：它的 `datatype`、发送者、文字、标题，和嵌套的聊天记录（标题和条目）。
+    #[derive(Clone, Debug)]
+    struct Said {
+        datatype: i64,
+        who: String,
+        text: String,
+        title: String,
+        nested: Option<(String, Vec<Said>)>,
+    }
+
+    /// 条目里的一段文字：整个记录可能放在 CDATA 里，所以没有 `]]`。
+    fn said_text() -> impl proptest::strategy::Strategy<Value = String> {
+        use proptest::prelude::*;
+        samples::text().prop_map(|t| t.replace("]]", "] ]"))
+    }
+
+    /// 嵌套至多三层的条目。
+    fn said() -> impl proptest::strategy::Strategy<Value = Said> {
+        use proptest::prelude::*;
+        let leaf = (
+            prop::sample::select(&[1_i64, 2, 3, 4, 5, 8, 19, 37, 99][..]),
+            "[a-z中文]{1,4}",
+            said_text(),
+            said_text(),
+        )
+            .prop_map(|(datatype, who, text, title)| Said {
+                datatype,
+                who,
+                text,
+                title,
+                nested: None,
+            });
+        leaf.prop_recursive(3, 12, 4, |inner| {
+            (
+                "[a-z中文]{1,4}",
+                said_text(),
+                said_text(),
+                said_text(),
+                prop::collection::vec(inner, 1..4),
+            )
+                .prop_map(|(who, text, title, own, items)| Said {
+                    datatype: 17,
+                    who,
+                    text,
+                    title,
+                    nested: Some((own, items)),
+                })
+        })
+    }
+
+    impl Said {
+        /// 条目的 `<dataitem>`，`dataid` 取自 `ids` 的下一个。
+        fn xml(&self, ids: &mut std::ops::RangeFrom<u32>) -> String {
+            let write = |tag: &str, text: &str| match text {
+                "" => String::new(),
+                _ => format!("<{tag}>{}</{tag}>", samples::Form::Named.write(text)),
+            };
+            let id = ids.next().unwrap();
+            let nested = self.nested.as_ref().map_or_else(String::new, |(title, items)| {
+                let items: String = items.iter().map(|i| i.xml(ids)).collect();
+                format!(
+                    "<recordxml><recordinfo>{}<datalist>{items}</datalist></recordinfo></recordxml>",
+                    write("title", title)
+                )
+            });
+            format!(
+                "<dataitem datatype=\"{}\" dataid=\"d{id}\">{nested}{}<sourcetime>2024-01-01 10:00</sourcetime>{}{}</dataitem>",
+                self.datatype,
+                write("sourcename", &self.who),
+                write("datadesc", &self.text),
+                write("datatitle", &self.title)
+            )
+        }
+
+        /// `record` 是否就是这个条目读出的结果。
+        fn is_read_as(&self, record: &ForwardRecord) -> bool {
+            let some = |t: &str| (!t.is_empty()).then(|| t.to_string());
+            // 嵌套的记录自己没有标题时用条目的（#1555）
+            let own = self.nested.as_ref().map_or("", |(title, _)| title.as_str());
+            let title = some(own).or_else(|| some(&self.title));
+            record.datatype == self.datatype
+                && record.sourcename == self.who
+                && record.sourcetime == "2024-01-01 10:00"
+                && record.datadesc == some(&self.text)
+                && record.datatitle == some(&self.title)
+                && record.chat_record_title == title
+                && record.chat_record_desc == some(&self.text)
+                && match (&self.nested, &record.chat_record_list) {
+                    (None, None) => true,
+                    (Some((_, items)), Some(list)) => all_read_as(items, list),
+                    _ => false,
+                }
+        }
+
+        /// 条目和其中嵌套的条目一共几个。
+        fn count(&self) -> usize {
+            1 + self
+                .nested
+                .iter()
+                .flat_map(|(_, items)| items)
+                .map(Said::count)
+                .sum::<usize>()
+        }
+    }
+
+    /// `records` 是否就是 `items` 按顺序读出的结果。
+    fn all_read_as(items: &[Said], records: &[ForwardRecord]) -> bool {
+        items.len() == records.len() && items.iter().zip(records).all(|(i, r)| i.is_read_as(r))
+    }
+
+    proptest::proptest! {
+        #![proptest_config(crate::property_cases(256))]
+
+        /// 任意聊天记录，不论嵌套几层、`<recordinfo>` 是原样写、放在 CDATA 里还是转义过，读出的正是写进去的条目，
+        /// 一条不多一条不少，顺序、发送者、文字和标题都相同；导出的文字第一行写记录的标题，每个条目再占一行。
+        #[test]
+        fn any_chat_record_reads_back(
+            items in proptest::collection::vec(said(), 1..5),
+            form in proptest::option::of(samples::form()),
+            title in said_text(),
+            title_form in samples::form(),
+        ) {
+            let mut ids = 0_u32..;
+            let list: String = items.iter().map(|i| i.xml(&mut ids)).collect();
+            let info = format!("<recordinfo><datalist>{list}</datalist></recordinfo>");
+            // 记录转义过时整条消息再解开一层，标题里的实体会解码两次（#1556）
+            let mut title = title;
+            let info = match form {
+                None => info,
+                Some(samples::Form::Cdata) => samples::Form::Cdata.write(&info),
+                Some(_) => {
+                    title = title.replace('&', "").trim().to_string();
+                    samples::Form::Named.write(&info)
+                }
+            };
+            let xml = format!(
+                "<msg><appmsg><title>{}</title><type>19</type><recorditem>{info}</recorditem></appmsg></msg>",
+                title_form.write(&title)
+            );
+            let records = parse_chat_history(&xml).unwrap_or_default();
+            proptest::prop_assert!(all_read_as(&items, &records), "{:#?}\n{:#?}\n{}", items, records, xml);
+            let text = format_forward_chat_record_content(&xml);
+            let lines: Vec<&str> = text.lines().collect();
+            proptest::prop_assert_eq!(lines.len(), 1 + items.iter().map(Said::count).sum::<usize>(), "{}", text);
+            let title = if title.is_empty() { "聊天记录" } else { &title };
+            proptest::prop_assert_eq!(lines[0], format!("[转发的聊天记录]{title}"));
+        }
+
+        /// 任意几个 `<recorditem>` 合起来的条目：`dataid` 相同的只算第一条，没有 `dataid` 的都算，顺序不变（#1171）。
+        #[test]
+        fn any_items_count_once_for_each_dataid(
+            parts in proptest::collection::vec(
+                proptest::collection::vec(proptest::option::of(0..6_u32), 1..5),
+                1..4,
+            ),
+        ) {
+            let mut seen = HashSet::new();
+            let mut want = Vec::new();
+            let mut n = 0;
+            let mut records = String::new();
+            for part in &parts {
+                let mut list = String::new();
+                for id in part {
+                    n += 1;
+                    let attrs = id.map_or(String::new(), |id| format!(" dataid=\"i{id}\""));
+                    list.push_str(&format!(
+                        "<dataitem datatype=\"1\"{attrs}><sourcename>Bob</sourcename><datadesc>{n}</datadesc></dataitem>"
+                    ));
+                    if id.is_none_or(|id| seen.insert(id)) {
+                        want.push(n.to_string());
+                    }
+                }
+                records.push_str(&format!("<recorditem>{list}</recorditem>"));
+            }
+            let xml = format!("<msg><appmsg><type>19</type>{records}</appmsg></msg>");
+            let got: Vec<String> = parse_chat_history(&xml)
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|r| r.datadesc)
+                .collect();
+            proptest::prop_assert_eq!(got, want, "{}", xml);
+        }
     }
 
     const BOB: &str = "<sourcename>Bob</sourcename><sourcetime>2024-01-01 10:00</sourcetime>";

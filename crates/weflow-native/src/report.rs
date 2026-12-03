@@ -1204,6 +1204,49 @@ mod tests {
         assert!(!a.mentions_me("<atuserlist>wxid_me"), "unterminated list");
     }
 
+    proptest::proptest! {
+        #![proptest_config(crate::property_cases(256))]
+
+        /// 任意消息的常用语：只有至少出现两次的，每条恰好一次，次数不减，次数相同的按第一次出现的先后，最多 `cap` 条。
+        #[test]
+        fn any_phrases_are_counted_and_ranked(
+            said in proptest::collection::vec(proptest::sample::select(&["a", "bb", "中", "d", "e"][..]), 0..24),
+            cap in 0..6_usize,
+        ) {
+            let Value::Array(listed) = phrase_list(&said, cap) else { unreachable!() };
+            let count = |p: &str| said.iter().filter(|t| **t == p).count();
+            let first = |p: &str| said.iter().position(|t| *t == p);
+            let mut want: Vec<&str> = ["a", "bb", "中", "d", "e"].into_iter().filter(|p| count(p) >= 2).collect();
+            want.sort_by_key(|p| (std::cmp::Reverse(count(p)), first(p)));
+            want.truncate(cap);
+            let want: Vec<Value> = want.into_iter().map(|p| json!({ "phrase": p, "count": count(p) })).collect();
+            proptest::prop_assert_eq!(listed, want);
+        }
+
+        /// 任意 @ 列表里有账号自己（写成裸 wxid 或账号目录名，大小写、空白和 `@` 不影响）或所有人时才算提到了自己，
+        /// 与列表的先后、放不放在 CDATA 里无关。
+        #[test]
+        fn any_mention_list_names_the_owner_or_does_not(
+            others in proptest::collection::vec("wxid_(x|me2|m)", 0..4),
+            me in proptest::option::of(proptest::sample::select(&["wxid_me", "WXID_ME", " @wxid_me", "notify@all", "wxid_me_ab12"][..])),
+            at in proptest::num::usize::ANY,
+            cdata in proptest::bool::ANY,
+        ) {
+            use std::sync::{LazyLock, Mutex};
+            // 只用账号的 wxid，所有用例共用一个账号
+            static ACCOUNT: LazyLock<Mutex<(TestDir, Account)>> = LazyLock::new(|| Mutex::new(account_for_mentions()));
+            let mut list = others;
+            if let Some(me) = me {
+                list.insert(at % (list.len() + 1), me.to_string());
+            }
+            let list = list.join(", ");
+            let list = if cdata { format!("<![CDATA[{list}]]>") } else { list };
+            let source = format!("<msgsource><atuserlist>{list}</atuserlist><silence>0</silence></msgsource>");
+            let account = ACCOUNT.lock().unwrap();
+            proptest::prop_assert_eq!(account.1.mentions_me(&source), me.is_some(), "{}", source);
+        }
+    }
+
     fn ids(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()
     }

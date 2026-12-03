@@ -351,6 +351,74 @@ mod tests {
         assert_eq!(bytes_to_text(&not_utf8), "abcdefghij");
     }
 
+    proptest::proptest! {
+        #![proptest_config(crate::property_cases(256))]
+
+        /// 任意文字不论原样存、压缩存（任意级别、写不写明大小）还是分成几帧压缩，读出的都是它；
+        /// 其中个别的无效字节只是被删掉。
+        #[test]
+        fn any_text_reads_back_however_it_is_stored(
+            text in "\\PC{0,200}",
+            repeat in 1..40_usize,
+            level in 1..6_i32,
+            declared in proptest::bool::ANY,
+            cut in proptest::num::usize::ANY,
+        ) {
+            // 文字自己的 U+FFFD 与无效字节分不开
+            let text = text.replace('\u{FFFD}', "").repeat(repeat);
+            proptest::prop_assert_eq!(&bytes_to_text(text.as_bytes()), &text);
+            let pack = |part: &[u8]| {
+                let mut e = zstd::stream::Encoder::new(Vec::new(), level).unwrap();
+                e.include_contentsize(declared).unwrap();
+                if declared {
+                    e.set_pledged_src_size(Some(part.len() as u64)).unwrap();
+                }
+                std::io::Write::write_all(&mut e, part).unwrap();
+                e.finish().unwrap()
+            };
+            let packed = pack(text.as_bytes());
+            proptest::prop_assert_eq!(&bytes_to_text(&packed), &text);
+            // 分帧的地方可以在一个字符的中间
+            let cut = cut % (text.len() + 1);
+            let frames = [pack(&text.as_bytes()[..cut]), pack(&text.as_bytes()[cut..])].concat();
+            proptest::prop_assert_eq!(&bytes_to_text(&frames), &text);
+            if text.chars().count() > 5 {
+                let at = text.char_indices().map(|(i, _)| i).nth(cut % 5).unwrap();
+                let damaged = [&text.as_bytes()[..at], b"\xff", &text.as_bytes()[at..]].concat();
+                proptest::prop_assert_eq!(&bytes_to_text(&damaged), &text);
+                proptest::prop_assert_eq!(&bytes_to_text(&pack(&damaged)), &text);
+            }
+        }
+
+        /// 任意字节都读得成文字，含有的可打印 ASCII 字符一个不少、顺序不变。
+        #[test]
+        fn any_bytes_keep_their_ascii(bytes in proptest::collection::vec(proptest::num::u8::ANY, 0..64)) {
+            proptest::prop_assume!(!bytes.starts_with(&ZSTD_MAGIC));
+            let ascii = |text: &str| text.chars().filter(char::is_ascii_graphic).collect::<String>();
+            let want: String = bytes.iter().filter(|b| b.is_ascii_graphic()).map(|&b| char::from(b)).collect();
+            proptest::prop_assert_eq!(ascii(&bytes_to_text(&bytes)), want);
+        }
+
+        /// 任意两行的先后由 `sort_seq`（没有时用毫秒的发送时间）、发送时间和本地 ID 决定，位置写成的游标里是同一个键。
+        #[test]
+        fn any_row_is_placed_by_its_key(
+            sort_seq in proptest::option::of(-2..3_i64),
+            create_time in proptest::option::of(proptest::num::i64::ANY),
+            local_id in proptest::num::i64::ANY,
+            shard in proptest::num::u32::ANY,
+        ) {
+            let row = MsgRow { local_id, sort_seq, create_time, shard, ..MsgRow::default() };
+            let time = create_time.unwrap_or(0);
+            let seq = match sort_seq {
+                None | Some(0) => time.saturating_mul(1000),
+                Some(seq) => seq,
+            };
+            proptest::prop_assert_eq!(row.key(), (seq, time, local_id));
+            let pos = row.pos();
+            proptest::prop_assert_eq!((pos.sort_seq, pos.create_time, pos.local_id, pos.shard), (seq, time, local_id, shard));
+        }
+    }
+
     #[test]
     fn rows_without_a_sort_seq_are_placed_by_their_send_time() {
         assert_eq!(sort_key(0, 10, 3), (10_000, 10, 3));
