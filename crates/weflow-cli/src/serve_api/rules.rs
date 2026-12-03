@@ -8,10 +8,6 @@ use Verb::*;
 /// 不能通过 HTTP 调用的命令。
 pub(super) const HIDDEN: &[&str] = &["serve"];
 
-/// 请求不能设置的参数：（命令，参数）。`db check --open` 在运行命令的电脑上打开浏览器，只由在那里的终端里要求；
-/// 网页自己打开回答里的链接（#1533）。
-pub(super) const TERMINAL_ONLY: &[(&str, &str)] = &[("db check", "open")];
-
 /// 报告服务进程自己持有的状态、而不是文件内容的命令：服务运行的原图自动下载钩子、见解引擎记下的次数，
 /// 以及服务遇到的未识别项。
 /// `serve` 自己回答这些命令（`OwnState`），因为在子进程中运行的命令只能报告它自己的状态，其中没有这些（#1264）。
@@ -244,26 +240,6 @@ mod tests {
                 leaves.iter().any(|l| l == command),
                 "{command} is no command"
             );
-        }
-    }
-
-    /// [`TERMINAL_ONLY`] 中的参数命令行都有，而请求里不能给。
-    #[test]
-    fn terminal_only_names_real_arguments() {
-        let mut root = crate::cli::Cli::command();
-        root.build();
-        let endpoints = Endpoints::new();
-        for (command, arg) in TERMINAL_ONLY {
-            let cmd = command.split(' ').fold(&root, |cmd, word| {
-                cmd.find_subcommand(word)
-                    .unwrap_or_else(|| panic!("{command} is no command"))
-            });
-            assert!(
-                cmd.get_arguments().any(|a| a.get_long() == Some(*arg)),
-                "{command} has no argument {arg}"
-            );
-            let params = &endpoints.0[*command].params;
-            assert!(params.iter().all(|p| p.name != *arg), "{command} {arg}");
         }
     }
 

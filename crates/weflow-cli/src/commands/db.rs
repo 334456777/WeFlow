@@ -47,12 +47,9 @@ pub(crate) enum DbSubcommand {
 #[derive(Args, Debug)]
 pub(crate) struct CheckArgs {
     /// Also write a report of what is not recognized, for a GitHub issue, and a link that opens a new issue filled in
-    /// with it. Nothing is sent
+    /// with it; in a terminal, then asks whether to open the link. Nothing is sent
     #[arg(long)]
     pub(crate) report: bool,
-    /// Open the link of --report in the default browser, for you to read and submit there
-    #[arg(long, requires = "report")]
-    open: bool,
 }
 
 /// 运行 `db` 中不是读取的子命令（`db scan`、`db check`、`db unrecognized`）；其余的由 `read_of` 作为读取运行。
@@ -67,23 +64,11 @@ pub(crate) fn handle_db(command: &DbCommand, hub: &ServiceHub) -> AppResult<Valu
     }
 }
 
-/// `db check`：要求了报告时附上报告，要求打开时在浏览器中打开它的链接。
+/// `db check`：要求了报告时附上报告。
 fn check(args: &CheckArgs, hub: &ServiceHub) -> AppResult<DbCheck> {
     let mut checked = hub.db_check()?;
     if args.report {
         checked.report = report_here(&checked.items, VERSION);
-    }
-    if let Some(report) = checked.report.as_ref().filter(|_| args.open) {
-        if let Err(err) = crate::browser::open(&report.url) {
-            weflow_core::output::warn(&format!(
-                "{}\n{}",
-                tr(
-                    "cannot open the browser; open the link of the report yourself",
-                    "打不开浏览器，请自己打开报告的链接",
-                ),
-                weflow_core::render::reason_line(&err.to_string())
-            ));
-        }
     }
     Ok(checked)
 }

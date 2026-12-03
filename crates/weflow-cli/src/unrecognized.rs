@@ -1,12 +1,15 @@
-//! 未识别项（#1533）：命令结束时的提示、给人看的报告，以及 `serve` 从它运行的命令取回命令遇到的未识别项。
+//! 未识别项（#1533）：命令结束时的提示、给人看的报告和要不要打开它的链接，
+//! 以及 `serve` 从它运行的命令取回命令遇到的未识别项。
 
 use serde_json::{json, Value};
 use weflow_core::colour::{Paint, Role};
 use weflow_core::contract::{UnrecognizedItem, UnrecognizedReport, UnrecognizedSummary};
+use weflow_core::error::AppResult;
 use weflow_core::locale::tr;
 use weflow_core::unrecognized::report::report_here;
 use weflow_core::unrecognized::Unrecognized;
 
+use crate::term::{ask_yes, can_ask};
 use crate::VERSION;
 
 /// 命令结束时的提示的事件名。带 `--json` 时事件里有命令遇到的全部未识别项，`serve` 用 [`items_of`] 读出它们。
@@ -79,9 +82,76 @@ pub(crate) fn report_text(report: &UnrecognizedReport, paint: Paint) -> String {
     out
 }
 
+/// 报告打印出来之后，在能向用户提问的终端上问要不要打开它的链接 `url`，同意时打开；
+/// 不能提问（在脚本里、stdin 或 stderr 被接走等）时什么也不做。
+pub(crate) fn offer_to_open(url: &str) {
+    if can_ask() {
+        open_if_agreed(url, ask_yes, crate::browser::open);
+    }
+}
+
+/// 用 `ask` 问要不要打开 `url`，同意时用 `open` 打开；读不到回答算不同意，打不开时说明要自己打开。
+fn open_if_agreed(
+    url: &str,
+    ask: impl FnOnce(&str) -> AppResult<bool>,
+    open: impl FnOnce(&str) -> std::io::Result<()>,
+) {
+    let question = tr(
+        "Open the link in your browser? [y/N] ",
+        "在浏览器里打开这个链接吗？[y/N] ",
+    );
+    if !ask(question).unwrap_or(false) {
+        return;
+    }
+    if let Err(err) = open(url) {
+        weflow_core::output::warn(&format!(
+            "{}\n{}",
+            tr(
+                "cannot open the browser; open the link of the report yourself",
+                "打不开浏览器，请自己打开报告的链接",
+            ),
+            weflow_core::render::reason_line(&err.to_string())
+        ));
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+
+    use weflow_core::error::AppError;
+
     use super::*;
+
+    /// 只有同意才打开，只打开一次，打开的就是报告的链接；问题里说明怎样回答，读不到回答算不同意。
+    #[test]
+    fn the_link_is_opened_only_on_a_yes() {
+        let opened = Cell::new(Vec::new());
+        let offer = |answer: AppResult<bool>| {
+            let mut asked = String::new();
+            open_if_agreed(
+                "https://example.com/new",
+                |question| {
+                    asked = question.to_string();
+                    answer
+                },
+                |url| {
+                    opened.set([opened.take(), vec![url.to_string()]].concat());
+                    Ok(())
+                },
+            );
+            asked
+        };
+        for refused in [
+            Ok(false),
+            Err(AppError::runtime("the terminal went away".to_string())),
+        ] {
+            assert!(offer(refused).contains("[y/N]"));
+            assert_eq!(opened.take(), Vec::<String>::new());
+        }
+        assert!(offer(Ok(true)).contains("[y/N]"));
+        assert_eq!(opened.take(), ["https://example.com/new"]);
+    }
 
     /// 只认提示的事件；别的行，包括只是提到事件名的，都不是。
     #[test]

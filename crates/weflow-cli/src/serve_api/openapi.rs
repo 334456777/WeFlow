@@ -273,7 +273,7 @@ fn operation(
     let mut parameters = Vec::new();
     let mut properties = Map::new();
     let mut required = Vec::new();
-    for arg in api_args(cmd, &name) {
+    for arg in api_args(cmd) {
         let param = param_of(arg);
         let mut schema = schema_of(arg, param.kind);
         let mut needed = arg.is_required_set();

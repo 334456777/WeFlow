@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use clap::{ArgAction, Command, CommandFactory};
 use serde_json::Value;
 
-use super::rules::{Rule, Verb, HIDDEN, METHODS, TERMINAL_ONLY};
+use super::rules::{Rule, Verb, HIDDEN, METHODS};
 
 /// 参数接受值的方式。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,7 +70,7 @@ fn collect(cmd: &Command, path: &mut Vec<String>, out: &mut BTreeMap<String, End
         let Some(rule) = METHODS.iter().find(|(p, _)| *p == key).map(|(_, r)| *r) else {
             return;
         };
-        let params = api_args(cmd, &key).map(param_of).collect();
+        let params = api_args(cmd).map(param_of).collect();
         out.insert(
             key,
             Endpoint {
@@ -88,25 +88,15 @@ fn collect(cmd: &Command, path: &mut Vec<String>, out: &mut BTreeMap<String, End
     }
 }
 
-/// 请求可以设置的、命令 `name`（它的定义是 `cmd`）的参数：不含全局参数、隐藏的参数、[`TERMINAL_ONLY`] 中的参数和
-/// clap 自带的 `--help`、`--version`。
-pub(super) fn api_args<'c>(
-    cmd: &'c Command,
-    name: &str,
-) -> impl Iterator<Item = &'c clap::Arg> + use<'c> {
-    let in_terminal: Vec<&'static str> = TERMINAL_ONLY
-        .iter()
-        .filter(|(command, _)| *command == name)
-        .map(|(_, arg)| *arg)
-        .collect();
-    cmd.get_arguments().filter(move |a| {
+/// 请求可以设置的命令参数：不含全局参数、隐藏的参数和 clap 自带的 `--help`、`--version`。
+pub(super) fn api_args(cmd: &Command) -> impl Iterator<Item = &clap::Arg> {
+    cmd.get_arguments().filter(|a| {
         // clap 自带的 `--help` 和 `--version`，而不是名为 `version` 的参数（`web use <VERSION>`）
         let built_in = matches!(
             a.get_action(),
             ArgAction::Help | ArgAction::HelpShort | ArgAction::HelpLong | ArgAction::Version
         );
-        let here = a.get_long().is_none_or(|long| !in_terminal.contains(&long));
-        here && !a.is_global_set() && !a.is_hide_set() && !built_in
+        !a.is_global_set() && !a.is_hide_set() && !built_in
     })
 }
 
