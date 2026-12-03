@@ -3,11 +3,12 @@
 use weflow_native::msg_row::MsgRow;
 use weflow_native::quote::QUOTE;
 
+use super::app::{parse_type49_message, Type49Info};
 use super::{
     attr_text, build_message_key, extract_sender_from_content, first_non_empty,
-    normalize_video_file_token, opt, parse_emoji_info, parse_js_float, parse_type49_message,
+    normalize_video_file_token, opt, parse_emoji_info, parse_js_float,
     parse_voice_duration_seconds, parsed_content, quote_of, resolve_is_send,
-    video_md5_from_content, video_token_in_packed, xml_attr, ChatMessage, SourceInfo, Type49Info,
+    video_md5_from_content, video_token_in_packed, xml_attr, ChatMessage, SourceInfo,
 };
 use crate::api::js_parse_int;
 use crate::message::appmsg::is_non_app_type;
