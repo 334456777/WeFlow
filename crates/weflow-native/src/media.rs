@@ -807,7 +807,7 @@ impl Account {
         });
         let mut rows: Newest<SessionRow> = Newest::new(page_end.unwrap_or(usize::MAX));
         for (sid, tables) in session_ids.iter().zip(self.message_tables_of(session_ids)?) {
-            for row in self.typed_before(&tables, kinds, None, (begin, end), 0, want)? {
+            for row in self.typed_before(&tables, kinds, None, (begin, end), None, want)? {
                 rows.push_keyed(
                     row.key(),
                     SessionRow {
@@ -1581,9 +1581,10 @@ mod tests {
                                 &format!("{sid}/{shard}/{local_id}"),
                             )
                             .of_type(local_type);
-                            // 少数行没有 sort_seq，其余的落在粗的网格上，让不同表的键相同
-                            match next(5) {
+                            // 少数行没有 sort_seq 或者是负数，其余的落在粗的网格上，让不同表的键相同
+                            match next(6) {
                                 0 => spec.with_sort_seq(0),
+                                1 => spec.with_sort_seq(next(3) - 3),
                                 _ => spec.with_sort_seq(create_time * 1000 + next(3)),
                             }
                         })

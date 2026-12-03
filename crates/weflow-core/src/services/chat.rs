@@ -816,7 +816,7 @@ impl ServiceHub {
                         &local_types,
                         from,
                         (q.begin, q.end),
-                        floor.unwrap_or(0),
+                        floor,
                         crate::num::count_i64(want),
                     )
                     .map_err(AppError::from_native)?;
@@ -1253,7 +1253,7 @@ impl ServiceHub {
         Ok(row.unwrap_or_else(|| json!({})))
     }
 
-    /// 从 `min_time` 起发送的一批消息，按聊天窗口的顺序从旧到新（游标的一次读取）。
+    /// 从 `min_time`（不大于 0 时不限）起发送的一批消息，按聊天窗口的顺序从旧到新（游标的一次读取）。
     ///
     /// # Errors
     ///

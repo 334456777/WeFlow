@@ -207,7 +207,7 @@ fn first_messages(wcdb: &Wcdb, session: &str, (begin, end): (i64, i64)) -> AppRe
 
 /// 双人报告中的一条消息。发送者（`sender_username`）只有第一次聊天的那一条才写，这里不写。
 fn dual_message(row: &MsgRow) -> DualMessage {
-    let create_ms = row.create_time.unwrap_or(0) * 1000;
+    let create_ms = row.create_time.unwrap_or(0).saturating_mul(1000);
     let (emoji_md5, emoji_cdn_url) = if row.local_type == STICKER_TYPE {
         emoji_of(&row.content)
     } else {
@@ -483,6 +483,19 @@ mod tests {
         for md5 in ["0123456789abcdef", "0a1b2c", "../x", ""] {
             let xml = format!(r#"<msg><emoji md5="{md5}" cdnurl="http://e/a'b"/></msg>"#);
             assert_eq!(emoji_of(&xml), (None, Some("http://e/a'b".into())), "{xml}");
+        }
+    }
+
+    /// 损坏的发送时间换算成毫秒放不下：饱和到它所在的一端，时间的文字为空（#1599）。
+    #[test]
+    fn a_send_time_that_does_not_fit_in_milliseconds_is_the_nearest_that_does() {
+        for (time, ms) in [(i64::MAX, i64::MAX), (i64::MIN, i64::MIN), (-7, -7000)] {
+            let message = dual_message(&MsgRow {
+                create_time: Some(time),
+                ..MsgRow::default()
+            });
+            assert_eq!(message.create_time, ms);
+            assert_eq!(message.create_time_str.is_empty(), time != -7, "{time}");
         }
     }
 

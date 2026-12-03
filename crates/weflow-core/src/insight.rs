@@ -164,7 +164,7 @@ fn format_message_timestamp(create_time: i64) -> String {
     let ms = if create_time > 1_000_000_000_000 {
         create_time
     } else {
-        create_time * 1000
+        create_time.saturating_mul(1000)
     };
     match Local.timestamp_millis_opt(ms).single() {
         Some(d) => format!(
@@ -303,6 +303,15 @@ mod tests {
         ] {
             assert_eq!(normalize_insight_text(text), normalized, "{text:?}");
         }
+    }
+
+    /// 超出范围的时间没有文字，换算成毫秒放不下的也一样（#1599）。
+    #[test]
+    fn a_message_time_out_of_range_has_no_text() {
+        for time in [i64::MIN, i64::MIN / 1000, i64::MAX] {
+            assert_eq!(format_message_timestamp(time), "", "{time}");
+        }
+        assert!(format_message_timestamp(-7).starts_with("19"));
     }
 
     proptest::proptest! {

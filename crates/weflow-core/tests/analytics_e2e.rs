@@ -179,6 +179,38 @@ fn messages_after_now_are_counted_one_by_one() {
     assert!(earlier.is_empty(), "{earlier:?}");
 }
 
+/// 发送时间为负的消息不计入统计：数据库层的统计不数它们，逐批读出再数时同样不数（#1599）。
+#[test]
+fn messages_before_the_epoch_are_not_counted_one_by_one_either() {
+    use weflow_native::fixture::{MsgSpec, SessionSpec, T0};
+    let (_root, hub, _f) = common::custom_hub("an-before-epoch", |f| {
+        f.session_db(&[SessionSpec {
+            username: "wxid_bob",
+            last_timestamp: T0,
+            last_msg_type: 1,
+            ..Default::default()
+        }]);
+        f.message_shard(
+            0,
+            &[(
+                "wxid_bob",
+                vec![
+                    MsgSpec::text(1, "wxid_bob", -3600, "hello"),
+                    MsgSpec::text(2, "wxid_me", -60, "hi").with_sort_seq(T0 * 1000),
+                ],
+            )],
+        );
+    });
+    let overall = hub.analytics_overall_statistics().unwrap();
+    assert_eq!(
+        (overall.total_messages, overall.active_days),
+        (0, 0),
+        "{overall:?}"
+    );
+    assert_eq!(overall.first_message_time, None);
+    assert!(hub.analytics_contact_rankings(10, 0, 0).unwrap().is_empty());
+}
+
 #[test]
 fn exclusion_list_roundtrip_and_candidates() {
     let (root, hub) = common::mock_hub("an-exclude");

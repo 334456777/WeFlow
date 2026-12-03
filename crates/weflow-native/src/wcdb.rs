@@ -223,7 +223,7 @@ impl Wcdb {
         local_types: &[i64],
         before: Option<(crate::msg::MsgPos, crate::msg::Ties)>,
         range: (i64, i64),
-        floor: i64,
+        floor: Option<i64>,
         limit: i64,
     ) -> Result<Vec<MsgRow>> {
         self.account()?
