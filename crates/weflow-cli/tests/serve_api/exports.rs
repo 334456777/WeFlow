@@ -430,6 +430,155 @@ fn a_messages_zip_is_not_written_under_another_files_name() {
     assert!(!root.join("serve").exists());
 }
 
+/// 导出的结果写明没有读出来的、没有写出的和没有头像的各有多少（#1534）：终端、`--json` 和列表的导出。
+#[test]
+fn exports_say_what_was_not_written_in_full() {
+    use weflow_native::fixture::{MsgSpec, T0};
+    let root = temp_root("export-losses");
+    let home = account_home_with(&root, |f| {
+        let reply = "<msg><appmsg><title>yes</title><type>57</type><refermsg><type>1</type>\
+                     <content>hello</content><svrid>1</svrid></refermsg></appmsg></msg>";
+        f.message_shard(
+            0,
+            &[(
+                "wxid_bob",
+                vec![
+                    MsgSpec::text(1, "wxid_bob", T0, "hello"),
+                    MsgSpec::text(2, "wxid_bob", T0 + 1, "words").of_type(3),
+                    MsgSpec::text(3, "wxid_bob", T0 + 2, reply).of_type((57 << 32) | 49),
+                ],
+            )],
+        );
+        f.message_shard(1, &[]);
+    });
+    let out = root.join("out");
+    let path = |name: &str| out.join(name).to_str().unwrap().to_string();
+    let messages = |flags: &[&str], format: &str, name: &str| {
+        let mut args: Vec<&str> = flags.to_vec();
+        let out = path(name);
+        args.extend([
+            "export", "messages", "wxid_bob", "--format", format, "--out", &out,
+        ]);
+        let (exit, stdout, stderr) = run_cli(&home, &args);
+        assert_eq!(exit, 0, "{stderr}");
+        stdout
+    };
+    let data = |stdout: &str| -> Value {
+        let answer: Value = serde_json::from_str(stdout).unwrap();
+        answer["data"].clone()
+    };
+    let weclone = data(&messages(&["--json"], "weclone", "a.csv"));
+    assert_eq!(
+        (&weclone["count"], &weclone["unparsed"], &weclone["leftOut"]),
+        (&json!(3), &json!(1), &json!(1)),
+        "{weclone}"
+    );
+    let excel = data(&messages(&["--json"], "excel", "a.xlsx"));
+    assert_eq!(
+        (&excel["unparsed"], &excel["truncated"], &excel["leftOut"]),
+        (&json!(1), &json!(0), &Value::Null),
+        "{excel}"
+    );
+    let text = messages(&[], "txt", "a.txt");
+    assert!(
+        text.contains("unparsed") && text.contains("count"),
+        "{text}"
+    );
+    let several = data(&messages(&["--json"], "txt,weclone", "several"));
+    let files = several["files"].as_array().unwrap();
+    assert_eq!(
+        files.iter().map(|f| &f["leftOut"]).collect::<Vec<_>>(),
+        [&Value::Null, &json!(1)],
+        "{several}"
+    );
+
+    let list = |args: &[&str]| {
+        let (exit, stdout, stderr) = run_cli(&home, &[&["--json"][..], args].concat());
+        assert_eq!(exit, 0, "{stderr}");
+        data(&stdout)
+    };
+    let sessions = list(&[
+        "export",
+        "sessions",
+        "--format",
+        "html",
+        "--media",
+        "avatar",
+        "--no-avatar-download",
+        "--out",
+        &path("sessions"),
+        "--zip",
+    ]);
+    let count = sessions["count"].as_u64().unwrap();
+    assert!(count >= 3, "{sessions}");
+    assert_eq!(
+        sessions["avatars"],
+        json!({ "requested": count, "exported": 0, "missing": count })
+    );
+    let contacts = list(&[
+        "export",
+        "contacts",
+        "--format",
+        "excel",
+        "--out",
+        &path("contacts"),
+    ]);
+    assert_eq!(contacts["truncated"], 0, "{contacts}");
+    assert!(contacts["count"].as_u64().unwrap() > 3 && contacts.get("avatars").is_none());
+    let footprint = list(&[
+        "export",
+        "footprint",
+        "--format",
+        "csv",
+        "--out",
+        &path("fp"),
+    ]);
+    let lines = std::fs::read_to_string(out.join("fp").join("footprint.csv")).unwrap();
+    assert_eq!(
+        footprint["count"].as_u64().unwrap() as usize,
+        lines.lines().count() - 1,
+        "{footprint}"
+    );
+}
+
+/// 读不出联系人时导出的作业失败，说明原因，不留下文件（#1534）。
+#[test]
+fn an_export_job_that_cannot_read_the_contacts_fails_with_the_reason() {
+    let root = temp_root("export-job-fails");
+    let home = account_home_with(&root, |f| {
+        // 除第一页外每一页的校验都失败
+        let path = f.db_storage().join("contact/contact.db");
+        let mut bytes = std::fs::read(&path).unwrap();
+        for page in bytes
+            .chunks_mut(weflow_native::sqlcipher::PAGE_SIZE)
+            .skip(1)
+        {
+            page[100] ^= 0xff;
+        }
+        std::fs::write(&path, bytes).unwrap();
+    });
+    let server = start(&home, &["--api-token", TOKEN]);
+    let auth = format!("Bearer {TOKEN}");
+    let out = root.join("out").join("bob.html");
+    let body = json!({ "session-id": "wxid_bob", "format": "html", "out": out }).to_string();
+    let r = server.request(
+        "POST",
+        "/export/messages",
+        &[("Authorization", &auth), ("Prefer", "respond-async")],
+        &body,
+    );
+    assert_eq!(r.status, 202, "{}", r.body);
+    let id = r.json()["data"]["id"].as_str().unwrap().to_string();
+    // 事件流在作业结束后结束
+    server.call("GET", &format!("/jobs/{id}/events"), "");
+    let job = server.call("GET", &format!("/jobs/{id}"), "").json()["data"].clone();
+    assert_eq!(job["status"], "failed", "{job}");
+    let error = &job["result"]["error"];
+    assert_eq!(error["code"], "native_error", "{job}");
+    assert!(!error["message"].as_str().unwrap().is_empty(), "{job}");
+    assert!(!out.exists());
+}
+
 /// `--format ""` 表示默认的格式 txt，命令行上和经 `serve` 时都一样。
 #[test]
 fn an_empty_message_format_exports_txt() {
