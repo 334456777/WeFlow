@@ -1,60 +1,40 @@
-//! 最近处理过的消息，推送据此不重复推送。
+//! 处理过、以后还会读到的消息，推送据此不重复推送（#1616）。
 
 use std::collections::HashMap;
-use std::time::Instant;
 
-use super::RECENT_TTL;
-
-/// 每个会话最近记下的消息键（或消息 ID）和记下的时间，[`RECENT_TTL`] 之后不算。
+/// 每个会话记下的消息键（或消息 ID），以及那条消息的时间（Unix 秒）。
+///
+/// 记录不因为记下得久而过期：会话最后的消息每一轮都会读到，两轮之间也可能隔很久（系统休眠）。
+/// 再也读不到一条消息时才忘掉它（[`forget_before`](Self::forget_before)），所以每个会话只留着最后一小段时间的记录。
 #[derive(Debug, Default)]
-pub(super) struct Recent(HashMap<String, HashMap<String, Instant>>);
+pub(super) struct Recent(HashMap<String, HashMap<String, i64>>);
 
 impl Recent {
-    /// 记下会话 `session` 的 `key`，从现在起计时。
-    pub(super) fn remember(&mut self, session: &str, key: &str) {
-        let now = Instant::now();
-        match self.0.get_mut(session) {
-            Some(keys) => {
-                keys.insert(key.to_string(), now);
-            }
-            None => {
-                let keys = HashMap::from([(key.to_string(), now)]);
-                self.0.insert(session.to_string(), keys);
-            }
+    /// 记下会话 `session` 的 `key`，它的消息的时间是 `at`。
+    pub(super) fn remember(&mut self, session: &str, key: &str, at: i64) {
+        if let Some(known) = self.0.get_mut(session).and_then(|keys| keys.get_mut(key)) {
+            *known = at;
+            return;
         }
+        let keys = self.0.entry(session.to_string()).or_default();
+        keys.insert(key.to_string(), at);
     }
 
-    /// 会话 `session` 的 `key` 是否在 [`RECENT_TTL`] 内记下过。
-    pub(super) fn has(&self, session: &str, key: &str) -> bool {
-        self.0
-            .get(session)
-            .and_then(|keys| keys.get(key))
-            .is_some_and(|at| at.elapsed() < RECENT_TTL)
+    /// 会话 `session` 的 `key` 的消息的时间；没有记下时为 `None`。
+    pub(super) fn time_of(&self, session: &str, key: &str) -> Option<i64> {
+        self.0.get(session)?.get(key).copied()
     }
 
-    /// 删掉早于 [`RECENT_TTL`] 的条目；每轮做一次，[`has`](Self::has) 本来就不看它们。
-    pub(super) fn prune(&mut self) {
-        let now = Instant::now();
-        self.0.retain(|_, keys| {
-            keys.retain(|_, at| now.duration_since(*at) <= RECENT_TTL);
+    /// 忘掉每个会话 `id` 早于 `since(id)`（不小于 0）的记录。没有时间或时间为负的消息按 0 算：只在从 0 读起时读得到。
+    pub(super) fn forget_before(&mut self, since: impl Fn(&str) -> i64) {
+        self.0.retain(|session, keys| {
+            let since = since(session);
+            keys.retain(|_, at| (*at).max(0) >= since);
             !keys.is_empty()
         });
     }
 
-    /// 会话 `session` 读不出来时，没过期的条目从现在起重新计时：读出来时还认得读不出来之前处理过的消息，
-    /// 不论隔了多久。
-    pub(super) fn keep(&mut self, session: &str) {
-        if let Some(keys) = self.0.get_mut(session) {
-            renew(keys);
-        }
-    }
-
-    /// 对每个会话做 [`keep`](Self::keep)。
-    pub(super) fn keep_all(&mut self) {
-        self.0.values_mut().for_each(renew);
-    }
-
-    /// 记下的会话和键，不论有没有过期。
+    /// 记下的会话和键。
     #[cfg(test)]
     pub(super) fn keys(&self) -> Vec<(&str, &str)> {
         self.0
@@ -62,70 +42,32 @@ impl Recent {
             .flat_map(|(session, keys)| keys.keys().map(|k| (session.as_str(), k.as_str())))
             .collect()
     }
-
-    /// 如同每个条目都早 `by` 记下；刚开机、没有那么早的 [`Instant`] 时返回 `false`。
-    #[cfg(test)]
-    pub(super) fn age(&mut self, by: std::time::Duration) -> bool {
-        for at in self.0.values_mut().flat_map(HashMap::values_mut) {
-            let Some(earlier) = at.checked_sub(by) else {
-                return false;
-            };
-            *at = earlier;
-        }
-        true
-    }
-}
-
-/// `keys` 中没过期的条目从现在起重新计时。
-fn renew(keys: &mut HashMap<String, Instant>) {
-    let now = Instant::now();
-    for at in keys.values_mut() {
-        if now.duration_since(*at) < RECENT_TTL {
-            *at = now;
-        }
-    }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
     use super::*;
 
+    /// 记录一直留着，直到它的消息早于所在会话的起点；起点为 0 时全部留着。
     #[test]
-    fn remembered_keys_expire_before_the_pass_prunes_them() {
+    fn a_key_is_known_until_its_message_is_before_the_start() {
         let mut recent = Recent::default();
-        recent.remember("a", "old");
-        let expired = recent.age(RECENT_TTL + Duration::from_secs(1));
-        recent.remember("a", "new");
-        assert!(recent.has("a", "new"));
-        assert!(!recent.has("a", "missing") && !recent.has("b", "new"));
-        if expired {
-            assert!(!recent.has("a", "old"));
-            recent.prune();
-            assert_eq!(recent.keys(), [("a", "new")]);
+        for (session, key, at) in [("a", "old", 99), ("a", "new", 100), ("b", "none", -1)] {
+            recent.remember(session, key, at);
         }
-    }
+        recent.forget_before(|_| 0);
+        assert_eq!(recent.keys().len(), 3);
+        assert_eq!(recent.time_of("a", "old"), Some(99));
+        assert_eq!(recent.time_of("b", "new"), None);
 
-    /// 重新计时的条目过了原来的期限仍然认得；已经过期的不会重新算数。
-    #[test]
-    fn kept_keys_outlive_their_time() {
-        let mut recent = Recent::default();
-        recent.remember("a", "1");
-        recent.remember("b", "1");
-        if !recent.age(RECENT_TTL - Duration::from_secs(30)) {
-            return;
-        }
-        let young = |recent: &Recent, session: &str| {
-            recent.0[session]["1"].elapsed() < RECENT_TTL - Duration::from_secs(60)
-        };
-        recent.keep("a");
-        assert!(young(&recent, "a") && !young(&recent, "b"));
-        recent.keep_all();
-        assert!(young(&recent, "b"));
-        if recent.age(RECENT_TTL) {
-            recent.keep_all();
-            assert!(!recent.has("a", "1") && !recent.has("b", "1"));
-        }
+        recent.remember("a", "old", 98);
+        assert_eq!(recent.time_of("a", "old"), Some(98));
+        recent.forget_before(|id| if id == "a" { 99 } else { 0 });
+        assert_eq!(recent.time_of("a", "old"), None);
+        assert_eq!(recent.time_of("a", "new"), Some(100));
+        assert_eq!(recent.time_of("b", "none"), Some(-1));
+
+        recent.forget_before(|_| 101);
+        assert!(recent.keys().is_empty());
     }
 }

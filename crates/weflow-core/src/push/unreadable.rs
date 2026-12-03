@@ -4,123 +4,13 @@
 use std::time::Duration;
 
 use serde_json::json;
-use weflow_native::fixture::{ContactSpec, Fixture, MsgSpec, SessionSpec, TestDir};
+use weflow_native::fixture::{ContactSpec, MsgSpec};
 
+use super::world::{recall, text, write, World, BOB, CAROL, ME, MESSAGES, SESSIONS};
 use super::*;
 use crate::output::captured;
 
-const ME: &str = "wxid_me_ab12";
-const BOB: &str = "wxid_bob";
-const CAROL: &str = "wxid_carol";
-/// 会话都在的消息库。
-const MESSAGES: &str = "message/message_0.db";
-const SESSIONS: &str = "session/session.db";
-
-/// 合成账号和推送它的引擎。
-struct World {
-    engine: PushEngine,
-    fixture: Fixture,
-    _root: TestDir,
-}
-
-impl World {
-    /// 写有 `chats`（会话、未读数、消息）的账号，引擎以它为基线；配置由 `tweak` 修改。
-    fn new(
-        tag: &str,
-        chats: &[(&'static str, i64, Vec<MsgSpec>)],
-        tweak: impl FnOnce(&mut crate::config::ConfigStore),
-    ) -> Self {
-        let root = TestDir::new(&format!("weflow-push-unreadable-{tag}"));
-        let fixture = Fixture::new(&root.path().join("data"), ME);
-        fixture.contact_db(
-            &[
-                ContactSpec::new(ME, 1, "Me"),
-                ContactSpec::new(BOB, 1, "Bob"),
-                ContactSpec::new(CAROL, 1, "Carol"),
-            ],
-            &[],
-        );
-        write(&fixture, chats);
-        let ctx = crate::config::AppContext {
-            home_dir: root.path().join("home"),
-            config_path: root.path().join("home/config.json"),
-            version: "test".into(),
-        };
-        std::fs::create_dir_all(&ctx.home_dir).unwrap();
-        let mut config = crate::config::ConfigStore::default();
-        let profile = config.profiles.get_mut("default").unwrap();
-        profile.db_path = Some(fixture.account_dir.to_string_lossy().to_string());
-        profile.decrypt_key = Some(fixture.key_hex());
-        profile.wxid = Some(ME.into());
-        tweak(&mut config);
-        let mut engine = PushEngine::new(ServiceHub::new(ctx, config));
-        captured::start();
-        assert!(engine.bootstrap());
-        Self {
-            engine,
-            fixture,
-            _root: root,
-        }
-    }
-
-    /// 弄坏 `rel` 处除第一页以外的每一页，返回原来的内容。
-    fn damage(&self, rel: &str) -> Vec<u8> {
-        self.fixture.damage(rel, |page| page > 1)
-    }
-
-    fn restore(&self, rel: &str, whole: &[u8]) {
-        self.fixture.overwrite(rel, whole);
-    }
-
-    /// 一轮推送的内容。
-    fn round(&mut self) -> Vec<String> {
-        let pushed = self.engine.flush(true);
-        let contents = pushed.iter().map(|p| p["content"].as_str().unwrap());
-        contents.map(str::to_string).collect()
-    }
-
-    /// 如同引擎记下的都过去了 `by`；刚开机、没有那么早的 [`Instant`] 时返回 `false`。
-    fn age(&mut self, by: Duration) -> bool {
-        let e = &mut self.engine;
-        let mut aged = e.seen.age(by) && e.recent.age(by) && e.recently_revoked.age(by);
-        for pending in e.pending.values_mut() {
-            aged &= pending.age(by);
-        }
-        aged
-    }
-}
-
-/// 写入会话列表和各会话的消息。
-fn write(f: &Fixture, chats: &[(&'static str, i64, Vec<MsgSpec>)]) {
-    let sessions: Vec<SessionSpec<'_>> = chats
-        .iter()
-        .map(|(id, unread, messages)| SessionSpec {
-            username: id,
-            summary: messages.last().map_or("", |m| m.content.as_str()),
-            last_timestamp: messages.iter().map(|m| m.create_time).max().unwrap_or(0),
-            unread: *unread,
-            last_msg_type: messages.last().map_or(1, |m| m.local_type),
-            ..Default::default()
-        })
-        .collect();
-    f.session_db(&sessions);
-    let messages: Vec<_> = chats.iter().map(|chat| (chat.0, chat.2.clone())).collect();
-    f.message_shard(0, &messages);
-}
-
-fn text(id: i64, sender: &'static str, at: i64, content: &str) -> MsgSpec {
-    MsgSpec::text(id, sender, at, content)
-}
-
-/// Bob 撤回了服务器 ID 为 `server_id` 的消息的提示。
-fn recall(id: i64, at: i64, server_id: i64) -> MsgSpec {
-    let xml = format!(
-        "<sysmsg type=\"revokemsg\"><revokemsg><newmsgid>{server_id}</newmsgid></revokemsg></sysmsg>"
-    );
-    text(id, BOB, at, &xml).of_type(10002)
-}
-
-/// 读不出来的时间比去重记录保留的长，读出来之后也不推送之前处理过的：推送过的消息和撤回、推送开始前就有的消息都一样，
+/// 读不出来的时间再长，读出来之后也不推送之前处理过的：推送过的消息和撤回、推送开始前就有的消息都一样，
 /// 会话列表读不出来时也一样。
 #[test]
 fn what_was_pushed_before_a_long_failure_is_not_pushed_again() {
@@ -148,7 +38,7 @@ fn what_was_pushed_before_a_long_failure_is_not_pushed_again() {
         let whole = world.damage(rel);
         for _ in 0..4 {
             assert!(world.round().is_empty(), "{rel}");
-            if !world.age(RECENT_TTL / 2) {
+            if !world.age(Duration::from_secs(5 * 60)) {
                 return;
             }
         }
@@ -165,10 +55,9 @@ fn a_recall_missed_long_ago_is_still_found() {
     let now = chrono::Utc::now().timestamp();
     let last = text(99, BOB, now - 10, "last");
     let mut world = World::new("recall-long", &[(BOB, 2, vec![last.clone()])], |_| {});
-    let notices =
-        (1..=60).map(|i| text(i, BOB, now - 1_000 + i, "你们已经是好友了").of_type(10000));
+    let notices = (1..=60).map(|i| text(i, BOB, now - 100 + i, "你们已经是好友了").of_type(10000));
     let mut messages: Vec<MsgSpec> = notices.collect();
-    messages.push(recall(70, now - 900, 9_999));
+    messages.push(recall(70, now - 30, 9_999));
     messages.push(last);
     write(&world.fixture, &[(BOB, 1, messages)]);
     let whole = world.damage(MESSAGES);
@@ -236,6 +125,36 @@ fn a_recall_waits_a_minute_for_the_message_it_recalls() {
     }
 }
 
+/// 一次撤回等被撤回的消息读出来的期间，每一轮都从它扫描起：在它之后推送过的撤回不再推送，哪怕会话又往后走了很久。
+#[test]
+fn a_recall_pushed_while_an_earlier_one_waits_is_pushed_once() {
+    let start = 1_700_000_000;
+    let original = text(1, BOB, start, &"x".repeat(60_000));
+    let recalled = original.server_id;
+    let mut all = vec![original, text(2, BOB, start + 130, "old")];
+    let mut world = World::new("recall-behind", &[(BOB, 0, all.clone())], |_| {});
+    assert!(world.round().is_empty());
+    let mut arrive = |world: &mut World, messages: &[MsgSpec]| {
+        all.extend_from_slice(messages);
+        write(&world.fixture, &[(BOB, 0, all.clone())]);
+        // 这些页放着原文的后半截，只有读这一条消息时才读
+        world
+            .fixture
+            .damage(MESSAGES, |page| (15..18).contains(&page))
+    };
+    let notice = text(4, BOB, start + 161, "\"Bob\" 撤回了一条消息").of_type(10000);
+    arrive(&mut world, &[recall(3, start + 160, recalled), notice]);
+    assert_eq!(world.round(), ["对方撤回了一条消息"]);
+    let whole = arrive(&mut world, &[text(5, BOB, start + 1_000, "later")]);
+    assert_eq!(world.round(), ["later"]);
+    for _ in 0..2 {
+        assert!(world.round().is_empty());
+    }
+    world.restore(MESSAGES, &whole);
+    assert_eq!(world.round().len(), 1);
+    assert!(world.round().is_empty());
+}
+
 /// 读不出来时的警告：同一个原因在几轮、几个会话中只提示一次，读出来之后再出现才再提示；
 /// 不推送的会话不提示，账号还没有配置好时也不提示。
 #[test]
@@ -280,8 +199,8 @@ fn a_failure_is_warned_of_once_until_it_is_read() {
     assert!(captured::take().is_empty());
 
     let ctx = crate::config::AppContext {
-        home_dir: world._root.path().join("home"),
-        config_path: world._root.path().join("home/config.json"),
+        home_dir: world.root.path().join("home"),
+        config_path: world.root.path().join("home/config.json"),
         version: "test".into(),
     };
     let mut unset = PushEngine::new(ServiceHub::new(ctx, crate::config::ConfigStore::default()));

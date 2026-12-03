@@ -18,19 +18,24 @@ use crate::services::ServiceHub;
 use crate::sync::MutexExt;
 
 mod inspect;
+#[cfg(test)]
+mod model;
 mod pending;
 mod recent;
 #[cfg(test)]
+mod repeats;
+#[cfg(test)]
 mod unreadable;
+#[cfg(test)]
+mod world;
 
-use pending::{Pending, Visit};
+use inspect::read_since;
+use pending::{Pending, Round, Visit};
 use recent::Recent;
 
-/// 去重记录（见过的、推送过的和刚撤回的消息）和重放缓冲区中的事件保留的时间。
-const RECENT_TTL: Duration = Duration::from_secs(10 * 60);
 /// 群昵称缓存的有效时间。
 const GROUP_NICKNAME_TTL: Duration = Duration::from_secs(5 * 60);
-/// 扫描撤回提示时往前看的秒数。
+/// 扫描撤回提示时往前看的秒数；晚于撤回提示这么久以上的消息不会是它撤回的。
 const RECENT_REVOKE_SCAN_SECONDS: i64 = 150;
 /// 扫描撤回提示时直接查数据库，每个消息表最多读的条数；范围超过 [`RECENT_REVOKE_SCAN_SECONDS`] 时按比例增加。
 const DIRECT_REVOKE_SCAN_LIMIT: usize = 20;
@@ -184,13 +189,13 @@ fn is_revoke_session_summary(s: &Session) -> bool {
         || s.summary.trim().contains("尝试撤回此消息")
 }
 
-/// 扫描最近撤回提示的起始时间：现在、会话的最后时间和基线时间中最晚的，再往前 [`RECENT_REVOKE_SCAN_SECONDS`] 秒。
-fn recent_revoke_scan_since(session: &Session, previous: Option<&Baseline>) -> i64 {
-    let now = chrono::Utc::now().timestamp();
-    let anchor = now
-        .max(session.last_timestamp)
-        .max(previous.map_or(0, |p| p.last_timestamp));
-    (anchor - RECENT_REVOKE_SCAN_SECONDS).max(0)
+/// 扫描最近撤回提示的起始时间：上一次读到会话列表的时间 `listed` 和基线时间 `baseline` 中较晚的，
+/// 再往前 [`RECENT_REVOKE_SCAN_SECONDS`] 秒：摘要显示的撤回发生在上一次读到会话列表之后，离现在可能很久（系统休眠过）。
+fn recent_revoke_scan_since(listed: i64, baseline: i64) -> i64 {
+    listed
+        .max(baseline)
+        .saturating_sub(RECENT_REVOKE_SCAN_SECONDS)
+        .max(0)
 }
 
 /// 能标识 `m` 的各个 ID（服务器 ID、本地 ID 和 XML 中写的消息 ID），按 [`normalize_id_token`] 的写法。
@@ -246,11 +251,13 @@ fn session_type(session_id: &str) -> &'static str {
 pub struct PushEngine {
     hub: ServiceHub,
     baseline: HashMap<String, Baseline>,
-    /// 最近推送过的消息的键。
-    recent: Recent,
-    /// 最近读到过的消息的键。
+    /// 上一次读到会话列表的时间（Unix 秒）。
+    listed_at: Option<i64>,
+    /// 读到过的消息的键，不论推送了没有。
     seen: Recent,
-    /// 最近被撤回的消息的 ID。
+    /// 推送过的撤回提示的键。与 `seen` 分开：提示可能写在被撤回的那一行上，键与那条消息相同。
+    pushed_revokes: Recent,
+    /// 被撤回的消息的 ID，时间是撤回提示的。
     recently_revoked: Recent,
     seen_primed: HashSet<String>,
     /// 上一轮没读出来的会话。
@@ -284,8 +291,9 @@ impl PushEngine {
         Self {
             hub,
             baseline: HashMap::new(),
-            recent: Recent::default(),
+            listed_at: None,
             seen: Recent::default(),
+            pushed_revokes: Recent::default(),
             recently_revoked: Recent::default(),
             seen_primed: HashSet::new(),
             pending: HashMap::new(),
@@ -380,6 +388,7 @@ impl PushEngine {
     pub fn bootstrap(&mut self) -> bool {
         match self.sessions() {
             Some(s) => {
+                self.listed_at = Some(chrono::Utc::now().timestamp());
                 self.set_baseline(&s);
                 self.baseline_ready = true;
                 true
@@ -416,21 +425,27 @@ impl PushEngine {
     ///
     /// 读不出来的会话留到下一轮补上，别的会话照常推送。
     pub fn flush(&mut self, scan_message_backed: bool) -> Vec<Value> {
+        self.flush_at(scan_message_backed, chrono::Utc::now().timestamp())
+    }
+
+    /// 在时间 `now`（Unix 秒）的 [`Self::flush`]。
+    fn flush_at(&mut self, scan_message_backed: bool, now: i64) -> Vec<Value> {
         let mut out = Vec::new();
         let Some(sessions) = self.sessions() else {
-            self.seen.keep_all();
-            self.recent.keep_all();
-            self.recently_revoked.keep_all();
             return out;
+        };
+        let listed = self.listed_at.replace(now).unwrap_or(now);
+        let round = Round {
+            now,
+            // 系统时间往回调过时，上一次可能比现在晚
+            listed: listed.min(now),
         };
         if !self.baseline_ready {
             self.set_baseline(&sessions);
             self.baseline_ready = true;
             return out;
         }
-        self.seen.prune();
-        self.recent.prune();
-        self.recently_revoked.prune();
+        self.forget_out_of_reach();
         let previous = self.baseline.clone();
         let mut candidate_ids: HashSet<String> = HashSet::new();
         let candidates: Vec<&Session> = sessions
@@ -451,7 +466,7 @@ impl PushEngine {
                 .or_else(|| self.baseline.get(&s.username))
                 .copied();
             let was = self.pending.remove(&s.username).unwrap_or_default();
-            let mut visit = Visit::new(s, prev.as_ref(), was);
+            let mut visit = Visit::new(s, prev.as_ref(), was, round);
             match self.push_session_messages(s, prev.as_ref(), &mut visit, &mut out) {
                 Ok(result) => {
                     self.update_inspected_baseline(s, previous.get(&s.username), &result);
@@ -462,7 +477,9 @@ impl PushEngine {
                     visit.leave_messages(s);
                 }
             }
-            self.leave(s, visit);
+            if let Some(left) = visit.left() {
+                self.pending.insert(s.username.clone(), left);
+            }
         }
         for s in &sessions {
             if s.username.is_empty() || candidate_ids.contains(&s.username) {
@@ -483,14 +500,22 @@ impl PushEngine {
         out
     }
 
-    /// 查看完会话 `s`，把 `visit` 没读出来的留到下一轮；留着的期间一直认得处理过的消息，补上时不重复推送。
-    fn leave(&mut self, s: &Session, visit: Visit) {
-        if let Some(left) = visit.left() {
-            self.pending.insert(s.username.clone(), left);
-            self.seen.keep(&s.username);
-            self.recent.keep(&s.username);
-            self.recently_revoked.keep(&s.username);
-        }
+    /// 忘掉从这一轮起不会再读到的消息。会话的基线只往后走，所以早于读新消息的起点（[`read_since`]）的不会再读到；
+    /// 撤回提示还要早于扫描的起点，它不早于基线往前 [`RECENT_REVOKE_SCAN_SECONDS`] 秒和留着要扫描的。
+    /// 没有基线的会话都不忘。
+    fn forget_out_of_reach(&mut self) {
+        let (baseline, pending) = (&self.baseline, &self.pending);
+        let reach = |id: &str, since: fn(i64) -> i64| {
+            baseline.get(id).map_or(0, |b| since(b.last_timestamp))
+        };
+        self.seen.forget_before(|id| reach(id, read_since));
+        let scanned = |id: &str| {
+            let left = pending.get(id).and_then(|p| p.revokes_since);
+            let since = reach(id, |baseline| recent_revoke_scan_since(baseline, baseline));
+            left.map_or(since, |left| left.min(since))
+        };
+        self.pushed_revokes.forget_before(scanned);
+        self.recently_revoked.forget_before(scanned);
     }
 
     /// 查看过会话之后更新它的基线：要下一轮再查时保留上一次的基线，否则取上一次、当前和读到的最新时间中最晚的。
@@ -574,13 +599,18 @@ impl PushEngine {
         ))
     }
 
-    /// `since` 之后的撤回提示，每个消息表最多 [`DIRECT_REVOKE_SCAN_LIMIT`] 条，范围更大时更多。
+    /// `since` 到现在（`now`）的撤回提示，每个消息表最多 [`DIRECT_REVOKE_SCAN_LIMIT`] 条，范围更大时更多。
     ///
     /// # Errors
     ///
     /// 同 [`Self::messages_where`]。
-    fn recent_revoke_messages(&self, session_id: &str, since: i64) -> AppResult<Vec<ChatMessage>> {
-        let span = chrono::Utc::now().timestamp() - since;
+    fn recent_revoke_messages(
+        &self,
+        session_id: &str,
+        since: i64,
+        now: i64,
+    ) -> AppResult<Vec<ChatMessage>> {
+        let span = now - since + RECENT_REVOKE_SCAN_SECONDS - 1;
         let spans = usize::try_from(span / RECENT_REVOKE_SCAN_SECONDS).unwrap_or(0);
         let limit = DIRECT_REVOKE_SCAN_LIMIT
             .saturating_mul(spans)
@@ -687,15 +717,17 @@ impl PushEngine {
         Ok(found)
     }
 
-    /// `m` 是否是最近被撤回的消息（它的某个 ID 记在 `recently_revoked` 中）。
+    /// `m` 是否是最近被撤回的消息：它的某个 ID 记在 `recently_revoked` 中，而且不是撤回很久之后才发的。
     fn is_recently_revoked_original(&self, session_id: &str, m: &ChatMessage) -> bool {
         let prefix = session_id.trim();
         if prefix.is_empty() {
             return false;
         }
+        let sent_before = m.create_time.saturating_sub(RECENT_REVOKE_SCAN_SECONDS);
         message_id_tokens(m)
             .iter()
-            .any(|t| self.recently_revoked.has(prefix, t))
+            .filter_map(|t| self.recently_revoked.time_of(prefix, t))
+            .any(|revoked_at| sent_before <= revoked_at)
     }
 
     /// 记下一次撤回涉及的 ID（原消息的、提示中写的和提示自己的服务器 ID），之后读到原消息时不再当新消息推送。
@@ -727,7 +759,8 @@ impl PushEngine {
         add(&revoke.server_id_raw);
         add(&revoke.server_id.to_string());
         for t in tokens {
-            self.recently_revoked.remember(prefix, &t);
+            self.recently_revoked
+                .remember(prefix, &t, revoke.create_time);
         }
     }
 
@@ -1033,6 +1066,8 @@ struct BrokerInner {
     buffer: std::collections::VecDeque<(u64, std::sync::Arc<String>, Instant)>,
 }
 
+/// 重放缓冲区中的事件保留的时间。
+const REPLAY_TTL: Duration = Duration::from_secs(10 * 60);
 /// 重放缓冲区最多保留的事件数。
 const REPLAY_LIMIT: usize = 1000;
 
@@ -1063,13 +1098,13 @@ impl PushBroker {
         })
     }
 
-    /// 删掉缓冲区中早于 [`RECENT_TTL`] 的事件。
+    /// 删掉缓冲区中早于 [`REPLAY_TTL`] 的事件。
     fn prune(inner: &mut BrokerInner) {
         let now = Instant::now();
         while inner
             .buffer
             .front()
-            .is_some_and(|(_, _, at)| now.duration_since(*at) > RECENT_TTL)
+            .is_some_and(|(_, _, at)| now.duration_since(*at) > REPLAY_TTL)
         {
             inner.buffer.pop_front();
         }

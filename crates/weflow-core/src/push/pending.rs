@@ -22,9 +22,17 @@ pub(super) struct Pending {
     /// 新消息读不出来时有值，这时会话的基线不动。
     unread: Option<Unread>,
     /// 还要扫描的撤回提示的起始时间（Unix 秒）。
-    revokes_since: Option<i64>,
+    pub(super) revokes_since: Option<i64>,
     /// 第一次读不出被撤回的消息的时间。
     lookups_since: Option<Instant>,
+}
+
+/// 一轮检查的时间（Unix 秒）。
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Round {
+    pub(super) now: i64,
+    /// 上一次读到会话列表的时间，不晚于 `now`；没有上一次时为 `now`。
+    pub(super) listed: i64,
 }
 
 /// 一轮中查看一个会话：之前没读出来、这一轮要补上的，和这一轮没读出来的。
@@ -32,6 +40,7 @@ pub(super) struct Pending {
 pub(super) struct Visit {
     was: Pending,
     left: Pending,
+    pub(super) round: Round,
     /// 未读数从基线起增加的条数（[`Unread::arrived`]）；没有基线时从 0 起。
     pub(super) arrived: i64,
     /// 扫描撤回提示的起始时间（Unix 秒）；不扫描时为 `None`。
@@ -39,25 +48,32 @@ pub(super) struct Visit {
 }
 
 impl Visit {
-    /// 查看 `session`：`previous` 是上一次的基线，`was` 是之前没读出来的。
+    /// 在 `round` 查看 `session`：`previous` 是上一次的基线，`was` 是之前没读出来的。
     ///
     /// 有基线的会话未读数减少，或者未读数变了、摘要显示撤回时，扫描撤回提示；未读数与上一次看到的比较，
     /// 上一次没读出来时也是。
-    pub(super) fn new(session: &Session, previous: Option<&Baseline>, was: Pending) -> Self {
+    pub(super) fn new(
+        session: &Session,
+        previous: Option<&Baseline>,
+        was: Pending,
+        round: Round,
+    ) -> Self {
         let unread = session.unread_count;
         let before = match was.unread {
             Some(seen) => seen.last,
             None => previous.map_or(0, |p| p.unread_count),
         };
-        let scans = previous.is_some()
-            && (unread < before || (unread != before && is_revoke_session_summary(session)));
+        let scans = previous.filter(|_| {
+            unread < before || (unread != before && is_revoke_session_summary(session))
+        });
         Self {
             was,
             left: Pending::default(),
+            round,
             arrived: was.unread.map_or(0, |seen| seen.arrived)
                 + (unread.max(0) - before.max(0)).max(0),
             scan_since: scans
-                .then(|| recent_revoke_scan_since(session, previous))
+                .map(|p| recent_revoke_scan_since(round.listed, p.last_timestamp))
                 .into_iter()
                 .chain(was.revokes_since)
                 .min(),
@@ -103,10 +119,8 @@ impl Visit {
 
 #[cfg(test)]
 impl Pending {
-    /// 如同早 `by` 就没读出来；刚开机、没有那么早的 [`Instant`] 时返回 `false`。
+    /// 如同早 `by` 就没读出被撤回的消息；刚开机、没有那么早的 [`Instant`] 时返回 `false`。
     pub(super) fn age(&mut self, by: Duration) -> bool {
-        let seconds = i64::try_from(by.as_secs()).unwrap();
-        self.revokes_since = self.revokes_since.map(|s| s - seconds);
         match self.lookups_since {
             Some(at) => {
                 self.lookups_since = at.checked_sub(by);
