@@ -16,6 +16,7 @@ use crate::message::kind::message_type_name_in;
 use crate::message::time::format_timestamp;
 use crate::message::xml::MsgXml;
 use crate::message::*;
+use crate::output_file::{PartialFile, WholeFile};
 
 use super::arkme::ArkSender;
 #[cfg(test)]
@@ -23,7 +24,7 @@ use super::arkme::{ArkCompact, ArkGroupMember, ArkMessage};
 use super::format::write_pretty;
 use super::names::{resolve_group_nickname, ContactInfo, Profile};
 use super::spool::{EntryFormat, RenderedEntries, SenderTally, Spool};
-use super::Exporter;
+use super::{Exporter, Unplaced, Written};
 
 /// 详细 JSON 中一条消息第一个字段的键，它的值在写出时填入（见 [`Exporter::render_entries`]）。
 const JSON_LOCAL_ID_KEY: &[u8] = b"\"localId\": ";
@@ -51,7 +52,7 @@ impl Exporter<'_, '_> {
         out: &Path,
         next: &mut dyn FnMut(&mut Self) -> Option<Result<RenderedEntries>>,
         write_if_empty: bool,
-    ) -> Result<usize> {
+    ) -> Result<Unplaced> {
         let mut spool = Spool::create(out)?;
         let mut last_ts: Option<i64> = None;
         let mut count = 0usize;
@@ -64,10 +65,10 @@ impl Exporter<'_, '_> {
             }
         }
         if count == 0 && !write_if_empty {
-            return Ok(0);
+            return Ok(Unplaced::default());
         }
-        self.write_json_file(out, &mut spool, count, last_ts, None)?;
-        Ok(count)
+        let file = self.write_json_file(out, &mut spool, count, last_ts, None)?;
+        Ok(Unplaced::new(Written::all(count), file))
     }
 
     // ─────────────────────────── 详细 JSON 和 arkme-json ───────────────────────────
@@ -268,14 +269,13 @@ impl Exporter<'_, '_> {
     /// # Errors
     ///
     /// 无法写入文件时返回错误。
-    pub fn write_json(&mut self, msgs: &[ExportMsg], out: &Path, arkme: bool) -> Result<()> {
+    pub fn write_json(&mut self, msgs: &[ExportMsg], out: &Path, arkme: bool) -> Result<Unplaced> {
         // 按给出的顺序逐条写出，与流式导出的写法相同
         if arkme {
-            self.stream_arkme_json(msgs, out, true)?;
+            self.stream_arkme_json(msgs, out, true)
         } else {
-            self.render_and_write(EntryFormat::Json, out, msgs, true)?;
+            self.render_and_write(EntryFormat::Json, out, msgs, true)
         }
-        Ok(())
     }
 
     /// 在 `spool` 中的 `count` 条消息前后写好其余部分，写成详细 JSON 文件；
@@ -287,19 +287,20 @@ impl Exporter<'_, '_> {
         count: usize,
         last_ts: Option<i64>,
         arkme: Option<(&[ArkSender], SenderTally)>,
-    ) -> Result<()> {
+    ) -> Result<WholeFile> {
         use std::io::Write;
         let session = self.json_session(count, last_ts);
         let header = self.weflow_header(arkme.is_some().then_some("arkme-json"));
-        let mut w = super::create_output(out)?;
+        let mut file = PartialFile::create(out)?;
+        let w = file.writer();
         w.write_all(b"{\n  \"weflow\": ")?;
-        write_pretty(&mut w, &header, 2)?;
+        write_pretty(w, &header, 2)?;
         w.write_all(b",\n  \"session\": ")?;
-        write_pretty(&mut w, &session, 2)?;
+        write_pretty(w, &session, 2)?;
         let tally = match arkme {
             Some((senders, tally)) => {
                 w.write_all(b",\n  \"senders\": ")?;
-                write_pretty(&mut w, &senders, 2)?;
+                write_pretty(w, &senders, 2)?;
                 Some(tally)
             }
             None => None,
@@ -309,17 +310,16 @@ impl Exporter<'_, '_> {
             w.write_all(b"[]")?;
         } else {
             w.write_all(b"[\n    ")?;
-            spool.copy_to(&mut w)?;
+            spool.copy_to(w)?;
             w.write_all(b"\n  ]")?;
         }
         if let Some(tally) = tally.filter(|_| self.session.is_group) {
             let members = self.ark_group_members_of(tally);
             w.write_all(b",\n  \"groupMembers\": ")?;
-            write_pretty(&mut w, &members, 2)?;
+            write_pretty(w, &members, 2)?;
         }
         w.write_all(b"\n}")?;
-        w.flush()?;
-        Ok(())
+        file.finish()
     }
 }
 

@@ -16,11 +16,12 @@ use crate::message::kind::convert_message_type_in;
 use crate::message::link::LinkStyle;
 use crate::message::xml::{rx, MsgXml};
 use crate::message::*;
+use crate::output_file::PartialFile;
 
 use super::format::write_pretty;
 use super::names::{resolve_group_nickname, Profile};
 use super::spool::{EntryFormat, RenderedEntries, SenderTally, Spool};
-use super::Exporter;
+use super::{Exporter, Unplaced, Written};
 
 impl Exporter<'_, '_> {
     // ─────────────────────────────── ChatLab 导出 ───────────────────────────────
@@ -185,14 +186,18 @@ impl Exporter<'_, '_> {
     /// # Errors
     ///
     /// 无法写入文件时返回错误。
-    pub fn write_chatlab(&mut self, msgs: &[ExportMsg], out: &Path, jsonl: bool) -> Result<()> {
+    pub fn write_chatlab(
+        &mut self,
+        msgs: &[ExportMsg],
+        out: &Path,
+        jsonl: bool,
+    ) -> Result<Unplaced> {
         let format = if jsonl {
             EntryFormat::ChatlabJsonl
         } else {
             EntryFormat::Chatlab
         };
-        self.render_and_write(format, out, msgs, true)?;
-        Ok(())
+        self.render_and_write(format, out, msgs, true)
     }
 
     /// ChatLab：各条目先写进暂存文件；成员列表在文件里排在最前面，但要等到所有发送者都出现，所以最后才写。
@@ -202,7 +207,7 @@ impl Exporter<'_, '_> {
         jsonl: bool,
         next: &mut dyn FnMut(&mut Self) -> Option<Result<RenderedEntries>>,
         write_if_empty: bool,
-    ) -> Result<usize> {
+    ) -> Result<Unplaced> {
         use std::io::Write;
         let mut spool = Spool::create(out)?;
         let mut tally = SenderTally::default();
@@ -226,7 +231,7 @@ impl Exporter<'_, '_> {
             }
         }
         if count == 0 && !write_if_empty {
-            return Ok(0);
+            return Ok(Unplaced::default());
         }
         // 成员：先是按出现顺序排列的发送者，然后是群里的其他人，最后是只出现在转发的聊天记录里的人
         let mut ids = tally.order;
@@ -251,10 +256,11 @@ impl Exporter<'_, '_> {
         let members = self.chatlab_finish_members(members);
         let chatlab = self.chatlab_header();
         let meta = self.chatlab_meta();
-        let mut w = super::create_output(out)?;
+        let mut file = PartialFile::create(out)?;
+        let w = file.writer();
         if jsonl {
             serde_json::to_writer(
-                &mut w,
+                &mut *w,
                 &ChatlabJsonlHeader {
                     kind: "header",
                     chatlab: &chatlab,
@@ -264,7 +270,7 @@ impl Exporter<'_, '_> {
             for member in &members {
                 w.write_all(b"\n")?;
                 serde_json::to_writer(
-                    &mut w,
+                    &mut *w,
                     &Tagged {
                         kind: "member",
                         entry: member,
@@ -273,27 +279,26 @@ impl Exporter<'_, '_> {
             }
             if count > 0 {
                 w.write_all(b"\n")?;
-                spool.copy_to(&mut w)?;
+                spool.copy_to(w)?;
             }
         } else {
             w.write_all(b"{\n  \"chatlab\": ")?;
-            write_pretty(&mut w, &chatlab, 2)?;
+            write_pretty(w, &chatlab, 2)?;
             w.write_all(b",\n  \"meta\": ")?;
-            write_pretty(&mut w, &meta, 2)?;
+            write_pretty(w, &meta, 2)?;
             w.write_all(b",\n  \"members\": ")?;
-            write_pretty(&mut w, &members, 2)?;
+            write_pretty(w, &members, 2)?;
             w.write_all(b",\n  \"messages\": ")?;
             if count == 0 {
                 w.write_all(b"[]")?;
             } else {
                 w.write_all(b"[\n    ")?;
-                spool.copy_to(&mut w)?;
+                spool.copy_to(w)?;
                 w.write_all(b"\n  ]")?;
             }
             w.write_all(b"\n}")?;
         }
-        w.flush()?;
-        Ok(count)
+        Ok(Unplaced::new(Written::all(count), file.finish()?))
     }
 }
 
@@ -513,7 +518,7 @@ mod tests {
         let dir = TestDir::new("weflow-jsonl");
         let out = dir.join("a.jsonl");
         with_exporter(false, |ex, msgs| {
-            ex.write_chatlab(msgs, &out, true).unwrap();
+            ex.write_chatlab(msgs, &out, true).unwrap().place().unwrap();
         });
         let text = fs::read_to_string(&out).unwrap();
         let lines: Vec<Value> = text

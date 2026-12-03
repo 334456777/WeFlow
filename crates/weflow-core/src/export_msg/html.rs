@@ -34,7 +34,7 @@ use serde_json::{Map, Value};
 
 use super::format::{html_escape, write_script_json};
 use super::spool::Spool;
-use super::{chrome, Exporter};
+use super::{chrome, Exporter, Unplaced, Written};
 use crate::locale;
 use crate::message::appmsg::extract_arkme_app_message_meta_in;
 use crate::message::forward::RecordKind;
@@ -42,6 +42,7 @@ use crate::message::kind::is_system_message_in;
 use crate::message::media::voice_seconds;
 use crate::message::xml::{extract_xml_attribute, rx, xml_attr_or_text, xml_text, MsgXml};
 use crate::message::ExportMsg;
+use crate::output_file::PartialFile;
 
 const TEMPLATE_ZH: &str = include_str!("template.zh.html");
 const TEMPLATE_EN: &str = include_str!("template.en.html");
@@ -187,7 +188,7 @@ impl Exporter<'_, '_> {
         msgs: I,
         out: &Path,
         write_if_empty: bool,
-    ) -> Result<usize>
+    ) -> Result<Unplaced>
     where
         I: IntoIterator,
         I::Item: std::borrow::Borrow<ExportMsg>,
@@ -205,17 +206,16 @@ impl Exporter<'_, '_> {
             count += 1;
         }
         if count == 0 && !write_if_empty {
-            return Ok(0);
+            return Ok(Unplaced::default());
         }
-        let mut w = super::create_output(out)?;
-        self.write_page(&mut w, &state, |w| {
+        let mut file = PartialFile::create(out)?;
+        self.write_page(file.writer(), &state, |w| {
             spool
                 .copy_to(w)
                 .map_err(|e| io::Error::other(format!("{e:#}")))
         })
         .with_context(|| format!("failed to write {}", out.display()))?;
-        w.flush()?;
-        Ok(count)
+        Ok(Unplaced::new(Written::all(count), file.finish()?))
     }
 
     /// 把 `msgs` 写成一个 HTML 页面 `out`，没有消息时也写。
@@ -223,9 +223,8 @@ impl Exporter<'_, '_> {
     /// # Errors
     ///
     /// 无法写入页面或它的暂存文件时返回错误。
-    pub fn write_html(&mut self, msgs: &[ExportMsg], out: &Path) -> Result<()> {
-        self.stream_html(msgs, out, true)?;
-        Ok(())
+    pub fn write_html(&mut self, msgs: &[ExportMsg], out: &Path) -> Result<Unplaced> {
+        self.stream_html(msgs, out, true)
     }
 
     /// 写出页面：填好语言和标题的模板，以及数据，其中的消息由 `write_msgs` 写出（以逗号分隔）。

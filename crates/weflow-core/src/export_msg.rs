@@ -4,10 +4,9 @@
 //! 类型名、JSON 的键）与桌面版一致；只有给人看的外围文字，如表格的表头和 HTML 页面，跟随命令行的语言。
 
 use std::collections::HashMap;
-use std::fs;
 use std::path::Path;
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 
 use crate::config::names_account;
 use crate::locale;
@@ -21,6 +20,7 @@ use crate::message::transfer::{
 };
 use crate::message::xml::{strip_sender_line, MsgXml};
 use crate::message::*;
+use crate::output_file::{PartialFile, WholeFile};
 
 mod arkme;
 mod chatlab;
@@ -137,6 +137,41 @@ impl Written {
             messages,
             ..Self::default()
         }
+    }
+}
+
+/// 写完的导出，文件还没有放到要求的路径上：[`place`](Self::place) 放好，丢弃时那里原有的文件保持不变（#1605）。
+///
+/// 写完一个文件时，还不知道消息是不是都读到了（读取提前结束时，消息流与读完时一样结束），名字是不是都读出来了
+/// （[`NameBook::check`](names::NameBook::check)），由调用方确认之后放好。
+#[derive(Debug, Default)]
+#[must_use = "没有 `place` 的导出会被删掉"]
+pub struct Unplaced {
+    /// 写出了多少。
+    pub written: Written,
+    /// 写出的文件；没有消息、不写文件时为 `None`。
+    file: Option<WholeFile>,
+}
+
+impl Unplaced {
+    /// 写完的文件 `file`，其中写出了 `written`。
+    fn new(written: Written, file: WholeFile) -> Self {
+        Self {
+            written,
+            file: Some(file),
+        }
+    }
+
+    /// 替换要求的路径上原有的文件；没有写出文件时什么都不做。返回写出了多少。
+    ///
+    /// # Errors
+    ///
+    /// 无法替换时返回错误，原有的文件保持不变。
+    pub fn place(self) -> Result<Written> {
+        if let Some(file) = self.file {
+            file.place()?;
+        }
+        Ok(self.written)
     }
 }
 
@@ -496,7 +531,7 @@ impl Exporter<'_, '_> {
         out: &Path,
         msgs: I,
         write_if_empty: bool,
-    ) -> Result<usize>
+    ) -> Result<Unplaced>
     where
         I: IntoIterator,
         I::Item: std::borrow::Borrow<ExportMsg>,
@@ -567,7 +602,7 @@ impl Exporter<'_, '_> {
     }
 
     /// 把 `next` 依次返回的各页（直到 `None`）写成一个导出文件；`next` 拿到这个导出器，可以自己渲染一页，
-    /// 也可以交出在别处渲染好的一页。返回条目数；没有条目时不写文件，除非 `write_if_empty` 为真。
+    /// 也可以交出在别处渲染好的一页。没有条目时不写文件，除非 `write_if_empty` 为真。
     ///
     /// # Errors
     ///
@@ -578,7 +613,7 @@ impl Exporter<'_, '_> {
         out: &Path,
         next: &mut dyn FnMut(&mut Self) -> Option<Result<RenderedEntries>>,
         write_if_empty: bool,
-    ) -> Result<usize> {
+    ) -> Result<Unplaced> {
         match format {
             EntryFormat::Txt | EntryFormat::Sql => {
                 self.write_rendered_entries(format, out, next, write_if_empty)
@@ -600,39 +635,39 @@ impl Exporter<'_, '_> {
         out: &Path,
         next: &mut dyn FnMut(&mut Self) -> Option<Result<RenderedEntries>>,
         write_if_empty: bool,
-    ) -> Result<usize> {
+    ) -> Result<Unplaced> {
         use std::io::Write;
         let header = if format == EntryFormat::Sql {
             Self::SQL_HEADER
         } else {
             ""
         };
-        let open = || -> Result<std::io::BufWriter<fs::File>> {
-            let mut w = create_output(out)?;
-            w.write_all(header.as_bytes())?;
-            Ok(w)
+        let open = || -> Result<PartialFile> {
+            let mut file = PartialFile::create(out)?;
+            file.writer().write_all(header.as_bytes())?;
+            Ok(file)
         };
         let mut count = 0usize;
         // 写第一条时才创建文件，时间范围内没有消息时不留下文件
-        let mut writer: Option<std::io::BufWriter<fs::File>> = None;
+        let mut file: Option<PartialFile> = None;
         while let Some(page) = next(self) {
             for text in page?.entries() {
-                if writer.is_none() {
-                    writer = Some(open()?);
+                if file.is_none() {
+                    file = Some(open()?);
                 }
-                if let Some(w) = writer.as_mut() {
-                    w.write_all(text)?;
+                if let Some(file) = file.as_mut() {
+                    file.writer().write_all(text)?;
                 }
                 count += 1;
             }
         }
-        if writer.is_none() && write_if_empty {
-            writer = Some(open()?);
+        if file.is_none() && write_if_empty {
+            file = Some(open()?);
         }
-        if let Some(mut w) = writer {
-            w.flush()?;
-        }
-        Ok(count)
+        Ok(Unplaced {
+            written: Written::all(count),
+            file: file.map(PartialFile::finish).transpose()?,
+        })
     }
 
     // ───────────────────────────────── 流式导出 ─────────────────────────────────
@@ -647,16 +682,14 @@ impl Exporter<'_, '_> {
         format: &str,
         out: &Path,
         msgs: &mut dyn Iterator<Item = ExportMsg>,
-    ) -> Result<Written> {
+    ) -> Result<Unplaced> {
         if let Some(format) = EntryFormat::parse(format) {
-            return Ok(Written::all(
-                self.render_and_write(format, out, msgs, false)?,
-            ));
+            return self.render_and_write(format, out, msgs, false);
         }
         match format {
             "weclone" => self.stream_weclone(out, msgs),
-            "arkme-json" => Ok(Written::all(self.stream_arkme_json(msgs, out, false)?)),
-            "html" => Ok(Written::all(self.stream_html(msgs, out, false)?)),
+            "arkme-json" => self.stream_arkme_json(msgs, out, false),
+            "html" => self.stream_html(msgs, out, false),
             "excel" | "xlsx" => self.stream_excel(msgs, out),
             _ => anyhow::bail!("unsupported streamed export format: {format}"),
         }
@@ -688,36 +721,19 @@ fn plain_message_text(msg: &ExportMsg) -> Option<String> {
     })
 }
 
-/// 把 `bytes` 写到 `out`，需要时先创建所在的文件夹。
-fn write_bytes(out: &Path, bytes: &[u8]) -> Result<()> {
-    create_folder_of(out)?;
-    fs::write(out, bytes).with_context(|| format!("failed to write {}", out.display()))
-}
-
-/// 创建 `out` 所在的文件夹（已经有时什么都不做）；失败时报错里写出文件夹的路径。
-fn create_folder_of(out: &Path) -> Result<()> {
-    match out.parent().filter(|p| !p.as_os_str().is_empty()) {
-        Some(parent) => fs::create_dir_all(parent)
-            .with_context(|| format!("failed to create {}", parent.display())),
-        None => Ok(()),
-    }
-}
-
-/// 先创建 `out` 所在的文件夹，再创建 `out` 并返回带缓冲的写入器；失败时报错里写出文件或文件夹的路径（#816）。
-fn create_output(out: &Path) -> Result<std::io::BufWriter<fs::File>> {
-    create_folder_of(out)?;
-    let file =
-        fs::File::create(out).with_context(|| format!("failed to create {}", out.display()))?;
-    Ok(std::io::BufWriter::with_capacity(1 << 20, file))
-}
-
 #[cfg(test)]
 mod tests {
     use super::names::ContactInfo;
     use super::*;
     use serde_json::{json, Map, Value};
+    use std::fs;
     use weflow_native::fixture::TestDir;
     use weflow_native::msg_row::MsgRow;
+
+    /// 放好写完的导出，返回写出了多少。
+    fn place(unplaced: Result<Unplaced>) -> Written {
+        unplaced.unwrap().place().unwrap()
+    }
 
     fn row(
         local_id: i64,
@@ -1224,8 +1240,7 @@ mod tests {
                 let alone = dir.join(format!("{group}-alone.{name}"));
                 let paged = dir.join(format!("{group}-paged.{name}"));
                 let written = with_exporter(group, |ex, msgs| {
-                    ex.write_streamed(name, &alone, &mut with_records(msgs).into_iter())
-                        .unwrap()
+                    place(ex.write_streamed(name, &alone, &mut with_records(msgs).into_iter()))
                 });
                 // 大小不一的各页，每页由自己的导出器渲染
                 let all = with_exporter(group, |_, msgs| with_records(msgs));
@@ -1242,11 +1257,10 @@ mod tests {
                     rest = tail;
                 }
                 let mut pages = pages.into_iter().map(Ok);
-                let count = with_exporter(group, |ex, _| {
-                    ex.write_rendered(format, &paged, &mut |_| pages.next(), false)
-                        .unwrap()
+                let rendered = with_exporter(group, |ex, _| {
+                    place(ex.write_rendered(format, &paged, &mut |_| pages.next(), false))
                 });
-                assert_eq!(Written::all(count), written, "{name}, group={group}");
+                assert_eq!(rendered, written, "{name}, group={group}");
                 assert_eq!(
                     fs::read(&paged).unwrap(),
                     fs::read(&alone).unwrap(),
@@ -1284,10 +1298,10 @@ mod tests {
             let (lab, jsonl) = (file.with_extension("lab"), file.with_extension("jsonl"));
             with_exporter(group, |ex, msgs| {
                 let msgs = arrange(msgs);
-                ex.write_json(&msgs, &detailed, false).unwrap();
-                ex.write_json(&msgs, &arkme, true).unwrap();
-                ex.write_chatlab(&msgs, &lab, false).unwrap();
-                ex.write_chatlab(&msgs, &jsonl, true).unwrap();
+                place(ex.write_json(&msgs, &detailed, false));
+                place(ex.write_json(&msgs, &arkme, true));
+                place(ex.write_chatlab(&msgs, &lab, false));
+                place(ex.write_chatlab(&msgs, &jsonl, true));
             });
             let case = format!("group={group}, reversed={reversed}");
             assert_eq!(
@@ -1340,9 +1354,9 @@ mod tests {
             dir.join("e.lab"),
         );
         with_exporter(false, |ex, _| {
-            ex.write_json(&[], &empty_json, false).unwrap();
-            ex.write_json(&[], &empty_ark, true).unwrap();
-            ex.write_chatlab(&[], &empty_lab, false).unwrap();
+            place(ex.write_json(&[], &empty_json, false));
+            place(ex.write_json(&[], &empty_ark, true));
+            place(ex.write_chatlab(&[], &empty_lab, false));
         });
         assert_eq!(
             read(&empty_json),
@@ -1507,8 +1521,7 @@ mod tests {
         ] {
             let out = dir.join(format!("{format}.out"));
             let n = with_exporter(true, |ex, msgs| {
-                ex.write_streamed(format, &out, &mut msgs.iter().cloned())
-                    .unwrap()
+                place(ex.write_streamed(format, &out, &mut msgs.iter().cloned()))
             });
             assert_eq!(n.messages, 5, "{format}");
             assert_eq!(n.truncated, (format == "excel").then_some(0), "{format}");
@@ -1516,8 +1529,7 @@ mod tests {
             assert!(fs::metadata(&out).unwrap().len() > 0, "{format}");
             let none = dir.join(format!("{format}.none"));
             let n = with_exporter(true, |ex, _| {
-                ex.write_streamed(format, &none, &mut std::iter::empty())
-                    .unwrap()
+                place(ex.write_streamed(format, &none, &mut std::iter::empty()))
             });
             assert_eq!(n.messages, 0, "{format}");
             assert!(
@@ -1535,16 +1547,53 @@ mod tests {
                 m.create_time = 1_700_000_000 + i64::try_from(i).unwrap();
                 m
             });
-            ex.write_streamed("excel", &big, &mut many).unwrap()
+            place(ex.write_streamed("excel", &big, &mut many))
         });
         assert_eq!(n.messages, Exporter::EXCEL_BIG + 1);
         assert!(fs::metadata(&big).unwrap().len() > 0);
-        let leftovers = fs::read_dir(&dir)
-            .unwrap()
-            .filter_map(|e| e.ok())
-            .filter(|e| e.file_name().to_string_lossy().ends_with(".part"))
-            .count();
-        assert_eq!(leftovers, 0);
+        // 九种格式各一个文件和 `big.xlsx`，没有留下临时文件
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 10);
+    }
+
+    /// 流式导出：写完、还没有放好就丢弃（写完之后才发现消息没有读全、名字读不出来），以及没有消息时，
+    /// 原有的文件保持不变，不留下临时文件；放好之后是写出的内容（#1605）。
+    #[test]
+    fn an_export_not_placed_leaves_the_file_as_it_was() {
+        let dir = TestDir::new("weflow-not-placed");
+        for format in [
+            "txt",
+            "sql",
+            "weclone",
+            "json",
+            "arkme-json",
+            "chatlab",
+            "chatlab-jsonl",
+            "html",
+            "excel",
+        ] {
+            let folder = dir.join(format);
+            fs::create_dir(&folder).unwrap();
+            let out = folder.join("chat.out");
+            fs::write(&out, b"an earlier export").unwrap();
+            with_exporter(true, |ex, msgs| {
+                let unplaced = ex
+                    .write_streamed(format, &out, &mut msgs.iter().cloned())
+                    .unwrap();
+                assert_eq!(unplaced.written.messages, 5, "{format}");
+                drop(unplaced);
+                let none = place(ex.write_streamed(format, &out, &mut std::iter::empty()));
+                assert_eq!(none.messages, 0, "{format}");
+                assert_eq!(fs::read(&out).unwrap(), b"an earlier export", "{format}");
+                assert_eq!(fs::read_dir(&folder).unwrap().count(), 1, "{format}");
+                // 与暂存文件、临时文件同一个开头的文件是用户自己的
+                let own = folder.join("chat.out.part");
+                fs::write(&own, b"not ours").unwrap();
+                place(ex.write_streamed(format, &out, &mut msgs.iter().cloned()));
+                assert!(fs::metadata(&out).unwrap().len() > 100, "{format}");
+                assert_eq!(fs::read(&own).unwrap(), b"not ours", "{format}");
+                assert_eq!(fs::read_dir(&folder).unwrap().count(), 2, "{format}");
+            });
+        }
     }
 
     /// 有一页没有渲染出来（写不成条目、名字读不出）时，写出失败，不写下前面的几页就算完成。
@@ -1569,6 +1618,7 @@ mod tests {
                 ex.write_rendered(format, &out, &mut |_| pages.next(), false)
             });
             assert_eq!(failed.unwrap_err().to_string(), "not rendered", "{name}");
+            assert_eq!(fs::read_dir(&dir).unwrap().count(), 0, "{name}");
         }
         let mut names = NameBook::new(|_| Err(anyhow::anyhow!("no names")));
         let (msgs, _) = fixture();
@@ -1666,9 +1716,9 @@ mod tests {
             proptest::prop_assert_eq!(msgs.len(), messages.len());
             let (json, lab, jsonl) = (dir.join("m.json"), dir.join("m.chatlab.json"), dir.join("m.jsonl"));
             exporter_with(fixture().1, false, |ex| {
-                ex.write_json(&msgs, &json, false).unwrap();
-                ex.write_chatlab(&msgs, &lab, false).unwrap();
-                ex.write_chatlab(&msgs, &jsonl, true).unwrap();
+                place(ex.write_json(&msgs, &json, false));
+                place(ex.write_chatlab(&msgs, &lab, false));
+                place(ex.write_chatlab(&msgs, &jsonl, true));
             });
             let read = |f: &Path| -> Value { serde_json::from_str(&fs::read_to_string(f).unwrap()).unwrap() };
             let (json, lab) = (read(&json), read(&lab));

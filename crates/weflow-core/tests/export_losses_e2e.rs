@@ -290,38 +290,51 @@ fn an_export_whose_sticker_captions_cannot_be_read_fails() {
         .unwrap();
 }
 
-/// 消息的一页读不出来时导出失败，并且不留下只写了前面几页的文件。
+/// 消息的一页读不出来时导出失败，不留下只写了前面几页的文件和临时文件；原有的文件保持不变（#1605）。
 #[test]
-fn an_export_that_cannot_read_a_page_leaves_no_file() {
+fn an_export_that_cannot_read_a_page_leaves_the_file_as_it_was() {
     let (root, hub, f) = common::custom_hub("page", |f| {
-        let long = "x".repeat(500);
+        let text = |i| match i {
+            // 最后一条的内容占文件末尾的几百页，都是它的溢出页
+            9000 => "x".repeat(1 << 20),
+            _ => "x".repeat(500),
+        };
         chat_with_bob(
             f,
             (1..=9000)
-                .map(|i| MsgSpec::text(i, "wxid_bob", T0 + i, &long))
+                .map(|i| MsgSpec::text(i, "wxid_bob", T0 + i, &text(i)))
                 .collect(),
         );
     });
-    // 索引和表头在文件前部：只弄坏最后的页，读完前面的消息之后才失败
+    // 只弄坏最后一条的内容：取键、读前面的几页消息都照常，写出一部分之后才失败
     let path = f.db_storage().join("message/message_0.db");
     let mut bytes = std::fs::read(&path).unwrap();
     let page = weflow_native::sqlcipher::PAGE_SIZE;
     let pages = bytes.len() / page;
-    for n in pages * 9 / 10..pages {
+    for n in pages - 150..pages - 100 {
         bytes[n * page + 100] ^= 0xff;
     }
     std::fs::write(&path, bytes).unwrap();
     for format in FORMATS {
-        let out = root.join(format!("{format}.out"));
-        assert_native(
-            hub.export_messages(&request("wxid_bob", format), &out),
-            format,
-        );
-        assert!(!out.exists(), "{format}");
-        assert!(
-            !root.join(format!("{format}.out.part")).exists(),
+        let dir = root.join(format);
+        std::fs::create_dir(&dir).unwrap();
+        let out = dir.join("chat.out");
+        let failed = || {
+            assert_native(
+                hub.export_messages(&request("wxid_bob", format), &out),
+                format,
+            );
+        };
+        failed();
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0, "{format}");
+        std::fs::write(&out, b"an earlier export").unwrap();
+        failed();
+        assert_eq!(
+            std::fs::read(&out).unwrap(),
+            b"an earlier export",
             "{format}"
         );
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "{format}");
     }
 }
 

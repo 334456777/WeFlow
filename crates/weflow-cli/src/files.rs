@@ -1,22 +1,27 @@
-//! 写出命令的文件：JSON、文本和 CSV，以及存放它们的文件夹。
+//! 写出命令的文件：JSON、CSV 和其他内容，以及它们的路径。
 
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 use weflow_core::error::{AppError, AppResult};
 use weflow_core::export_msg::{csv_cell, csv_text_cell, write_csv};
+use weflow_core::output_file;
 
-/// 把 `value` 写成带缩进的 JSON 文件 `path`，需要时先创建所在的文件夹。
+/// 把 `content` 写成文件 `path`，写完才替换原有的文件（见 [`output_file::write_file`]）。
+pub(crate) fn write_file(path: &Path, content: impl AsRef<[u8]>) -> AppResult<()> {
+    output_file::write_file(path, content).map_err(|err| AppError::runtime(format!("{err:#}")))
+}
+
+/// 把文件 `from` 复制成 `path`，复制完才替换原有的文件（见 [`output_file::copy_file`]）；返回字节数。
+pub(crate) fn copy_file(from: &Path, path: &Path) -> AppResult<u64> {
+    output_file::copy_file(from, path).map_err(|err| AppError::runtime(format!("{err:#}")))
+}
+
+/// 把 `value` 写成带缩进的 JSON 文件 `path`（见 [`write_file`]）。
 pub(crate) fn write_json_file(path: &Path, value: &Value) -> AppResult<()> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|err| {
-            AppError::runtime(format!("failed to create {}: {err}", parent.display()))
-        })?;
-    }
     let bytes = serde_json::to_vec_pretty(value)
         .map_err(|err| AppError::runtime(format!("failed to serialize JSON: {err}")))?;
-    std::fs::write(path, bytes)
-        .map_err(|err| AppError::runtime(format!("failed to write {}: {err}", path.display())))
+    write_file(path, bytes)
 }
 
 /// 导出的文件：`out` 有扩展名时就是 `out`，否则是文件夹 `out` 里的 `default_name`。
@@ -60,21 +65,9 @@ fn zip_in(out: &Path, default_name: &str) -> Option<PathBuf> {
     (!other).then(|| export_path(out, default_name))
 }
 
-/// 创建 `path` 所在的文件夹（不存在时）：xlsx、HTML 和 SQL 的写出函数不会创建它。
+/// 创建 `path` 所在的文件夹（不存在时），用于不自己创建它的写出（备份）。
 pub(crate) fn make_parent(path: &Path) -> AppResult<()> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|err| {
-            AppError::runtime(format!("failed to create {}: {err}", parent.display()))
-        })?;
-    }
-    Ok(())
-}
-
-/// 把 `text` 写进 `path`，需要时先创建所在的文件夹。
-pub(crate) fn write_text_file(path: &Path, text: &str) -> AppResult<()> {
-    make_parent(path)?;
-    std::fs::write(path, text)
-        .map_err(|err| AppError::runtime(format!("failed to write {}: {err}", path.display())))
+    output_file::create_folder_of(path).map_err(|err| AppError::runtime(format!("{err:#}")))
 }
 
 /// 把 CSV 文件的各行 `text` 按所有 CSV 的写法写进 `path`：字节顺序标记（BOM）之后是 UTF-8，

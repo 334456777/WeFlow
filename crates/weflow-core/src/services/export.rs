@@ -6,7 +6,7 @@ use super::identity::read_or_absent;
 use super::{export_stream, ServiceHub};
 use crate::error::{AppError, AppResult};
 use crate::export_msg::spool::RenderedEntries;
-use crate::export_msg::Written;
+use crate::export_msg::{Unplaced, Written};
 use weflow_native::contact::ChatroomMember;
 use weflow_native::wcdb::Databases;
 
@@ -16,7 +16,7 @@ impl ServiceHub {
     /// # Errors
     ///
     /// 格式不支持或 `sender` 是账号目录名时返回用法错误，账号没有配置好时返回配置错误，
-    /// 范围内没有消息时返回运行时错误；读取或写入失败时返回错误，并删掉写了一部分的文件。
+    /// 范围内没有消息时返回运行时错误；读取或写入失败时返回错误。返回错误时 `out` 处原有的文件保持不变（#1605）。
     pub fn export_messages(
         &self,
         req: &MessageExportRequest,
@@ -69,7 +69,8 @@ impl ServiceHub {
     ///
     /// # Errors
     ///
-    /// 同 [`export_messages_with_media`](Self::export_messages_with_media)；任何一种格式写出失败时返回它的错误。
+    /// 同 [`export_messages_with_media`](Self::export_messages_with_media)；任何一种格式写出失败时返回它的错误，
+    /// 已经写完的其他格式留下。
     ///
     /// # Panics
     ///
@@ -179,7 +180,6 @@ impl ServiceHub {
         let (wcdb, my_wxid) = self.export_open(req)?;
         let opts = collect_options(req, &my_wxid, self.unrecognized());
         let format = req.format.to_ascii_lowercase();
-        let before = file_stamp(out);
         let render_ahead =
             crate::export_msg::spool::EntryFormat::parse(&format).filter(|f| f.renders_ahead());
         let mut unparsed = 0usize;
@@ -205,17 +205,14 @@ impl ServiceHub {
                         unparsed += page.as_ref().map_or(0, |page| page.unreadable);
                         Some(page)
                     };
-                    let count = parts.exporter(&mut names).write_rendered(
+                    let unplaced = parts.exporter(&mut names).write_rendered(
                         entries,
                         out,
                         &mut |_| next(),
                         false,
                     );
                     names.check().map_err(export_error)?;
-                    Ok(count.map(|messages| Written {
-                        messages,
-                        ..Written::default()
-                    }))
+                    Ok(unplaced)
                 })
             }
             None => export_stream::read_export_stream(&wcdb, req, &opts, |stream| {
@@ -229,14 +226,13 @@ impl ServiceHub {
                 )
             }),
         };
-        if !matches!(read, Ok(Ok(Ok(_)))) {
-            // 读取或写入（如磁盘已满）在文件已按读到的消息写出一部分后失败：不留下看似完整、实际被截断的导出
-            remove_if_written(out, before);
-        }
-        let written = read??.map_err(export_error)?;
-        if written.messages == 0 {
+        // 读取、名字或写入（如磁盘已满）在写出一部分后失败：写出的丢弃，不留下看似完整、实际被截断的导出，
+        // `out` 处原有的文件保持不变
+        let unplaced = read??.map_err(|e| write_error(out, e))?;
+        if unplaced.written.messages == 0 {
             return Err(no_messages(req));
         }
+        let written = unplaced.place().map_err(|e| write_error(out, e))?;
         Ok(exported(req, out, format, written, unparsed))
     }
 
@@ -325,48 +321,33 @@ impl ServiceHub {
         avatars: &std::collections::HashMap<String, String>,
     ) -> AppResult<crate::contract::MessagesExported> {
         let format = req.format.to_ascii_lowercase();
-        let before = file_stamp(out);
-        let whole = || Written {
-            messages: collected.len(),
-            ..Written::default()
-        };
-        let written = self.with_exporter(
+        let unplaced = self.with_exporter(
             &req.session_id,
             req.display_pref,
             req.excel_compact,
             wcdb,
             |exporter| match format.as_str() {
-                "chatlab" => exporter
-                    .write_chatlab(collected, out, false)
-                    .map(|()| whole()),
-                "chatlab-jsonl" => exporter
-                    .write_chatlab(collected, out, true)
-                    .map(|()| whole()),
-                "json" => exporter
-                    .write_json(collected, out, false)
-                    .map(|()| whole()),
-                "arkme-json" => exporter
-                    .write_json(collected, out, true)
-                    .map(|()| whole()),
+                "chatlab" => exporter.write_chatlab(collected, out, false),
+                "chatlab-jsonl" => exporter.write_chatlab(collected, out, true),
+                "json" => exporter.write_json(collected, out, false),
+                "arkme-json" => exporter.write_json(collected, out, true),
                 "excel" | "xlsx" => exporter.write_excel(collected, out),
-                "txt" => exporter.write_txt(collected, out).map(|()| whole()),
+                "txt" => exporter.write_txt(collected, out),
                 "weclone" => exporter.write_weclone(collected, out),
                 "html" => {
                     exporter.settings.avatars.clone_from(avatars);
-                    exporter.write_html(collected, out).map(|()| whole())
+                    exporter.write_html(collected, out)
                 }
-                "sql" => exporter.write_sql(collected, out).map(|()| whole()),
+                "sql" => exporter.write_sql(collected, out),
                 other => Err(AppError::usage(format!(
                     "unsupported message export format: {other}; supported: {MESSAGE_EXPORT_FORMATS}"
                 ))
                 .into()),
             },
-        );
-        if !matches!(written, Ok(Ok(_))) {
-            // 写到一半失败（如磁盘已满）时不留下被截断的导出
-            remove_if_written(out, before);
-        }
-        let written = written?.map_err(export_error)?;
+        )?;
+        let written = unplaced
+            .and_then(Unplaced::place)
+            .map_err(|e| write_error(out, e))?;
         let unparsed = collected.iter().filter(|m| m.unreadable).count();
         Ok(exported(req, out, format, written, unparsed))
     }
@@ -397,6 +378,17 @@ fn export_error(error: anyhow::Error) -> AppError {
     error
         .downcast::<AppError>()
         .unwrap_or_else(|e| AppError::runtime(format!("{e:#}")))
+}
+
+/// 把消息写到 `out` 时的错误：没有写明文件的写入错误（如写到一半磁盘已满）加上 `out`（#816），其余同 [`export_error`]。
+fn write_error(out: &Path, error: anyhow::Error) -> AppError {
+    let unnamed = error.chain().count() == 1
+        && (error.is::<std::io::Error>() || error.is::<serde_json::Error>());
+    export_error(if unnamed {
+        error.context(format!("failed to write {}", out.display()))
+    } else {
+        error
+    })
 }
 
 /// `export messages` 能写的格式，写法与 `--format` 接受的一致，供报错等提示列出。
@@ -454,25 +446,9 @@ impl ExporterParts {
     }
 }
 
-/// 判断导出是否写过 `path` 的依据：文件的大小和修改时间，文件不存在时为 `None`。
-type FileStamp = Option<(u64, Option<std::time::SystemTime>)>;
-
-fn file_stamp(path: &Path) -> FileStamp {
-    std::fs::metadata(path)
-        .ok()
-        .map(|m| (m.len(), m.modified().ok()))
-}
-
-/// 导出失败后，如果导出写过 `out`（与导出前的 `before` 比较），就删掉它，免得被截断的文件被当成完整的导出。
-fn remove_if_written(out: &Path, before: FileStamp) {
-    if file_stamp(out) != before {
-        let _ = std::fs::remove_file(out);
-    }
-}
-
 /// 读取期间消息的顺序变了时再运行一次导出。
 ///
-/// 第二次从行中读出违反 `sort_seq` 规则的表的键（见 `Account::open_export_cursor`）。失败的导出会删掉它写的文件，
+/// 第二次从行中读出违反 `sort_seq` 规则的表的键（见 `Account::open_export_cursor`）。失败的导出什么都不留下，
 /// 所以重新开始是安全的。
 fn again_if_keys_changed<T>(mut export: impl FnMut() -> AppResult<T>) -> AppResult<T> {
     match export() {

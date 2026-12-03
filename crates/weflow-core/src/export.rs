@@ -10,6 +10,7 @@ use crate::contract::Footprint;
 use crate::export_msg::sql_escape;
 use crate::fs_atomic::{identity, is_one_of, Temporary};
 use crate::locale::{self, Lang};
+use crate::output_file;
 
 /// 把足迹（`export footprint`）排成时间线，用于 CSV 和 Excel（#315）。
 ///
@@ -151,7 +152,7 @@ fn cell_text(value: &Value) -> std::borrow::Cow<'_, str> {
 pub fn export_list_html(page: &crate::export_msg::ListPage<'_>, out: &Path) -> Result<()> {
     let mut html = Vec::new();
     page.write(&mut html)?;
-    write_file(out, html)
+    output_file::write_file(out, html)
 }
 
 /// 把表格以 SQLite 方言的 SQL 写到 `out`。
@@ -168,7 +169,7 @@ pub fn export_table_sql(
     rows: &[Vec<Value>],
     out: &Path,
 ) -> Result<()> {
-    write_file(out, table_sql(table, headers, rows))
+    output_file::write_file(out, table_sql(table, headers, rows))
 }
 
 fn table_sql(table: &str, headers: &[impl AsRef<str>], rows: &[Vec<Value>]) -> String {
@@ -269,7 +270,7 @@ pub(crate) fn fits_cell(text: &str) -> bool {
 ///
 /// # Errors
 ///
-/// 行数或列数超出工作表的上限，或者无法保存到 `out` 时返回错误。
+/// 行数或列数超出工作表的上限，无法创建 `out` 所在的目录或保存到 `out` 时返回错误。
 pub fn export_table_excel(
     headers: &[impl AsRef<str>],
     rows: &[Vec<Value>],
@@ -300,7 +301,7 @@ pub fn export_table_excel(
             }
         }
     }
-    workbook.save(out)?;
+    output_file::save_workbook(&mut workbook, out)?;
     Ok(cut)
 }
 
@@ -311,14 +312,6 @@ fn format_timestamp(ts: i64) -> String {
     } else {
         crate::message::time::format_timestamp(ts)
     }
-}
-
-/// 把 `content` 写到 `path`，需要时先创建所在的目录。
-fn write_file(path: &Path, content: impl AsRef<[u8]>) -> Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
-    }
-    fs::write(path, content).with_context(|| format!("write {}", path.display()))
 }
 
 /// [`zip_folder`] 把 `dir` 打包成 zip 时 `path` 的条目名：`path` 相对 `dir` 的路径，在各平台上都用 `/` 连接各部分。

@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use clap::{Args, Subcommand};
 
+use crate::files::{copy_file, write_file};
 use crate::numbers::{non_negative_i32, non_negative_i64};
 use serde_json::{json, Value};
 use weflow_core::error::{AppError, AppResult};
@@ -209,20 +210,13 @@ pub(crate) async fn handle_sns(command: SnsCommand, hub: &ServiceHub) -> AppResu
 /// 把 `sns media` 取得的内容写进 `path`：有字节时写入字节；视频只留下了缓存中的文件，复制这个文件。
 /// 返回写出的大小。
 fn save_media(fetched: &SnsMediaFetch, path: &Path) -> AppResult<usize> {
-    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-        std::fs::create_dir_all(parent).map_err(|e| {
-            AppError::runtime(format!("failed to create {}: {e}", parent.display()))
-        })?;
-    }
-    let written =
-        |e: std::io::Error| AppError::runtime(format!("failed to write {}: {e}", path.display()));
     match &fetched.data {
         Some(data) => {
-            std::fs::write(path, data).map_err(written)?;
+            write_file(path, data)?;
             Ok(data.len())
         }
         None => {
-            let copied = std::fs::copy(&fetched.cache_path, path).map_err(written)?;
+            let copied = copy_file(&fetched.cache_path, path)?;
             Ok(usize::try_from(copied).unwrap_or(usize::MAX))
         }
     }

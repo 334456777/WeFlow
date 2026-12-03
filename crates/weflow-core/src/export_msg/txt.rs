@@ -7,8 +7,9 @@ use anyhow::Result;
 use crate::message::time::format_timestamp;
 use crate::message::xml::MsgXml;
 use crate::message::*;
+use crate::output_file::WholeFile;
 
-use super::{write_bytes, Exporter};
+use super::{Exporter, Unplaced, Written};
 
 impl Exporter<'_, '_> {
     /// 把 `msg` 的 TXT 条目追加到 `out`：一行 `<时间> '<发送者>'`，然后是文字和一个空行。
@@ -46,9 +47,10 @@ impl Exporter<'_, '_> {
     /// # Errors
     ///
     /// 无法写入文件时返回错误。
-    pub fn write_txt(&mut self, msgs: &[ExportMsg], out: &Path) -> Result<()> {
+    pub fn write_txt(&mut self, msgs: &[ExportMsg], out: &Path) -> Result<Unplaced> {
         let text = self.txt_bytes(msgs);
-        write_bytes(out, &text)
+        let file = WholeFile::of(out, &text)?;
+        Ok(Unplaced::new(Written::all(msgs.len()), file))
     }
 }
 

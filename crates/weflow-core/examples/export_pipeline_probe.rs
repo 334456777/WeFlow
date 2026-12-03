@@ -473,7 +473,9 @@ fn stages(root: &Path, wcdb: &Wcdb, args: &Args) -> anyhow::Result<()> {
             };
             let out = root.join("out").join(format!("stage.{format}"));
             timed(&format!("writer: write_streamed {format} #{run}"), || {
-                exporter.write_streamed(format, &out, &mut msgs.iter().cloned())
+                exporter
+                    .write_streamed(format, &out, &mut msgs.iter().cloned())?
+                    .place()
             })?;
             names.check()?;
         }

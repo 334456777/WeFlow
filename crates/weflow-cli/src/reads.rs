@@ -14,6 +14,7 @@ use super::commands::group::{GroupCommand, GroupSubcommand};
 use super::commands::insight::{InsightCommand, InsightSubcommand};
 use super::commands::report::{AnnualSubcommand, ReportCommand, ReportSubcommand};
 use super::commands::sns::{SnsCommand, SnsSubcommand};
+use super::files::{copy_file, write_file};
 use super::{exit_status, VERSION};
 use serde_json::Value;
 use weflow_core::config::{AppContext, ConfigStore};
@@ -327,16 +328,10 @@ pub(crate) fn media_of(
 
 /// 把媒体文件写进 `out`，先创建所在的文件夹；返回写出的字节数。
 pub(crate) fn write_media(file: MediaFile, out: &Path) -> AppResult<u64> {
-    if let Some(parent) = out.parent().filter(|p| !p.as_os_str().is_empty()) {
-        std::fs::create_dir_all(parent).map_err(|e| {
-            AppError::runtime(format!("failed to create {}: {e}", parent.display()))
-        })?;
+    match file.body {
+        MediaBody::Bytes(bytes) => write_file(out, &bytes).map(|()| bytes.len() as u64),
+        MediaBody::File(from) => copy_file(&from, out),
     }
-    let written = match file.body {
-        MediaBody::Bytes(bytes) => std::fs::write(out, &bytes).map(|()| bytes.len() as u64),
-        MediaBody::File(from) => std::fs::copy(from, out),
-    };
-    written.map_err(|e| AppError::runtime(format!("failed to write {}: {e}", out.display())))
 }
 
 /// 命令运行结果的 `--json` 文档和退出码。命令 API 的进程内路由也用它回答，所以与子进程的回答逐字节相同。

@@ -568,7 +568,7 @@ fn txt_names_senders_and_honours_sender_and_display_name() {
     let leftovers: Vec<_> = std::fs::read_dir(&root)
         .unwrap()
         .filter_map(|e| e.ok())
-        .filter(|e| e.file_name().to_string_lossy().ends_with(".part"))
+        .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
         .collect();
     assert!(
         leftovers.is_empty(),

@@ -4,10 +4,12 @@ use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::Path;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use serde::Serialize;
 
 use super::format::write_pretty;
+use crate::fs_atomic::Temporary;
+use crate::output_file::{create_folder_of, BUFFER};
 
 /// 导出中的发送者（按第一次出现的顺序）和各自发送的消息数（按小写的 ID 计）：成员列表需要的信息，逐条消息收集。
 #[derive(Default)]
@@ -30,21 +32,22 @@ impl SenderTally {
 /// 导出的条目：读取消息时先写进输出文件旁边的暂存文件，最后复制到输出里，夹在需要总数的文件头和文件尾之间。
 /// 丢弃时删除暂存文件。
 pub(super) struct Spool {
-    path: std::path::PathBuf,
+    // 先丢弃写入器（关闭文件），再由 `file` 删掉暂存文件
     writer: Option<io::BufWriter<std::fs::File>>,
+    file: Temporary,
     entries: usize,
 }
 
 impl Spool {
-    /// 在 `out` 旁边创建暂存文件 `<out>.part`。
+    /// 在 `out` 旁边创建暂存文件（[`Temporary`]），需要时先创建所在的文件夹；失败时报错里写 `out`。
     pub(super) fn create(out: &Path) -> Result<Self> {
-        let mut name = out.as_os_str().to_os_string();
-        name.push(".part");
-        let path = std::path::PathBuf::from(name);
-        let writer = super::create_output(&path)?;
+        create_folder_of(out)?;
+        let file = Temporary::beside(out);
+        let writer = std::fs::File::create(file.file())
+            .with_context(|| format!("failed to write {}", out.display()))?;
         Ok(Self {
-            path,
-            writer: Some(writer),
+            writer: Some(io::BufWriter::with_capacity(BUFFER, writer)),
+            file,
             entries: 0,
         })
     }
@@ -89,15 +92,8 @@ impl Spool {
         if let Some(mut w) = self.writer.take() {
             w.flush()?;
         }
-        io::copy(&mut std::fs::File::open(&self.path)?, out)?;
+        io::copy(&mut std::fs::File::open(self.file.file())?, out)?;
         Ok(())
-    }
-}
-
-impl Drop for Spool {
-    fn drop(&mut self) {
-        self.writer = None;
-        let _ = std::fs::remove_file(&self.path);
     }
 }
 
