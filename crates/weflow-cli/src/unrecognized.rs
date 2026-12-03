@@ -82,8 +82,8 @@ impl Link {
 pub(crate) fn report_text(report: &UnrecognizedReport, link: Link, paint: Paint) -> String {
     let heading = |text: &str| format!("\n{}\n\n", paint.paint(Role::Strong, text));
     let mut out = heading(tr(
-        "Body of the report to submit to GitHub issues:",
-        "以下是将要提交到 GitHub issues 的报告正文：",
+        "Body of the report, for you to submit to GitHub issues:",
+        "以下是报告正文，由你提交到 GitHub issues：",
     ));
     out.push_str(&report.body);
     if link == Link::Printed {

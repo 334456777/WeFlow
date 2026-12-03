@@ -99,7 +99,7 @@ fn a_check_writes_a_report_and_its_link() {
     let (text, stderr) = run(&home, "en", &["db", "check", "--report"]);
     assert_eq!(stderr, "");
     let (_, rest) = text
-        .split_once("\nBody of the report to submit to GitHub issues:\n\n")
+        .split_once("\nBody of the report, for you to submit to GitHub issues:\n\n")
         .unwrap();
     let (printed, link) = rest
         .split_once(
@@ -114,7 +114,7 @@ fn a_check_writes_a_report_and_its_link() {
     assert_no_account_data(&text);
     assert_no_account_data(&decoded(text.lines().last().unwrap()));
     for part in [
-        "以下是将要提交到 GitHub issues 的报告正文：",
+        "以下是报告正文，由你提交到 GitHub issues：",
         "| `appType 999` | app 消息类型 999，显示为「链接消息」 | 2 | `appmsg` `msg` `title` `type` |",
         "打开后填好报告的 GitHub issue 链接，由你在浏览器里提交：",
     ] {
