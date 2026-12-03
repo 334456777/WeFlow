@@ -223,8 +223,14 @@ fn the_link_is_opened_only_when_the_user_agrees() {
     for (answer, shows) in [("n\n", false), ("yy\n", false), ("\n", true)] {
         let (exit, _, shown) = on_terminal(command(&home, REPORT), Stdout::Terminal, answer);
         assert_eq!(exit, 0, "{shown}");
-        assert!(shown.contains("| `appType 999` |"), "{shown}");
-        assert!(shown.contains(QUESTION), "{answer:?}: {shown}");
+        // 每一部分只写一遍
+        for part in ["Not recognized:", "| `appType 999` |", QUESTION] {
+            assert_eq!(
+                shown.matches(part).count(),
+                1,
+                "{part}, {answer:?}: {shown}"
+            );
+        }
         assert_eq!(shown.contains(link), shows, "{answer:?}: {shown}");
         assert_eq!(shown.contains(NEW_ISSUE), shows, "{answer:?}: {shown}");
         // stdout 被接走：链接写在里面，也照样问；按 Enter 时在终端上也显示，不再写进 stdout
