@@ -214,6 +214,14 @@ mod tests {
                 ("text", "文本消息", 0, "应用分享的一段文字"),
             ),
             (1, app("", 1, ""), ("text", "文本消息", 0, "[文本]")),
+            // 消息自己的 `<type>` 之前，别的元素里有一个 `<type>`
+            (
+                92,
+                "<msg><appmsg><title>歌</title><tingListenItem><type>1</type></tingListenItem><type>92</type>\
+                 </appmsg></msg>"
+                    .into(),
+                ("music", "音乐消息", 7, "[音乐] 歌"),
+            ),
         ];
         for (ty, xml, (kind, name, code, text)) in cases {
             for local_type in [49, (ty << 32) | 49] {

@@ -416,9 +416,12 @@ pub(super) fn own_xml(normalized: &str) -> std::borrow::Cow<'_, str> {
 fn app_type_in(normalized: &str) -> String {
     // 被引用消息的 `</appmsg>` 会让 `<appmsg>` 提前结束，所以只在消息自己的 XML 里找
     let own = own_xml(normalized);
-    // 相当于 `(?is)<appmsg.*?>(.*?)</appmsg>`，再取其中第一个 `<type>`，微信写成 CDATA 的也算
+    // 相当于 `(?is)<appmsg.*?>(.*?)</appmsg>`，再取其中的 `<type>`，微信写成 CDATA 的也算：先取不在别的元素里的，
+    // 「听一听」的分享等在自己的 `<type>` 之前还有别的元素里的 `<type>`；标签不配对时取第一个
     if let Some(c) = crate::xml::element_inner(&own, "<appmsg", "</appmsg>") {
-        if let Some(t) = crate::xml::tag_inner(c, "type") {
+        if let Some(t) =
+            crate::xml::child_inner(c, "type").or_else(|| crate::xml::tag_inner(c, "type"))
+        {
             return strip_cdata(t);
         }
     }
@@ -1313,6 +1316,17 @@ mod tests {
         );
     }
 
+    /// 性质测试用的 `<appmsg>` 里的别的元素，其中写着的 `<type>` 都不是消息自己的。
+    const NESTED: &[&str] = &[
+        "<tingListenItem><type>1</type></tingListenItem>",
+        "<a k=\"v\"><b/><type>6</type><c>x</c></a>",
+        "<a><b><type><![CDATA[8]]></type></b></a>",
+        "<des><![CDATA[<type>3</type>]]></des>",
+        "<!-- <type>2</type> -->",
+        "<self/>",
+        "<des>x</des>",
+    ];
+
     /// 性质测试用的 app 消息中的一块，其中是别的消息的 XML，有它自己的 `<type>`：
     /// 引用（被引用的 XML 转义过或没有）、拍一拍、聊天记录。
     fn foreign_block() -> impl proptest::strategy::Strategy<Value = String> {
@@ -1425,6 +1439,24 @@ mod tests {
                 prop_assert_eq!(&x.reply_to_message_id(49), &svrid);
                 prop_assert_eq!(&x.quoted_sender_username(), &from);
             }
+        }
+
+        /// 任意 app 消息的类型是 `<appmsg>` 直接的那个 `<type>`，前后不论有多少个别的元素里也写着 `<type>`。
+        #[test]
+        fn any_app_type_is_not_one_inside_another_element(
+            n in 1..3000_u32,
+            before in proptest::collection::vec(proptest::sample::select(NESTED), 0..4),
+            after in proptest::collection::vec(proptest::sample::select(NESTED), 0..4),
+        ) {
+            let xml = format!(
+                "<msg><appmsg appid=\"x\"><title>t</title>{}<type>{n}</type>{}</appmsg></msg>",
+                before.concat(),
+                after.concat()
+            );
+            let want = n.to_string();
+            proptest::prop_assert_eq!(extract_app_message_type(&xml), want.as_str(), "{}", xml);
+            let x = MsgXml::new(&xml);
+            proptest::prop_assert_eq!(x.app_type_twice(), want.as_str(), "{}", xml);
         }
 
         /// 任意 app 消息的类型都是它自己的 `<type>`，前后不论有多少块别的消息的 XML（#1241）；
