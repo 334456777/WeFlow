@@ -558,7 +558,7 @@ impl Account {
     }
 
     /// 聊天页面要读的数据库：会话、联系人（含头像的地址）、微信的媒体索引、微信的搜索索引、消息和语音，
-    /// 只列出存在的文件。
+    /// 只列出存在的文件。列不出的消息库不在其中，由实际的读取报告。
     pub fn chat_databases(&self) -> Vec<PathBuf> {
         let mut all: Vec<PathBuf> = [
             "session/session.db",
@@ -569,8 +569,8 @@ impl Account {
         .iter()
         .map(|rel| self.db_path(rel))
         .collect();
-        all.extend(self.message_dbs());
-        all.extend(self.media_dbs());
+        all.extend(self.message_dbs().unwrap_or_default());
+        all.extend(self.media_dbs().unwrap_or_default());
         all.retain(|p| p.is_file());
         all
     }

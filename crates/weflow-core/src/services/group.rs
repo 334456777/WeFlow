@@ -7,6 +7,7 @@ use std::path::Path;
 use indexmap::IndexMap;
 use serde_json::{json, Map, Value};
 
+use super::identity::read_or_absent;
 use super::session_kind::is_friend;
 use super::*;
 use crate::chat_msg;
@@ -17,7 +18,7 @@ use crate::contract::{
 };
 use crate::export_msg::names::{build_trusted_group_nicknames, resolve_group_nickname};
 use crate::export_msg::{csv_text_cell, write_csv};
-use crate::message::kind::is_system_type;
+use crate::message::kind::{is_system_type, Unlisted};
 use crate::message::transfer::is_same_wxid;
 use crate::message::xml::rx;
 use weflow_native::contact::{ChatroomMember, Contact};
@@ -109,15 +110,19 @@ fn trusted_nicknames(
 
 /// 群 `chatroom_id` 的成员 `members`（用户名为 `usernames`）各自的联系人行，以及按成员和联系人的各种 ID
 /// 取出的可信的群昵称（[`trusted_nicknames`]）。
+///
+/// # Errors
+///
+/// 读不出联系人或群昵称时返回数据库层的错误。
 fn member_contacts_and_nicknames(
     wcdb: &weflow_native::wcdb::Wcdb,
     chatroom_id: &str,
     members: &[ChatroomMember],
     usernames: &[String],
-) -> (HashMap<String, MemberContact>, HashMap<String, String>) {
+) -> AppResult<(HashMap<String, MemberContact>, HashMap<String, String>)> {
     let mut contacts: HashMap<String, MemberContact> = HashMap::new();
     for u in usernames {
-        let contact = wcdb.contact(u).ok().flatten().unwrap_or_default();
+        let contact = read_or_absent(wcdb.contact(u))?.unwrap_or_default();
         contacts.insert(u.clone(), contact.into());
     }
     let mut vals: Vec<String> = members.iter().map(member_id).collect();
@@ -129,9 +134,9 @@ fn member_contacts_and_nicknames(
         ]);
     }
     let refs: Vec<&str> = vals.iter().map(String::as_str).collect();
-    let nicknames = wcdb.group_nicknames(chatroom_id).unwrap_or_default();
+    let nicknames = read_or_absent(wcdb.group_nicknames(chatroom_id))?;
     let nick_map = trusted_nicknames(nicknames, &build_id_candidates(&refs));
-    (contacts, nick_map)
+    Ok((contacts, nick_map))
 }
 
 /// 身份 `candidates` 对应的群昵称（[`resolve_group_nickname`]）。
@@ -472,27 +477,33 @@ impl ServiceHub {
     ///
     /// # Errors
     ///
-    /// 账号没有配置好时返回配置错误，读不出成员时返回数据库层的错误。
+    /// 账号没有配置好时返回配置错误，读不出成员或他们的联系人时返回数据库层的错误。
     pub fn group_members_full(&self, chatroom_id: &str) -> AppResult<Vec<Value>> {
         let wcdb = self.open_wcdb()?;
-        self.group_members_full_with(&wcdb, chatroom_id)
+        let members = self.members_of(&wcdb, chatroom_id)?;
+        self.member_records(&wcdb, chatroom_id, &members)
     }
 
-    fn group_members_full_with(
+    /// 群 `chatroom_id` 的成员 `members` 的完整记录。
+    ///
+    /// # Errors
+    ///
+    /// 读不出联系人或群昵称时返回数据库层的错误。
+    fn member_records(
         &self,
         wcdb: &weflow_native::wcdb::Wcdb,
         chatroom_id: &str,
+        members: &[ChatroomMember],
     ) -> AppResult<Vec<Value>> {
-        let members = self.members_of(wcdb, chatroom_id)?;
         let usernames: Vec<String> = members
             .iter()
             .map(member_id)
             .filter(|u| !u.is_empty())
             .collect();
-        let (names, _) = self.names_and_avatars(wcdb, &usernames);
+        let names = self.read_contact_names(wcdb, &usernames)?;
         let (contacts, nick_map) =
-            member_contacts_and_nicknames(wcdb, chatroom_id, &members, &usernames);
-        let owner = group_owner(&members);
+            member_contacts_and_nicknames(wcdb, chatroom_id, members, &usernames)?;
+        let owner = group_owner(members);
         Ok(members
             .iter()
             .map(|m| {
@@ -922,6 +933,8 @@ impl ServiceHub {
         })
     }
 
+    /// `start` 到 `end` 之间一个成员在群里的全部消息，以及其中内容没有读出来的条数
+    /// （与 [`ExportMsg::unreadable`](crate::message::ExportMsg::unreadable) 的判断相同）。
     fn collect_member_messages(
         &self,
         wcdb: &weflow_native::wcdb::Wcdb,
@@ -929,7 +942,7 @@ impl ServiceHub {
         member: &str,
         start: i64,
         end: i64,
-    ) -> AppResult<Vec<chat_msg::ChatMessage>> {
+    ) -> AppResult<(Vec<chat_msg::ChatMessage>, usize)> {
         let my_wxid = self.my_wxid_cleaned();
         let table_name = weflow_native::msg::table_name_for(chatroom_id);
         let cursor = self.member_cursor(
@@ -941,6 +954,7 @@ impl ServiceHub {
             (start, end),
         )?;
         let mut out = Vec::new();
+        let mut unparsed = 0;
         let mut cache: HashMap<String, bool> = HashMap::new();
         let matches = |s: &str, cache: &mut HashMap<String, bool>| -> bool {
             let key = s.trim().to_lowercase();
@@ -959,13 +973,16 @@ impl ServiceHub {
                 if !sender.is_empty() && !matches(&sender, &mut cache) {
                     continue;
                 }
-                let msg = self.chat_message(row, &table_name, &my_wxid);
+                let unreadable = row.unreadable;
+                let msg = chat_msg::map_msg_row(row, &table_name, &my_wxid);
+                let unlisted = self.note_chat_message(&msg);
                 if matches(msg.sender_username.as_deref().unwrap_or(""), &mut cache) {
                     out.push(msg);
+                    unparsed += usize::from(unreadable || unlisted == Some(Unlisted::Xml));
                 }
             }
         }
-        Ok(out)
+        Ok((out, unparsed))
     }
 
     /// 一个成员的消息中的一页，从新到旧。
@@ -1095,8 +1112,8 @@ impl ServiceHub {
         let table = MemberTable::of(out)?;
         let wcdb = self.open_wcdb()?;
         let export_time = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
-        let (names, _) =
-            self.names_and_avatars(&wcdb, &[chatroom_id.to_string(), member.to_string()]);
+        let names =
+            self.read_contact_names(&wcdb, &[chatroom_id.to_string(), member.to_string()])?;
         let group_name = names
             .get(chatroom_id)
             .filter(|n| !n.is_empty())
@@ -1113,21 +1130,22 @@ impl ServiceHub {
             String::new(),
             String::new(),
         );
-        if let Ok(members) = self.group_members_full_with(&wcdb, chatroom_id) {
-            if let Some(m) = members
-                .iter()
-                .find(|m| is_same_wxid(m["username"].as_str().unwrap_or(""), member))
-            {
-                member_display = pick_str(m, "displayName");
-                if member_display.is_empty() {
-                    member_display = default_member;
-                }
-                alias = pick_str(m, "alias");
-                remark = pick_str(m, "remark");
-                group_nick = pick_str(m, "groupNickname");
+        // 读不出成员时不写缺了名字、备注和群昵称的文件（#1534）；没有联系人数据库的账号本来就没有这些
+        let members = read_or_absent(wcdb.group_members(chatroom_id))?;
+        if let Some(m) = self
+            .member_records(&wcdb, chatroom_id, &members)?
+            .iter()
+            .find(|m| is_same_wxid(m["username"].as_str().unwrap_or(""), member))
+        {
+            member_display = pick_str(m, "displayName");
+            if member_display.is_empty() {
+                member_display = default_member;
             }
+            alias = pick_str(m, "alias");
+            remark = pick_str(m, "remark");
+            group_nick = pick_str(m, "groupNickname");
         }
-        let collected =
+        let (collected, unparsed) =
             self.collect_member_messages(&wcdb, chatroom_id, member, start.max(0), end.max(0))?;
         let records: Vec<[String; 5]> = collected
             .iter()
@@ -1267,6 +1285,8 @@ impl ServiceHub {
         }
         Ok(GroupExported {
             count: records.len(),
+            unparsed: Some(unparsed),
+            truncated: (table == MemberTable::Xlsx).then(|| cut_cells(&records)),
         })
     }
 
@@ -1274,21 +1294,18 @@ impl ServiceHub {
     ///
     /// # Errors
     /// `out` 不是 `.csv`、`.xlsx` 文件时返回用法错误，在读取任何数据之前报告；账号没有配置好时返回配置错误，
-    /// 读不出成员时返回数据库层的错误；群没有成员或写文件失败时返回运行时错误。
+    /// 读不出成员或联系人时返回数据库层的错误；群没有成员或写文件失败时返回运行时错误。
     pub fn group_export_members(&self, chatroom_id: &str, out: &Path) -> AppResult<GroupExported> {
         let table = MemberTable::of(out)?;
         let wcdb = self.open_wcdb()?;
         let export_time = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
-        let (names, _) = self.names_and_avatars(&wcdb, &[chatroom_id.to_string()]);
+        let names = self.read_contact_names(&wcdb, &[chatroom_id.to_string()])?;
         let group_name = names
             .get(chatroom_id)
             .filter(|n| !n.is_empty())
             .cloned()
             .unwrap_or_else(|| chatroom_id.to_string());
-        let session_remark = wcdb
-            .contact(chatroom_id)
-            .ok()
-            .flatten()
+        let session_remark = read_or_absent(wcdb.contact(chatroom_id))?
             .map(|c| c.remark.trim().to_string())
             .unwrap_or_default();
         let members = self.members_of(&wcdb, chatroom_id)?;
@@ -1300,9 +1317,9 @@ impl ServiceHub {
             .map(member_id)
             .filter(|u| !u.is_empty())
             .collect();
-        let (display, _) = self.names_and_avatars(&wcdb, &usernames);
+        let display = self.read_contact_names(&wcdb, &usernames)?;
         let (contacts, nick_map) =
-            member_contacts_and_nicknames(&wcdb, chatroom_id, &members, &usernames);
+            member_contacts_and_nicknames(&wcdb, chatroom_id, &members, &usernames)?;
         let mut rows: Vec<[String; 5]> = Vec::new();
         for m in &members {
             let wxid = member_id(m);
@@ -1415,8 +1432,18 @@ impl ServiceHub {
         }
         Ok(GroupExported {
             count: members.len(),
+            unparsed: None,
+            truncated: (table == MemberTable::Xlsx).then(|| cut_cells(&rows)),
         })
     }
+}
+
+/// `rows` 中放不进工作簿的一个单元格、只写了开头的单元格数。
+fn cut_cells(rows: &[[String; 5]]) -> usize {
+    rows.iter()
+        .flatten()
+        .filter(|cell| !crate::export::fits_cell(cell))
+        .count()
 }
 
 /// 按 JSON 指针（JSON Pointer）的规则转义路径中的一段。

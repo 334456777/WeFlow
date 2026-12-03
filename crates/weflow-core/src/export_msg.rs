@@ -119,6 +119,27 @@ pub struct Exporter<'a, 'n> {
     pub settings: Settings,
 }
 
+/// 写出了一个导出文件的多少内容。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Written {
+    /// 读到的消息数。
+    pub messages: usize,
+    /// Excel：文字放不进一个单元格、只写了开头的消息数；其他格式不截断，为 `None`。
+    pub truncated: Option<usize>,
+    /// WeClone：读到的消息中没有写出的引用回复数；其他格式写出每一条，为 `None`。
+    pub left_out: Option<usize>,
+}
+
+impl Written {
+    /// 每一条都完整写出的 `messages` 条消息。
+    fn all(messages: usize) -> Self {
+        Self {
+            messages,
+            ..Self::default()
+        }
+    }
+}
+
 /// 导出中一条消息的发送者：显示的名字（`role`）、wxid、昵称、备注和群昵称。
 struct SenderFields {
     pub role: String,
@@ -493,11 +514,15 @@ impl Exporter<'_, '_> {
 
     /// 把 `msgs` 渲染成 `format` 格式的条目但不写出：工作线程为 [`write_rendered`](Self::write_rendered)
     /// 准备的内容。
+    ///
+    /// # Errors
+    ///
+    /// 条目写不成 JSON，或者发送者的名字读不出（[`NameBook::check`]）时返回错误。
     pub fn render_entries<M: std::borrow::Borrow<ExportMsg>>(
         &mut self,
         format: EntryFormat,
         msgs: &[M],
-    ) -> RenderedEntries {
+    ) -> Result<RenderedEntries> {
         let mut out = RenderedEntries {
             ends: Vec::with_capacity(msgs.len()),
             ..Default::default()
@@ -505,6 +530,7 @@ impl Exporter<'_, '_> {
         // 详细 JSON 不保存发送者资料，但 json_message 需要一个放资料的地方
         let mut profiles: HashMap<String, Profile> = HashMap::new();
         for msg in msgs.iter().map(std::borrow::Borrow::borrow) {
+            out.unreadable += usize::from(msg.unreadable);
             match format {
                 EntryFormat::Txt => self.write_txt_entry(msg, &mut out.text),
                 EntryFormat::Sql => self.write_sql_insert(msg, &mut out.text),
@@ -512,8 +538,7 @@ impl Exporter<'_, '_> {
                     out.latest = out.latest.max(Some(msg.create_time));
                     // 消息在整个导出中的位置要到写出时才知道，那时才设置 `localId`（见 write_json_entry）
                     let m = self.json_message(msg, false, 0, &mut profiles);
-                    // 写进 Vec 不会失败，这里的文档也只有字符串键，所以不检查结果
-                    let _ = write_pretty(&mut out.text, &m, 4);
+                    write_pretty(&mut out.text, &m, 4)?;
                 }
                 EntryFormat::Chatlab | EntryFormat::ChatlabJsonl => {
                     out.senders.push(msg.sender_username.clone());
@@ -524,23 +549,20 @@ impl Exporter<'_, '_> {
                     };
                     let m = self.chatlab_message(msg, &member_name, &mut out.record_names);
                     if format == EntryFormat::ChatlabJsonl {
-                        let start = out.text.len();
                         let line = Tagged {
                             kind: "message",
                             entry: &m,
                         };
-                        // 无法序列化的一行留空
-                        if serde_json::to_writer(&mut out.text, &line).is_err() {
-                            out.text.truncate(start);
-                        }
+                        serde_json::to_writer(&mut out.text, &line)?;
                     } else {
-                        let _ = write_pretty(&mut out.text, &m, 4);
+                        write_pretty(&mut out.text, &m, 4)?;
                     }
                 }
             }
             out.end_entry();
         }
-        out
+        self.names.check()?;
+        Ok(out)
     }
 
     /// 把 `next` 依次返回的各页（直到 `None`）写成一个导出文件；`next` 拿到这个导出器，可以自己渲染一页，
@@ -548,12 +570,12 @@ impl Exporter<'_, '_> {
     ///
     /// # Errors
     ///
-    /// 无法创建或写入 `out` 时返回错误。
+    /// 无法创建或写入 `out`，或者 `next` 给出错误（有一页没有渲染出来）时返回错误。
     pub fn write_rendered(
         &mut self,
         format: EntryFormat,
         out: &Path,
-        next: &mut dyn FnMut(&mut Self) -> Option<RenderedEntries>,
+        next: &mut dyn FnMut(&mut Self) -> Option<Result<RenderedEntries>>,
         write_if_empty: bool,
     ) -> Result<usize> {
         match format {
@@ -575,7 +597,7 @@ impl Exporter<'_, '_> {
         &mut self,
         format: EntryFormat,
         out: &Path,
-        next: &mut dyn FnMut(&mut Self) -> Option<RenderedEntries>,
+        next: &mut dyn FnMut(&mut Self) -> Option<Result<RenderedEntries>>,
         write_if_empty: bool,
     ) -> Result<usize> {
         use std::io::Write;
@@ -593,7 +615,7 @@ impl Exporter<'_, '_> {
         // 写第一条时才创建文件，时间范围内没有消息时不留下文件
         let mut writer: Option<std::io::BufWriter<fs::File>> = None;
         while let Some(page) = next(self) {
-            for text in page.entries() {
+            for text in page?.entries() {
                 if writer.is_none() {
                     writer = Some(open()?);
                 }
@@ -614,8 +636,7 @@ impl Exporter<'_, '_> {
 
     // ───────────────────────────────── 流式导出 ─────────────────────────────────
 
-    /// 从消息流（从旧到新）写出导出文件，不把消息全部留在内存里：消息到来时就写进文件。返回读到的消息数；
-    /// 没有消息时不写文件。
+    /// 从消息流（从旧到新）写出导出文件，不把消息全部留在内存里：消息到来时就写进文件。没有消息时不写文件。
     ///
     /// # Errors
     ///
@@ -625,18 +646,19 @@ impl Exporter<'_, '_> {
         format: &str,
         out: &Path,
         msgs: &mut dyn Iterator<Item = ExportMsg>,
-    ) -> Result<usize> {
+    ) -> Result<Written> {
         if let Some(format) = EntryFormat::parse(format) {
-            return self.render_and_write(format, out, msgs, false);
+            return Ok(Written::all(
+                self.render_and_write(format, out, msgs, false)?,
+            ));
         }
         match format {
-            "weclone" => return self.stream_weclone(out, msgs),
-            "arkme-json" => return self.stream_arkme_json(msgs, out, false),
-            "html" => return self.stream_html(msgs, out, false),
-            "excel" | "xlsx" => return self.stream_excel(msgs, out),
-            _ => {}
+            "weclone" => self.stream_weclone(out, msgs),
+            "arkme-json" => Ok(Written::all(self.stream_arkme_json(msgs, out, false)?)),
+            "html" => Ok(Written::all(self.stream_html(msgs, out, false)?)),
+            "excel" | "xlsx" => self.stream_excel(msgs, out),
+            _ => anyhow::bail!("unsupported streamed export format: {format}"),
         }
-        anyhow::bail!("unsupported streamed export format: {format}")
     }
 
     // ───────────────────────────────── HTML 页面 ─────────────────────────────────
@@ -1120,16 +1142,16 @@ mod tests {
                     }
                     let (page, tail) = rest.split_at((*size).min(rest.len()));
                     pages.push(with_exporter(group, |ex, _| {
-                        ex.render_entries(format, page)
+                        ex.render_entries(format, page).unwrap()
                     }));
                     rest = tail;
                 }
-                let mut pages = pages.into_iter();
+                let mut pages = pages.into_iter().map(Ok);
                 let count = with_exporter(group, |ex, _| {
                     ex.write_rendered(format, &paged, &mut |_| pages.next(), false)
                         .unwrap()
                 });
-                assert_eq!(count, written, "{name}, group={group}");
+                assert_eq!(Written::all(count), written, "{name}, group={group}");
                 assert_eq!(
                     fs::read(&paged).unwrap(),
                     fs::read(&alone).unwrap(),
@@ -1353,14 +1375,16 @@ mod tests {
                 ex.write_streamed(format, &out, &mut msgs.iter().cloned())
                     .unwrap()
             });
-            assert_eq!(n, 5, "{format}");
+            assert_eq!(n.messages, 5, "{format}");
+            assert_eq!(n.truncated, (format == "excel").then_some(0), "{format}");
+            assert_eq!(n.left_out, (format == "weclone").then_some(1), "{format}");
             assert!(fs::metadata(&out).unwrap().len() > 0, "{format}");
             let none = dir.join(format!("{format}.none"));
             let n = with_exporter(true, |ex, _| {
                 ex.write_streamed(format, &none, &mut std::iter::empty())
                     .unwrap()
             });
-            assert_eq!(n, 0, "{format}");
+            assert_eq!(n.messages, 0, "{format}");
             assert!(
                 !none.exists(),
                 "{format}: nothing is written for no messages"
@@ -1378,7 +1402,7 @@ mod tests {
             });
             ex.write_streamed("excel", &big, &mut many).unwrap()
         });
-        assert_eq!(n, Exporter::EXCEL_BIG + 1);
+        assert_eq!(n.messages, Exporter::EXCEL_BIG + 1);
         assert!(fs::metadata(&big).unwrap().len() > 0);
         let leftovers = fs::read_dir(&dir)
             .unwrap()
@@ -1386,6 +1410,49 @@ mod tests {
             .filter(|e| e.file_name().to_string_lossy().ends_with(".part"))
             .count();
         assert_eq!(leftovers, 0);
+    }
+
+    /// 有一页没有渲染出来（写不成条目、名字读不出）时，写出失败，不写下前面的几页就算完成。
+    #[test]
+    fn a_page_that_was_not_rendered_fails_the_export() {
+        let dir = TestDir::new("weflow-unrendered");
+        for (name, format) in [
+            ("txt", EntryFormat::Txt),
+            ("sql", EntryFormat::Sql),
+            ("chatlab", EntryFormat::Chatlab),
+            ("chatlab-jsonl", EntryFormat::ChatlabJsonl),
+            ("json", EntryFormat::Json),
+        ] {
+            let out = dir.join(name);
+            let failed = with_exporter(false, |ex, msgs| {
+                let mut pages = vec![
+                    ex.render_entries(format, msgs),
+                    Err(anyhow::anyhow!("not rendered")),
+                    ex.render_entries(format, msgs),
+                ]
+                .into_iter();
+                ex.write_rendered(format, &out, &mut |_| pages.next(), false)
+            });
+            assert_eq!(failed.unwrap_err().to_string(), "not rendered", "{name}");
+        }
+        let mut names = NameBook::new(|_| Err(anyhow::anyhow!("no names")));
+        let (msgs, _) = fixture();
+        let mut ex = Exporter {
+            session: SessionInfo {
+                id: "wxid_bob".into(),
+                display_name: "Bobby".into(),
+                is_group: false,
+            },
+            my_wxid: "wxid_me".into(),
+            raw_my_wxid: "wxid_me".into(),
+            my_display: "Me Nick".into(),
+            group_nicks: HashMap::new(),
+            group_members: Vec::new(),
+            names: &mut names,
+            settings: Settings::default(),
+        };
+        let failed = ex.render_entries(EntryFormat::Json, &msgs);
+        assert_eq!(failed.unwrap_err().to_string(), "no names");
     }
 
     #[test]

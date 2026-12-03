@@ -11,6 +11,7 @@ use super::ServiceHub;
 use crate::chat_msg::ChatMessage;
 use crate::contract::DbCheck;
 use crate::error::{AppError, AppResult};
+use crate::message::kind::Unlisted;
 use crate::message::xml::MsgXml;
 use crate::unrecognized::{Announce, Unrecognized};
 
@@ -123,9 +124,9 @@ impl ServiceHub {
         Ok(())
     }
 
-    /// 在 [`unrecognized`](Self::unrecognized) 登记读到的聊天消息中没有认出来的。
-    pub(super) fn note_chat_message(&self, message: &ChatMessage) {
+    /// 在 [`unrecognized`](Self::unrecognized) 登记读到的聊天消息中没有认出来的，返回没有认出来的是什么。
+    pub(super) fn note_chat_message(&self, message: &ChatMessage) -> Option<Unlisted> {
         self.unrecognized
-            .note_message(message.local_type, &MsgXml::new(&message.raw_content));
+            .note_message(message.local_type, &MsgXml::new(&message.raw_content))
     }
 }

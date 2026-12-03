@@ -34,6 +34,7 @@ mod sns;
 mod voice;
 pub use chat::ResourceQuery;
 pub use export::{MessageExportRequest, MESSAGE_EXPORT_FORMATS};
+pub use export_media::Avatars;
 pub use group::MEMBER_MESSAGES_LIMIT;
 pub use key::interrupt_key_db;
 pub(crate) use key::running_wechat_version;

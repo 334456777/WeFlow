@@ -126,6 +126,10 @@ pub struct ExportMsg {
     pub chat_record_list: Option<Vec<ForwardRecord>>,
     /// 导出要求复制媒体并且找到了文件时才有。
     pub media: Option<MediaRef>,
+    /// 内容没有读出来：行中有单元格读不出来（[`MsgRow::unreadable`]），或者内容应当是 XML 却不是
+    /// （[`UnrecognizedKind::MessageXml`](crate::contract::UnrecognizedKind::MessageXml)）。
+    /// 照样写出，导出的结果里计数（#1534）；登记未识别项（[`CollectOptions::unrecognized`]）时才检查 XML。
+    pub unreadable: bool,
 }
 
 // 导出的一页中每条消息各占一个：断言它的大小，使大小只在有意修改时改变（#505）
@@ -529,6 +533,7 @@ fn export_msg(
         content,
         is_send,
         packed_info,
+        unreadable,
         ..
     } = row;
     let server_id = server_id.unwrap_or(0);
@@ -541,6 +546,7 @@ fn export_msg(
         local_type,
         sender_username,
         is_send,
+        unreadable,
         ..Default::default()
     };
 
@@ -589,7 +595,7 @@ fn export_msg(
             msg.sticker_md5 = appmsg_emoticon_md5_in(&x);
         }
         if let Some(found) = unrecognized {
-            found.note_message(local_type, &x);
+            msg.unreadable |= found.note_message(local_type, &x) == Some(kind::Unlisted::Xml);
         }
     }
     msg.content = content;

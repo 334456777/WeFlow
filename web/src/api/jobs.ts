@@ -48,6 +48,30 @@ export function jobDetail(job: Job): string {
   return t(STATUS[job.status]);
 }
 
+/**
+ * 成功的导出没有完整写出的内容（#1534），如「3 条的内容没有读出来 · 2 个媒体文件缺失」。都完整、结果还没有读到，
+ * 或者不是导出时为空。几种格式一起导出时，每种格式的结果各有计数，取最多的一种。
+ */
+export function jobLosses(job: Job): string {
+  if (job.status !== 'succeeded') return '';
+  const data = job.result?.data ?? {};
+  const parts = [data, ...(Array.isArray(data.files) ? data.files as unknown[] : [])].filter(isRecord);
+  const most = (pick: (part: Record<string, unknown>) => unknown) =>
+    Math.max(0, ...parts.map(pick).filter((n): n is number => typeof n === 'number'));
+  const unparsed = most(p => p.unparsed);
+  const truncated = most(p => p.truncated);
+  const leftOut = most(p => p.leftOut);
+  const missing = most(p => (isRecord(p.media) ? p.media.missing : p.mediaMissing ?? p.missing));
+  return [
+    unparsed && t('{n} 条的内容没有读出来', { n: unparsed }),
+    truncated && t('{n} 处文字截断', { n: truncated }),
+    leftOut && t('{n} 条引用回复没有写出', { n: leftOut }),
+    missing && t('{n} 个媒体文件缺失', { n: missing }),
+  ].filter(Boolean).join(' · ');
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null;
+
 /** 作业的状态加上它的说明，如「未完成 · 磁盘空间不足」。 */
 export const jobLine = (job: Job) => {
   const status = t(STATUS[job.status]);

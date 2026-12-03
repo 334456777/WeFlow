@@ -2,8 +2,11 @@
 
 use std::path::{Path, PathBuf};
 
+use super::identity::read_or_absent;
 use super::{export_stream, ServiceHub};
 use crate::error::{AppError, AppResult};
+use crate::export_msg::spool::RenderedEntries;
+use crate::export_msg::Written;
 use weflow_native::contact::ChatroomMember;
 use weflow_native::wcdb::Databases;
 
@@ -36,7 +39,8 @@ impl ServiceHub {
     ///
     /// # Errors
     ///
-    /// 同 [`export_messages`](Self::export_messages)。
+    /// 同 [`export_messages`](Self::export_messages)；读不出语音所在的数据库，或者媒体写不进去时同样返回错误，
+    /// 不在本机、读不了、转换不了的媒体只计数。
     pub async fn export_messages_with_media(
         &self,
         req: &MessageExportRequest,
@@ -49,7 +53,7 @@ impl ServiceHub {
         let (wcdb, mut collected) = again_if_keys_changed(|| self.export_collect(req))?;
         let media = self
             .attach_export_media(&wcdb, &mut collected, &req.session_id, out, media)
-            .await;
+            .await?;
         let mut result = self.export_write(req, out, &wcdb, &collected, &media.avatars)?;
         result.media = Some(media.copied);
         Ok(result)
@@ -65,7 +69,7 @@ impl ServiceHub {
     ///
     /// # Errors
     ///
-    /// 同 [`export_messages`](Self::export_messages)；任何一种格式写出失败时返回它的错误。
+    /// 同 [`export_messages_with_media`](Self::export_messages_with_media)；任何一种格式写出失败时返回它的错误。
     ///
     /// # Panics
     ///
@@ -90,7 +94,7 @@ impl ServiceHub {
         let (stats, avatars) = if media.enabled {
             let media = self
                 .attach_export_media(&wcdb, &mut collected, &req.session_id, first, media)
-                .await;
+                .await?;
             (Some(media.copied), media.avatars)
         } else {
             (None, std::collections::HashMap::new())
@@ -178,6 +182,7 @@ impl ServiceHub {
         let before = file_stamp(out);
         let render_ahead =
             crate::export_msg::spool::EntryFormat::parse(&format).filter(|f| f.renders_ahead());
+        let mut unparsed = 0usize;
         let read = match render_ahead {
             // 各条目互不依赖且渲染较慢：由读取的工作线程一并渲染，这个线程只按顺序写出
             Some(entries) => {
@@ -187,32 +192,40 @@ impl ServiceHub {
                     req.excel_compact,
                     &wcdb,
                 )?;
-                let render: &export_stream::WithFinisher<
-                    '_,
-                    crate::export_msg::spool::RenderedEntries,
-                > = &|body| {
-                    let mut names = name_book(&wcdb);
-                    let mut exporter = parts.exporter(&mut names);
-                    body(&mut |msgs| exporter.render_entries(entries, &msgs));
-                };
+                let render: &export_stream::WithFinisher<'_, anyhow::Result<RenderedEntries>> =
+                    &|body| {
+                        let mut names = name_book(&wcdb);
+                        let mut exporter = parts.exporter(&mut names);
+                        body(&mut |msgs| exporter.render_entries(entries, &msgs));
+                    };
                 export_stream::read_export_pages(&wcdb, req, &opts, render, |pages| {
                     let mut names = name_book(&wcdb);
-                    let result = parts.exporter(&mut names).write_rendered(
+                    let mut next = || {
+                        let page = pages.next()?;
+                        unparsed += page.as_ref().map_or(0, |page| page.unreadable);
+                        Some(page)
+                    };
+                    let count = parts.exporter(&mut names).write_rendered(
                         entries,
                         out,
-                        &mut |_| pages.next(),
+                        &mut |_| next(),
                         false,
                     );
-                    Ok(result)
+                    names.check().map_err(export_error)?;
+                    Ok(count.map(|messages| Written {
+                        messages,
+                        ..Written::default()
+                    }))
                 })
             }
             None => export_stream::read_export_stream(&wcdb, req, &opts, |stream| {
+                let mut counted = stream.inspect(|m| unparsed += usize::from(m.unreadable));
                 self.with_exporter(
                     &req.session_id,
                     req.display_pref,
                     req.excel_compact,
                     &wcdb,
-                    |ex| ex.write_streamed(&format, out, stream),
+                    |ex| ex.write_streamed(&format, out, &mut counted),
                 )
             }),
         };
@@ -220,20 +233,18 @@ impl ServiceHub {
             // 读取或写入（如磁盘已满）在文件已按读到的消息写出一部分后失败：不留下看似完整、实际被截断的导出
             remove_if_written(out, before);
         }
-        let count = read??.map_err(|e| AppError::runtime(format!("{e:#}")))?;
-        if count == 0 {
+        let written = read??.map_err(export_error)?;
+        if written.messages == 0 {
             return Err(no_messages(req));
         }
-        Ok(crate::contract::MessagesExported {
-            out: out.to_path_buf(),
-            count,
-            session: req.session_id.clone(),
-            format,
-            media: None,
-        })
+        Ok(exported(req, out, format, written, unparsed))
     }
 
     /// 为会话建好 [`Exporter`](crate::export_msg::Exporter)（联系人的名字、群昵称、账号自己的 ID），交给 `f`。
+    ///
+    /// # Errors
+    ///
+    /// 读不出群成员，或者 `f` 用到的某个联系人时返回数据库层的错误。
     fn with_exporter<R>(
         &self,
         session_id: &str,
@@ -244,11 +255,17 @@ impl ServiceHub {
     ) -> AppResult<R> {
         let parts = self.exporter_parts(session_id, display_pref, excel_compact, wcdb)?;
         let mut names = name_book(wcdb);
-        Ok(f(&mut parts.exporter(&mut names)))
+        let result = f(&mut parts.exporter(&mut names));
+        names.check().map_err(export_error)?;
+        Ok(result)
     }
 
     /// 导出 `session_id` 时各个 [`Exporter`](crate::export_msg::Exporter) 共用的部分：只读一次，
     /// 之后每个渲染的线程用它建自己的导出器（见 [`ExporterParts::exporter`]）。
+    ///
+    /// # Errors
+    ///
+    /// 读不出群成员或联系人时返回数据库层的错误。
     fn exporter_parts(
         &self,
         session_id: &str,
@@ -262,9 +279,10 @@ impl ServiceHub {
         let mut names = name_book(wcdb);
         let is_group = session_id.ends_with("@chatroom");
         let (group_nicks, group_members) = if is_group {
-            let members = wcdb.group_members(session_id).unwrap_or_default();
+            let members = read_or_absent(wcdb.group_members(session_id))?;
+            let nicknames = read_or_absent(wcdb.group_nicknames(session_id))?;
             (
-                build_trusted_group_nicknames(wcdb.group_nicknames(session_id).unwrap_or_default()),
+                build_trusted_group_nicknames(nicknames),
                 extract_member_ids(&members),
             )
         } else {
@@ -273,6 +291,7 @@ impl ServiceHub {
 
         let session_display = names.display_name(session_id);
         let my_display = names.display_name(&my_wxid);
+        names.check().map_err(export_error)?;
         Ok(ExporterParts {
             session: SessionInfo {
                 id: session_id.to_string(),
@@ -306,8 +325,11 @@ impl ServiceHub {
         avatars: &std::collections::HashMap<String, String>,
     ) -> AppResult<crate::contract::MessagesExported> {
         let format = req.format.to_ascii_lowercase();
-        let runtime = |e: anyhow::Error| AppError::runtime(format!("{e:#}"));
         let before = file_stamp(out);
+        let whole = || Written {
+            messages: collected.len(),
+            ..Written::default()
+        };
         let written = self.with_exporter(
             &req.session_id,
             req.display_pref,
@@ -316,38 +338,65 @@ impl ServiceHub {
             |exporter| match format.as_str() {
                 "chatlab" => exporter
                     .write_chatlab(collected, out, false)
-                    .map_err(runtime),
+                    .map(|()| whole()),
                 "chatlab-jsonl" => exporter
                     .write_chatlab(collected, out, true)
-                    .map_err(runtime),
-                "json" => exporter.write_json(collected, out, false).map_err(runtime),
-                "arkme-json" => exporter.write_json(collected, out, true).map_err(runtime),
-                "excel" | "xlsx" => exporter.write_excel(collected, out).map_err(runtime),
-                "txt" => exporter.write_txt(collected, out).map_err(runtime),
-                "weclone" => exporter.write_weclone(collected, out).map_err(runtime),
+                    .map(|()| whole()),
+                "json" => exporter
+                    .write_json(collected, out, false)
+                    .map(|()| whole()),
+                "arkme-json" => exporter
+                    .write_json(collected, out, true)
+                    .map(|()| whole()),
+                "excel" | "xlsx" => exporter.write_excel(collected, out),
+                "txt" => exporter.write_txt(collected, out).map(|()| whole()),
+                "weclone" => exporter.write_weclone(collected, out),
                 "html" => {
                     exporter.settings.avatars.clone_from(avatars);
-                    exporter.write_html(collected, out).map_err(runtime)
+                    exporter.write_html(collected, out).map(|()| whole())
                 }
-                "sql" => exporter.write_sql(collected, out).map_err(runtime),
+                "sql" => exporter.write_sql(collected, out).map(|()| whole()),
                 other => Err(AppError::usage(format!(
                     "unsupported message export format: {other}; supported: {MESSAGE_EXPORT_FORMATS}"
-                ))),
+                ))
+                .into()),
             },
         );
-        if !matches!(written, Ok(Ok(()))) {
+        if !matches!(written, Ok(Ok(_))) {
             // 写到一半失败（如磁盘已满）时不留下被截断的导出
             remove_if_written(out, before);
         }
-        written??;
-        Ok(crate::contract::MessagesExported {
-            out: out.to_path_buf(),
-            count: collected.len(),
-            session: req.session_id.clone(),
-            format,
-            media: None,
-        })
+        let written = written?.map_err(export_error)?;
+        let unparsed = collected.iter().filter(|m| m.unreadable).count();
+        Ok(exported(req, out, format, written, unparsed))
     }
+}
+
+/// 一次导出的结果：`written` 是写出了多少，`unparsed` 是其中内容没有读出来的消息数。
+fn exported(
+    req: &MessageExportRequest,
+    out: &Path,
+    format: String,
+    written: Written,
+    unparsed: usize,
+) -> crate::contract::MessagesExported {
+    crate::contract::MessagesExported {
+        out: out.to_path_buf(),
+        count: written.messages,
+        session: req.session_id.clone(),
+        format,
+        unparsed: Some(unparsed),
+        truncated: written.truncated,
+        left_out: written.left_out,
+        media: None,
+    }
+}
+
+/// 写出导出时的错误：读联系人的名字失败（[`name_book`]）时就是读取的错误，其余是写出的失败。
+fn export_error(error: anyhow::Error) -> AppError {
+    error
+        .downcast::<AppError>()
+        .unwrap_or_else(|e| AppError::runtime(format!("{e:#}")))
 }
 
 /// `export messages` 能写的格式，写法与 `--format` 接受的一致，供报错等提示列出。
@@ -473,12 +522,13 @@ fn no_messages(req: &MessageExportRequest) -> AppError {
     }
 }
 
-/// 导出时按需从 `wcdb` 查的联系人名字，查过的会缓存。
+/// 导出时按需从 `wcdb` 查的联系人名字，查过的会缓存；读不出的由
+/// [`NameBook::check`](crate::export_msg::names::NameBook::check) 报告。
 fn name_book(wcdb: &weflow_native::wcdb::Wcdb) -> crate::export_msg::names::NameBook<'_> {
     use crate::export_msg::names::{ContactInfo, NameBook};
     NameBook::new(move |username: &str| {
-        let contact = wcdb.contact(username).ok().flatten()?;
-        Some(ContactInfo::of(username, contact))
+        let contact = read_or_absent(wcdb.contact(username))?;
+        Ok(contact.map(|contact| ContactInfo::of(username, contact)))
     })
 }
 

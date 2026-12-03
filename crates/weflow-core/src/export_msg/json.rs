@@ -49,13 +49,14 @@ impl Exporter<'_, '_> {
     pub(super) fn write_rendered_json(
         &mut self,
         out: &Path,
-        next: &mut dyn FnMut(&mut Self) -> Option<RenderedEntries>,
+        next: &mut dyn FnMut(&mut Self) -> Option<Result<RenderedEntries>>,
         write_if_empty: bool,
     ) -> Result<usize> {
         let mut spool = Spool::create(out)?;
         let mut last_ts: Option<i64> = None;
         let mut count = 0usize;
         while let Some(page) = next(self) {
+            let page = page?;
             last_ts = last_ts.max(page.latest);
             for text in page.entries() {
                 count += 1;

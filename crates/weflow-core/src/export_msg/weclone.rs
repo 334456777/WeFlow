@@ -12,16 +12,16 @@ use crate::message::*;
 
 use super::csv::{create_csv, write_csv};
 use super::format::csv_cell;
-use super::{chrome, Exporter};
+use super::{chrome, Exporter, Written};
 
 impl Exporter<'_, '_> {
-    /// 从消息流写出 WeClone CSV：先是表头，然后每条消息一行（引用回复不写），按写出的顺序编号。
-    /// 返回读到的消息数（含没有写出的引用回复）；没有消息时不写文件。
+    /// 从消息流写出 WeClone CSV：先是表头，然后每条消息一行（引用回复不写，只计数），按写出的顺序编号。
+    /// 没有消息时不写文件。
     pub(super) fn stream_weclone(
         &mut self,
         out: &Path,
         msgs: &mut dyn Iterator<Item = ExportMsg>,
-    ) -> Result<usize> {
+    ) -> Result<Written> {
         use std::io::Write;
         let mut count = 0usize;
         let mut rows = 0usize;
@@ -45,7 +45,10 @@ impl Exporter<'_, '_> {
         if let Some(mut w) = writer {
             w.flush()?;
         }
-        Ok(count)
+        Ok(Written {
+            left_out: Some(count - rows),
+            ..Written::all(count)
+        })
     }
 
     // ─────────────────────────────── WeClone CSV 导出 ───────────────────────────────
@@ -142,13 +145,17 @@ impl Exporter<'_, '_> {
         out
     }
 
-    /// 把 `msgs` 写成 WeClone 的 CSV 文件 `out`，不写引用回复。
+    /// 把 `msgs` 写成 WeClone 的 CSV 文件 `out`，引用回复不写，只计数。
     ///
     /// # Errors
     ///
     /// 无法写入文件时返回错误。
-    pub fn write_weclone(&mut self, msgs: &[ExportMsg], out: &Path) -> Result<()> {
-        write_csv(out, &self.render_weclone(msgs))
+    pub fn write_weclone(&mut self, msgs: &[ExportMsg], out: &Path) -> Result<Written> {
+        write_csv(out, &self.render_weclone(msgs))?;
+        Ok(Written {
+            left_out: Some(msgs.iter().filter(|m| is_text_quote(m)).count()),
+            ..Written::all(msgs.len())
+        })
     }
 }
 
@@ -181,9 +188,13 @@ mod tests {
         let dir = TestDir::new("weclone-bom");
         let (whole, streamed) = (dir.join("whole.csv"), dir.join("streamed.csv"));
         let text = with_exporter(false, |ex, msgs| {
-            ex.write_weclone(msgs, &whole).unwrap();
-            ex.stream_weclone(&streamed, &mut msgs.iter().cloned())
+            let written = ex.write_weclone(msgs, &whole).unwrap();
+            let stream = ex
+                .stream_weclone(&streamed, &mut msgs.iter().cloned())
                 .unwrap();
+            // 五条消息中有一条引用回复
+            assert_eq!((written.messages, written.left_out), (5, Some(1)));
+            assert_eq!(stream, written);
             ex.render_weclone(msgs)
         });
         for out in [whole, streamed] {

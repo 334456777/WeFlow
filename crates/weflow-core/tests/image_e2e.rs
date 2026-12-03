@@ -2244,8 +2244,13 @@ async fn list_pages_name_the_sessions_and_carry_their_avatars() {
         .export_list_avatars(users, &out, weflow_core::api::AvatarSource::Local)
         .await
         .unwrap();
-    assert_eq!(avatars.len(), 1, "only Bob's kept copy: {avatars:?}");
-    let path = &avatars["wxid_bob"];
+    assert_eq!(avatars.paths.len(), 1, "only Bob's kept copy: {avatars:?}");
+    assert_eq!(
+        (avatars.copied.requested, avatars.copied.missing),
+        (2, 1),
+        "{avatars:?}"
+    );
+    let path = &avatars.paths["wxid_bob"];
     assert!(path.starts_with("media/sessions/avatars/"), "{path}");
     assert_eq!(std::fs::read(root.join("lists").join(path)).unwrap(), local);
 }

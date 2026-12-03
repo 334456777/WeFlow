@@ -26,14 +26,19 @@ impl Exporter<'_, '_> {
         );
     }
 
-    /// 整个 TXT 导出的文字。
-    pub(super) fn render_txt(&mut self, msgs: &[ExportMsg]) -> String {
+    /// 整个 TXT 导出的内容。
+    fn txt_bytes(&mut self, msgs: &[ExportMsg]) -> Vec<u8> {
         let mut out = Vec::new();
         for msg in msgs {
             self.write_txt_entry(msg, &mut out);
         }
-        // 各条目都由字符串写成，字节一定是 UTF-8
-        String::from_utf8(out).unwrap_or_default()
+        out
+    }
+
+    /// 整个 TXT 导出的文字。
+    #[cfg(test)]
+    pub(super) fn render_txt(&mut self, msgs: &[ExportMsg]) -> String {
+        String::from_utf8(self.txt_bytes(msgs)).unwrap()
     }
 
     /// 把 `msgs` 写成纯文本文件 `out`。
@@ -42,8 +47,8 @@ impl Exporter<'_, '_> {
     ///
     /// 无法写入文件时返回错误。
     pub fn write_txt(&mut self, msgs: &[ExportMsg], out: &Path) -> Result<()> {
-        let text = self.render_txt(msgs);
-        write_bytes(out, text.as_bytes())
+        let text = self.txt_bytes(msgs);
+        write_bytes(out, &text)
     }
 }
 

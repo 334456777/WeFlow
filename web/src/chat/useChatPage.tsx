@@ -6,7 +6,7 @@ import type { ReactNode } from 'react';
 import { DownloadSimple } from '@phosphor-icons/react';
 import { errorReason } from '../api/client';
 import { lookupMessage, type Resource } from '../api/details';
-import { jobDetail, jobFileUrl } from '../api/jobs';
+import { jobDetail, jobFileUrl, jobLosses } from '../api/jobs';
 import type { SearchHit } from '../api/messages';
 import { DateRange } from '../calendar/DateRange';
 import { parseDay } from '../calendar/dates';
@@ -69,6 +69,7 @@ export function useChatPage(shell: Shell, prefs: Preferences): ChatPage {
   const paneRef = useRef<HTMLDivElement>(null);
   const exportJob = findJob(shell.jobs, exportJobId);
   const stage = stageOf(exportJob, exportError);
+  const losses = exportJob ? jobLosses(exportJob) : '';
   const exportResult: ExportResult | null = exportJob?.status === 'succeeded' && exportJob.file
     ? { fileName: exportJob.file.name ?? '', count: 0, downloadUrl: jobFileUrl(exportJob.id) } : null;
   const [openId, setOpenId] = useState<string | null>(null);
@@ -183,7 +184,8 @@ export function useChatPage(shell: Shell, prefs: Preferences): ChatPage {
           ? <><ExportControl stage={stage} result={exportResult} ready={formats.length > 0} onStart={exportRecords} onCancel={cancelExport} />
             {stage === 'error' && <p className="card-note" role="alert">{exportJob ? jobDetail(exportJob) : exportError}</p>}
             {stage === 'exporting' && exportJob && <p className="card-note" aria-live="polite">{exportJob.status === 'queued' ? t('排队中：前面的任务完成后开始。') : jobDetail(exportJob)}</p>}
-            {stage === 'exporting' && <FormatLanes progress={exportJob?.progress} />}</>
+            {stage === 'exporting' && <FormatLanes progress={exportJob?.progress} />}
+            {losses && <p className="card-note">{losses}</p>}</>
           : <><button type="button" className="primary-button large export-pending" disabled><DownloadSimple size={18} />{t('开始导出')}</button><p className="card-note">{t('选择一个会话后导出。')}</p></>}
       </>,
     },

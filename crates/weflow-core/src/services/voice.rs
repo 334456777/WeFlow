@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 use serde_json::Value;
 
+use super::identity::read_or_absent;
 use super::*;
 use crate::chat_msg;
 use crate::message::row::unsigned_token;
@@ -88,7 +89,11 @@ impl ServiceHub {
 
     /// 媒体数据库中一条语音消息的 SILK 数据。
     ///
-    /// 候选的用户名先用不含自己的集合，再用完整的集合。
+    /// 候选的用户名先用不含自己的集合，再用完整的集合。没有这条语音时为 `None`。
+    ///
+    /// # Errors
+    ///
+    /// 媒体数据库读不出来时返回数据库层的错误。
     fn voice_silk_from_media_db(
         &self,
         wcdb: &weflow_native::wcdb::Wcdb,
@@ -96,7 +101,7 @@ impl ServiceHub {
         local_id: i64,
         svr_id: &str,
         candidates: &[String],
-    ) -> Option<Vec<u8>> {
+    ) -> AppResult<Option<Vec<u8>>> {
         let my = self.my_wxid_cleaned();
         let ct = crate::num::saturating_i32(create_time.max(0));
         let lid = crate::num::saturating_i32(local_id.max(0));
@@ -116,13 +121,12 @@ impl ServiceHub {
             plans.push(candidates.to_vec());
         }
         for plan in plans {
-            if let Ok(hex) = wcdb.voice_data(ct, lid, svr, &plan) {
-                if let Some(bytes) = decode_voice_blob(&hex).filter(|b| !b.is_empty()) {
-                    return Some(bytes);
-                }
+            let hex = read_or_absent(wcdb.voice_data(ct, lid, svr, &plan))?;
+            if let Some(bytes) = decode_voice_blob(&hex).filter(|b| !b.is_empty()) {
+                return Ok(Some(bytes));
             }
         }
-        None
+        Ok(None)
     }
 
     fn silk_to_wav(silk: &[u8]) -> AppResult<Vec<u8>> {
@@ -136,7 +140,7 @@ impl ServiceHub {
     /// # Errors
     ///
     /// 消息 ID 无效或消息不是语音时返回用法错误；找不到消息的时间或语音数据时返回 `not_found`；
-    /// SILK 解码失败时返回运行时错误；账号没有配置好时返回配置错误，数据库打不开时返回数据库层的错误。
+    /// SILK 解码失败时返回运行时错误；账号没有配置好时返回配置错误，数据库打不开或读不出来时返回数据库层的错误。
     pub fn voice_data(
         &self,
         session_id: &str,
@@ -183,9 +187,14 @@ impl ServiceHub {
         let strong = create_time.is_some_and(|t| t > 0) && !server.is_empty();
         if !strong {
             // 多个消息库可能都有这个本地 ID：先按发送时间、再按语音类型选出一条
-            if let Ok(Some(row)) =
-                chat::message_by_local_id(wcdb, session_id, local_id, create_time, Some(34))
-            {
+            let found =
+                chat::message_by_local_id(wcdb, session_id, local_id, create_time, Some(34));
+            let found = match found {
+                Err(e) if e.code == "native_error" => return Err(e),
+                // 几条消息都有这个本地 ID、选不出一条时，用调用方给的值
+                found => found.ok().flatten(),
+            };
+            if let Some(row) = found {
                 // 查找时只在这个 ID 对应多条消息时才优先选语音：找到的那条就是要的消息，不论它是什么类型
                 if row.local_type & 0xFFFF_FFFF != 34 {
                     return Err(AppError::usage("the message is not a voice message"));
@@ -218,7 +227,7 @@ impl ServiceHub {
             &self.my_wxid_cleaned(),
         );
         let silk = self
-            .voice_silk_from_media_db(wcdb, create_time, local_id, &server, &candidates)
+            .voice_silk_from_media_db(wcdb, create_time, local_id, &server, &candidates)?
             .ok_or_else(|| {
                 AppError::not_found(
                     "voice data not found\nPlay the voice message in WeChat once first.",

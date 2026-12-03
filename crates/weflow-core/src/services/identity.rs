@@ -74,28 +74,55 @@ impl ServiceHub {
     // ── 联系人 ──
 
     /// `usernames` 中每个人在账号里的显示名，取自数据库（#1017）：备注，没有时依次用昵称、微信号和用户名本身。
-    /// 读不出联系人时为空。
+    /// 读不出联系人时为空，供显示用；写进导出的用 [`Self::read_contact_names`]。
     pub(super) fn contact_names(
         &self,
         wcdb: &weflow_native::wcdb::Wcdb,
         usernames: &[String],
     ) -> HashMap<String, String> {
-        if usernames.is_empty() {
-            return HashMap::new();
-        }
-        wcdb.display_names(usernames).unwrap_or_default()
+        self.read_contact_names(wcdb, usernames).unwrap_or_default()
     }
 
-    /// `usernames` 中有头像的人的头像地址；读不出联系人时为空。
+    /// 同 [`Self::contact_names`]；账号没有联系人数据库时为空。
+    ///
+    /// # Errors
+    ///
+    /// 读不出联系人时返回数据库层的错误。
+    pub(super) fn read_contact_names(
+        &self,
+        wcdb: &weflow_native::wcdb::Wcdb,
+        usernames: &[String],
+    ) -> AppResult<HashMap<String, String>> {
+        if usernames.is_empty() {
+            return Ok(HashMap::new());
+        }
+        read_or_absent(wcdb.display_names(usernames))
+    }
+
+    /// `usernames` 中有头像的人的头像地址；读不出联系人时为空，供显示用。
     pub(super) fn contact_avatars(
         &self,
         wcdb: &weflow_native::wcdb::Wcdb,
         usernames: &[String],
     ) -> HashMap<String, String> {
+        self.read_contact_avatars(wcdb, usernames)
+            .unwrap_or_default()
+    }
+
+    /// 同 [`Self::contact_avatars`]；账号没有联系人数据库时为空。
+    ///
+    /// # Errors
+    ///
+    /// 读不出联系人时返回数据库层的错误。
+    pub(super) fn read_contact_avatars(
+        &self,
+        wcdb: &weflow_native::wcdb::Wcdb,
+        usernames: &[String],
+    ) -> AppResult<HashMap<String, String>> {
         if usernames.is_empty() {
-            return HashMap::new();
+            return Ok(HashMap::new());
         }
-        wcdb.avatar_urls(usernames).unwrap_or_default()
+        read_or_absent(wcdb.avatar_urls(usernames))
     }
 
     /// [`Self::contact_names`] 和 [`Self::contact_avatars`]。
@@ -117,14 +144,23 @@ impl ServiceHub {
         usernames: &[String],
     ) -> HashMap<String, CachedContact> {
         let (names, avatars) = self.names_and_avatars(wcdb, usernames);
-        let mut book: HashMap<String, CachedContact> = HashMap::new();
-        for (username, name) in names {
-            book.entry(username).or_default().display_name = Some(name);
-        }
-        for (username, url) in avatars {
-            book.entry(username).or_default().avatar_url = Some(url);
-        }
-        book
+        book_of(names, avatars)
+    }
+
+    /// 把 [`Self::read_contact_names`] 和 [`Self::read_contact_avatars`] 合成每个用户名一项。
+    ///
+    /// # Errors
+    ///
+    /// 读不出联系人时返回数据库层的错误。
+    pub(super) fn read_contact_book(
+        &self,
+        wcdb: &weflow_native::wcdb::Wcdb,
+        usernames: &[String],
+    ) -> AppResult<HashMap<String, CachedContact>> {
+        Ok(book_of(
+            self.read_contact_names(wcdb, usernames)?,
+            self.read_contact_avatars(wcdb, usernames)?,
+        ))
     }
 
     /// 群聊里 `id → 群昵称` 的原始对应表；数据库打不开或读不出时为空。
@@ -137,4 +173,32 @@ impl ServiceHub {
             .into_iter()
             .collect()
     }
+}
+
+/// 导出读到的 `result`：账号里没有要读的数据（数据库文件、表或列不存在）时为默认值，其他失败照样是错误，
+/// 不当作没有（#1534）。
+///
+/// # Errors
+///
+/// 数据库读不出来时返回数据库层的错误。
+pub(super) fn read_or_absent<T: Default>(result: anyhow::Result<T>) -> AppResult<T> {
+    match result {
+        Err(e) if weflow_native::anomaly::is_missing(&e) => Ok(T::default()),
+        read => read.map_err(AppError::from_native),
+    }
+}
+
+/// 显示名和头像地址合成的每个用户名一项。
+fn book_of(
+    names: HashMap<String, String>,
+    avatars: HashMap<String, String>,
+) -> HashMap<String, CachedContact> {
+    let mut book: HashMap<String, CachedContact> = HashMap::new();
+    for (username, name) in names {
+        book.entry(username).or_default().display_name = Some(name);
+    }
+    for (username, url) in avatars {
+        book.entry(username).or_default().avatar_url = Some(url);
+    }
+    book
 }

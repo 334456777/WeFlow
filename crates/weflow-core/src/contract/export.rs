@@ -12,12 +12,22 @@ use serde::Serialize;
 pub struct MessagesExported {
     /// 写出的文件；打包成 zip 时为它在 zip 中的名字。
     pub out: PathBuf,
-    /// 写出的消息数。
+    /// 读到的消息数，除 `leftOut` 以外都写出。
     pub count: usize,
     /// 会话的用户名。
     pub session: String,
     /// 写出的格式：`json`、`html`、`txt` 等。
     pub format: String,
+    /// 其中内容没有读出来的消息数：解压失败、整数列中存了其他类型的值，或者应当是 XML 却不是。它们照样写出，
+    /// 读不出的部分按占位文字或原样写。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unparsed: Option<usize>,
+    /// Excel 才有：其中文字超过 32000 个字符、一个单元格放不下的消息数，只写了开头的 32000 个。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub truncated: Option<usize>,
+    /// WeClone 才有：其中没有写出的消息数，即引用回复。
+    #[serde(rename = "leftOut", skip_serializing_if = "Option::is_none")]
+    pub left_out: Option<usize>,
     /// 带 `media` 时复制到它旁边的媒体；不带时省略。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub media: Option<MediaCopied>,
@@ -68,6 +78,20 @@ pub struct MediaCopied {
     pub missing: usize,
     /// 媒体所在的文件夹，即导出文件旁边的 `media/<导出文件名>`；打包成 zip 时为它在 zip 中的路径。
     pub dir: PathBuf,
+    /// 要了头像时才有：发言者的头像。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub avatars: Option<AvatarsCopied>,
+}
+
+/// 导出复制到 `media/` 文件夹中的头像。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct AvatarsCopied {
+    /// 页面上要显示头像的人数。
+    pub requested: usize,
+    /// 其中复制了头像的人数。
+    pub exported: usize,
+    /// 其中没有头像的人数：联系人没有头像、微信没有保存在本机又不下载，或者下载失败；页面上显示名字的首字。
+    pub missing: usize,
 }
 
 /// `export media` 复制了什么。
@@ -121,6 +145,15 @@ pub struct ExportWritten {
     pub out: PathBuf,
     /// 写出的格式：`json`、`csv`、`excel` 等。
     pub format: String,
+    /// 写出的行数：会话数、联系人数，或者足迹时间线的行数；足迹的 JSON 没有。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub count: Option<usize>,
+    /// Excel 才有：文字超过 32000 个字符、只写了开头的单元格数。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub truncated: Option<usize>,
+    /// 要了头像时才有：各行的头像。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub avatars: Option<AvatarsCopied>,
 }
 
 /// `group export-members` 或 `export-member-messages` 写出了多少。
@@ -128,6 +161,12 @@ pub struct ExportWritten {
 pub struct GroupExported {
     /// 写出的成员数或消息数。
     pub count: usize,
+    /// 成员的消息才有：其中内容没有读出来的消息数，照样写出（同 `export messages` 的 `unparsed`）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unparsed: Option<usize>,
+    /// XLSX 才有：文字超过 32000 个字符、只写了开头的单元格数。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub truncated: Option<usize>,
 }
 
 /// `sns export` 写出了什么。
@@ -140,6 +179,15 @@ pub struct SnsExported {
     pub post_count: usize,
     /// 保存在它旁边 `media/` 文件夹中的媒体文件数。
     pub media_count: usize,
+    /// 写出的动态中内容没有读出来的条数：照样写出，读不出的各项为空。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unparsed: Option<usize>,
+    /// 带媒体时才有：没有取到的媒体文件数。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub media_missing: Option<usize>,
+    /// 写成 `html` 时才有：动态作者的头像，没有头像地址的作者不算在内。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub avatars: Option<AvatarsCopied>,
 }
 
 /// 导出窗口为请求的每个会话显示的统计（`chat export-stats`）。

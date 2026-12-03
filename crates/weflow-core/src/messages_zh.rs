@@ -166,8 +166,6 @@ const CATALOG: &[(&str, &str)] = &[
     ("no messages from {} in this session in the given range\n--sender takes the bare wxid, as `chat contacts` lists it.", "指定范围内该会话没有 {} 发送的消息\n--sender 只接受裸 wxid，即 `chat contacts` 列出的形式。"),
     ("--sender takes the bare wxid: use {}, not the account folder name {}", "--sender 只接受裸 wxid：请使用 {}，而不是账号文件夹名 {}"),
     ("no message sessions found", "未找到消息会话"),
-    ("invalid CDN URL", "CDN 地址无效"),
-    ("download failed", "下载失败"),
     ("message not found", "未找到该消息"),
     ("session id cannot be empty", "会话 ID 不能为空"),
     ("invalid group chat id", "群聊 ID 无效"),
@@ -303,6 +301,7 @@ const CATALOG: &[(&str, &str)] = &[
     ("cannot create {}: {}", "无法创建 {}：{}"),
     ("cannot open {}: {}", "无法打开 {}：{}"),
     ("cannot read {}: {}", "无法读取 {}：{}"),
+    ("cannot list {}: {}", "无法列出 {}：{}"),
     ("cannot write {}: {}", "无法写入 {}：{}"),
     ("cannot remove {}: {}", "无法删除 {}：{}"),
     ("cannot lock {}: {}", "无法锁定 {}：{}"),
@@ -486,6 +485,10 @@ mod tests {
         assert_eq!(
             translate("cannot read web/meta.json: denied").as_deref(),
             Some("无法读取 web/meta.json：denied")
+        );
+        assert_eq!(
+            translate("cannot list db_storage/message: denied").as_deref(),
+            Some("无法列出 db_storage/message：denied")
         );
     }
 

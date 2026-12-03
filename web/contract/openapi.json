@@ -8768,6 +8768,22 @@
           "format": {
             "type": "string",
             "description": "写出的格式：`json`、`csv`、`excel` 等。"
+          },
+          "count": {
+            "type": "integer",
+            "format": "uint",
+            "minimum": 0,
+            "description": "写出的行数：会话数、联系人数，或者足迹时间线的行数；足迹的 JSON 没有。"
+          },
+          "truncated": {
+            "type": "integer",
+            "format": "uint",
+            "minimum": 0,
+            "description": "Excel 才有：文字超过 32000 个字符、只写了开头的单元格数。"
+          },
+          "avatars": {
+            "description": "要了头像时才有：各行的头像。",
+            "$ref": "#/components/schemas/AvatarsCopied"
           }
         },
         "required": [
@@ -8775,6 +8791,35 @@
           "format"
         ],
         "description": "导出写出的文件（`export sessions`、`contacts`、`footprint`）。"
+      },
+      "AvatarsCopied": {
+        "type": "object",
+        "properties": {
+          "requested": {
+            "type": "integer",
+            "format": "uint",
+            "minimum": 0,
+            "description": "页面上要显示头像的人数。"
+          },
+          "exported": {
+            "type": "integer",
+            "format": "uint",
+            "minimum": 0,
+            "description": "其中复制了头像的人数。"
+          },
+          "missing": {
+            "type": "integer",
+            "format": "uint",
+            "minimum": 0,
+            "description": "其中没有头像的人数：联系人没有头像、微信没有保存在本机又不下载，或者下载失败；页面上显示名字的首字。"
+          }
+        },
+        "required": [
+          "requested",
+          "exported",
+          "missing"
+        ],
+        "description": "导出复制到 `media/` 文件夹中的头像。"
       },
       "GroupExported": {
         "type": "object",
@@ -8784,6 +8829,18 @@
             "format": "uint",
             "minimum": 0,
             "description": "写出的成员数或消息数。"
+          },
+          "unparsed": {
+            "type": "integer",
+            "format": "uint",
+            "minimum": 0,
+            "description": "成员的消息才有：其中内容没有读出来的消息数，照样写出（同 `export messages` 的 `unparsed`）。"
+          },
+          "truncated": {
+            "type": "integer",
+            "format": "uint",
+            "minimum": 0,
+            "description": "XLSX 才有：文字超过 32000 个字符、只写了开头的单元格数。"
           }
         },
         "required": [
@@ -8809,6 +8866,22 @@
             "format": "uint",
             "minimum": 0,
             "description": "保存在它旁边 `media/` 文件夹中的媒体文件数。"
+          },
+          "unparsed": {
+            "type": "integer",
+            "format": "uint",
+            "minimum": 0,
+            "description": "写出的动态中内容没有读出来的条数：照样写出，读不出的各项为空。"
+          },
+          "mediaMissing": {
+            "type": "integer",
+            "format": "uint",
+            "minimum": 0,
+            "description": "带媒体时才有：没有取到的媒体文件数。"
+          },
+          "avatars": {
+            "description": "写成 `html` 时才有：动态作者的头像，没有头像地址的作者不算在内。",
+            "$ref": "#/components/schemas/AvatarsCopied"
           }
         },
         "required": [
@@ -8829,7 +8902,7 @@
             "type": "integer",
             "format": "uint",
             "minimum": 0,
-            "description": "写出的消息数。"
+            "description": "读到的消息数，除 `leftOut` 以外都写出。"
           },
           "session": {
             "type": "string",
@@ -8838,6 +8911,24 @@
           "format": {
             "type": "string",
             "description": "写出的格式：`json`、`html`、`txt` 等。"
+          },
+          "unparsed": {
+            "type": "integer",
+            "format": "uint",
+            "minimum": 0,
+            "description": "其中内容没有读出来的消息数：解压失败、整数列中存了其他类型的值，或者应当是 XML 却不是。它们照样写出，\n读不出的部分按占位文字或原样写。"
+          },
+          "truncated": {
+            "type": "integer",
+            "format": "uint",
+            "minimum": 0,
+            "description": "Excel 才有：其中文字超过 32000 个字符、一个单元格放不下的消息数，只写了开头的 32000 个。"
+          },
+          "leftOut": {
+            "type": "integer",
+            "format": "uint",
+            "minimum": 0,
+            "description": "WeClone 才有：其中没有写出的消息数，即引用回复。"
           },
           "media": {
             "description": "带 `media` 时复制到它旁边的媒体；不带时省略。",
@@ -8876,6 +8967,10 @@
           "dir": {
             "type": "string",
             "description": "媒体所在的文件夹，即导出文件旁边的 `media/<导出文件名>`；打包成 zip 时为它在 zip 中的路径。"
+          },
+          "avatars": {
+            "description": "要了头像时才有：发言者的头像。",
+            "$ref": "#/components/schemas/AvatarsCopied"
           }
         },
         "required": [

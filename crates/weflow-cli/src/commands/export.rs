@@ -230,11 +230,18 @@ pub(crate) async fn handle_export(command: ExportCommand, hub: &ServiceHub) -> A
             if extension == "json" {
                 let path = export_path(&out, "footprint.json");
                 write_json_file(&path, &data)?;
-                return Ok(json!(ExportWritten { out: path, format }));
+                return Ok(json!(ExportWritten {
+                    out: path,
+                    format,
+                    count: None,
+                    truncated: None,
+                    avatars: None,
+                }));
             }
             let (headers, rows) = hub.footprint_timeline(&data)?;
             let path = export_path(&out, &format!("footprint.{extension}"));
             make_parent(&path)?;
+            let mut truncated = None;
             if extension == "csv" {
                 let cell = |v: &Value| {
                     v.as_str()
@@ -251,10 +258,18 @@ pub(crate) async fn handle_export(command: ExportCommand, hub: &ServiceHub) -> A
                 }
                 write_csv_text(&path, &csv)?;
             } else {
-                weflow_core::export::export_table_excel(&headers, &rows, &path)
-                    .map_err(|err| AppError::runtime(format!("{err:#}")))?;
+                truncated = Some(
+                    weflow_core::export::export_table_excel(&headers, &rows, &path)
+                        .map_err(|err| AppError::runtime(format!("{err:#}")))?,
+                );
             }
-            Ok(json!(ExportWritten { out: path, format }))
+            Ok(json!(ExportWritten {
+                out: path,
+                format,
+                count: Some(rows.len()),
+                truncated,
+                avatars: None,
+            }))
         }
         ExportSubcommand::Media {
             out,
@@ -623,13 +638,13 @@ async fn export_list(
         weflow_core::export::zip_folder(&folder, &zip_path).map_err(|err| {
             AppError::runtime(format!("failed to write {}: {err:#}", zip_path.display()))
         })?;
-        Ok::<_, AppError>(written.format)
+        Ok::<_, AppError>(written)
     }
     .await;
     let _ = std::fs::remove_dir_all(&folder);
     Ok(ExportWritten {
         out: zip_path,
-        format: packed?,
+        ..packed?
     })
 }
 
@@ -647,6 +662,8 @@ async fn write_list(
     let name = kind.name();
     let path = export_path(out, &format!("{name}.{}", format.extension()));
     make_parent(&path)?;
+    let mut truncated = None;
+    let mut copied = None;
     match format {
         ListFormat::Json => write_json_file(&path, value)?,
         ListFormat::Csv => write_csv_file(&path, value)?,
@@ -655,8 +672,11 @@ async fn write_list(
             let (columns, rows) = export::list_table(value);
             let pictures = match avatars {
                 Some(source) => {
-                    hub.export_list_avatars(list_users(value), &path, source)
-                        .await?
+                    let found = hub
+                        .export_list_avatars(list_users(value), &path, source)
+                        .await?;
+                    copied = Some(found.copied);
+                    found.paths
                 }
                 None => Default::default(),
             };
@@ -676,9 +696,9 @@ async fn write_list(
         }
         ListFormat::Excel | ListFormat::Sql => {
             let (headers, rows) = export::list_table(value);
-            match format {
-                ListFormat::Excel => export::export_table_excel(&headers, &rows, &path),
-                _ => export::export_table_sql(name, &headers, &rows, &path),
+            truncated = match format {
+                ListFormat::Excel => export::export_table_excel(&headers, &rows, &path).map(Some),
+                _ => export::export_table_sql(name, &headers, &rows, &path).map(|()| None),
             }
             .map_err(|err| AppError::runtime(format!("{err:#}")))?;
         }
@@ -686,6 +706,9 @@ async fn write_list(
     Ok(ExportWritten {
         out: path,
         format: format_name,
+        count: value.as_array().map(Vec::len),
+        truncated,
+        avatars: copied,
     })
 }
 

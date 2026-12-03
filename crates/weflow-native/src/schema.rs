@@ -207,10 +207,10 @@ impl Account {
     ///
     /// # Errors
     ///
-    /// 某个要检查的数据库无法打开、解密或读出表结构。
+    /// 列不出消息库，或者某个要检查的数据库无法打开、解密或读出表结构。
     pub fn schema_gaps(&self) -> Result<Vec<SchemaGap>> {
         let mut gaps = Vec::new();
-        let shards = self.message_dbs();
+        let shards = self.message_dbs()?;
         for known in KNOWN_TABLES {
             match known.place {
                 Place::File(rel) => {

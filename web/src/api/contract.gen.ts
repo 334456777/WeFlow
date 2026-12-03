@@ -1682,12 +1682,32 @@ export interface ExportWritten {
   out: string;
   /** 写出的格式：`json`、`csv`、`excel` 等。 */
   format: string;
+  /** 写出的行数：会话数、联系人数，或者足迹时间线的行数；足迹的 JSON 没有。 */
+  count?: number;
+  /** Excel 才有：文字超过 32000 个字符、只写了开头的单元格数。 */
+  truncated?: number;
+  /** 要了头像时才有：各行的头像。 */
+  avatars?: AvatarsCopied;
+}
+
+/** 导出复制到 `media/` 文件夹中的头像。 */
+export interface AvatarsCopied {
+  /** 页面上要显示头像的人数。 */
+  requested: number;
+  /** 其中复制了头像的人数。 */
+  exported: number;
+  /** 其中没有头像的人数：联系人没有头像、微信没有保存在本机又不下载，或者下载失败；页面上显示名字的首字。 */
+  missing: number;
 }
 
 /** `group export-members` 或 `export-member-messages` 写出了多少。 */
 export interface GroupExported {
   /** 写出的成员数或消息数。 */
   count: number;
+  /** 成员的消息才有：其中内容没有读出来的消息数，照样写出（同 `export messages` 的 `unparsed`）。 */
+  unparsed?: number;
+  /** XLSX 才有：文字超过 32000 个字符、只写了开头的单元格数。 */
+  truncated?: number;
 }
 
 /** `sns export` 写出了什么。 */
@@ -1698,18 +1718,33 @@ export interface SnsExported {
   postCount: number;
   /** 保存在它旁边 `media/` 文件夹中的媒体文件数。 */
   mediaCount: number;
+  /** 写出的动态中内容没有读出来的条数：照样写出，读不出的各项为空。 */
+  unparsed?: number;
+  /** 带媒体时才有：没有取到的媒体文件数。 */
+  mediaMissing?: number;
+  /** 写成 `html` 时才有：动态作者的头像，没有头像地址的作者不算在内。 */
+  avatars?: AvatarsCopied;
 }
 
 /** 一个会话按一种格式写出的消息（`export messages`）。 */
 export interface MessagesExported {
   /** 写出的文件；打包成 zip 时为它在 zip 中的名字。 */
   out: string;
-  /** 写出的消息数。 */
+  /** 读到的消息数，除 `leftOut` 以外都写出。 */
   count: number;
   /** 会话的用户名。 */
   session: string;
   /** 写出的格式：`json`、`html`、`txt` 等。 */
   format: string;
+  /**
+   * 其中内容没有读出来的消息数：解压失败、整数列中存了其他类型的值，或者应当是 XML 却不是。它们照样写出，
+   * 读不出的部分按占位文字或原样写。
+   */
+  unparsed?: number;
+  /** Excel 才有：其中文字超过 32000 个字符、一个单元格放不下的消息数，只写了开头的 32000 个。 */
+  truncated?: number;
+  /** WeClone 才有：其中没有写出的消息数，即引用回复。 */
+  leftOut?: number;
   /** 带 `media` 时复制到它旁边的媒体；不带时省略。 */
   media?: MediaCopied;
 }
@@ -1724,6 +1759,8 @@ export interface MediaCopied {
   missing: number;
   /** 媒体所在的文件夹，即导出文件旁边的 `media/<导出文件名>`；打包成 zip 时为它在 zip 中的路径。 */
   dir: string;
+  /** 要了头像时才有：发言者的头像。 */
+  avatars?: AvatarsCopied;
 }
 
 /** 一个会话写成几种格式（`export messages` 给了几个 `format`），或者打包成 zip（`zip`）。 */

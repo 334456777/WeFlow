@@ -14,6 +14,7 @@ use crate::error::{AppError, AppResult};
 use crate::message::emoji::percent_decode;
 use crate::message::xml::rx;
 use crate::num::{i64_f64, saturating_i32};
+use crate::services::identity::read_or_absent;
 use crate::services::{normalize_range, ServiceHub};
 use weflow_native::msg_row::MsgRow;
 use weflow_native::wcdb::{Databases, Wcdb};
@@ -137,15 +138,15 @@ impl ServiceHub {
         wcdb.prefetch(&[Databases::Contacts, Databases::Messages])
             .map_err(AppError::from_native)?;
         let span = year_range(year);
-        let pair = self.dual_pair(&wcdb, friend, &own_name, &wxid);
+        let pair = self.dual_pair(&wcdb, friend, &own_name, &wxid)?;
 
         self.emit_progress("dual-report", "first messages…", 15, 100);
-        let (first_chat, first_chat_messages) = first_chat(&wcdb, friend);
+        let (first_chat, first_chat_messages) = first_chat(&wcdb, friend)?;
         // 所有年份的报告没有「这一年的第一次聊天」
         let year_first_chat = if year == 0 {
             None
         } else {
-            year_first_chat(&wcdb, friend, span, &pair.friend_name)
+            year_first_chat(&wcdb, friend, span, &pair.friend_name)?
         };
 
         self.emit_progress("dual-report", "chat statistics…", 30, 100);
@@ -153,7 +154,7 @@ impl ServiceHub {
         let mut answer = wcdb.dual_report_stats(friend, begin, end).map_err(|err| {
             AppError::native(format!("failed to get dual-report statistics: {err}"))
         })?;
-        let stats = dual_stats(&wcdb, friend, span, &mut answer);
+        let stats = dual_stats(&wcdb, friend, span, &mut answer)?;
         let phrases = Phrases::from_native(&mut answer, exclude_words)?;
 
         let report = DualReport {
@@ -182,15 +183,18 @@ impl ServiceHub {
 
     /// 双方的显示名和头像：依次读好友和账号的名称（[`Self::own_account_name`]）的显示名，
     /// 后者没有别的名字时再读裸 wxid 的；最后一次读出三者的头像。
-    fn dual_pair(&self, wcdb: &Wcdb, friend: &str, own_name: &str, wxid: &str) -> Pair {
-        let name = |username: &str| {
-            self.contact_names(wcdb, &[username.to_string()])
-                .remove(username)
+    ///
+    /// # Errors
+    /// 读不出联系人时返回数据库层的错误。
+    fn dual_pair(&self, wcdb: &Wcdb, friend: &str, own_name: &str, wxid: &str) -> AppResult<Pair> {
+        let name = |username: &str| -> AppResult<Option<String>> {
+            let mut names = self.read_contact_names(wcdb, &[username.to_string()])?;
+            Ok(names.remove(username))
         };
-        let friend_name = name(friend).unwrap_or_else(|| friend.to_string());
-        let mut self_name = name(own_name).unwrap_or_else(|| own_name.to_string());
+        let friend_name = name(friend)?.unwrap_or_else(|| friend.to_string());
+        let mut self_name = name(own_name)?.unwrap_or_else(|| own_name.to_string());
         if self_name == own_name && !wxid.is_empty() && wxid != own_name {
-            self_name = name(wxid).unwrap_or_else(|| wxid.to_string());
+            self_name = name(wxid)?.unwrap_or_else(|| wxid.to_string());
         }
         let mut seen = HashSet::new();
         let candidates: Vec<String> = [friend, own_name, wxid]
@@ -198,13 +202,13 @@ impl ServiceHub {
             .filter(|s| !s.is_empty() && seen.insert(*s))
             .map(str::to_string)
             .collect();
-        let avatars = self.contact_avatars(wcdb, &candidates);
-        Pair {
+        let avatars = self.read_contact_avatars(wcdb, &candidates)?;
+        Ok(Pair {
             self_avatar: avatars.get(own_name).or_else(|| avatars.get(wxid)).cloned(),
             friend_avatar: avatars.get(friend).cloned(),
             self_name,
             friend_name,
-        }
+        })
     }
 }
 
@@ -219,7 +223,10 @@ struct Pair {
 // ── 第一次聊天 ──
 
 /// 会话 `session` 在 `begin` 到 `end`（秒；`end` 不大于 0 时到现在）之内最早的至多 [`FIRST_MESSAGES`] 条消息。
-fn first_messages(wcdb: &Wcdb, session: &str, (begin, end): (i64, i64)) -> Vec<MsgRow> {
+///
+/// # Errors
+/// 读不出消息时返回数据库层的错误。
+fn first_messages(wcdb: &Wcdb, session: &str, (begin, end): (i64, i64)) -> AppResult<Vec<MsgRow>> {
     let end = if end > 0 {
         end
     } else {
@@ -234,8 +241,8 @@ fn first_messages(wcdb: &Wcdb, session: &str, (begin, end): (i64, i64)) -> Vec<M
         } else {
             ControlFlow::Continue(())
         }
-    });
-    rows
+    })?;
+    Ok(rows)
 }
 
 /// 双人报告中的一条消息。发送者（`sender_username`）只有第一次聊天的那一条才写，这里不写。
@@ -260,25 +267,33 @@ fn dual_message(row: &MsgRow) -> DualMessage {
 }
 
 /// 双方的第一次聊天：最早的那条消息（写发送者），以及最早的几条消息。
-fn first_chat(wcdb: &Wcdb, friend: &str) -> (Option<DualMessage>, Vec<DualMessage>) {
-    let rows = first_messages(wcdb, friend, (0, 0));
+///
+/// # Errors
+/// 读不出消息时返回数据库层的错误。
+fn first_chat(wcdb: &Wcdb, friend: &str) -> AppResult<(Option<DualMessage>, Vec<DualMessage>)> {
+    let rows = first_messages(wcdb, friend, (0, 0))?;
     let first = rows.first().map(|row| DualMessage {
         sender_username: row.sender.clone(),
         ..dual_message(row)
     });
-    (first, rows.iter().map(dual_message).collect())
+    Ok((first, rows.iter().map(dual_message).collect()))
 }
 
 /// 这一年（`span`）的第一次聊天，好友的名字是 `friend_name`；这一年没有消息时为 `None`。
+///
+/// # Errors
+/// 读不出消息时返回数据库层的错误。
 fn year_first_chat(
     wcdb: &Wcdb,
     friend: &str,
     span: (i64, i64),
     friend_name: &str,
-) -> Option<YearFirstChat> {
-    let rows = first_messages(wcdb, friend, span);
-    let first = dual_message(rows.first()?);
-    Some(YearFirstChat {
+) -> AppResult<Option<YearFirstChat>> {
+    let rows = first_messages(wcdb, friend, span)?;
+    let Some(first) = rows.first().map(dual_message) else {
+        return Ok(None);
+    };
+    Ok(Some(YearFirstChat {
         create_time: first.create_time,
         create_time_str: first.create_time_str,
         content: first.content,
@@ -289,13 +304,21 @@ fn year_first_chat(
         app_msg_kind: first.app_msg_kind,
         emoji_md5: first.emoji_md5,
         emoji_cdn_url: first.emoji_cdn_url,
-    })
+    }))
 }
 
 // ── 聊天统计和最常用的表情 ──
 
 /// 聊天统计：取走数据库层回答（`answer`）中的 `counts`，加上逐条数出的双方最常用的表情（[`top_stickers`]）。
-fn dual_stats(wcdb: &Wcdb, friend: &str, span: (i64, i64), answer: &mut Value) -> DualStats {
+///
+/// # Errors
+/// 读不出消息或表情时返回数据库层的错误。
+fn dual_stats(
+    wcdb: &Wcdb,
+    friend: &str,
+    span: (i64, i64),
+    answer: &mut Value,
+) -> AppResult<DualStats> {
     let counts = answer
         .get_mut("counts")
         .map(Value::take)
@@ -303,13 +326,14 @@ fn dual_stats(wcdb: &Wcdb, friend: &str, span: (i64, i64), answer: &mut Value) -
     let emoji_count = num(&counts["emoji"]);
     // 只读数据库层只数表情的条数，双方最常用的表情在这里逐条扫描会话得出
     let (mine, theirs) = if emoji_count > 0 {
-        top_stickers(wcdb, friend, span)
+        top_stickers(wcdb, friend, span)?
     } else {
         (None, None)
     };
-    let (my_md5, my_url, my_count) = TopSticker::into_parts(mine.map(|t| t.or_stored_url(wcdb)));
-    let (fr_md5, fr_url, fr_count) = TopSticker::into_parts(theirs.map(|t| t.or_stored_url(wcdb)));
-    DualStats {
+    let stored = |top: Option<TopSticker>| top.map(|t| t.or_stored_url(wcdb)).transpose();
+    let (my_md5, my_url, my_count) = TopSticker::into_parts(stored(mine)?);
+    let (fr_md5, fr_url, fr_count) = TopSticker::into_parts(stored(theirs)?);
+    Ok(DualStats {
         total_messages: num(&counts["total"]),
         total_words: num(&counts["words"]),
         image_count: num(&counts["image"]),
@@ -321,15 +345,18 @@ fn dual_stats(wcdb: &Wcdb, friend: &str, span: (i64, i64), answer: &mut Value) -
         friend_top_emoji_url: fr_url,
         my_top_emoji_count: my_count,
         friend_top_emoji_count: fr_count,
-    }
+    })
 }
 
 /// 逐条读会话 `friend` 在 `span` 之内的表情消息，数出账号所有者和好友各自最常用的表情；没有 md5 的表情不算。
+///
+/// # Errors
+/// 读不出消息时返回数据库层的错误。
 fn top_stickers(
     wcdb: &Wcdb,
     friend: &str,
     span: (i64, i64),
-) -> (Option<TopSticker>, Option<TopSticker>) {
+) -> AppResult<(Option<TopSticker>, Option<TopSticker>)> {
     let (mut mine, mut theirs) = (StickerTally::default(), StickerTally::default());
     read_batches(wcdb, friend, STICKER_BATCH, span, |rows| {
         for row in rows.iter().filter(|row| row.local_type == STICKER_TYPE) {
@@ -339,8 +366,8 @@ fn top_stickers(
             }
         }
         ControlFlow::Continue(())
-    });
-    (mine.top(), theirs.top())
+    })?;
+    Ok((mine.top(), theirs.top()))
 }
 
 /// 一方的一个表情：md5、地址和发了几次。
@@ -352,14 +379,15 @@ struct TopSticker {
 
 impl TopSticker {
     /// 消息里没有地址时，用表情数据库中给它记的地址。
-    fn or_stored_url(mut self, wcdb: &Wcdb) -> Self {
+    ///
+    /// # Errors
+    /// 读不出表情数据库时返回数据库层的错误；没有表情数据库的账号没有记录。
+    fn or_stored_url(mut self, wcdb: &Wcdb) -> AppResult<Self> {
         if self.url.is_none() {
-            self.url = wcdb
-                .emoticon_cdn_url(&self.md5)
-                .ok()
-                .filter(|url| !url.is_empty());
+            let stored = read_or_absent(wcdb.emoticon_cdn_url(&self.md5))?;
+            self.url = Some(stored).filter(|url| !url.is_empty());
         }
-        self
+        Ok(self)
     }
 
     /// 契约里的 md5、地址和次数；没有表情时三者都为 `None`。

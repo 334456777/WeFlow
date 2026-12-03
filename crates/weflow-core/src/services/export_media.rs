@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+use super::identity::read_or_absent;
 use super::image::{CacheWrites, Since};
 use super::*;
 use crate::api::{self, ApiExportedMedia, ApiMediaOptions};
@@ -14,11 +15,16 @@ use crate::sync::MutexExt;
 use weflow_native::msg::Order;
 
 impl ServiceHub {
-    /// 按 CDN 地址下载表情，已下载过的直接取缓存。
-    async fn chat_download_emoji(&self, cdn_url: &str, md5: Option<&str>) -> AppResult<PathBuf> {
-        if cdn_url.is_empty() {
-            return Err(AppError::usage("invalid CDN URL"));
-        }
+    /// 按 CDN 地址 `cdn_url`（不为空）下载表情，已下载过的直接取缓存；下载不到时为 `None`。
+    ///
+    /// # Errors
+    ///
+    /// 写不进缓存时返回运行时错误。
+    async fn chat_download_emoji(
+        &self,
+        cdn_url: &str,
+        md5: Option<&str>,
+    ) -> AppResult<Option<PathBuf>> {
         let key = md5
             .filter(|m| !m.is_empty())
             .map(str::to_string)
@@ -30,32 +36,28 @@ impl ServiceHub {
             });
         let dir = self.emoji_cache_dir();
         if let Some(p) = Self::cached_emoji(&dir, &key) {
-            return Ok(p);
+            return Ok(Some(p));
         }
         // 校验证书，只有证书上写着别的主机名的那几台表情主机除外（#814）
-        let client = crate::http_client::builder()
+        let Ok(client) = crate::http_client::builder()
             .timeout(std::time::Duration::from_secs(10))
             .danger_accept_invalid_certs(crate::http_client::sticker_certificate_unchecked(cdn_url))
             .build()
-            .map_err(|e| AppError::runtime(format!("{e:#}")))?;
+        else {
+            return Ok(None);
+        };
         // 客户端自己跟随重定向（reqwest 的默认策略）：拿到的响应是最后一个
-        let resp = client
-            .get(cdn_url)
-            .send()
-            .await
-            .map_err(|e| AppError::runtime(crate::http_client::failure(e)))?;
+        let Ok(resp) = client.get(cdn_url).send().await else {
+            return Ok(None);
+        };
         if resp.status().as_u16() != 200 {
-            return Err(AppError::runtime("download failed"));
+            return Ok(None);
         }
         // 重定向之后表情的实际地址：字节看不出格式时，地址里的文件名也许能看出来
         let url = resp.url().to_string();
-        let bytes = resp
-            .bytes()
-            .await
-            .map_err(|e| AppError::runtime(crate::http_client::failure(e)))?;
-        if bytes.is_empty() {
-            return Err(AppError::runtime("download failed"));
-        }
+        let Some(bytes) = resp.bytes().await.ok().filter(|b| !b.is_empty()) else {
+            return Ok(None);
+        };
         let ext = match crate::decrypt::detect_image_extension(&bytes) {
             ".bin" | ".wxgf" => rx(r"(?i)\.(gif|png|jpe?g|webp)(?:\?|$)")
                 .captures(&url)
@@ -64,11 +66,15 @@ impl ServiceHub {
             e => e.to_string(),
         };
         let path = dir.join(format!("{key}{ext}"));
-        write_atomically(&path, &bytes)
-            .map_err(|e| AppError::runtime(format!("failed to write {}: {e}", path.display())))?;
-        Ok(path)
+        write_atomically(&path, &bytes).map_err(|e| not_written(&path, &e))?;
+        Ok(Some(path))
     }
 
+    /// 复制一条消息的媒体；文件不在本机、读不了、转换不了或者下载不到时为 `None`。
+    ///
+    /// # Errors
+    ///
+    /// 写不进去时返回运行时错误，媒体所在的数据库读不出来时返回数据库层的错误。
     async fn export_media_for_message(
         &self,
         wcdb: &weflow_native::wcdb::Wcdb,
@@ -76,10 +82,13 @@ impl ServiceHub {
         talker: &str,
         session_dir: &Path,
         opts: &ApiMediaOptions,
-    ) -> Option<ApiExportedMedia> {
+    ) -> AppResult<Option<ApiExportedMedia>> {
         if opts.files && is_file_message(msg.xml_type()) {
-            let (source, file_name) =
+            let found =
                 self.message_file(wcdb, msg.file_md5(), msg.file_name(), msg.create_time)?;
+            let Some((source, file_name)) = found else {
+                return Ok(None);
+            };
             let to = MediaTarget {
                 session_dir,
                 written: None,
@@ -93,11 +102,15 @@ impl ServiceHub {
             );
         }
         if msg.local_type == 47 && opts.emojis {
-            let url = msg.emoji_cdn_url.as_deref().filter(|u| !u.is_empty())?;
-            let path = self
+            let Some(url) = msg.emoji_cdn_url.as_deref().filter(|u| !u.is_empty()) else {
+                return Ok(None);
+            };
+            let Some(path) = self
                 .chat_download_emoji(url, msg.emoji_md5.as_deref())
-                .await
-                .ok()?;
+                .await?
+            else {
+                return Ok(None);
+            };
             let ext = path
                 .extension()
                 .and_then(|e| e.to_str())
@@ -127,6 +140,11 @@ impl ServiceHub {
 
     /// 把 `msgs` 的媒体复制到 `<out dir>/media/<out name>/{images,voices,videos,emojis,files}`，
     /// 并把每个文件记在它的消息上；要求的头像放在旁边的 `avatars/` 中（见 [`Self::export_avatars`]）。
+    ///
+    /// # Errors
+    ///
+    /// 写不进去时返回运行时错误，媒体所在的数据库读不出来时返回数据库层的错误；
+    /// 文件不在本机、读不了、转换不了或者下载不到的只计数。
     pub(super) async fn attach_export_media(
         &self,
         wcdb: &weflow_native::wcdb::Wcdb,
@@ -134,7 +152,7 @@ impl ServiceHub {
         session_id: &str,
         out: &Path,
         opts: &ApiMediaOptions,
-    ) -> ExportMedia {
+    ) -> AppResult<ExportMedia> {
         use crate::message::MediaRef;
         let (session_dir, prefix) = media_dir(out);
         let wanted = |m: &crate::message::ExportMsg| match m.local_type {
@@ -175,30 +193,21 @@ impl ServiceHub {
         let finished = std::sync::atomic::AtomicUsize::new(0);
         {
             let local: Vec<usize> = (0..total).filter(|k| !in_order(&msgs[todo[*k]])).collect();
-            let workers = media_workers(local.len());
-            let next = std::sync::atomic::AtomicUsize::new(0);
-            let found = std::sync::Mutex::new(Vec::<(usize, Option<ApiExportedMedia>)>::new());
             let run = ExportRun::new(self);
             let shared: &[crate::message::ExportMsg] = msgs;
-            std::thread::scope(|scope| {
-                for _ in 0..workers {
-                    scope.spawn(|| loop {
-                        let n = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        let Some(&k) = local.get(n) else { break };
-                        let r = self.export_local_media(
-                            &chat_msg(&shared[todo[k]]),
-                            session_id,
-                            &session_dir,
-                            opts,
-                            Some(&run),
-                        );
-                        found.lock_or_panic().push((k, r));
-                        let done = finished.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-                        self.emit_progress("export", "copying media", done, total);
-                    });
-                }
-            });
-            for (k, r) in found.into_inner_or_panic() {
+            let found = in_parallel(&local, |k| {
+                let r = self.export_local_media(
+                    &chat_msg(&shared[todo[k]]),
+                    session_id,
+                    &session_dir,
+                    opts,
+                    Some(&run),
+                )?;
+                let done = finished.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                self.emit_progress("export", "copying media", done, total);
+                Ok(r)
+            })?;
+            for (k, r) in found {
                 results[k] = r;
             }
             // 图片自己的文件不在磁盘上、但另一条消息显示同一张图（md5 相同）且那条先找到时，仍然导出：
@@ -211,7 +220,7 @@ impl ServiceHub {
                         &session_dir,
                         opts,
                         Some(&run),
-                    );
+                    )?;
                 }
             }
         }
@@ -220,7 +229,7 @@ impl ServiceHub {
             if in_order(m) {
                 results[k] = self
                     .export_media_for_message(wcdb, &chat_msg(m), session_id, &session_dir, opts)
-                    .await;
+                    .await?;
                 let done = finished.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
                 self.emit_progress("export", "copying media", done, total);
             }
@@ -242,25 +251,30 @@ impl ServiceHub {
             exported += 1;
         }
         let avatars = match opts.avatars {
-            Some(source) => {
+            Some(source) => Some(
                 self.export_avatars(wcdb, msgs, session_id, &session_dir, &prefix, source)
-                    .await
-            }
-            None => HashMap::new(),
+                    .await?,
+            ),
+            None => None,
         };
-        ExportMedia {
+        Ok(ExportMedia {
             copied: crate::contract::MediaCopied {
                 requested: total,
                 exported,
                 missing: total - exported,
                 dir: session_dir,
+                avatars: avatars.as_ref().map(|a| a.copied),
             },
-            avatars,
-        }
+            avatars: avatars.map(|a| a.paths).unwrap_or_default(),
+        })
     }
 
     /// `msgs` 中发言者（账号所有者、私聊的对方、群成员）的头像，
     /// 写到 `<session_dir>/avatars/`（见 [`Self::write_avatars`]）。
+    ///
+    /// # Errors
+    ///
+    /// 同 [`Self::write_avatars`]。
     async fn export_avatars(
         &self,
         wcdb: &weflow_native::wcdb::Wcdb,
@@ -269,7 +283,7 @@ impl ServiceHub {
         session_dir: &Path,
         prefix: &str,
         source: api::AvatarSource,
-    ) -> HashMap<String, String> {
+    ) -> AppResult<Avatars> {
         let me = self.my_wxid_cleaned();
         let is_group = session_id.ends_with("@chatroom");
         let mut users: Vec<String> = Vec::new();
@@ -291,29 +305,30 @@ impl ServiceHub {
 
     /// 列表（带 `--media avatar` 的 `export sessions`、`export contacts`）各行的头像，供它的 HTML 页面使用。
     ///
-    /// 与 `write_avatars` 一样写到 `out` 旁边的 `media/<out name>/avatars/`，返回写出的那些头像：
-    /// 用户名到相对页面的路径的对应表。
+    /// 与 `write_avatars` 一样写到 `out` 旁边的 `media/<out name>/avatars/`。
     ///
     /// # Errors
     ///
-    /// 账号没有配置好时返回配置错误，数据库打不开时返回数据库层的错误。
+    /// 账号没有配置好时返回配置错误，读不出头像或联系人时返回数据库层的错误，写不进去时返回运行时错误。
     pub async fn export_list_avatars(
         &self,
         users: Vec<String>,
         out: &Path,
         source: api::AvatarSource,
-    ) -> AppResult<HashMap<String, String>> {
+    ) -> AppResult<Avatars> {
         let wcdb = self.open_wcdb()?;
         let (dir, prefix) = media_dir(out);
-        Ok(self
-            .write_avatars(&wcdb, users, &dir, &prefix, source)
-            .await)
+        self.write_avatars(&wcdb, users, &dir, &prefix, source)
+            .await
     }
 
     /// 把 `users` 的头像写到 `<dir>/avatars/`：用本机上微信保存的头像；没有时，
     /// 来源为 [`AvatarSource::Download`](api::AvatarSource::Download) 就下载联系人头像地址上的图片。
+    /// 没有头像的在页面上仍显示首字，只计数。
     ///
-    /// 返回写出的那些：`{ username: <prefix>/avatars/<file> }`；其余的在页面上仍显示首字。
+    /// # Errors
+    ///
+    /// 读不出头像或联系人时返回数据库层的错误，写不进去时返回运行时错误。
     async fn write_avatars(
         &self,
         wcdb: &weflow_native::wcdb::Wcdb,
@@ -321,22 +336,24 @@ impl ServiceHub {
         dir: &Path,
         prefix: &str,
         source: api::AvatarSource,
-    ) -> HashMap<String, String> {
+    ) -> AppResult<Avatars> {
         use futures::StreamExt as _;
-        let dir = dir.join("avatars");
-        if users.is_empty() || std::fs::create_dir_all(&dir).is_err() {
-            return HashMap::new();
+        if users.is_empty() {
+            return Ok(Avatars::default());
         }
+        let dir = dir.join("avatars");
+        std::fs::create_dir_all(&dir).map_err(|e| not_written(&dir, &e))?;
+        let requested = users.len();
         let mut pictures: Vec<(String, Vec<u8>)> = Vec::new();
         let mut elsewhere: Vec<String> = Vec::new();
         for user in users {
-            match wcdb.head_image(&user) {
-                Ok(Some(bytes)) => pictures.push((user, bytes)),
-                _ => elsewhere.push(user),
+            match read_or_absent(wcdb.head_image(&user))? {
+                Some(bytes) => pictures.push((user, bytes)),
+                None => elsewhere.push(user),
             }
         }
         if source == api::AvatarSource::Download && !elsewhere.is_empty() {
-            let urls = wcdb.avatar_urls(&elsewhere).unwrap_or_default();
+            let urls = self.read_contact_avatars(wcdb, &elsewhere)?;
             let wanted: Vec<(String, String)> = elsewhere
                 .into_iter()
                 .filter_map(|user| {
@@ -354,9 +371,9 @@ impl ServiceHub {
             self.emit_progress("export", "downloading avatars", total, total);
             pictures.extend(fetched.into_iter().filter_map(|(u, b)| Some((u, b?))));
         }
-        pictures
+        let paths = pictures
             .into_iter()
-            .filter_map(|(user, bytes)| {
+            .map(|(user, bytes)| {
                 let ext = crate::image::ImageFormat::of(&bytes).map_or(".jpg", |f| f.extension());
                 // 用用户 ID 的哈希命名：ID 里可能有文件名不能用的字符
                 let hash: String = {
@@ -368,14 +385,27 @@ impl ServiceHub {
                         .collect()
                 };
                 let file = format!("{hash}{ext}");
-                write_atomically(&dir.join(&file), &bytes).ok()?;
-                Some((user, format!("{prefix}/avatars/{file}")))
+                let path = dir.join(&file);
+                write_atomically(&path, &bytes).map_err(|e| not_written(&path, &e))?;
+                Ok((user, format!("{prefix}/avatars/{file}")))
             })
-            .collect()
+            .collect::<AppResult<HashMap<String, String>>>()?;
+        Ok(Avatars {
+            copied: crate::contract::AvatarsCopied {
+                requested,
+                exported: paths.len(),
+                missing: requested - paths.len(),
+            },
+            paths,
+        })
     }
 
     /// 图片、语音和视频：不需要联网的媒体，所以可以在多个线程上处理（共用 `run`，即它们所属的这次导出，
-    /// 见 [`ExportRun`]）。
+    /// 见 [`ExportRun`]）。文件不在本机、读不了或者转换不了时为 `None`。
+    ///
+    /// # Errors
+    ///
+    /// 写不进去时返回运行时错误，媒体所在的数据库读不出来时返回数据库层的错误。
     fn export_local_media(
         &self,
         msg: &ChatMessage,
@@ -383,7 +413,7 @@ impl ServiceHub {
         session_dir: &Path,
         opts: &ApiMediaOptions,
         run: Option<&ExportRun>,
-    ) -> Option<ApiExportedMedia> {
+    ) -> AppResult<Option<ApiExportedMedia>> {
         let to = MediaTarget {
             session_dir,
             written: run.map(|r| &r.files),
@@ -412,22 +442,23 @@ impl ServiceHub {
             let (bytes, thumbnail) = match decrypted.fresh {
                 Some(fresh) => (fresh.data, fresh.thumbnail),
                 None => {
-                    let path = match decrypted.result.local_path {
-                        Some(path) => path,
-                        None => {
-                            self.image_resolve_cache_since(
-                                &ImagePayload {
-                                    force: false,
-                                    ..payload
-                                },
-                                since,
-                            )
-                            .local_path?
-                        }
-                    };
+                    let path = decrypted.result.local_path.or_else(|| {
+                        self.image_resolve_cache_since(
+                            &ImagePayload {
+                                force: false,
+                                ..payload
+                            },
+                            since,
+                        )
+                        .local_path
+                    });
                     // `prefer_file_path` 的回答是文件路径
-                    let thumbnail = crate::image::is_thumbnail_path(&path);
-                    (std::fs::read(&path).ok()?, thumbnail)
+                    let Some((path, bytes)) =
+                        path.and_then(|path| std::fs::read(&path).ok().map(|bytes| (path, bytes)))
+                    else {
+                        return Ok(None);
+                    };
+                    (bytes, crate::image::is_thumbnail_path(&path))
                 }
             };
             let ext = api_detect_image_ext(&bytes);
@@ -439,17 +470,17 @@ impl ServiceHub {
                     .unwrap_or(""),
                 &message_file_stem("image", msg),
             );
-            return put(
+            let copied = put(
                 "image",
                 "images",
                 format!("{base}{ext}"),
                 MediaSource::Bytes(&bytes),
                 thumbnail,
-            )
-            .map(|mut m| {
+            )?;
+            return Ok(copied.map(|mut m| {
                 m.thumbnail = thumbnail;
                 m
-            });
+            }));
         }
         if msg.local_type == 34 && opts.voices {
             let server = if msg.server_id_raw.is_empty() || msg.server_id_raw == "0" {
@@ -467,8 +498,16 @@ impl ServiceHub {
                     self.voice_data_with(wcdb, talker, &msg_id, time, server.as_deref(), None)
                 }
                 None => self.voice_data(talker, &msg_id, time, server.as_deref(), None),
-            }
-            .ok()?;
+            };
+            let wav = match wav {
+                Ok(wav) => wav,
+                // 数据库打不开或读不出来：语音在不在本机都不知道（#1534）
+                Err(e) if matches!(e.code.as_str(), "native_error" | "config_error") => {
+                    return Err(e)
+                }
+                // 数据库里没有这条语音，或者解不了码
+                Err(_) => return Ok(None),
+            };
             return put(
                 "voice",
                 "voices",
@@ -478,18 +517,25 @@ impl ServiceHub {
             );
         }
         if msg.local_type == 43 && opts.videos {
-            let md5 = msg.video_md5.as_deref().filter(|m| !m.is_empty())?;
+            let Some(md5) = msg.video_md5.as_deref().filter(|m| !m.is_empty()) else {
+                return Ok(None);
+            };
             let xml_md5 = crate::video::parse_video_md5(&msg.raw_content).unwrap_or_default();
             let own;
             let videos = match run {
-                Some(run) => run.videos.as_ref()?,
+                Some(run) => run.videos.as_ref(),
                 None => {
-                    own = self.video_folder()?;
-                    &own
+                    own = self.video_folder();
+                    own.as_ref()
                 }
             };
+            let Some(videos) = videos else {
+                return Ok(None);
+            };
             let month = crate::image::year_month_from_create_time(Some(msg.create_time));
-            let video = self.video_file_path(videos, &[md5, &xml_md5], &month)?;
+            let Some(video) = self.video_file_path(videos, &[md5, &xml_md5], &month)? else {
+                return Ok(None);
+            };
             let ext = video
                 .extension()
                 .and_then(|e| e.to_str())
@@ -504,8 +550,42 @@ impl ServiceHub {
                 false,
             );
         }
-        None
+        Ok(None)
     }
+}
+
+/// 写 `path` 失败的错误。
+fn not_written(path: &Path, error: &std::io::Error) -> AppError {
+    AppError::runtime(format!("failed to write {}: {error}", path.display()))
+}
+
+/// 在几个线程上（[`media_workers`]）对 `jobs` 中的每一项运行 `work`，返回每一项和它的结果，顺序不定。
+///
+/// # Errors
+///
+/// 某一项失败时返回它的错误，还没有开始的不再运行；几项同时失败时是其中的一个。
+fn in_parallel<T: Send>(
+    jobs: &[usize],
+    work: impl Fn(usize) -> AppResult<T> + Sync,
+) -> AppResult<Vec<(usize, T)>> {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    let (next, failed) = (AtomicUsize::new(0), AtomicBool::new(false));
+    let done = std::sync::Mutex::new(Vec::with_capacity(jobs.len()));
+    std::thread::scope(|scope| {
+        for _ in 0..media_workers(jobs.len()) {
+            scope.spawn(|| {
+                while !failed.load(Ordering::Relaxed) {
+                    let Some(&job) = jobs.get(next.fetch_add(1, Ordering::Relaxed)) else {
+                        break;
+                    };
+                    let result = work(job);
+                    failed.fetch_or(result.is_err(), Ordering::Relaxed);
+                    done.lock_or_panic().push(result.map(|r| (job, r)));
+                }
+            });
+        }
+    });
+    done.into_inner_or_panic().into_iter().collect()
 }
 
 /// 导出文件内容的优劣，最好的最大：完整版胜过缩略图，其次比文件大小。
@@ -649,26 +729,50 @@ enum MediaSource<'a> {
     Copy(&'a Path),
 }
 
+impl MediaSource<'_> {
+    /// 写 `full` 失败（`error`）时的结果：来源自己读不完（如磁盘上有坏的扇区）时算缺失，否则是写的失败。
+    fn failed(&self, full: &Path, error: &std::io::Error) -> AppResult<Option<ApiExportedMedia>> {
+        if let Self::Copy(src) = self {
+            let whole = std::fs::File::open(src)
+                .and_then(|mut file| std::io::copy(&mut file, &mut std::io::sink()));
+            if whole.is_err() {
+                return Ok(None);
+            }
+        }
+        Err(not_written(full, error))
+    }
+}
+
 /// 在 `<session_dir>/<sub>` 下写出（或复制）一个导出的文件；`file_name` 也可以带下一级文件夹（`2024-01/report.pdf`）。
 ///
 /// 已有的文件保留，除非是这次导出（`written`）从较差的版本写的：这时完整版（不是 `thumbnail`），
 /// 或者同类中更大的文件，会替换它。
+///
+/// 来源是空的或者读不了时为 `None`。
+///
+/// # Errors
+///
+/// 建不了文件夹或写不进去时返回运行时错误。
 fn put_media(
     to: &MediaTarget<'_>,
     (kind, sub): (&'static str, &str),
     file_name: String,
     source: MediaSource<'_>,
     thumbnail: bool,
-) -> Option<ApiExportedMedia> {
-    let session_dir = to.session_dir;
+) -> AppResult<Option<ApiExportedMedia>> {
+    let parent = to.session_dir.join(sub);
     let full = file_name
         .split('/')
-        .fold(session_dir.join(sub), |path, part| path.join(part));
-    let dir = full.parent()?;
+        .fold(parent.clone(), |path, part| path.join(part));
+    let dir = full.parent().unwrap_or(&parent);
     let size = match source {
-        MediaSource::Bytes([]) => return None,
+        MediaSource::Bytes([]) => return Ok(None),
         MediaSource::Bytes(b) => b.len() as u64,
-        MediaSource::Copy(src) => std::fs::metadata(src).ok()?.len(),
+        // 打开看一看：列得出却打不开的文件（如被微信占着）也算读不了
+        MediaSource::Copy(src) => match std::fs::File::open(src).and_then(|f| f.metadata()) {
+            Ok(meta) => meta.len(),
+            Err(_) => return Ok(None),
+        },
     };
     // 先写临时文件再改名到位：别的线程一看到这个文件，它就是完整的
     let write = || match source {
@@ -677,9 +781,11 @@ fn put_media(
     };
     match to.written {
         None => {
-            std::fs::create_dir_all(dir).ok()?;
+            std::fs::create_dir_all(dir).map_err(|e| not_written(dir, &e))?;
             if !full.exists() {
-                write().ok()?;
+                if let Err(e) = write() {
+                    return source.failed(&full, &e);
+                }
             }
         }
         Some(written) => {
@@ -696,7 +802,7 @@ fn put_media(
             let folder = match files.folders.get(dir) {
                 Some(folder) => *folder,
                 None => {
-                    let folder = open_folder(dir).ok()?;
+                    let folder = open_folder(dir).map_err(|e| not_written(dir, &e))?;
                     files.folders.insert(dir.to_path_buf(), folder);
                     folder
                 }
@@ -732,16 +838,18 @@ fn put_media(
                 }
                 drop(files);
                 written.done.notify_all();
-                result.ok()?;
+                if let Err(e) = result {
+                    return source.failed(&full, &e);
+                }
             }
         }
     }
-    Some(ApiExportedMedia {
+    Ok(Some(ApiExportedMedia {
         kind,
         file_name,
         full_path: full.to_string_lossy().to_string(),
         thumbnail: false,
-    })
+    }))
 }
 
 /// 在多个线程上复制 `jobs` 条消息的媒体时用几个线程：处理器的个数，最多 8 个，不超过 `jobs`（至少 1 个）。
@@ -791,6 +899,15 @@ fn media_dir(out: &Path) -> (PathBuf, String) {
 pub(super) struct ExportMedia {
     pub copied: crate::contract::MediaCopied,
     pub avatars: HashMap<String, String>,
+}
+
+/// 导出写出的头像。
+#[derive(Clone, Debug, Default)]
+pub struct Avatars {
+    /// 写出的头像：用户名到相对导出文件的路径。
+    pub paths: HashMap<String, String>,
+    /// 要了多少、写出多少、缺多少。
+    pub copied: crate::contract::AvatarsCopied,
 }
 
 /// 下载联系人表中的头像地址 `url` 上的图片；下载的不是图片或取不到时为 `None`。
@@ -845,8 +962,8 @@ impl ServiceHub {
     ///
     /// # Errors
     ///
-    /// `media_type` 不支持时返回用法错误，建不了 `out` 时返回运行时错误；账号没有配置好时返回配置错误，
-    /// 读不出会话列表时返回数据库层的错误。
+    /// `media_type` 不支持时返回用法错误，写不进 `out` 时返回运行时错误；账号没有配置好时返回配置错误，
+    /// 读不出会话列表、会话的消息或者媒体所在的数据库时返回数据库层的错误。
     pub async fn export_media(
         &self,
         session: Option<&str>,
@@ -866,11 +983,13 @@ impl ServiceHub {
         let wcdb = self.open_wcdb()?;
         let sessions: Vec<String> = match session {
             Some(s) => vec![s.to_string()],
-            None => self
-                .sessions_with(&wcdb)?
-                .into_iter()
-                .map(|s| s.username)
-                .collect(),
+            None => {
+                // 会话列表供显示用，读不出联系人时照样列出，只是没有由联系人得出的公众号等会话：
+                // 导出不能悄悄少这些会话（#1534）
+                read_or_absent(wcdb.contacts_maybe_special())?;
+                let sessions = self.sessions_with(&wcdb)?;
+                sessions.into_iter().map(|s| s.username).collect()
+            }
         };
         let opts = ApiMediaOptions {
             enabled: true,
@@ -902,9 +1021,9 @@ impl ServiceHub {
                 }
                 let mut seen: HashSet<(i64, i64)> = HashSet::new();
                 for &code in codes {
-                    let Ok(rows) = wcdb.messages_by_type(sid, code, Order::NewestFirst) else {
-                        continue;
-                    };
+                    let rows = wcdb
+                        .messages_by_type(sid, code, Order::NewestFirst)
+                        .map_err(AppError::from_native)?;
                     for m in chat_msg::map_msg_rows(rows, sid, &my) {
                         let in_range = start.is_none_or(|s| m.create_time >= s)
                             && end.is_none_or(|e| m.create_time < e);
@@ -933,31 +1052,17 @@ impl ServiceHub {
             let local: Vec<usize> = (0..total)
                 .filter(|i| !copied_in_order(work[*i].2.local_type, work[*i].2.xml_type()))
                 .collect();
-            let workers = media_workers(local.len());
-            let next = std::sync::atomic::AtomicUsize::new(0);
             let finished = std::sync::atomic::AtomicUsize::new(0);
-            let results = std::sync::Mutex::new(Vec::<(usize, Option<ApiExportedMedia>)>::new());
             let run = ExportRun::new(self);
-            std::thread::scope(|scope| {
-                for _ in 0..workers {
-                    scope.spawn(|| loop {
-                        let k = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        let Some(&i) = local.get(k) else { break };
-                        let (sid, _, msg) = &work[i];
-                        let dir = out.join(api::sanitize_file_name(sid, "session"));
-                        let r = self.export_local_media(msg, sid, &dir, &opts, Some(&run));
-                        results.lock_or_panic().push((i, r));
-                        let n = finished.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-                        self.emit_progress(
-                            "media",
-                            &format!("exporting {media_type} media"),
-                            n,
-                            total,
-                        );
-                    });
-                }
-            });
-            for (i, r) in results.into_inner_or_panic() {
+            let results = in_parallel(&local, |i| {
+                let (sid, _, msg) = &work[i];
+                let dir = out.join(api::sanitize_file_name(sid, "session"));
+                let r = self.export_local_media(msg, sid, &dir, &opts, Some(&run))?;
+                let n = finished.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                self.emit_progress("media", &format!("exporting {media_type} media"), n, total);
+                Ok(r)
+            })?;
+            for (i, r) in results {
                 done[i] = Some(r);
             }
             // 见 `attach_export_media`：通过另一条消息的结果找到的图片，不论线程的先后都能导出
@@ -965,7 +1070,7 @@ impl ServiceHub {
                 if matches!(done[i], Some(None)) && work[i].2.local_type == 3 {
                     let (sid, _, msg) = &work[i];
                     let dir = out.join(api::sanitize_file_name(sid, "session"));
-                    done[i] = Some(self.export_local_media(msg, sid, &dir, &opts, Some(&run)));
+                    done[i] = Some(self.export_local_media(msg, sid, &dir, &opts, Some(&run))?);
                 }
             }
         }
@@ -975,7 +1080,7 @@ impl ServiceHub {
                 Some(r) => (r, true),
                 None => (
                     self.export_media_for_message(&wcdb, msg, sid, &session_dir, &opts)
-                        .await,
+                        .await?,
                     false,
                 ),
             };
@@ -1038,6 +1143,76 @@ mod tests {
             MediaSource::Bytes(bytes),
             thumbnail,
         )
+        .unwrap()
+    }
+
+    /// 来源读不了是缺失，写不进去是错误；不论有没有这次导出写过的文件的记录。
+    #[test]
+    fn a_file_that_cannot_be_read_is_missing_and_one_that_cannot_be_written_is_an_error() {
+        for recorded in [false, true] {
+            let dir = media_dir(&format!("unwritable-{recorded}"));
+            let written = ExportedFiles::default();
+            let to = MediaTarget {
+                session_dir: &dir,
+                written: recorded.then_some(&written),
+            };
+            let copy = |from: &Path, name: &str| {
+                put_media(
+                    &to,
+                    ("file", "files"),
+                    name.into(),
+                    MediaSource::Copy(from),
+                    false,
+                )
+            };
+            let source = dir.join("source.pdf");
+            std::fs::write(&source, b"%PDF").unwrap();
+            assert!(copy(&source, "a.pdf").unwrap().is_some());
+            assert!(copy(&dir.join("gone.pdf"), "b.pdf").unwrap().is_none());
+            // 打不开的来源（这里是一个文件夹）
+            assert!(copy(&dir, "c.pdf").unwrap().is_none());
+
+            // 文件夹的位置上是一个文件
+            std::fs::write(dir.join("files").join("blocked"), b"").unwrap();
+            let err = copy(&source, "blocked/d.pdf").unwrap_err();
+            let blocked = dir.join("files").join("blocked");
+            assert!(
+                err.message.contains(&blocked.display().to_string()),
+                "{}",
+                err.message
+            );
+        }
+        let dir = media_dir("unwritable-source");
+        let error = std::io::Error::other("disk full");
+        let gone = dir.join("gone");
+        let full = dir.join("full");
+        assert!(MediaSource::Copy(&gone)
+            .failed(&full, &error)
+            .unwrap()
+            .is_none());
+        let err = MediaSource::Bytes(b"x").failed(&full, &error).unwrap_err();
+        assert!(err.message.contains("disk full"), "{}", err.message);
+    }
+
+    /// 某一项失败时返回它的错误，之后的不再开始；都成功时每一项恰好运行一次。
+    #[test]
+    fn work_in_parallel_stops_at_a_failure() {
+        let jobs: Vec<usize> = (0..1000).collect();
+        let mut done = in_parallel(&jobs, |job| Ok(job * 2)).unwrap();
+        done.sort_unstable();
+        assert!(done.iter().enumerate().all(|(i, d)| *d == (i, i * 2)));
+        assert_eq!(done.len(), jobs.len());
+        let ran = std::sync::atomic::AtomicUsize::new(0);
+        let failed = in_parallel(&jobs, |job| {
+            ran.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if job == 3 {
+                return Err(AppError::runtime("no space left"));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            Ok(())
+        });
+        assert_eq!(failed.unwrap_err().message, "no space left");
+        assert!(ran.into_inner() < jobs.len());
     }
 
     #[test]
@@ -1104,7 +1279,7 @@ mod tests {
                             let name = format!("{file}/a.jpg");
                             let source = MediaSource::Bytes(&bytes);
                             let put = put_media(to, ("image", "images"), name, source, thumbnail);
-                            assert!(put.is_some());
+                            assert!(put.unwrap().is_some());
                         }
                     });
                 }

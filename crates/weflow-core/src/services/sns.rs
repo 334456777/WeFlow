@@ -148,13 +148,20 @@ impl ServiceHub {
     /// 账号没有配置好时返回配置错误，读取数据库失败时返回数据库层的错误。
     pub fn sns_timeline_query(&self, q: &SnsTimelineQuery) -> AppResult<Vec<SnsPost>> {
         let wcdb = self.open_wcdb()?;
-        self.sns_timeline_with(&wcdb, q)
+        // 页面上的名字读不出时显示 wxid，动态照样列出
+        self.sns_timeline_with(&wcdb, q, |users| Ok(self.contact_book(&wcdb, users)))
     }
 
+    /// 通过 `wcdb` 读取 [`sns_timeline_query`](Self::sns_timeline_query)，发布者的名字和头像由 `contacts` 给出。
+    ///
+    /// # Errors
+    ///
+    /// 读取数据库失败时返回数据库层的错误；另有 `contacts` 的错误。
     fn sns_timeline_with(
         &self,
         wcdb: &weflow_native::wcdb::Wcdb,
         q: &SnsTimelineQuery,
+        contacts: impl FnOnce(&[String]) -> AppResult<HashMap<String, sns::CachedContact>>,
     ) -> AppResult<Vec<SnsPost>> {
         let mut asked = std::collections::HashSet::new();
         let usernames: Vec<String> = q
@@ -185,7 +192,7 @@ impl ServiceHub {
                 .map(str::to_string)
                 .collect()
         };
-        let book = self.contact_book(wcdb, &users);
+        let book = contacts(&users)?;
         Ok(posts
             .into_iter()
             .map(|p| {
