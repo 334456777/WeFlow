@@ -11,7 +11,7 @@ use weflow_core::locale::tr;
 use weflow_core::unrecognized::report::report_here;
 use weflow_core::unrecognized::Unrecognized;
 
-use crate::term::{ask_yes, can_ask};
+use crate::term::{ask, can_ask, Reply};
 use crate::VERSION;
 
 /// 命令结束时的提示的事件名。带 `--json` 时事件里有命令遇到的全部未识别项，`serve` 用 [`items_of`] 读出它们。
@@ -113,31 +113,38 @@ pub(crate) fn report_text(report: &UnrecognizedReport, link: Link, paint: Paint)
     out
 }
 
-/// 报告打印出来之后，在能向用户提问的终端上问要不要打开它的链接 `url`，同意时打开；
+/// 报告打印出来之后，在能向用户提问的终端上问要不要打开它的链接 `url`，同意时打开，直接按 Enter 时在 stderr 上写出它；
 /// 不能提问（在脚本里、stdin 或 stderr 被接走等）时什么也不做。
 pub(crate) fn offer_to_open(url: &str) {
     if can_ask() {
-        open_if_agreed(url, Link::of_run(), ask_yes, crate::browser::open);
+        open_or_show(url, Link::of_run(), ask, crate::browser::open, |url| {
+            // 写不到 stderr 时没有别处可写
+            let _ = weflow_core::output::eprint(&format!("{url}\n"));
+        });
     }
 }
 
-/// 用 `ask` 问要不要打开 `url`，同意时用 `open` 打开；读不到回答算不同意。打不开时说明要自己打开，
-/// 链接没有印过（`link`）就在这时印出来。
-fn open_if_agreed(
+/// 用 `ask` 问要不要打开 `url`：同意时用 `open` 打开，直接按 Enter 时用 `show` 显示它，
+/// 其他回答和读不到回答时什么也不做。打不开时说明要自己打开，链接没有印过（`link`）就在这时印出来。
+fn open_or_show(
     url: &str,
     link: Link,
-    ask: impl FnOnce(&str) -> AppResult<bool>,
+    ask: impl FnOnce(&str) -> AppResult<Reply>,
     open: impl FnOnce(&str) -> std::io::Result<()>,
+    show: impl FnOnce(&str),
 ) {
     let question = tr(
-        "Open a new GitHub issue filled in with this report in your browser? [y/N] ",
-        "在浏览器里打开预填好的 GitHub issue 页吗？[y/N] ",
+        "Open a new GitHub issue filled in with this report in your browser? [y/n, Enter shows the link] ",
+        "在浏览器里打开预填好的 GitHub issue 页吗？[y/n，直接回车显示链接] ",
     );
-    if !ask(question).unwrap_or(false) {
-        return;
-    }
-    if let Err(err) = open(url) {
-        weflow_core::output::warn(&open_failure(url, link, &err));
+    match ask(question).unwrap_or(Reply::No) {
+        Reply::Yes => {
+            if let Err(err) = open(url) {
+                weflow_core::output::warn(&open_failure(url, link, &err));
+            }
+        }
+        Reply::Enter => show(url),
+        Reply::No => {}
     }
 }
 
@@ -166,35 +173,39 @@ mod tests {
 
     use super::*;
 
-    /// 只有同意才打开，只打开一次，打开的就是报告的链接；问题里说明怎样回答，读不到回答算不同意。
+    /// 同意才打开，直接按 Enter 才显示，各只做一次，用的都是报告的链接；问题里说明怎样回答，
+    /// 其他回答和读不到回答时什么也不做。
     #[test]
-    fn the_link_is_opened_only_on_a_yes() {
-        let opened = Cell::new(Vec::new());
-        let offer = |answer: AppResult<bool>| {
+    fn the_link_is_opened_on_a_yes_and_shown_on_enter() {
+        const URL: &str = "https://example.com/new";
+        let (opened, shown) = (Cell::new(Vec::new()), Cell::new(Vec::new()));
+        let record = |to: &Cell<Vec<String>>, url: &str| {
+            to.set([to.take(), vec![url.to_string()]].concat());
+        };
+        let offer = |answer: AppResult<Reply>| {
             let mut asked = String::new();
-            open_if_agreed(
-                "https://example.com/new",
+            open_or_show(
+                URL,
                 Link::Offered,
                 |question| {
                     asked = question.to_string();
                     answer
                 },
                 |url| {
-                    opened.set([opened.take(), vec![url.to_string()]].concat());
+                    record(&opened, url);
                     Ok(())
                 },
+                |url| record(&shown, url),
             );
-            asked
+            assert!(asked.contains("[y/n"), "{asked}");
+            (opened.take(), shown.take())
         };
-        for refused in [
-            Ok(false),
-            Err(AppError::runtime("the terminal went away".to_string())),
-        ] {
-            assert!(offer(refused).contains("[y/N]"));
-            assert_eq!(opened.take(), Vec::<String>::new());
-        }
-        assert!(offer(Ok(true)).contains("[y/N]"));
-        assert_eq!(opened.take(), ["https://example.com/new"]);
+        let nothing = || (Vec::<String>::new(), Vec::<String>::new());
+        assert_eq!(offer(Ok(Reply::No)), nothing());
+        let failed = AppError::runtime("the terminal went away".to_string());
+        assert_eq!(offer(Err(failed)), nothing());
+        assert_eq!(offer(Ok(Reply::Yes)), (vec![URL.to_string()], vec![]));
+        assert_eq!(offer(Ok(Reply::Enter)), (vec![], vec![URL.to_string()]));
     }
 
     /// 打不开浏览器的警告只在链接没有印过时带上它。

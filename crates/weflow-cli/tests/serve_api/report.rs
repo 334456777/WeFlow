@@ -193,7 +193,7 @@ fn on_terminal(
 }
 
 /// `db check --report` 在终端上打印完报告后问要不要打开链接：同意时把链接作为一个参数交给打开浏览器的程序，
-/// 只打开一次；其他回答（包括直接按 Enter）不打开。全在终端上时由提问代替打印链接，打不开浏览器时才印出来；
+/// 只打开一次；其他回答不打开，其中直接按 Enter 时显示链接。全在终端上时由提问代替打印链接，打不开浏览器时才印出来；
 /// stdout 被接走时照常写出链接，也照样问。启动不了打开浏览器的程序时说明要自己打开，命令照样成功。
 /// 不是终端、`--json`、没有要求报告或没有未识别项时不问，也不打开。
 #[cfg(unix)]
@@ -203,7 +203,7 @@ fn the_link_is_opened_only_when_the_user_agrees() {
     use std::time::{Duration, Instant};
 
     const QUESTION: &str =
-        "Open a new GitHub issue filled in with this report in your browser? [y/N] ";
+        "Open a new GitHub issue filled in with this report in your browser? [y/n, Enter shows the link] ";
     const REPORT: &[&str] = &["db", "check", "--report"];
 
     let root = temp_root("report-open");
@@ -219,18 +219,21 @@ fn the_link_is_opened_only_when_the_user_agrees() {
     let doc: Value = serde_json::from_str(&doc).unwrap();
     let link = doc["data"]["report"]["url"].as_str().unwrap();
 
-    // 不同意：不打开，全在终端上时没有印出链接
-    for answer in ["n\n", "\n", "yy\n"] {
+    // 不同意：不打开，全在终端上时没有印出链接。直接按 Enter：显示链接，也不打开
+    for (answer, shows) in [("n\n", false), ("yy\n", false), ("\n", true)] {
         let (exit, _, shown) = on_terminal(command(&home, REPORT), Stdout::Terminal, answer);
         assert_eq!(exit, 0, "{shown}");
         assert!(shown.contains("| `appType 999` |"), "{shown}");
         assert!(shown.contains(QUESTION), "{answer:?}: {shown}");
-        assert!(!shown.contains(NEW_ISSUE), "{answer:?}: {shown}");
-        // stdout 被接走：链接写在里面，也照样问
+        assert_eq!(shown.contains(link), shows, "{answer:?}: {shown}");
+        assert_eq!(shown.contains(NEW_ISSUE), shows, "{answer:?}: {shown}");
+        // stdout 被接走：链接写在里面，也照样问；按 Enter 时在终端上也显示，不再写进 stdout
         let (exit, stdout, shown) = on_terminal(command(&home, REPORT), Stdout::Piped, answer);
         assert_eq!(exit, 0, "{shown}");
-        assert!(stdout.lines().any(|line| line == link), "{stdout}");
+        let printed = stdout.lines().filter(|line| *line == link).count();
+        assert_eq!(printed, 1, "{answer:?}: {stdout}");
         assert!(shown.contains(QUESTION), "{answer:?}: {shown}");
+        assert_eq!(shown.contains(link), shows, "{answer:?}: {shown}");
     }
     // 不是终端、`--json`、没有要求报告、没有未识别项：不问
     let (_, stderr) = run(&home, "en", REPORT);
