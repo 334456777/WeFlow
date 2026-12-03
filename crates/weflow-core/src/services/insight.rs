@@ -18,7 +18,11 @@ use crate::insight::{self as ins, fill, RecordFilters, RecordStore};
 use crate::locale::tr;
 use crate::model_api::{ModelApi, Prompt};
 use crate::num::i64_f64;
+use crate::read_failures::{or_absent, ReadFailures};
 use crate::sync::MutexExt;
+
+#[cfg(test)]
+mod unreadable;
 
 /// `insight test` 和 `insight models` 的一次请求最多可用的时间。
 const PROBE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -39,6 +43,75 @@ pub struct InsightState {
     /// 引擎启动时已有的不算（#1140）。
     activity_since: Option<i64>,
     session_cache: Option<(Vec<Session>, Instant)>,
+    /// 读不出来、警告过的。
+    failures: ReadFailures<Reading>,
+}
+
+/// 引擎读取数据库的一步，各步的失败分别提示。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Reading {
+    /// 会话列表。
+    Sessions,
+    /// 名单中会话的最新消息。
+    Latest,
+    /// 提问要带的聊天记录。
+    Chat,
+    /// 提问要带的朋友圈。
+    Moments,
+}
+
+impl Reading {
+    /// 这一步因为 `why` 读不出会话 `name` 时的说明；会话列表没有 `name`。
+    fn warning(self, name: &str, why: &AppError) -> String {
+        let template = match self {
+            Self::Sessions => tr(
+                "Reading the chat list failed, so this check is skipped: {message}",
+                "读取会话列表失败，跳过这一轮：{message}",
+            ),
+            Self::Latest => tr(
+                "Reading the messages of \"{name}\" failed, so it is skipped this time: {message}",
+                "读取「{name}」的消息失败，这一轮跳过它：{message}",
+            ),
+            Self::Chat => tr(
+                "Reading the chat history of \"{name}\" failed, so the model was not asked: {message}",
+                "读取「{name}」的聊天记录失败，没有向模型提问：{message}",
+            ),
+            Self::Moments => tr(
+                "Reading the Moments of \"{name}\" failed, so the model is asked without them: {message}",
+                "读取「{name}」的朋友圈失败，这次提问不带朋友圈：{message}",
+            ),
+        };
+        fill(
+            template,
+            &[("name", name.to_string()), ("message", why.message.clone())],
+        )
+    }
+}
+
+/// 没能写出见解的原因。
+#[derive(Clone, Debug)]
+pub struct InsightFailure {
+    /// 说明原因的文字。
+    pub message: String,
+    /// 与上一次相同的读取失败：引擎已经提示过。
+    told: bool,
+}
+
+impl InsightFailure {
+    /// 原因为 `message`，还没有提示过。
+    fn new(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            told: false,
+        }
+    }
+
+    /// 引擎的一次生成失败：给出警告，提示过的不再提示。
+    fn log(&self) {
+        if !self.told {
+            log_failure(&self.message);
+        }
+    }
 }
 
 /// `api` 还不能提问的原因，用设置里的说法：需要模型名，还需要密钥，除非基础地址指向自建的服务（本地服务可能不要密钥）。
@@ -527,28 +600,50 @@ impl ServiceHub {
 
     // ── 会话 ──
 
-    fn insight_sessions(&self, force: bool) -> Vec<Session> {
+    /// `step` 读不出会话 `session`，原因是 `why`：返回是否要提示（[`ReadFailures::failed`]）。
+    fn insight_unreadable(&self, step: Reading, session: &str, why: &AppError) -> bool {
+        let mut st = self.insight_state.lock_or_panic();
+        st.failures.failed(step, session, &why.message)
+    }
+
+    /// `step` 读出了会话 `session`。
+    fn insight_read(&self, step: Reading, session: &str) {
+        let mut st = self.insight_state.lock_or_panic();
+        st.failures.read(step, session);
+    }
+
+    /// 会话列表；不 `force` 时用 15 分钟内读到的那一份。账号没有会话表时为空。
+    ///
+    /// # Errors
+    ///
+    /// 同 [`Self::chat_sessions_list`]。
+    fn insight_sessions(&self, force: bool) -> AppResult<Vec<Session>> {
         {
             let st = self.insight_state.lock_or_panic();
             if let (false, Some((s, at))) = (force, &st.session_cache) {
                 if at.elapsed() < Duration::from_secs(15 * 60) {
-                    return s.clone();
+                    return Ok(s.clone());
                 }
             }
         }
-        match self.chat_sessions_list() {
-            Ok(list) => {
-                self.insight_state.lock_or_panic().session_cache =
-                    Some((list.clone(), Instant::now()));
-                list
+        let list = or_absent(self.chat_sessions_list())?;
+        self.insight_state.lock_or_panic().session_cache = Some((list.clone(), Instant::now()));
+        Ok(list)
+    }
+
+    /// 引擎这一轮要检查的会话列表（[`Self::insight_sessions`]）；读不出来时给出警告，返回 `None`，跳过这一轮。
+    fn insight_sessions_to_check(&self, force: bool) -> Option<Vec<Session>> {
+        match self.insight_sessions(force) {
+            Ok(sessions) => {
+                self.insight_read(Reading::Sessions, "");
+                Some(sessions)
             }
-            Err(_) => self
-                .insight_state
-                .lock_or_panic()
-                .session_cache
-                .as_ref()
-                .map(|(s, _)| s.clone())
-                .unwrap_or_default(),
+            Err(e) => {
+                if self.insight_unreadable(Reading::Sessions, "", &e) {
+                    log_failure(&Reading::Sessions.warning("", &e));
+                }
+                None
+            }
         }
     }
 
@@ -557,7 +652,8 @@ impl ServiceHub {
         if !fb.is_empty() && !ins::looks_like_wxid(fb) {
             return fb.to_string();
         }
-        for s in self.insight_sessions(false) {
+        // 名字只供显示：读不出会话列表时用联系人的
+        for s in self.insight_sessions(false).unwrap_or_default() {
             if s.username.trim() == session_id {
                 let n = s.display_name.trim();
                 if !n.is_empty() && !ins::looks_like_wxid(n) {
@@ -578,7 +674,32 @@ impl ServiceHub {
         }
     }
 
-    fn insight_moments_section(&self, session_id: &str) -> String {
+    /// 会话最新的 `count` 条消息，写成提示词的一节（[`ins::build_context_section`]）；没有消息时为空。
+    ///
+    /// # Errors
+    ///
+    /// 读不出来时：不带聊天记录的提问只剩会话的名字，所以不提问。
+    fn insight_chat_section(
+        &self,
+        session_id: &str,
+        name: &str,
+        count: usize,
+    ) -> Result<String, InsightFailure> {
+        match or_absent(self.chat_latest_messages(session_id, count)) {
+            Ok(messages) => {
+                self.insight_read(Reading::Chat, session_id);
+                Ok(ins::build_context_section(&messages, name))
+            }
+            Err(e) => Err(InsightFailure {
+                message: Reading::Chat.warning(name, &e),
+                told: !self.insight_unreadable(Reading::Chat, session_id, &e),
+            }),
+        }
+    }
+
+    /// 会话（绑定在 `ai_insight_moments_bindings` 中）最近的朋友圈，写成提示词的一节；
+    /// 没有开启、没有绑定或没有动态时为空。读取失败时这次提问不带朋友圈，警告写明会话 `name` 和原因。
+    fn insight_moments_section(&self, session_id: &str, name: &str) -> String {
         let c = self.fresh_config();
         let p = &self.profile_name;
         if !c.setting(Some(p), &keys::AI_INSIGHT_ALLOW_MOMENTS_CONTEXT) {
@@ -593,16 +714,23 @@ impl ServiceHub {
             return String::new();
         }
         let count = c.setting(Some(p), &keys::AI_INSIGHT_MOMENTS_CONTEXT_COUNT);
-        let Ok(posts) = self.sns_timeline_query(&SnsTimelineQuery {
+        let posts = match or_absent(self.sns_timeline_query(&SnsTimelineQuery {
             limit: crate::num::saturating_i32(count),
             offset: 0,
             usernames: vec![session_id.to_string()],
             keyword: None,
             start: 0,
             end: 0,
-        }) else {
-            return String::new();
+        })) {
+            Ok(posts) => posts,
+            Err(e) => {
+                if self.insight_unreadable(Reading::Moments, session_id, &e) {
+                    log_failure(&Reading::Moments.warning(name, &e));
+                }
+                return String::new();
+            }
         };
+        self.insight_read(Reading::Moments, session_id);
         let lines: Vec<String> = posts
             .iter()
             .filter_map(|post| {
@@ -734,14 +862,14 @@ impl ServiceHub {
     ///
     /// # Errors
     ///
-    /// 模型接口没有配置好、请求失败或保存记录失败时，返回说明原因的文字。
+    /// 模型接口没有配置好、读不出要带的聊天记录、请求失败或保存记录失败时，返回原因。
     pub async fn insight_generate(
         &self,
         session_id: &str,
         display_name: &str,
         reason: Trigger,
         silent_days: Option<i64>,
-    ) -> Result<Option<ins::InsightRecord>, String> {
+    ) -> Result<Option<ins::InsightRecord>, InsightFailure> {
         if session_id.is_empty() || !self.insight_enabled() && reason != Trigger::Test {
             return Ok(None);
         }
@@ -759,15 +887,14 @@ impl ServiceHub {
             .map(|a| a.trim().to_string())
             .filter(|a| !a.is_empty());
         if let Some(missing) = model_api_missing(&api) {
-            return Err(missing.to_string());
+            return Err(InsightFailure::new(missing));
         }
-        let mut context = String::new();
-        if allow_context {
-            if let Ok(msgs) = self.chat_latest_messages(session_id, context_count) {
-                context = ins::build_context_section(&msgs, &name);
-            }
-        }
-        let moments = self.insight_moments_section(session_id);
+        let context = if allow_context {
+            self.insight_chat_section(session_id, &name, context_count)?
+        } else {
+            String::new()
+        };
+        let moments = self.insight_moments_section(session_id, &name);
         let social = self.insight_social_section(session_id, &name).await;
         let custom = cfg_str(&c, p, "ai_insight_system_prompt");
         let system = if custom.trim().is_empty() {
@@ -802,13 +929,13 @@ impl ServiceHub {
             user: &user,
         };
         let reply = api.complete(&prompt, GENERATE_TIMEOUT).await.map_err(|e| {
-            fill(
+            InsightFailure::new(fill(
                 tr(
                     "Asking the model about {name} failed: {message}",
                     "为「{name}」请求模型失败：{message}",
                 ),
                 &[("name", name.clone()), ("message", e.to_string())],
-            )
+            ))
         })?;
         let duration = i64::try_from(millis_since(started)).unwrap_or(i64::MAX);
         let result = reply.text;
@@ -836,7 +963,7 @@ impl ServiceHub {
         };
         let record = self
             .record_store_add(session_id, &name, avatar, reason.as_str(), &insight, log)
-            .map_err(AppError::into_message)?;
+            .map_err(|e| InsightFailure::new(e.into_message()))?;
         if c.setting(Some(p), &keys::AI_INSIGHT_TELEGRAM_ENABLED) {
             let token = cfg_str(&c, p, "ai_insight_telegram_token");
             let chat_ids = cfg_str(&c, p, "ai_insight_telegram_chat_ids");
@@ -917,7 +1044,7 @@ impl ServiceHub {
                 &name,
                 self.insight_sends_chat(),
             ))),
-            Err(why) => Err(AppError::runtime(why)),
+            Err(why) => Err(AppError::runtime(why.message)),
         }
     }
 
@@ -929,11 +1056,16 @@ impl ServiceHub {
         if let Some(missing) = model_api_missing(&self.model_api()) {
             return Err(AppError::runtime(missing));
         }
-        let Ok(sessions) = self.chat_sessions_list() else {
-            return Err(AppError::runtime(
-                tr("Database connection failed. Please finish the setup on the \"Database connection\" page first", "数据库连接失败，请先在\"数据库连接\"页完成配置"),
-            ));
-        };
+        let sessions = or_absent(self.chat_sessions_list()).map_err(|e| {
+            AppError::runtime(if e.code == "config_error" {
+                tr("Database connection failed. Please finish the setup on the \"Database connection\" page first", "数据库连接失败，请先在\"数据库连接\"页完成配置").to_string()
+            } else {
+                fill(
+                    tr("Reading the chat list failed: {message}", "读取会话列表失败：{message}"),
+                    &[("message", e.message.clone())],
+                )
+            })
+        })?;
         if sessions.is_empty() {
             return Err(AppError::runtime(tr(
                 "No conversations found. Please make sure the database is connected correctly",
@@ -962,7 +1094,7 @@ impl ServiceHub {
                     self.insight_sends_chat(),
                 )))
             }
-            Err(why) => return Err(AppError::runtime(why)),
+            Err(why) => return Err(AppError::runtime(why.message)),
         };
         let message = fill(
             tr(
@@ -991,7 +1123,9 @@ impl ServiceHub {
         let days = c.setting(Some(&self.profile_name), &keys::AI_INSIGHT_SILENCE_DAYS);
         let threshold_ms = i64_f64(days) * 86_400_000.0;
         let now = i64_f64(ins::now_millis());
-        let sessions = self.insight_sessions(true);
+        let Some(sessions) = self.insight_sessions_to_check(true) else {
+            return 0;
+        };
         let records = self.record_store();
         let own = self.own_account_name();
         let mut generated = 0;
@@ -1026,7 +1160,7 @@ impl ServiceHub {
                 }
                 Ok(None) => {}
                 Err(why) => {
-                    log_failure(&why);
+                    why.log();
                     // 缺少设置：其他会话也都会同样失败
                     if model_api_missing(&self.model_api()).is_some() {
                         return generated;
@@ -1088,9 +1222,17 @@ impl ServiceHub {
                 if sid.is_empty() || sid.to_lowercase().contains("placeholder") || cooling(sid) {
                     continue;
                 }
-                let Ok(latest) = self.chat_latest_messages(sid, 1) else {
-                    continue;
+                let latest = match or_absent(self.chat_latest_messages(sid, 1)) {
+                    Ok(latest) => latest,
+                    Err(e) => {
+                        if self.insight_unreadable(Reading::Latest, sid, &e) {
+                            let name = self.insight_display_name(sid, sid);
+                            log_failure(&Reading::Latest.warning(&name, &e));
+                        }
+                        continue;
+                    }
                 };
+                self.insight_read(Reading::Latest, sid);
                 let Some(m) = latest.last() else { continue };
                 let ts = m.create_time;
                 let seen = self
@@ -1114,13 +1256,15 @@ impl ServiceHub {
                 {
                     Ok(Some(r)) => on_insight(&r),
                     Ok(None) => {}
-                    Err(why) => log_failure(&why),
+                    Err(why) => why.log(),
                 }
                 break;
             }
             return;
         }
-        let sessions = self.insight_sessions(false);
+        let Some(sessions) = self.insight_sessions_to_check(false) else {
+            return;
+        };
         let own = self.own_account_name();
         let candidates: Vec<&Session> = sessions
             .iter()
@@ -1155,7 +1299,7 @@ impl ServiceHub {
             {
                 Ok(Some(r)) => on_insight(&r),
                 Ok(None) => {}
-                Err(why) => log_failure(&why),
+                Err(why) => why.log(),
             }
             break;
         }
