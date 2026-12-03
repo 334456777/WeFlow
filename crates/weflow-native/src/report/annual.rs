@@ -526,28 +526,15 @@ mod tests {
         let (_dir, a) = dual();
         let v = a.annual_report_stats(&ids(&["wxid_pal"]), 0, 0).unwrap();
         let plain = a.aggregate_stats(&ids(&["wxid_pal"]), 0, 0).unwrap();
-        assert_eq!(v["total"], plain["total"]);
+        assert_eq!(v.total, plain.total);
         assert!(
-            plain["sessions"]["wxid_pal"].get("monthly").is_none(),
+            plain.sessions[0].months.is_none(),
             "the plain aggregate keeps its shape"
         );
-        let monthly = v["sessions"]["wxid_pal"]["monthly"].as_object().unwrap();
-        assert!(
-            monthly
-                .keys()
-                .all(|k| (1..=12).contains(&k.parse::<i64>().unwrap())),
-            "{monthly:?}"
-        );
-        assert_eq!(
-            monthly.values().map(|n| n.as_i64().unwrap()).sum::<i64>(),
-            10
-        );
-        assert_eq!(
-            (
-                v["sessions"]["wxid_pal"]["sent"].clone(),
-                v["sessions"]["wxid_pal"]["received"].clone()
-            ),
-            (json!(5), json!(5))
-        );
+        let pal = &v.sessions[0];
+        assert_eq!(pal.username, "wxid_pal");
+        let months = pal.months.unwrap();
+        assert_eq!(months.iter().sum::<i64>(), 10, "{months:?}");
+        assert_eq!((pal.count.sent, pal.count.received()), (5, 5));
     }
 }

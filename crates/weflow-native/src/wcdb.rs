@@ -18,7 +18,9 @@ use crate::media::VoiceRequest;
 use crate::msg::{MessageCursor, Order};
 use crate::msg_row::{Columns, MsgRow};
 use crate::session::Session;
-use crate::stats::{SessionTotal, SessionTypeStats, TableStats, TimeRange};
+use crate::stats::{
+    GroupStats, MessageStats, SessionTotal, SessionTypeStats, TableStats, TimeRange,
+};
 
 /// 账号数据库的一组，供 [`Wcdb::prefetch`] 使用。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -366,7 +368,7 @@ impl Wcdb {
         session_ids: &[impl AsRef<str>],
         begin: i32,
         end: i32,
-    ) -> Result<Value> {
+    ) -> Result<MessageStats> {
         self.account()?.aggregate_stats(
             &distinct_usernames(session_ids),
             i64::from(begin),
@@ -380,7 +382,7 @@ impl Wcdb {
         session_ids: &[impl AsRef<str>],
         begin: i32,
         end: i32,
-    ) -> Result<Value> {
+    ) -> Result<MessageStats> {
         self.account()?.annual_report_stats(
             &distinct_usernames(session_ids),
             i64::from(begin),
@@ -468,13 +470,13 @@ impl Wcdb {
     }
 
     /// 群在 `begin` 到 `end` 之间的统计：按发送者、按小时和按类型的消息数（见 [`Account::group_stats`]）。
-    pub fn group_stats(&self, chatroom_id: &str, begin: i32, end: i32) -> Result<Value> {
+    pub fn group_stats(&self, chatroom_id: &str, begin: i32, end: i32) -> Result<GroupStats> {
         self.account()?
             .group_stats(chatroom_id, i64::from(begin), i64::from(end))
     }
 
     /// `session_ids` 中任一会话有消息的年份（本地时间），最新的在前（见 [`Account::available_years`]）。
-    pub fn available_years(&self, session_ids: &[String]) -> Result<Value> {
+    pub fn available_years(&self, session_ids: &[String]) -> Result<Vec<i64>> {
         self.account()?.available_years(session_ids)
     }
 

@@ -1,10 +1,9 @@
 //! 聊天统计：总体统计、联系人排行、时间分布和排除名单。
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Condvar, Mutex};
 
-use indexmap::IndexMap;
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 
 use super::session_kind::is_private_session;
 use super::*;
@@ -12,7 +11,7 @@ use crate::contract::{ContactRank, ExcludeCandidate, OverallStatistics, TimeDist
 use crate::sync::MutexExt;
 use weflow_native::msg::Order;
 use weflow_native::msg_row::Columns;
-use weflow_native::stats::SessionTotal;
+use weflow_native::stats::{MessageStats, SessionStats, SessionTotal, TimeRange};
 use weflow_native::wcdb::Databases;
 
 /// 正在进行的聚合统计，按统计的内容登记。
@@ -26,7 +25,7 @@ pub(crate) struct Counting {
 
 #[derive(Default)]
 struct Pending {
-    result: Mutex<Option<Result<Value, ErrorParts>>>,
+    result: Mutex<Option<Result<Arc<MessageStats>, ErrorParts>>>,
     done: Condvar,
 }
 
@@ -58,7 +57,11 @@ impl ErrorParts {
 
 impl Counting {
     /// `count()` 的结果；同一项统计（`key`）已经在进行时，取那一次的结果。
-    fn share(&self, key: String, count: impl FnOnce() -> AppResult<Value>) -> AppResult<Value> {
+    fn share(
+        &self,
+        key: String,
+        count: impl FnOnce() -> AppResult<Arc<MessageStats>>,
+    ) -> AppResult<Arc<MessageStats>> {
         let (pending, mine) = {
             let mut running = self.running.lock_or_panic();
             match running.get(&key) {
@@ -105,7 +108,7 @@ impl Counting {
             };
             let result = count();
             *pending.result.lock_or_panic() =
-                Some(result.as_ref().map(Value::clone).map_err(ErrorParts::of));
+                Some(result.as_ref().map(Arc::clone).map_err(ErrorParts::of));
             return result;
         }
         let mut slot = pending.result.lock_or_panic();
@@ -137,44 +140,6 @@ fn normalize_excluded(v: &Value) -> Vec<String> {
         .filter(|s| !s.is_empty())
         .filter(|s| seen.insert(s.clone()))
         .collect()
-}
-
-fn num(v: &Value) -> i64 {
-    v.as_i64()
-        .or_else(|| v.as_f64().map(crate::num::saturating_i64))
-        .or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
-        .unwrap_or(0)
-}
-
-/// 聚合结果中一个对象（`{"1": 5, …}`）的各项计数，保持原来的顺序；不是对象时为空。
-fn counts_of(v: &Value) -> IndexMap<String, i64> {
-    v.as_object()
-        .into_iter()
-        .flatten()
-        .map(|(k, n)| (k.clone(), num(n)))
-        .collect()
-}
-
-/// [`ServiceHub::aggregate_by_cursor`] 的结果中各会话的消息数，以用户名为键。
-fn session_totals_of(counted: &Value) -> HashMap<String, SessionTotal> {
-    counted["sessions"]
-        .as_object()
-        .into_iter()
-        .flatten()
-        .map(|(id, s)| {
-            let last = num(&s["lastTime"]);
-            let total = SessionTotal {
-                total: num(&s["total"]),
-                sent: num(&s["sent"]),
-                last_time: (last != 0).then_some(last),
-            };
-            (id.clone(), total)
-        })
-        .collect()
-}
-
-fn map_get<'a>(v: &'a Value, key: &str) -> Option<&'a Value> {
-    v.get(key)
 }
 
 impl ServiceHub {
@@ -247,19 +212,6 @@ impl ServiceHub {
             .collect())
     }
 
-    /// `session_ids` 中各会话在 `begin` 到 `end` 之间的消息，按收发方向、类型和时间统计。
-    fn aggregate_raw(
-        &self,
-        wcdb: &weflow_native::wcdb::Wcdb,
-        session_ids: &[String],
-        begin: i64,
-        end: i64,
-    ) -> AppResult<Value> {
-        let (b, e) = normalize_range(begin, end);
-        wcdb.aggregate_stats(session_ids, b, e)
-            .map_err(AppError::from_native)
-    }
-
     /// 数据库层的聚合结果为空时的后备：用 `open_message_cursor` 逐批读出消息再统计。
     fn aggregate_by_cursor(
         &self,
@@ -267,16 +219,10 @@ impl ServiceHub {
         session_ids: &[String],
         begin: i64,
         end: i64,
-    ) -> AppResult<Value> {
+    ) -> MessageStats {
         use chrono::{Datelike, Local, TimeZone, Timelike};
-        let (mut total, mut sent, mut received, mut first, mut last) =
-            (0i64, 0i64, 0i64, 0i64, 0i64);
-        let mut type_counts: BTreeMap<i64, i64> = BTreeMap::new();
-        let mut hourly: BTreeMap<u32, i64> = BTreeMap::new();
-        let mut weekday: BTreeMap<u32, i64> = BTreeMap::new();
-        let mut daily: BTreeMap<String, i64> = BTreeMap::new();
-        let mut monthly: BTreeMap<String, i64> = BTreeMap::new();
-        let mut sessions = Map::new();
+        let mut stats = MessageStats::default();
+        let (mut first, mut last) = (0i64, 0i64);
         for session_id in session_ids {
             let Ok(cursor) = wcdb.open_message_cursor(
                 session_id,
@@ -288,7 +234,7 @@ impl ServiceHub {
             ) else {
                 continue;
             };
-            let (mut s_total, mut s_sent, mut s_recv, mut s_last) = (0i64, 0i64, 0i64, 0i64);
+            let (mut s_total, mut s_sent, mut s_last) = (0i64, 0i64, 0i64);
             for rows in cursor.into_batches().map_while(Result::ok) {
                 for row in &rows {
                     let create_time = row.create_time.unwrap_or(0);
@@ -303,17 +249,9 @@ impl ServiceHub {
                     } else {
                         row.local_type
                     };
-                    let is_send = row.is_send;
-                    total += 1;
                     s_total += 1;
-                    *type_counts.entry(local_type).or_insert(0) += 1;
-                    if is_send {
-                        sent += 1;
-                        s_sent += 1;
-                    } else {
-                        received += 1;
-                        s_recv += 1;
-                    }
+                    s_sent += i64::from(row.is_send);
+                    *stats.types.entry(local_type).or_insert(0) += 1;
                     if first == 0 || create_time < first {
                         first = create_time;
                     }
@@ -321,30 +259,31 @@ impl ServiceHub {
                     s_last = s_last.max(create_time);
                     if let Some(d) = Local.timestamp_opt(create_time, 0).single() {
                         let month = format!("{}-{:02}", d.year(), d.month());
-                        *hourly.entry(d.hour()).or_insert(0) += 1;
-                        *weekday
-                            .entry(d.weekday().num_days_from_sunday())
-                            .or_insert(0) += 1;
-                        *daily.entry(format!("{month}-{:02}", d.day())).or_insert(0) += 1;
-                        *monthly.entry(month).or_insert(0) += 1;
+                        let weekday = d.weekday().num_days_from_sunday();
+                        let day = format!("{month}-{:02}", d.day());
+                        *stats.hourly.entry(d.hour().into()).or_insert(0) += 1;
+                        *stats.weekday.entry(weekday.into()).or_insert(0) += 1;
+                        *stats.daily.entry(day).or_insert(0) += 1;
+                        *stats.monthly.entry(month).or_insert(0) += 1;
                     }
                 }
             }
             if s_total > 0 {
-                sessions.insert(session_id.clone(), json!({ "total": s_total, "sent": s_sent, "received": s_recv, "lastTime": s_last }));
+                stats.total += s_total;
+                stats.sent += s_sent;
+                stats.sessions.push(SessionStats {
+                    username: session_id.clone(),
+                    count: SessionTotal {
+                        total: s_total,
+                        sent: s_sent,
+                        last_time: (s_last > 0).then_some(s_last),
+                    },
+                    months: None,
+                });
             }
         }
-        let obj = |m: &BTreeMap<u32, i64>| -> Value {
-            Value::Object(m.iter().map(|(k, v)| (k.to_string(), json!(v))).collect())
-        };
-        Ok(json!({
-            "total": total, "sent": sent, "received": received, "firstTime": first, "lastTime": last,
-            "typeCounts": type_counts.iter().map(|(k, v)| (k.to_string(), json!(v))).collect::<Map<_, _>>(),
-            "hourly": obj(&hourly), "weekday": obj(&weekday),
-            "daily": daily.iter().map(|(k, v)| (k.clone(), json!(v))).collect::<Map<_, _>>(),
-            "monthly": monthly.iter().map(|(k, v)| (k.clone(), json!(v))).collect::<Map<_, _>>(),
-            "sessions": sessions
-        }))
+        stats.times = TimeRange::new(first, last);
+        stats
     }
 
     /// 数据库层的聚合结果，为空时逐批读出消息统计。
@@ -356,13 +295,15 @@ impl ServiceHub {
         ids: &[String],
         begin: i64,
         end: i64,
-    ) -> AppResult<Value> {
+    ) -> AppResult<Arc<MessageStats>> {
         let key = format!("{begin}\u{1f}{end}\u{1f}{}", ids.join("\u{1f}"));
-        self.analytics_counting
-            .share(key, || match self.aggregate_raw(wcdb, ids, begin, end) {
-                Ok(d) if num(&d["total"]) > 0 => Ok(d),
+        let (b, e) = normalize_range(begin, end);
+        self.analytics_counting.share(key, || {
+            Ok(Arc::new(match wcdb.aggregate_stats(ids, b, e) {
+                Ok(stats) if stats.total > 0 => stats,
                 _ => self.aggregate_by_cursor(wcdb, ids, begin, end),
-            })
+            }))
+        })
     }
 
     /// 只统计 [`aggregate_with_fallback`](Self::aggregate_with_fallback) 结果中的 `sessions`，
@@ -373,13 +314,17 @@ impl ServiceHub {
         ids: &[String],
         begin: i64,
         end: i64,
-    ) -> AppResult<HashMap<String, SessionTotal>> {
+    ) -> HashMap<String, SessionTotal> {
         let (b, e) = normalize_range(begin, end);
         match wcdb.session_totals(ids, b, e) {
-            Ok(totals) if !totals.is_empty() => Ok(totals),
+            Ok(totals) if !totals.is_empty() => totals,
             _ => {
-                let counted = self.aggregate_by_cursor(wcdb, ids, begin, end)?;
-                Ok(session_totals_of(&counted))
+                let counted = self.aggregate_by_cursor(wcdb, ids, begin, end);
+                counted
+                    .sessions
+                    .into_iter()
+                    .map(|s| (s.username, s.count))
+                    .collect()
             }
         }
     }
@@ -465,9 +410,9 @@ impl ServiceHub {
             return Err(AppError::runtime("no message sessions found"));
         }
         self.emit_progress("analytics", "aggregating…", 30, 100);
-        let d = self.aggregate_with_fallback(&wcdb, &usernames, 0, 0)?;
-        let type_count = |t: i64| d["typeCounts"].get(t.to_string()).map(num).unwrap_or(0);
-        let total = num(&d["total"]);
+        let stats = self.aggregate_with_fallback(&wcdb, &usernames, 0, 0)?;
+        let type_count = |t: i64| stats.types.get(&t).copied().unwrap_or(0);
+        let total = stats.total;
         let text = type_count(1) + type_count(244813135921);
         let (image, voice, video, emoji) = (
             type_count(3),
@@ -476,9 +421,6 @@ impl ServiceHub {
             type_count(47),
         );
         let other = (total - text - image - voice - video - emoji).max(0);
-        // 有消息的天数，由聚合结果逐日计数（桌面版按每月 20 天估算，#307）
-        let active_days = crate::num::count_i64(d["daily"].as_object().map_or(0, |m| m.len()));
-        let opt = |v: i64| (v != 0).then_some(v);
         Ok(OverallStatistics {
             total_messages: total,
             text_messages: text,
@@ -487,12 +429,17 @@ impl ServiceHub {
             video_messages: video,
             emoji_messages: emoji,
             other_messages: other,
-            sent_messages: num(&d["sent"]),
-            received_messages: num(&d["received"]),
-            first_message_time: opt(num(&d["firstTime"])),
-            last_message_time: opt(num(&d["lastTime"])),
-            active_days,
-            message_type_counts: counts_of(&d["typeCounts"]),
+            sent_messages: stats.sent,
+            received_messages: stats.received(),
+            first_message_time: stats.times.first,
+            last_message_time: stats.times.last,
+            // 有消息的天数，由聚合结果逐日计数（桌面版按每月 20 天估算，#307）
+            active_days: crate::num::count_i64(stats.daily.len()),
+            message_type_counts: stats
+                .types
+                .iter()
+                .map(|(kind, n)| (kind.to_string(), *n))
+                .collect(),
         })
     }
 
@@ -512,7 +459,7 @@ impl ServiceHub {
         if usernames.is_empty() {
             return Err(AppError::runtime("no message sessions found"));
         }
-        let mut totals = self.session_totals(&wcdb, &usernames, begin, end)?;
+        let mut totals = self.session_totals(&wcdb, &usernames, begin, end);
         // 消息一样多的按会话列表的顺序
         let counted: Vec<(String, SessionTotal)> = usernames
             .into_iter()
@@ -566,25 +513,27 @@ impl ServiceHub {
         if usernames.is_empty() {
             return Err(AppError::runtime("no message sessions found"));
         }
-        let d = self.aggregate_with_fallback(&wcdb, &usernames, 0, 0)?;
+        let stats = self.aggregate_with_fallback(&wcdb, &usernames, 0, 0)?;
         // 数据库层给出 0 = 星期日……6 = 星期六，界面要的是 1 = 星期一……7 = 星期日
-        let weekday = counts_of(&d["weekday"])
-            .into_iter()
-            .map(|(k, v)| {
-                let n: i64 = crate::api::js_parse_int(&k).unwrap_or(0);
-                ((if n == 0 { 7 } else { n }).to_string(), v)
-            })
+        let weekday = stats
+            .weekday
+            .iter()
+            .map(|(&day, &n)| (if day == 0 { 7 } else { day }.to_string(), n))
             .collect();
         let hourly = (0..24)
-            .map(|i| {
-                let n = map_get(&d["hourly"], &i.to_string()).map(num).unwrap_or(0);
-                (i.to_string(), n)
+            .map(|hour| {
+                let n = stats.hourly.get(&hour).copied().unwrap_or(0);
+                (hour.to_string(), n)
             })
             .collect();
         Ok(TimeDistribution {
             hourly_distribution: hourly,
             weekday_distribution: weekday,
-            monthly_distribution: counts_of(&d["monthly"]),
+            monthly_distribution: stats
+                .monthly
+                .iter()
+                .map(|(month, n)| (month.clone(), *n))
+                .collect(),
         })
     }
 }
@@ -595,18 +544,30 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Barrier;
 
+    /// 总数为 `total` 的统计。
+    fn stats(total: i64) -> AppResult<Arc<MessageStats>> {
+        Ok(Arc::new(MessageStats {
+            total,
+            ..MessageStats::default()
+        }))
+    }
+
+    fn total(result: &AppResult<Arc<MessageStats>>) -> Option<i64> {
+        result.as_ref().ok().map(|stats| stats.total)
+    }
+
     #[test]
     fn requests_that_meet_share_one_count_and_later_ones_count_again() {
         let counting = Counting::default();
         let counted = AtomicUsize::new(0);
         let (started, release) = (Barrier::new(2), Barrier::new(2));
-        let results: Vec<AppResult<Value>> = std::thread::scope(|s| {
+        let results: Vec<AppResult<Arc<MessageStats>>> = std::thread::scope(|s| {
             let first = s.spawn(|| {
                 counting.share("k".into(), || {
                     counted.fetch_add(1, Ordering::SeqCst);
                     started.wait();
                     release.wait();
-                    Ok(json!(1))
+                    stats(1)
                 })
             });
             // 第一个请求正在统计时，第二个请求到来
@@ -625,13 +586,10 @@ mod tests {
             vec![first.join().unwrap(), second.join().unwrap()]
         });
         assert_eq!(counted.load(Ordering::SeqCst), 1);
-        assert!(results.iter().all(|r| r.as_ref().ok() == Some(&json!(1))));
+        assert!(results.iter().all(|r| total(r) == Some(1)));
         // 统计结束后什么都不保留
         assert!(counting.running.lock_or_panic().is_empty());
-        assert_eq!(
-            counting.share("k".into(), || Ok(json!(2))).unwrap(),
-            json!(2)
-        );
+        assert_eq!(total(&counting.share("k".into(), || stats(2))), Some(2));
         let failed = counting.share("k".into(), || Err(AppError::native("broken")));
         assert_eq!(failed.unwrap_err().message, "broken");
     }
@@ -649,7 +607,7 @@ mod tests {
                 })
             });
             started.wait();
-            let second = s.spawn(|| counting.share("k".into(), || Ok(json!(0))));
+            let second = s.spawn(|| counting.share("k".into(), || stats(0)));
             while counting
                 .running
                 .lock_or_panic()

@@ -3,16 +3,15 @@
 //! 涉及一张表全部消息的统计经 `leaf_scan` 只读需要的几个单元格，在这里计数；扫描读不了的表用分组的 SQL 统计。
 //!
 //! 日期、小时和星期按本地时间（SQLite 的 `localtime`），与桌面版显示的一致。
-//! 返回 JSON 的统计，格式就是业务层读取的格式（`total/sent/received/...`）。
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, bail, Context, Result};
 use rusqlite::Row;
-use serde_json::{json, Map, Value};
+use serde_json::Value;
 
-use crate::cell::opt_text_of;
+use crate::cell::{opt_text_of, text_of};
 use crate::db::Account;
 use crate::msg::MsgTable;
 
@@ -36,7 +35,8 @@ pub struct TimeRange {
 }
 
 impl TimeRange {
-    fn new(first: i64, last: i64) -> Self {
+    /// 从 `first` 到 `last` 的时间；不是正数的当作没有。
+    pub fn new(first: i64, last: i64) -> Self {
         let positive = |time: i64| (time > 0).then_some(time);
         Self {
             first: positive(first),
@@ -110,11 +110,59 @@ pub struct GroupTypeStats {
     pub senders: usize,
 }
 
-fn int(row: &Value, key: &str) -> i64 {
-    row.get(key).and_then(Value::as_i64).unwrap_or(0)
+/// 几个会话的消息的统计，见 [`Account::aggregate_stats`]。时间不是正数的消息都不算。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MessageStats {
+    /// 全部消息数。
+    pub total: i64,
+    /// 其中账号所有者发出的消息数。
+    pub sent: i64,
+    /// 最早和最晚的消息时间。
+    pub times: TimeRange,
+    /// 各类型（`local_type`，没有和 0 的算 1）的消息数。
+    pub types: BTreeMap<i64, i64>,
+    /// 各小时（0 到 23）的消息数，没有消息的小时不列。
+    pub hourly: BTreeMap<i64, i64>,
+    /// 星期日（0）到星期六（6）的消息数，没有消息的不列。
+    pub weekday: BTreeMap<i64, i64>,
+    /// 每天（`YYYY-MM-DD`）的消息数；日期读不出来的消息记在空文字下。
+    pub daily: BTreeMap<String, i64>,
+    /// 每月（`YYYY-MM`）的消息数。
+    pub monthly: BTreeMap<String, i64>,
+    /// 每个有消息的会话，按请求的顺序。
+    pub sessions: Vec<SessionStats>,
 }
 
-/// 与 [`int`] 从 JSON 行读整数列的方式一致：不是整数的都算 0。
+impl MessageStats {
+    /// 账号所有者收到的消息数。
+    pub fn received(&self) -> i64 {
+        self.total - self.sent
+    }
+}
+
+/// [`MessageStats`] 中的一个会话。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SessionStats {
+    /// 会话的用户名。
+    pub username: String,
+    /// 消息数。
+    pub count: SessionTotal,
+    /// 一年中 1 到 12 月的消息数，范围内各年相加；只有 [`Account::annual_report_stats`] 给出。
+    pub months: Option<[i64; 12]>,
+}
+
+/// 群的消息的统计，见 [`Account::group_stats`]。时间不是正数的消息都不算。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GroupStats {
+    /// 每个发送者的消息数，以用户名为键；不含没有发送者的消息，以及发送者在 `Name2Id` 里查不到的消息。
+    pub senders: BTreeMap<String, i64>,
+    /// 各小时（0 到 23）的消息数，没有消息的小时不列。
+    pub hourly: BTreeMap<i64, i64>,
+    /// 各类型（`local_type`，没有和 0 的算 1）的消息数。
+    pub types: BTreeMap<i64, i64>,
+}
+
+/// 整数列的一格；不是整数的都算 0。
 fn sql_int(v: rusqlite::types::ValueRef<'_>) -> i64 {
     match v {
         rusqlite::types::ValueRef::Integer(i) => i,
@@ -358,11 +406,16 @@ impl Account {
 
     /// 账号所有者在一个分片的 `Name2Id` 中的行号，写成 SQL 列表字面量的内容（用逗号分隔）。
     pub(crate) fn my_ids(&self, db: &Path) -> Result<String> {
-        let rows = self.query(db, "select rowid as id, user_name from Name2Id", &[])?;
-        let ids: Vec<String> = rows
+        let names = self.query_as(
+            db,
+            "select rowid as id, user_name from Name2Id",
+            &[],
+            |_| |row: &Row<'_>| Ok((sql_int(row.get_ref(0)?), text_of(row.get_ref(1)?))),
+        )?;
+        let ids: Vec<String> = names
             .iter()
-            .filter(|r| self.is_me(r["user_name"].as_str().unwrap_or("")))
-            .map(|r| int(r, "id").to_string())
+            .filter(|(_, name)| self.is_me(name))
+            .map(|(id, _)| id.to_string())
             .collect();
         Ok(ids.join(","))
     }
@@ -381,13 +434,17 @@ impl Account {
         Ok(mine)
     }
 
-    /// 消息的统计：`{ total, sent, received, firstTime, lastTime, typeCounts, hourly, weekday, daily, monthly,
-    /// sessions }`。`begin`、`end` 为秒，0 表示不限。
+    /// `session_ids` 这些会话的消息的统计。`begin`、`end` 为秒，0 表示不限。
     ///
     /// # Errors
     ///
     /// 某个消息库无法读取（打开、解密或查询失败）。
-    pub fn aggregate_stats(&self, session_ids: &[String], begin: i64, end: i64) -> Result<Value> {
+    pub fn aggregate_stats(
+        &self,
+        session_ids: &[String],
+        begin: i64,
+        end: i64,
+    ) -> Result<MessageStats> {
         self.aggregate_inner(session_ids, begin, end, false)
     }
 
@@ -470,8 +527,8 @@ impl Account {
         Ok(sessions)
     }
 
-    /// [`aggregate_stats`](Self::aggregate_stats) 再给每个会话加上 `monthly`：一年中每个月的消息数（`"1"`..`"12"`，
-    /// 范围内各年相加），年度报告按它给好友排名。
+    /// [`aggregate_stats`](Self::aggregate_stats) 再给每个会话加上一年中每个月的消息数
+    /// （[`months`](SessionStats::months)），年度报告按它给好友排名。
     ///
     /// # Errors
     ///
@@ -481,7 +538,7 @@ impl Account {
         session_ids: &[String],
         begin: i64,
         end: i64,
-    ) -> Result<Value> {
+    ) -> Result<MessageStats> {
         self.aggregate_inner(session_ids, begin, end, true)
     }
 
@@ -491,14 +548,9 @@ impl Account {
         begin: i64,
         end: i64,
         per_session_months: bool,
-    ) -> Result<Value> {
-        let (mut total, mut sent, mut first, mut last) = (0i64, 0i64, 0i64, 0i64);
-        let mut types: BTreeMap<i64, i64> = BTreeMap::new();
-        let mut hourly: BTreeMap<i64, i64> = BTreeMap::new();
-        let mut weekday: BTreeMap<i64, i64> = BTreeMap::new();
-        let mut daily: BTreeMap<String, i64> = BTreeMap::new();
-        let mut monthly: BTreeMap<String, i64> = BTreeMap::new();
-        let mut sessions = Map::new();
+    ) -> Result<MessageStats> {
+        let mut stats = MessageStats::default();
+        let (mut first, mut last) = (0i64, 0i64);
         let tables = self.message_tables_of(session_ids)?;
         let mine_of = self.my_ids_of(tables.iter().flatten())?;
         let every: Vec<&MsgTable> = tables.iter().flatten().collect();
@@ -508,57 +560,46 @@ impl Account {
         let mut grouped = grouped.into_iter();
         for (sid, ts) in session_ids.iter().zip(&tables) {
             let (mut s_total, mut s_sent, mut s_last) = (0i64, 0i64, 0i64);
-            let mut s_months: BTreeMap<i64, i64> = BTreeMap::new();
-            for groups in grouped.by_ref().take(ts.len()) {
-                for g in groups {
-                    let n = g.count;
-                    total += n;
-                    s_total += n;
-                    if g.mine {
-                        sent += n;
-                        s_sent += n;
-                    }
-                    if first == 0 || g.first < first {
-                        first = g.first;
-                    }
-                    last = last.max(g.last);
-                    s_last = s_last.max(g.last);
-                    *types.entry(g.kind).or_default() += n;
-                    *hourly.entry(g.hour).or_default() += n;
-                    *weekday.entry(g.weekday).or_default() += n;
-                    if g.day.len() >= 7 {
-                        *monthly.entry(g.day[..7].to_string()).or_default() += n;
-                        if let Ok(month) = g.day[5..7].parse::<i64>() {
-                            *s_months.entry(month).or_default() += n;
-                        }
-                    }
-                    *daily.entry(g.day).or_default() += n;
+            let mut months = [0i64; 12];
+            for g in grouped.by_ref().take(ts.len()).flatten() {
+                let n = g.count;
+                s_total += n;
+                if g.mine {
+                    s_sent += n;
                 }
+                if first == 0 || g.first < first {
+                    first = g.first;
+                }
+                last = last.max(g.last);
+                s_last = s_last.max(g.last);
+                *stats.types.entry(g.kind).or_default() += n;
+                *stats.hourly.entry(g.hour).or_default() += n;
+                *stats.weekday.entry(g.weekday).or_default() += n;
+                if g.day.len() >= 7 {
+                    *stats.monthly.entry(g.day[..7].to_string()).or_default() += n;
+                    let month = g.day[5..7].parse::<usize>().ok();
+                    if let Some(slot) = month.and_then(|m| months.get_mut(m.checked_sub(1)?)) {
+                        *slot += n;
+                    }
+                }
+                *stats.daily.entry(g.day).or_default() += n;
             }
             if s_total > 0 {
-                let mut entry = json!({ "total": s_total, "sent": s_sent, "received": s_total - s_sent, "lastTime": s_last });
-                if per_session_months {
-                    entry["monthly"] = Value::Object(
-                        s_months
-                            .iter()
-                            .map(|(k, v)| (k.to_string(), json!(v)))
-                            .collect(),
-                    );
-                }
-                sessions.insert(sid.clone(), entry);
+                stats.total += s_total;
+                stats.sent += s_sent;
+                stats.sessions.push(SessionStats {
+                    username: sid.clone(),
+                    count: SessionTotal {
+                        total: s_total,
+                        sent: s_sent,
+                        last_time: (s_last > 0).then_some(s_last),
+                    },
+                    months: per_session_months.then_some(months),
+                });
             }
         }
-        let keyed = |m: &BTreeMap<i64, i64>| {
-            Value::Object(m.iter().map(|(k, v)| (k.to_string(), json!(v))).collect())
-        };
-        let named = |m: &BTreeMap<String, i64>| {
-            Value::Object(m.iter().map(|(k, v)| (k.clone(), json!(v))).collect())
-        };
-        Ok(json!({
-            "total": total, "sent": sent, "received": total - sent, "firstTime": first, "lastTime": last,
-            "typeCounts": keyed(&types), "hourly": keyed(&hourly), "weekday": keyed(&weekday),
-            "daily": named(&daily), "monthly": named(&monthly), "sessions": sessions
-        }))
+        stats.times = TimeRange::new(first, last);
+        Ok(stats)
     }
 
     /// 一张表的消息按类型、本地小时、星期、日期以及是否由账号所有者发送分组。
@@ -735,7 +776,7 @@ impl Account {
     /// # Errors
     ///
     /// 某个消息库无法读取（打开、解密或查询失败）。
-    pub fn available_years(&self, session_ids: &[String]) -> Result<Value> {
+    pub fn available_years(&self, session_ids: &[String]) -> Result<Vec<i64>> {
         let tables = self.message_tables_of(session_ids)?;
         let every: Vec<&MsgTable> = tables.iter().flatten().collect();
         let found = each_table(&every, |t| -> Result<Vec<i64>> {
@@ -764,18 +805,14 @@ impl Account {
                             local("%Y"),
                             t.table
                         );
-                    Ok(self
-                        .query(&t.db, &sql, &[])?
-                        .iter()
-                        .map(|r| int(r, "y"))
-                        .collect())
+                    self.query_as(&t.db, &sql, &[], |_| {
+                        |row: &Row<'_>| Ok(sql_int(row.get_ref(0)?))
+                    })
                 }
             }
         })?;
         let years: BTreeSet<i64> = found.into_iter().flatten().collect();
-        Ok(Value::Array(
-            years.into_iter().rev().map(|y| json!(y)).collect(),
-        ))
+        Ok(years.into_iter().rev().collect())
     }
 
     /// 每个会话按类型的消息数，以及最早和最晚的时间，以会话的用户名为键；群聊另有自己的消息数和发言的人数。
@@ -962,53 +999,36 @@ impl Account {
             table = t.table,
             range = range.replace("create_time", "m.create_time"),
         );
-        Ok(self
-            .query(&t.db, &sql, &[])?
-            .into_iter()
-            .map(|r| {
-                (
-                    r["u"].as_str().map(str::to_string),
-                    int(&r, "t"),
-                    r["h"].as_str().and_then(|v| v.parse().ok()).unwrap_or(0),
-                    int(&r, "n"),
-                )
-            })
-            .collect())
+        self.query_as(&t.db, &sql, &[], |_| {
+            |row: &Row<'_>| {
+                let hour = opt_text_of(row.get_ref(2)?);
+                Ok((
+                    opt_text_of(row.get_ref(0)?),
+                    sql_int(row.get_ref(1)?),
+                    hour.and_then(|h| h.parse().ok()).unwrap_or(0),
+                    sql_int(row.get_ref(3)?),
+                ))
+            }
+        })
     }
 
-    /// 群的统计：每个发送者的消息数（`sessions.<room>.senders` 的键是从 1 开始的编号，经 `idMap` 换成用户名，
-    /// 因为同一发送者在不同分片中的行号不同）、按小时的分布和按类型的数量。
+    /// 群的统计：每个发送者的消息数（按用户名合并，同一发送者在不同分片中的行号不同）、按小时的分布和按类型的数量。
     ///
     /// # Errors
     ///
     /// 某个消息库无法读取（打开、解密或查询失败）。
-    pub fn group_stats(&self, chatroom_id: &str, begin: i64, end: i64) -> Result<Value> {
-        let mut totals: BTreeMap<String, i64> = BTreeMap::new();
-        let mut hourly: BTreeMap<i64, i64> = BTreeMap::new();
-        let mut types: BTreeMap<i64, i64> = BTreeMap::new();
+    pub fn group_stats(&self, chatroom_id: &str, begin: i64, end: i64) -> Result<GroupStats> {
+        let mut stats = GroupStats::default();
         for t in self.message_tables(chatroom_id)? {
             for (name, kind, hour, n) in self.sender_groups(&t, (begin, end))? {
                 if let Some(name) = name {
-                    *totals.entry(name).or_default() += n;
+                    *stats.senders.entry(name).or_default() += n;
                 }
-                *types.entry(kind).or_default() += n;
-                *hourly.entry(hour).or_default() += n;
+                *stats.types.entry(kind).or_default() += n;
+                *stats.hourly.entry(hour).or_default() += n;
             }
         }
-        let mut senders = Map::new();
-        let mut id_map = Map::new();
-        for (i, (name, n)) in totals.into_iter().enumerate() {
-            let id = (i + 1).to_string();
-            senders.insert(id.clone(), json!(n));
-            id_map.insert(id, json!(name));
-        }
-        let keyed = |m: &BTreeMap<i64, i64>| {
-            Value::Object(m.iter().map(|(k, v)| (k.to_string(), json!(v))).collect())
-        };
-        Ok(json!({
-            "sessions": { chatroom_id: { "senders": senders } },
-            "idMap": id_map, "hourly": keyed(&hourly), "typeCounts": keyed(&types)
-        }))
+        Ok(stats)
     }
 
     // ── 只读的原始查询 ──
@@ -1087,12 +1107,8 @@ mod tests {
         v.iter().map(|s| s.to_string()).collect()
     }
 
-    fn sum(v: &Value) -> i64 {
-        v.as_object()
-            .unwrap()
-            .values()
-            .map(|n| n.as_i64().unwrap())
-            .sum()
+    fn sum<K>(counts: &BTreeMap<K, i64>) -> i64 {
+        counts.values().sum()
     }
 
     #[test]
@@ -1101,37 +1117,33 @@ mod tests {
         let v = a
             .aggregate_stats(&ids(&["wxid_bob", "room1@chatroom"]), 0, 0)
             .unwrap();
+        assert_eq!((v.total, v.sent, v.received()), (8, 3, 5));
         assert_eq!(
-            (
-                v["total"].as_i64(),
-                v["sent"].as_i64(),
-                v["received"].as_i64()
-            ),
-            (Some(8), Some(3), Some(5))
-        );
-        assert_eq!(
-            (v["firstTime"].as_i64(), v["lastTime"].as_i64()),
+            (v.times.first, v.times.last),
             (Some(T0), Some(T0 + 4 * DAY))
         );
-        assert_eq!(v["typeCounts"], json!({"1": 7, "3": 1}));
-        for key in ["hourly", "weekday", "daily", "monthly"] {
-            assert_eq!(sum(&v[key]), 8, "{key}");
+        assert_eq!(v.types, BTreeMap::from([(1, 7), (3, 1)]));
+        for (key, counts) in [("hourly", sum(&v.hourly)), ("weekday", sum(&v.weekday))] {
+            assert_eq!(counts, 8, "{key}");
+        }
+        for (key, counts) in [("daily", sum(&v.daily)), ("monthly", sum(&v.monthly))] {
+            assert_eq!(counts, 8, "{key}");
         }
         assert!(
-            v["monthly"]
-                .as_object()
-                .unwrap()
-                .keys()
-                .all(|k| k.len() == 7 && &k[4..5] == "-"),
-            "{}",
-            v["monthly"]
+            v.monthly.keys().all(|k| k.len() == 7 && &k[4..5] == "-"),
+            "{:?}",
+            v.monthly
         );
+        let session = |username: &str| v.sessions.iter().find(|s| s.username == username);
         assert_eq!(
-            v["sessions"]["wxid_bob"],
-            json!({"total": 5, "sent": 2, "received": 3, "lastTime": T0 + 4 * DAY})
+            session("wxid_bob").unwrap().count,
+            SessionTotal {
+                total: 5,
+                sent: 2,
+                last_time: Some(T0 + 4 * DAY)
+            }
         );
-        assert_eq!(v["sessions"]["room1@chatroom"]["total"], 3);
-        assert!(v.get("idMap").is_none());
+        assert_eq!(session("room1@chatroom").unwrap().count.total, 3);
     }
 
     #[test]
@@ -1144,16 +1156,10 @@ mod tests {
                 T0 + 3 * DAY,
             )
             .unwrap();
-        assert_eq!(
-            (v["total"].as_i64(), v["sent"].as_i64()),
-            (Some(3), Some(1))
-        );
-        assert!(v["sessions"].get("nobody").is_none());
+        assert_eq!((v.total, v.sent), (3, 1));
+        assert!(v.sessions.iter().all(|s| s.username != "nobody"));
         let empty = a.aggregate_stats(&[], 0, 0).unwrap();
-        assert_eq!(
-            (empty["total"].as_i64(), empty["firstTime"].as_i64()),
-            (Some(0), Some(0))
-        );
+        assert_eq!((empty.total, empty.times.first), (0, None));
     }
 
     #[test]
@@ -1201,7 +1207,7 @@ mod tests {
         assert_eq!(
             a.available_years(&ids(&["wxid_bob", "room1@chatroom"]))
                 .unwrap(),
-            json!([2023])
+            [2023]
         );
         let counts = a.session_message_date_counts("wxid_bob").unwrap();
         assert_eq!(counts.values().sum::<i64>(), 5);
@@ -1275,32 +1281,15 @@ mod tests {
     fn group_stats_merge_senders_across_shards_by_username() {
         let (_dir, a) = account("group");
         let v = a.group_stats("room1@chatroom", 0, 0).unwrap();
-        let senders = v["sessions"]["room1@chatroom"]["senders"]
-            .as_object()
-            .unwrap();
-        assert_eq!(senders.len(), 3);
-        let names: BTreeSet<&str> = v["idMap"]
-            .as_object()
-            .unwrap()
-            .values()
-            .map(|n| n.as_str().unwrap())
-            .collect();
-        assert_eq!(
-            names,
-            ["wxid_bob", "wxid_me", "wxid_quiet"].into_iter().collect()
-        );
-        assert!(
-            senders.keys().all(|id| v["idMap"].get(id).is_some()),
-            "every sender id resolves through idMap"
-        );
-        assert_eq!(sum(&v["typeCounts"]), 3);
-        assert_eq!(sum(&v["hourly"]), 3);
+        let names: Vec<&str> = v.senders.keys().map(String::as_str).collect();
+        assert_eq!(names, ["wxid_bob", "wxid_me", "wxid_quiet"]);
+        assert_eq!(sum(&v.types), 3);
+        assert_eq!(sum(&v.hourly), 3);
         // bob 的私聊在两个分片里都有，但这个群只在分片 0 里
         assert_eq!(
-            a.group_stats("room1@chatroom", T0 + DAY, 0).unwrap()["sessions"]["room1@chatroom"]
-                ["senders"]
-                .as_object()
+            a.group_stats("room1@chatroom", T0 + DAY, 0)
                 .unwrap()
+                .senders
                 .len(),
             1
         );

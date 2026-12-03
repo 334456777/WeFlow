@@ -12,6 +12,7 @@ use super::*;
 use crate::num::saturating_i32;
 use weflow_native::msg::Order;
 use weflow_native::msg_row::{Columns, MsgRow};
+use weflow_native::stats::MessageStats;
 use weflow_native::wcdb::Wcdb;
 
 mod annual;
@@ -207,13 +208,12 @@ impl ServiceHub {
         if sessions.is_empty() {
             return Err(AppError::runtime("no message sessions found"));
         }
-        if let Value::Array(native) = read_or_absent(wcdb.available_years(&sessions))? {
-            if !native.is_empty() {
-                return Ok(crate::contract::ReportYears {
-                    years: Self::normalize_years(native.iter().map(num)),
-                    strategy: "native".into(),
-                });
-            }
+        let native = read_or_absent(wcdb.available_years(&sessions))?;
+        if !native.is_empty() {
+            return Ok(crate::contract::ReportYears {
+                years: Self::normalize_years(native),
+                strategy: "native".into(),
+            });
         }
         // 按表扫描
         let mut years: HashSet<i32> = HashSet::new();
@@ -260,7 +260,7 @@ impl ServiceHub {
         ids: &[String],
         begin: i64,
         end: i64,
-    ) -> AppResult<Value> {
+    ) -> AppResult<MessageStats> {
         let (b, e) = normalize_range(begin, end);
         wcdb.aggregate_stats(ids, b, e)
             .map_err(AppError::from_native)

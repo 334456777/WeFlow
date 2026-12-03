@@ -1,4 +1,4 @@
-//! 年度报告：依次读出基本统计（[`BaseStats`]）、扩展统计（[`extras`]）、朋友圈和联系人的信息，
+//! 年度报告：依次读出基本统计（[`MessageStats`]）、扩展统计（[`extras`]）、朋友圈和联系人的信息，
 //! 再由每个小节的函数组成契约里的 [`AnnualReport`]。
 
 use std::cmp::Reverse;
@@ -6,6 +6,7 @@ use std::collections::HashMap;
 
 use chrono::{DateTime, Datelike, Local};
 use serde_json::Value;
+use weflow_native::stats::{MessageStats, SessionStats};
 use weflow_native::wcdb::{Databases, Wcdb};
 
 use super::{checked_year, local_ts, num, parse_local_day, year_range, ymd};
@@ -30,93 +31,6 @@ fn round1(v: f64) -> f64 {
 struct Owner {
     name: String,
     wxid: String,
-}
-
-/// 基本统计（`annual_report_stats`，或不分月份的 `aggregate_stats`）中年度报告用到的部分。
-struct BaseStats {
-    total: i64,
-    /// 每个有消息的会话，按回答中的顺序。
-    sessions: Vec<SessionCounts>,
-    /// 每天（`YYYY-MM-DD`）的消息数，按回答中的顺序。
-    daily: Vec<(String, i64)>,
-}
-
-/// 一个会话在基本统计中的消息数。
-struct SessionCounts {
-    id: String,
-    sent: i64,
-    received: i64,
-    /// 一年中每个月（1 到 12，范围内各年相加）的消息数；`aggregate_stats` 的回答中没有。
-    monthly: HashMap<i64, i64>,
-}
-
-impl SessionCounts {
-    fn total(&self) -> i64 {
-        self.sent + self.received
-    }
-}
-
-impl BaseStats {
-    /// 读数据库层的回答。
-    fn from_native(answer: &Value) -> Self {
-        let monthly = |stat: &Value| -> HashMap<i64, i64> {
-            stat.get("monthly")
-                .and_then(Value::as_object)
-                .map(|o| {
-                    o.iter()
-                        .map(|(k, v)| (crate::api::js_parse_int(k).unwrap_or(0), num(v)))
-                        .collect()
-                })
-                .unwrap_or_default()
-        };
-        let sessions = answer
-            .get("sessions")
-            .and_then(Value::as_object)
-            .map(|ss| {
-                ss.iter()
-                    .map(|(sid, stat)| SessionCounts {
-                        id: sid.clone(),
-                        sent: num(&stat["sent"]),
-                        received: num(&stat["received"]),
-                        monthly: monthly(stat),
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        let daily = answer
-            .get("daily")
-            .and_then(Value::as_object)
-            .map(|days| days.iter().map(|(day, c)| (day.clone(), num(c))).collect())
-            .unwrap_or_default();
-        Self {
-            total: num(&answer["total"]),
-            sessions,
-            daily,
-        }
-    }
-
-    /// 消息最多的一天和它的消息数；几天一样多时取先出现的，没有消息时为 `None`。
-    fn peak_day(&self) -> Option<(&str, i64)> {
-        let mut peak: Option<(&str, i64)> = None;
-        for (day, count) in &self.daily {
-            if *count > peak.map_or(0, |p| p.1) {
-                peak = Some((day, *count));
-            }
-        }
-        peak
-    }
-
-    fn session_ids(&self) -> Vec<String> {
-        self.sessions.iter().map(|s| s.id.clone()).collect()
-    }
-
-    /// 每个会话的消息数。
-    fn totals(&self) -> HashMap<&str, i64> {
-        self.sessions
-            .iter()
-            .map(|s| (s.id.as_str(), s.total()))
-            .collect()
-    }
 }
 
 /// 联系人的显示名和头像（[`ServiceHub::report_contacts`]）。
@@ -175,7 +89,7 @@ impl ServiceHub {
         let now = Local::now();
 
         let base = self.annual_base_stats(&wcdb, &sessions, span)?;
-        let peak = base.peak_day().map_or("", |(day, _)| day);
+        let peak = busiest_day(&base).map_or("", |(day, _)| day);
         self.emit_progress("annual-report", "loading extended statistics…", 30, 100);
         let extras = annual_extras(&wcdb, &sessions, span, peak, &owner, |n| {
             self.emit_progress("annual-report", "analysing chats…", n, sessions.len());
@@ -183,7 +97,8 @@ impl ServiceHub {
         self.emit_progress("annual-report", "analysing Moments…", 75, 100);
         let sns_stats = self.annual_sns(&wcdb, year, span, now, &owner)?;
         self.emit_progress("annual-report", "collecting contact info…", 85, 100);
-        let who = self.report_contacts(&wcdb, &base.session_ids())?;
+        let usernames: Vec<String> = base.sessions.iter().map(|s| s.username.clone()).collect();
+        let who = self.report_contacts(&wcdb, &usernames)?;
         let self_avatar_url = self_avatar(&wcdb, &owner)?;
 
         let core_friends = core_friends(&base, &who);
@@ -218,7 +133,8 @@ impl ServiceHub {
         })
     }
 
-    /// `sessions` 在 `span`（起止秒数）之内的基本统计：先用 `annual_report_stats`，它失败时用 `aggregate_stats`。
+    /// `sessions` 在 `span`（起止秒数）之内的基本统计：先用 `annual_report_stats`，它失败时用不分月份的
+    /// `aggregate_stats`。
     ///
     /// # Errors
     /// 两者都失败时返回数据库层的错误。
@@ -227,13 +143,11 @@ impl ServiceHub {
         wcdb: &Wcdb,
         sessions: &[String],
         (start, end): (i64, i64),
-    ) -> AppResult<BaseStats> {
+    ) -> AppResult<MessageStats> {
         let (begin, until) = normalize_range(start, end);
-        let answer = wcdb
-            .annual_report_stats(sessions, begin, until)
+        wcdb.annual_report_stats(sessions, begin, until)
             .or_else(|_| wcdb.aggregate_stats(sessions, begin, until))
-            .map_err(|e| AppError::native(format!("base statistics failed: {e}")))?;
-        Ok(BaseStats::from_native(&answer))
+            .map_err(|e| AppError::native(format!("base statistics failed: {e}")))
     }
 
     /// `usernames` 的显示名和头像。
@@ -347,7 +261,7 @@ impl ServiceHub {
         &self,
         wcdb: &Wcdb,
         sessions: &[String],
-        base: &BaseStats,
+        base: &MessageStats,
         year: i32,
         now: DateTime<Local>,
         who: &Contacts,
@@ -367,7 +281,7 @@ impl ServiceHub {
             return Ok(None);
         };
         let looked_up;
-        let names = if base.sessions.iter().any(|s| s.id == drift.username) {
+        let names = if base.sessions.iter().any(|s| s.username == drift.username) {
             who
         } else {
             looked_up = self.report_contacts(wcdb, std::slice::from_ref(&drift.username))?;
@@ -391,11 +305,10 @@ impl ServiceHub {
         &self,
         wcdb: &Wcdb,
         sessions: &[String],
-        base: &BaseStats,
+        base: &MessageStats,
     ) -> AppResult<Option<Drift>> {
-        let mut days: Vec<&str> = base.daily.iter().map(|(day, _)| day.as_str()).collect();
-        days.sort_unstable();
-        let [first, .., last] = days.as_slice() else {
+        let mut days = base.daily.keys();
+        let (Some(first), Some(last)) = (days.next(), days.next_back()) else {
             return Ok(None);
         };
         let midnight = |day: &str| parse_local_day(day).map_or(0, |d| d.timestamp());
@@ -444,34 +357,51 @@ fn self_avatar(wcdb: &Wcdb, owner: &Owner) -> AppResult<Option<String>> {
         .or_else(|| avatars.remove(&owner.wxid)))
 }
 
+/// 消息最多的一天和它的消息数；几天一样多时取最早的，没有消息时为 `None`。
+fn busiest_day(base: &MessageStats) -> Option<(&str, i64)> {
+    let mut busiest: Option<(&str, i64)> = None;
+    for (day, count) in &base.daily {
+        if *count > busiest.map_or(0, |b| b.1) {
+            busiest = Some((day, *count));
+        }
+    }
+    busiest
+}
+
 /// 消息最多的三位好友；一样多时按会话的顺序。
-fn core_friends(base: &BaseStats, who: &Contacts) -> Vec<CoreFriend> {
-    let mut by_count: Vec<&SessionCounts> = base.sessions.iter().collect();
-    by_count.sort_by_key(|s| Reverse(s.total()));
+fn core_friends(base: &MessageStats, who: &Contacts) -> Vec<CoreFriend> {
+    let mut by_count: Vec<&SessionStats> = base.sessions.iter().collect();
+    by_count.sort_by_key(|s| Reverse(s.count.total));
     by_count
         .into_iter()
         .take(3)
         .map(|s| CoreFriend {
-            username: s.id.clone(),
-            display_name: who.name(&s.id),
-            avatar_url: who.avatar(&s.id),
-            message_count: s.total(),
-            sent_count: s.sent,
-            received_count: s.received,
+            username: s.username.clone(),
+            display_name: who.name(&s.username),
+            avatar_url: who.avatar(&s.username),
+            message_count: s.count.total,
+            sent_count: s.count.sent,
+            received_count: s.count.received(),
         })
         .collect()
 }
 
+/// 会话 `session` 在一年中各月份（1 月在前）的消息数；统计没有分月份时都为 0。
+fn months(session: &SessionStats) -> [i64; 12] {
+    session.months.unwrap_or_default()
+}
+
 /// 每个月消息最多的好友；几位一样多时取先出现的，那个月没有消息时为「暂无」。
-fn monthly_top_friends(base: &BaseStats, who: &Contacts) -> Vec<MonthlyTopFriend> {
+fn monthly_top_friends(base: &MessageStats, who: &Contacts) -> Vec<MonthlyTopFriend> {
     (1..=12i64)
-        .map(|month| {
+        .zip(0..)
+        .map(|(month, slot)| {
             let (mut max_count, mut top) = (0i64, "");
             for s in &base.sessions {
-                let count = s.monthly.get(&month).copied().unwrap_or(0);
+                let count = months(s)[slot];
                 if count > max_count {
                     max_count = count;
-                    top = &s.id;
+                    top = &s.username;
                 }
             }
             let (display_name, avatar_url) = if top.is_empty() {
@@ -490,8 +420,8 @@ fn monthly_top_friends(base: &BaseStats, who: &Contacts) -> Vec<MonthlyTopFriend
 }
 
 /// 消息最多的一天，以及那天消息最多的好友。
-fn peak_day(base: &BaseStats, extras: &Extras, who: &Contacts) -> Option<PeakDay> {
-    let (day, count) = base.peak_day()?;
+fn peak_day(base: &MessageStats, extras: &Extras, who: &Contacts) -> Option<PeakDay> {
+    let (day, count) = busiest_day(base)?;
     let (mut top_friend, mut top_count) = (String::new(), 0i64);
     // 这个表保持读取会话的顺序，所以次数相同时保留先读到的好友
     for (sid, c) in &extras.peak_day {
@@ -547,20 +477,21 @@ fn longest_streak(streak: &Streak, who: &Contacts) -> Option<LongestStreak> {
 }
 
 /// 互动最平衡的好友：双方各发了至少 50 条、发出和收到之比最接近 1 的一位；一样接近时取先出现的。
-fn mutual_friend(base: &BaseStats, who: &Contacts) -> Option<MutualFriend> {
+fn mutual_friend(base: &MessageStats, who: &Contacts) -> Option<MutualFriend> {
     let mut mutual = None;
     let mut best_diff = f64::INFINITY;
     for s in &base.sessions {
-        if s.sent >= 50 && s.received >= 50 {
-            let ratio = i64_f64(s.sent) / i64_f64(s.received);
+        let (sent, received) = (s.count.sent, s.count.received());
+        if sent >= 50 && received >= 50 {
+            let ratio = i64_f64(sent) / i64_f64(received);
             let diff = (ratio - 1.0).abs();
             if diff < best_diff {
                 best_diff = diff;
                 mutual = Some(MutualFriend {
-                    display_name: who.name(&s.id),
-                    avatar_url: who.avatar(&s.id),
-                    sent_count: s.sent,
-                    received_count: s.received,
+                    display_name: who.name(&s.username),
+                    avatar_url: who.avatar(&s.username),
+                    sent_count: sent,
+                    received_count: received,
                     ratio: (ratio * 100.0).round() / 100.0,
                 });
             }
@@ -619,15 +550,22 @@ fn most_drifted<'a>(
     best
 }
 
-/// 按前后两段时间的统计（`aggregate_stats` 的回答 `early`、`late`）中各会话的消息数找出 [`most_drifted`] 的好友。
+/// 统计中每个会话的消息数。
+fn totals(stats: &MessageStats) -> HashMap<&str, i64> {
+    let sessions = stats.sessions.iter();
+    sessions
+        .map(|s| (s.username.as_str(), s.count.total))
+        .collect()
+}
+
+/// 按前后两段时间的统计（`early`、`late`）中各会话的消息数找出 [`most_drifted`] 的好友。
 fn drift_between(
     sessions: &[String],
-    early: &Value,
-    late: &Value,
+    early: &MessageStats,
+    late: &MessageStats,
     more_than: i64,
 ) -> Option<Drift> {
-    let (early, late) = (BaseStats::from_native(early), BaseStats::from_native(late));
-    let (early, late) = (early.totals(), late.totals());
+    let (early, late) = (totals(early), totals(late));
     let count = |totals: &HashMap<&str, i64>, sid: &str| totals.get(sid).copied().unwrap_or(0);
     let candidates = sessions
         .iter()
@@ -636,12 +574,15 @@ fn drift_between(
 }
 
 /// 其他年份：比较上半年和下半年，上半年超过 80 条。
-fn drift_in_year(base: &BaseStats) -> Option<Drift> {
+fn drift_in_year(base: &MessageStats) -> Option<Drift> {
     let candidates = base.sessions.iter().map(|s| {
-        let months = |range: std::ops::RangeInclusive<i64>| -> i64 {
-            range.map(|m| s.monthly.get(&m).copied().unwrap_or(0)).sum()
-        };
-        (s.id.as_str(), months(1..=6), months(7..=12))
+        let months = months(s);
+        let (first, second) = months.split_at(6);
+        (
+            s.username.as_str(),
+            first.iter().sum::<i64>(),
+            second.iter().sum::<i64>(),
+        )
     });
     most_drifted(candidates, 80)
 }
