@@ -2,6 +2,7 @@
 
 use std::borrow::Cow;
 
+use super::kind::{is_listed_type, is_system_type};
 use super::system::clean_system_message;
 use super::xml::{
     decode_html_entities_cow, decode_text_entities, extract_app_message_type, extract_xml_value,
@@ -180,7 +181,9 @@ pub(crate) fn extract_preferred_quoted_text(refer_xml: &str) -> String {
     full
 }
 
-/// `<refermsg>` 块（[`refermsg_xml`]）所引用的消息。
+/// `<refermsg>` 块（[`refermsg_xml`]）所引用的消息。预览按被引用消息的类型（`<type>`）写：类型表中的只看类型，
+/// 文字消息的内容就是文字，不论它以什么标签开头（#1594）；app 消息、没有类型和类型不认识的看内容，
+/// 与这些消息自己的判定相同（[`is_listed_type`]）。
 pub(super) fn quote_info_of(refer: impl AsRef<str>) -> QuoteInfo {
     let refer = refer.as_ref();
     let mut sender = xml_text(refer, "displayname");
@@ -190,24 +193,27 @@ pub(super) fn quote_info_of(refer: impl AsRef<str>) -> QuoteInfo {
     let refer_content = extract_xml_value(refer, "content");
     let refer_type = extract_xml_value(refer, "type");
     let svrid = extract_xml_value(refer, "svrid");
-    let quoted_body = strip_sender_prefix(&decode_text_entities(&refer_content));
-    let quotes_system = refer_type.parse().is_ok_and(super::kind::is_system_type)
-        || quoted_body.trim_start().starts_with("<sysmsg");
+    let quoted_type = refer_type.parse().ok();
+    let quotes_system = match quoted_type {
+        Some(listed) if is_listed_type(listed) => is_system_type(listed),
+        _ => strip_sender_prefix(&decode_text_entities(&refer_content))
+            .trim_start()
+            .starts_with("<sysmsg"),
+    };
     let display = if quotes_system {
         // 被引用的是系统消息（撤回提示等）：写提示的文字，不写它的 XML（#1432）
         let content = crate::xml::tag_inner(refer, "content").unwrap_or_default();
         text_or_xml_preview(system_quote_text(content), &refer_content)
     } else {
-        match refer_type.as_str() {
-            "1" => text_or_xml_preview(extract_preferred_quoted_text(refer), &refer_content),
-            "3" => "[图片]".into(),
-            "34" => "[语音消息]".into(),
-            "43" => "[视频]".into(),
-            "47" => "[表情]".into(),
+        match quoted_type {
+            Some(1) => extract_preferred_quoted_text(refer),
+            Some(3) => "[图片]".into(),
+            Some(34) => "[语音消息]".into(),
+            Some(43) => "[视频]".into(),
+            Some(47) => "[表情]".into(),
+            Some(42) => "[名片]".into(),
+            Some(48) => "[位置]".into(),
             // app 消息按它自己的 XML 写：回复写它的文字，链接写标题，文件写文件名（#1263）
-            "49" => quoted_other_preview(&refer_content),
-            "42" => "[名片]".into(),
-            "48" => "[位置]".into(),
             _ => quoted_other_preview(&refer_content),
         }
     };
@@ -341,7 +347,7 @@ fn quoted_other_preview(refer_content: &str) -> String {
     }
 }
 
-/// 被引用的文字 `text`：本身是 XML 的（如引用了一条带图片的消息）换成可读的预览，其他原样返回。
+/// 类型没有说明是文字的被引用内容 `text`：本身是 XML 的换成可读的预览，其他原样返回。
 /// `refer_content` 是它出自的 `<refermsg>` 的 `<content>`（去掉了 CDATA 标记）。
 fn text_or_xml_preview(text: String, refer_content: &str) -> String {
     if !looks_like_xml_payload(&text) {
@@ -405,7 +411,7 @@ pub fn is_text_quote_message_in(local_type: i64, x: &MsgXml<'_>) -> bool {
     if local_type == 244_813_135_921 {
         return true;
     }
-    if super::kind::is_listed_type(local_type) || super::appmsg::is_non_app_type(local_type) {
+    if is_listed_type(local_type) || super::appmsg::is_non_app_type(local_type) {
         return false;
     }
     x.app_type_twice() == "57"
@@ -587,7 +593,8 @@ mod tests {
             );
         }
 
-        /// 任意被引用的内容（不论类型，标签不配对的 XML 也一样，只要标题自己不是 XML）都有预览，预览不是 XML。
+        /// 任意被引用的内容（不论类型，标签不配对的 XML 也一样，只要标题自己不是 XML）都有预览；
+        /// 除了就是文字的（类型 1），预览不是 XML。
         #[test]
         fn any_quote_has_a_preview_that_is_not_xml(
             ty in proptest::sample::select(&["1", "3", "34", "42", "43", "47", "48", "49", "57", "10000", "x", ""][..]),
@@ -607,7 +614,9 @@ mod tests {
             );
             let d = MsgXml::new(&xml).quoted_display().cloned().unwrap();
             proptest::prop_assert!(!d.quoted_preview.trim().is_empty(), "{}", xml);
-            proptest::prop_assert!(!looks_like_xml_payload(&d.quoted_preview), "{} from {}", d.quoted_preview, xml);
+            if ty != "1" {
+                proptest::prop_assert!(!looks_like_xml_payload(&d.quoted_preview), "{} from {}", d.quoted_preview, xml);
+            }
         }
 
         /// 任意文字中表示空白的数字实体（`&` 可以多转义一层）换成的结果与正则换成的相同，其他文字不动。
@@ -914,6 +923,66 @@ mod tests {
         );
     }
 
+    /// 被引用的是文字时预览就是那段文字，不论它以什么标签开头、`<content>` 怎样写，聊天窗口和导出相同；
+    /// 选了其中一部分的写那一部分。图片等同样只看类型；没有类型或类型不认识的才看内容（#1594）。
+    #[test]
+    fn a_quoted_text_is_text_whatever_it_starts_with() {
+        for said in [
+            "<sysmsg> 是什么",
+            "<sysmsg type=\"x\"><title>t</title></sysmsg>",
+            "<msg> 是什么",
+            "<msg><img aeskey=\"",
+            "<msg><appmsg><title>t</title><type>6</type></appmsg></msg>",
+            "<img> 是什么",
+            "<?xml version=\"1.0\"?>",
+            "<appmsg>",
+            "<emoji>",
+            "<voicemsg>",
+            "<videomsg>",
+        ] {
+            for content in [
+                escaped(said),
+                format!("wxid_bob:\n{}", escaped(said)),
+                format!("<![CDATA[{said}]]>"),
+            ] {
+                let refer = format!("<type>1</type><content>{content}</content>");
+                assert_eq!(quoted(&refer).0, said, "{refer}");
+                let xml = format!(
+                    "<msg><appmsg><title>ok</title><type>57</type><refermsg>{refer}</refermsg></appmsg></msg>"
+                );
+                let export = parse_message_content(&xml, 244_813_135_921, None, None, None);
+                assert_eq!(export, Some(format!("ok[引用 {said}]")), "{refer}");
+            }
+            let part = format!(
+                "<type>1</type><content>说 {0}</content><excerpt>{0}</excerpt>",
+                escaped(said)
+            );
+            assert_eq!(quoted(&part).0, said, "{part}");
+        }
+        let content = escaped("<sysmsg> 是什么");
+        for (refer_type, want) in [
+            ("<type>3</type>", "[图片]"),
+            ("<type>34</type>", "[语音消息]"),
+            ("<type>42</type>", "[名片]"),
+            ("<type>43</type>", "[视频]"),
+            ("<type>47</type>", "[表情]"),
+            ("<type>48</type>", "[位置]"),
+            ("<type>10000</type>", "是什么"),
+            ("<type>49</type>", "是什么"),
+            ("<type>99</type>", "是什么"),
+            ("<type>x</type>", "是什么"),
+            ("", "是什么"),
+        ] {
+            let refer = format!("{refer_type}<content>{content}</content>");
+            assert_eq!(quoted(&refer).0, want, "{refer}");
+        }
+        for refer_type in ["<type>99</type>", "<type>x</type>", ""] {
+            let content = escaped("<img> 是什么");
+            let refer = format!("{refer_type}<content>{content}</content>");
+            assert_eq!(quoted(&refer).0, "[图片]", "{refer}");
+        }
+    }
+
     /// 被引用的是 XML 时标题里写着的标签是文字，实体解码一次；里面再引用的消息不算（#1556）。
     #[test]
     fn a_quoted_message_whose_title_mentions_tags_is_previewed_by_its_title() {
@@ -966,7 +1035,7 @@ mod tests {
                 "<msg><appmsg><title>长文章</title><type>5</ty",
                 "长文章",
             ),
-            ("1", "<msg><img aeskey=\"", "[图片]"),
+            ("99", "<msg><img aeskey=\"", "[图片]"),
             (
                 "10002",
                 "<sysmsg type=\"revokemsg\"><revokemsg><content>\"Bob\" 撤回了一条消息",
@@ -989,10 +1058,12 @@ mod tests {
     proptest::proptest! {
         #![proptest_config(crate::property_cases(512))]
 
-        /// 任意文字被引用后，预览是清理过的原文；写出的标签和实体都在。文字以「中」开头，不会是空的，也不像 XML。
+        /// 任意文字被引用后，预览是清理过的原文；写出的标签和实体都在，以标签开头的也一样（#1594）。
+        /// 文字以「中」或标签开头，不会是空的。
         #[test]
         fn any_quoted_text_is_previewed_as_it_was_said(
-            said in "中([a-z&;<>/ ]|&lt;|&gt;|&amp;|</content>|</refermsg>|<type>6</type>|<msg>|\\n){0,12}",
+            said in "(中|<sysmsg|<msg>|<img|<\\?xml|<appmsg>|<emoji|<voicemsg|<videomsg|</msg>|<b>)\
+                     ([a-z&;<>/ ]|&lt;|&gt;|&amp;|</content>|</refermsg>|<type>6</type>|<msg>|</sysmsg>|\\n){0,12}",
         ) {
             let want = clean_quoted_text(&said);
             for source in ["", "<msgsource>&lt;msgsource&gt;&lt;/msgsource&gt;</msgsource>"] {
