@@ -154,18 +154,10 @@ impl ServiceHub {
     }
 
     fn report_private_sessions(&self, wcdb: &Wcdb, cleaned: &str) -> Vec<String> {
-        let rows = wcdb
-            .sessions()
-            .ok()
-            .and_then(|v| v.as_array().cloned())
-            .unwrap_or_default();
-        rows.iter()
-            .map(|r| {
-                r.get("username")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string()
-            })
+        wcdb.sessions()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|s| s.username)
             .filter(|u| is_private_session(u, cleaned))
             .collect()
     }
@@ -224,35 +216,18 @@ impl ServiceHub {
         // 按表扫描
         let mut years: HashSet<i32> = HashSet::new();
         for sid in &sessions {
-            let Ok(Value::Array(tables)) = wcdb.message_table_stats(sid) else {
-                continue;
-            };
-            for t in tables {
-                let text = |key: &str| {
-                    t.get(key)
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .trim()
-                        .to_string()
-                };
-                let (name, db) = (text("table_name"), text("db_path"));
-                if name.is_empty() || db.is_empty() {
-                    continue;
-                }
-                let Ok(range) = wcdb.message_table_time_range(&db, &name) else {
+            for t in wcdb.message_table_stats(sid).unwrap_or_default() {
+                let db = t.db.to_string_lossy();
+                let Ok(range) = wcdb.message_table_time_range(&db, &t.table) else {
                     continue;
                 };
-                let ts = |key: &str| {
-                    let n = range.get(key).map_or(0.0, fnum);
-                    if n <= 0.0 || !n.is_finite() {
-                        0
-                    } else if n > 1e12 {
-                        crate::num::saturating_i64((n / 1000.0).floor())
-                    } else {
-                        crate::num::saturating_i64(n.floor())
-                    }
+                // 毫秒的时间换成秒
+                let seconds = |time: Option<i64>| match time {
+                    Some(t) if t > 1_000_000_000_000 => t / 1000,
+                    Some(t) => t,
+                    None => 0,
                 };
-                Self::add_years_from_range(&mut years, ts("first_ts"), ts("last_ts"));
+                Self::add_years_from_range(&mut years, seconds(range.first), seconds(range.last));
             }
         }
         let mut strategy = "table-scan";

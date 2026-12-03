@@ -90,8 +90,7 @@ fn main() -> Result<()> {
             .context("database key missing")?,
     )?;
 
-    let sessions = account.sessions()?;
-    let sessions = sessions.as_array().context("sessions are rows")?;
+    let sessions = account.raw_sessions()?;
     let columns: Vec<&String> = sessions
         .first()
         .and_then(Value::as_object)

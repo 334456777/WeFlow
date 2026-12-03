@@ -1,11 +1,14 @@
 //! 公众号：关注的公众号、它们推送的文章，以及微信支付的通知。
 
-use serde_json::Value;
+use std::collections::HashMap;
+
+use serde_json::{json, Value};
 
 use crate::chat_msg::text_message_text;
 use crate::contract::{BizArticle, BizMessage, PayRecord};
 use crate::message::xml::{extract_xml_value, xml_text};
 use weflow_native::msg_row::MsgRow;
+use weflow_native::session::Session;
 
 /// `primary` 不为空时为它，否则为 `extract_fn` 的结果。
 fn fallback_or_empty(primary: &str, extract_fn: impl FnOnce() -> String) -> String {
@@ -100,10 +103,13 @@ fn parse_pay_xml(xml_str: &str, local_id: i64, create_time: Option<i64>) -> Opti
     })
 }
 
-/// 联系人表的行 `contacts` 中用户名以 `gh_` 开头的公众号，每个加上会话表的行 `sessions` 中它那一行的
-/// `last_timestamp`（作为 `lastTime`），没有会话时为 `null`。
-pub fn filter_official_contacts(contacts: &Value, sessions: &Value) -> Vec<Value> {
-    let session_map = build_session_map(sessions);
+/// 联系人表的行 `contacts` 中用户名以 `gh_` 开头的公众号，每个加上会话表的行 `sessions` 中它那一行最后一条消息的时间
+/// （作为 `lastTime`），没有会话或没有时间时为 `null`。
+pub fn filter_official_contacts(contacts: &Value, sessions: &[Session]) -> Vec<Value> {
+    let last_times: HashMap<&str, Option<i64>> = sessions
+        .iter()
+        .map(|s| (s.username.as_str(), s.last_timestamp))
+        .collect();
     let Some(items) = contacts.as_array() else {
         return Vec::new();
     };
@@ -111,38 +117,19 @@ pub fn filter_official_contacts(contacts: &Value, sessions: &Value) -> Vec<Value
         .iter()
         .filter(|c| username_of(c).starts_with("gh_"))
         .map(|c| {
-            let last_time = session_map
-                .get(username_of(c))
-                .and_then(|s| s.get("last_timestamp"))
-                .cloned()
-                .unwrap_or(Value::Null);
+            let last_time = last_times.get(username_of(c));
             let mut contact = c.clone();
             if let Some(obj) = contact.as_object_mut() {
-                obj.insert("lastTime".to_string(), last_time);
+                obj.insert("lastTime".to_string(), json!(last_time));
             }
             contact
         })
         .collect()
 }
 
-/// 联系人表或会话表的一行的 `username`；不是文字时为空。
+/// 联系人表的一行的 `username`；不是文字时为空。
 fn username_of(row: &Value) -> &str {
     row.get("username").and_then(Value::as_str).unwrap_or("")
-}
-
-/// 以用户名为键的会话表的行。
-fn build_session_map(sessions: &Value) -> std::collections::HashMap<String, Value> {
-    let mut map = std::collections::HashMap::new();
-    let Some(items) = sessions.as_array() else {
-        return map;
-    };
-    for item in items {
-        let key = username_of(item);
-        if !key.is_empty() {
-            map.insert(key.to_string(), item.clone());
-        }
-    }
-    map
 }
 
 /// 去掉 `<tag>…</tag>` 一段后的 `xml`。
@@ -372,10 +359,16 @@ mod tests {
             {"username": "gh_def", "local_type": 1, "nick_name": "Other"},
             {"username": "wxid_friend", "local_type": 1, "nick_name": "Friend"}
         ]);
-        let sessions = json!([
-            {"username": "gh_abc", "last_timestamp": 1700000000, "sort_timestamp": 1},
-            {"username": "wxid_friend", "last_timestamp": 1700000002, "sort_timestamp": 1700000002}
-        ]);
+        let session = |username: &str, last_timestamp, sort_timestamp| Session {
+            username: username.to_string(),
+            last_timestamp: Some(last_timestamp),
+            sort_timestamp,
+            ..Session::default()
+        };
+        let sessions = [
+            session("gh_abc", 1700000000, 1),
+            session("wxid_friend", 1700000002, 1700000002),
+        ];
         let result = filter_official_contacts(&contacts, &sessions);
         assert_eq!(result.len(), 2);
         assert_eq!(result[0]["username"], "gh_abc");

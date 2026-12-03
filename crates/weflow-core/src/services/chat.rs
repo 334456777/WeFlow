@@ -1,6 +1,6 @@
 //! 基本读取以外的聊天查询：按 ID 查消息、按天统计、会话详情、导出统计、资源列表和保存的群提示。
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -98,17 +98,6 @@ fn identity_keys(raw: &str) -> Vec<String> {
     } else {
         vec![lower]
     }
-}
-
-fn num(v: &Value, key: &str) -> i64 {
-    v.get(key)
-        .and_then(|x| {
-            x.as_i64()
-                .or_else(|| x.as_f64().map(crate::num::saturating_i64))
-                .or_else(|| x.as_str().and_then(|s| s.parse().ok()))
-        })
-        .unwrap_or(0)
-        .max(0)
 }
 
 fn basename(path: &str) -> String {
@@ -224,14 +213,9 @@ impl ServiceHub {
     /// 账号没有配置好时返回配置错误，数据库打不开时返回数据库层的错误。
     pub fn chat_dates(&self, session_id: &str) -> AppResult<SessionDates> {
         let wcdb = self.open_wcdb()?;
-        let dates = wcdb
-            .message_dates(session_id)
-            .ok()
-            .and_then(|d| serde_json::from_value(d).ok())
-            .unwrap_or_default();
         Ok(SessionDates {
             session_id: session_id.to_string(),
-            dates,
+            dates: wcdb.message_dates(session_id).unwrap_or_default(),
         })
     }
 
@@ -242,21 +226,9 @@ impl ServiceHub {
     /// 账号没有配置好时返回配置错误，读取数据库失败时返回数据库层的错误。
     pub fn chat_date_counts(&self, session_id: &str) -> AppResult<SessionDateCounts> {
         let wcdb = self.open_wcdb()?;
-        let raw = wcdb
+        let counts = wcdb
             .session_message_date_counts(session_id)
             .map_err(AppError::from_native)?;
-        let mut counts = BTreeMap::new();
-        if let Some(obj) = raw.as_object() {
-            for (date, value) in obj {
-                let n = value
-                    .as_f64()
-                    .or_else(|| value.as_str().and_then(|s| s.parse().ok()))
-                    .unwrap_or(0.0);
-                if !date.is_empty() && n.is_finite() && n > 0.0 {
-                    counts.insert(date.clone(), crate::num::saturating_i64(n.floor()));
-                }
-            }
-        }
         Ok(SessionDateCounts {
             session_id: session_id.to_string(),
             counts,
@@ -274,14 +246,14 @@ impl ServiceHub {
             return Ok(IndexMap::new());
         }
         let wcdb = self.open_wcdb()?;
-        let raw = wcdb
+        let counts = wcdb
             .session_message_counts(&ids)
             .map_err(AppError::from_native)?;
         Ok(ids
             .into_iter()
             .map(|id| {
-                let n = num(&raw, &id);
-                (id, n)
+                let n = counts.get(&id).copied().unwrap_or(0);
+                (id, n.into())
             })
             .collect())
     }
@@ -354,34 +326,18 @@ impl ServiceHub {
             return Err(AppError::usage("session id cannot be empty"));
         }
         let wcdb = self.open_wcdb()?;
-        let stats = wcdb.message_table_stats(id).unwrap_or_else(|_| json!([]));
-        let mut tables = Vec::new();
-        let mut first: Option<i64> = None;
-        let mut last: Option<i64> = None;
-        for row in stats.as_array().into_iter().flatten() {
-            let db_path = row.get("db_path").and_then(Value::as_str).unwrap_or("");
-            tables.push(MessageTable {
-                db_name: basename(db_path),
-                table_name: row
-                    .get("table_name")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string(),
-                count: num(row, "count"),
-            });
-            let f = num(row, "first_timestamp");
-            if f > 0 && first.is_none_or(|x| f < x) {
-                first = Some(f);
-            }
-            let l = num(row, "last_timestamp");
-            if l > 0 && last.is_none_or(|x| l > x) {
-                last = Some(l);
-            }
-        }
+        let stats = wcdb.message_table_stats(id).unwrap_or_default();
         Ok(SessionTables {
-            first_message_time: first,
-            latest_message_time: last,
-            message_tables: tables,
+            first_message_time: stats.iter().filter_map(|t| t.times.first).min(),
+            latest_message_time: stats.iter().filter_map(|t| t.times.last).max(),
+            message_tables: stats
+                .into_iter()
+                .map(|t| MessageTable {
+                    db_name: basename(&t.db.to_string_lossy()),
+                    table_name: t.table,
+                    count: t.count,
+                })
+                .collect(),
         })
     }
 
@@ -427,14 +383,9 @@ impl ServiceHub {
     }
 
     fn group_session_ids(&self, wcdb: &weflow_native::wcdb::Wcdb) -> Vec<String> {
-        let sessions = wcdb.sessions().unwrap_or(Value::Null);
         let mut out: Vec<String> = Vec::new();
-        for row in sessions.as_array().into_iter().flatten() {
-            let name = row
-                .get("username")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .trim();
+        for session in wcdb.sessions().unwrap_or_default() {
+            let name = session.username.trim();
             if name.ends_with("@chatroom") && !out.iter().any(|o| o == name) {
                 out.push(name.to_string());
             }
@@ -473,15 +424,9 @@ impl ServiceHub {
         .map_err(AppError::from_native)?;
         let begin = crate::message::time::normalize_timestamp_seconds(crate::num::i64_f64(begin));
         let end = crate::message::time::normalize_timestamp_seconds(crate::num::i64_f64(end));
-        let options = json!({
-            "begin": begin,
-            "end": end,
-            "quick_mode": !include_relations && ids.len() > 1,
-            "include_group_sender_count": true
-        });
-        let native_rows = wcdb
-            .session_message_type_stats_batch(&ids, &options)
-            .unwrap_or(Value::Null);
+        let type_stats = wcdb
+            .session_message_type_stats_batch(&ids, begin, end)
+            .unwrap_or_default();
         let groups: Vec<String> = ids
             .iter()
             .filter(|i| i.ends_with("@chatroom"))
@@ -551,27 +496,27 @@ impl ServiceHub {
 
         let mut data = IndexMap::new();
         for id in &ids {
-            let row = native_rows.get(id).unwrap_or(&Value::Null);
-            let positive = |key: &str| Some(num(row, key)).filter(|n| *n > 0);
+            let types = type_stats.get(id).copied().unwrap_or_default();
+            let in_group = types.group.unwrap_or_default();
             let is_group = id.ends_with("@chatroom");
             let group = |n: i64| is_group.then_some(n);
-            let my = num(row, "group_my_messages");
+            let my = in_group.my_messages;
             if is_group && begin <= 0 && end <= 0 {
                 let _ = self.set_group_hint(id, my);
             }
             let stats = SessionExportStats {
-                total_messages: num(row, "total_messages"),
-                voice_messages: num(row, "voice_messages"),
-                image_messages: num(row, "image_messages"),
-                video_messages: num(row, "video_messages"),
-                emoji_messages: num(row, "emoji_messages"),
-                transfer_messages: num(row, "transfer_messages"),
-                red_packet_messages: num(row, "red_packet_messages"),
-                call_messages: num(row, "call_messages"),
-                first_timestamp: positive("first_timestamp"),
-                last_timestamp: positive("last_timestamp"),
+                total_messages: types.total,
+                voice_messages: types.voice,
+                image_messages: types.image,
+                video_messages: types.video,
+                emoji_messages: types.emoji,
+                transfer_messages: types.transfer,
+                red_packet_messages: types.red_packet,
+                call_messages: types.call,
+                first_timestamp: types.times.first,
+                last_timestamp: types.times.last,
                 group_my_messages: group(my),
-                group_active_speakers: group(num(row, "group_sender_count")),
+                group_active_speakers: group(crate::num::count_i64(in_group.senders)),
                 group_member_count: group(member_counts.get(id).copied().unwrap_or(0)),
                 group_mutual_friends: (is_group && include_relations)
                     .then(|| group_mutual.get(id).copied().unwrap_or(0)),
@@ -775,16 +720,9 @@ impl ServiceHub {
         let requested = q.session_id.as_deref().map(str::trim).unwrap_or("");
         let mut sessions: Vec<(String, i64)> = Vec::new();
         if requested.is_empty() {
-            for s in wcdb
-                .sessions()
-                .map_err(AppError::from_native)?
-                .as_array()
-                .into_iter()
-                .flatten()
-            {
-                let name = s.get("username").and_then(Value::as_str).unwrap_or("");
-                if !name.is_empty() {
-                    sessions.push((name.to_string(), num(s, "sort_timestamp")));
+            for s in wcdb.sessions().map_err(AppError::from_native)? {
+                if !s.username.is_empty() {
+                    sessions.push((s.username, s.sort_timestamp.max(0)));
                 }
             }
             sessions.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
@@ -996,7 +934,12 @@ impl ServiceHub {
         let wcdb = self.open_wcdb()?;
         let ids: Vec<String> = match session_id.map(str::trim).filter(|s| !s.is_empty()) {
             Some(s) => vec![s.to_string()],
-            None => extract_session_ids(&wcdb.sessions().map_err(AppError::from_native)?),
+            None => wcdb
+                .sessions()
+                .map_err(AppError::from_native)?
+                .into_iter()
+                .map(|s| s.username)
+                .collect(),
         };
         let ids = uniq(&ids);
         let (rows, has_more) = wcdb
@@ -1073,28 +1016,25 @@ impl ServiceHub {
 }
 
 impl ServiceHub {
-    /// `SessionTable` 的行，从新到旧，保持微信保存的原样。
+    /// `SessionTable` 的行，从新到旧。
     ///
     /// # Errors
     ///
     /// 账号没有配置好时返回配置错误，读取数据库失败时返回数据库层的错误。
-    pub fn sessions(&self) -> AppResult<Value> {
+    pub fn sessions(&self) -> AppResult<Vec<weflow_native::session::Session>> {
         let wcdb = self.open_wcdb()?;
         wcdb.sessions().map_err(AppError::from_native)
     }
 
-    /// `export sessions` 写出的列表：[`Self::sessions`]，每个会话在 `username` 之后加上
-    /// `display_name`（联系人的备注，没有时依次用昵称、微信号和用户名）。
+    /// `export sessions` 写出的列表：`SessionTable` 的行，从新到旧，保持微信保存的原样，
+    /// 每个会话在 `username` 之后加上 `display_name`（联系人的备注，没有时依次用昵称、微信号和用户名）。
     ///
     /// # Errors
     ///
     /// 账号没有配置好时返回配置错误，读取数据库失败时返回数据库层的错误。
     pub fn sessions_with_names(&self) -> AppResult<Value> {
         let wcdb = self.open_wcdb()?;
-        let sessions = wcdb.sessions().map_err(AppError::from_native)?;
-        let Value::Array(rows) = sessions else {
-            return Ok(sessions);
-        };
+        let rows = wcdb.raw_sessions().map_err(AppError::from_native)?;
         let users: Vec<String> = rows
             .iter()
             .filter_map(|row| row["username"].as_str().map(str::to_string))
@@ -1352,18 +1292,6 @@ impl ServiceHub {
             visible
         })
     }
-}
-
-/// 会话表（`Wcdb::sessions`）各行中不是空白的用户名。
-fn extract_session_ids(sessions: &Value) -> Vec<String> {
-    sessions
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|row| row.get("username").and_then(Value::as_str))
-        .filter(|name| !name.trim().is_empty())
-        .map(str::to_string)
-        .collect()
 }
 
 #[cfg(test)]

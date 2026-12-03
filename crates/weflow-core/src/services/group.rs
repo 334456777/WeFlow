@@ -457,11 +457,8 @@ impl ServiceHub {
         let wcdb = self.open_wcdb()?;
         let sessions = wcdb.sessions().map_err(AppError::from_native)?;
         let ids: Vec<String> = sessions
-            .as_array()
-            .cloned()
-            .unwrap_or_default()
             .iter()
-            .map(|r| pick_str(r, "username"))
+            .map(|s| s.username.trim().to_string())
             .filter(|u| u.contains("@chatroom"))
             .collect();
         let counts = wcdb.group_member_counts(&ids).unwrap_or_default();

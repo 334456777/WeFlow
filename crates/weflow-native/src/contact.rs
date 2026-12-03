@@ -6,13 +6,14 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use anyhow::{Context as _, Result};
+use anyhow::Result;
 use rusqlite::types::ValueRef;
 use rusqlite::{Row, ToSql};
 use serde_json::Value;
 
 use crate::anomaly::Anomaly;
-use crate::db::{blob_to_string, Account};
+use crate::cell::{int_at, int_of, position, text_at, text_of};
+use crate::db::Account;
 use crate::schema::{missing_columns, CONTACT};
 
 /// 不是个人的账号，不计入 `private` 的数量。
@@ -150,28 +151,6 @@ pub struct ChatroomMember {
 /// 头像地址的列，大头像在前。
 const AVATAR_COLUMNS: [&str; 2] = ["big_head_url", "small_head_url"];
 
-/// 名为 `name` 的列在列名为 `names` 的结果中的位置；结果没有这一列时为 `None`。
-fn position(names: &[&str], name: &str) -> Option<usize> {
-    names.iter().position(|n| *n == name)
-}
-
-/// 一格中的文字；字节先还原 WCDB 的压缩，不是 UTF-8 时为十六进制。`NULL` 和数为空。
-fn text_of(cell: ValueRef<'_>) -> String {
-    match cell {
-        ValueRef::Text(t) => String::from_utf8_lossy(t).into_owned(),
-        ValueRef::Blob(b) => blob_to_string(b),
-        ValueRef::Null | ValueRef::Integer(_) | ValueRef::Real(_) => String::new(),
-    }
-}
-
-/// 一格中的整数；其他值为 `None`。
-fn int_of(cell: ValueRef<'_>) -> Option<i64> {
-    match cell {
-        ValueRef::Integer(i) => Some(i),
-        ValueRef::Null | ValueRef::Real(_) | ValueRef::Text(_) | ValueRef::Blob(_) => None,
-    }
-}
-
 /// 一格中的字节，不解压；文字按其中的十六进制解码（[`decode_hex`]），`NULL` 和数为空。
 fn bytes_of(cell: ValueRef<'_>) -> Vec<u8> {
     match cell {
@@ -179,16 +158,6 @@ fn bytes_of(cell: ValueRef<'_>) -> Vec<u8> {
         ValueRef::Text(t) => std::str::from_utf8(t).map(decode_hex).unwrap_or_default(),
         ValueRef::Null | ValueRef::Integer(_) | ValueRef::Real(_) => Vec::new(),
     }
-}
-
-/// `row` 的第 `column` 列的文字（[`text_of`]）；没有这一列时为空。
-fn text_at(row: &Row<'_>, column: Option<usize>) -> rusqlite::Result<String> {
-    column.map_or(Ok(String::new()), |c| Ok(text_of(row.get_ref(c)?)))
-}
-
-/// `row` 的第 `column` 列的整数（[`int_of`]）；没有这一列时为 `None`。
-fn int_at(row: &Row<'_>, column: Option<usize>) -> rusqlite::Result<Option<i64>> {
-    column.map_or(Ok(None), |c| Ok(int_of(row.get_ref(c)?)))
 }
 
 /// `row` 的 `columns` 各列中第一个不为空的文字（[`text_of`]）。
@@ -313,18 +282,7 @@ impl Account {
     where
         R: Fn(&Row<'_>) -> rusqlite::Result<T>,
     {
-        self.with_db(&self.contact_db(), |conn| {
-            let mut stmt = conn
-                .prepare(sql)
-                .with_context(|| format!("bad query: {sql}"))?;
-            let read = reader(&stmt.column_names());
-            let mut rows = stmt.query(params)?;
-            let mut out = Vec::new();
-            while let Some(row) = rows.next()? {
-                out.push(read(row)?);
-            }
-            Ok(out)
-        })
+        self.query_as(&self.contact_db(), sql, params, reader)
     }
 
     /// 给定用户名的联系人行（`contact` 里没有的再从 `stranger` 里找）：用户名，
