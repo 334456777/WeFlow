@@ -441,7 +441,8 @@ fn app_message_fields(
         put(
             &mut meta,
             "musicSinger",
-            first_non_empty(&n, &["singername", "artist", "albumartist"]),
+            // 「听一听」的分享（92）只有 `<mvSingerName>`
+            first_non_empty(&n, &["singername", "artist", "albumartist", "mvSingerName"]),
         );
         put(&mut meta, "musicAppName", app_name);
         put(&mut meta, "musicSourceName", xml_text(&n, "sourcename"));
@@ -577,6 +578,37 @@ mod tests {
         let cm = extract_arkme_contact_card_meta(card, 42).unwrap();
         assert_eq!(cm["contactCardWxid"], "wxid_x");
         assert_eq!(cm["contactCardGender"], 1);
+    }
+
+    /// 「听一听」的分享（92）的歌手写在 `<mvSingerName>` 里；有 `<singername>` 时仍以它为准，空的不算。
+    #[test]
+    fn the_singer_of_a_listen_share_is_its_mv_singer() {
+        let app = |inner: &str| {
+            format!(
+                "<msg><appmsg><title>歌</title><des>d</des><type>92</type>{inner}</appmsg></msg>"
+            )
+        };
+        for (inner, want) in [
+            (
+                "<musicShareItem><mvSingerName><![CDATA[歌手]]></mvSingerName></musicShareItem>",
+                Some("歌手"),
+            ),
+            (
+                "<singername>甲</singername><mvSingerName>乙</mvSingerName>",
+                Some("甲"),
+            ),
+            (
+                "<singername></singername><mvSingerName>乙</mvSingerName>",
+                Some("乙"),
+            ),
+            ("<mvSingerName></mvSingerName>", None),
+            ("", None),
+        ] {
+            let xml = app(inner);
+            let meta = extract_arkme_app_message_meta_in(&MsgXml::new(&xml), 49).unwrap();
+            let got = meta.get("musicSinger").and_then(Value::as_str);
+            assert_eq!(got, want, "{xml}");
+        }
     }
 
     /// 表中有的 `<type>`。
