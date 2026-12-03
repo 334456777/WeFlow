@@ -441,7 +441,7 @@ fn app_message_fields(
         put(
             &mut meta,
             "musicSinger",
-            // 「听一听」的分享（92）只有 `<mvSingerName>`
+            // 微信的音乐分享（3、76、92）大多没有前三个，歌手在 `<mvSingerName>` 里
             first_non_empty(&n, &["singername", "artist", "albumartist", "mvSingerName"]),
         );
         put(&mut meta, "musicAppName", app_name);
@@ -580,15 +580,11 @@ mod tests {
         assert_eq!(cm["contactCardGender"], 1);
     }
 
-    /// 「听一听」的分享（92）的歌手写在 `<mvSingerName>` 里；有 `<singername>` 时仍以它为准，空的不算。
+    /// 音乐分享（3、76、92）没有 `<singername>` 时，歌手取 `<mvSingerName>`；有 `<singername>` 时仍以它为准，
+    /// 空的不算。
     #[test]
-    fn the_singer_of_a_listen_share_is_its_mv_singer() {
-        let app = |inner: &str| {
-            format!(
-                "<msg><appmsg><title>歌</title><des>d</des><type>92</type>{inner}</appmsg></msg>"
-            )
-        };
-        for (inner, want) in [
+    fn the_singer_of_a_music_share_may_be_its_mv_singer() {
+        let cases = [
             (
                 "<musicShareItem><mvSingerName><![CDATA[歌手]]></mvSingerName></musicShareItem>",
                 Some("歌手"),
@@ -603,11 +599,16 @@ mod tests {
             ),
             ("<mvSingerName></mvSingerName>", None),
             ("", None),
-        ] {
-            let xml = app(inner);
-            let meta = extract_arkme_app_message_meta_in(&MsgXml::new(&xml), 49).unwrap();
-            let got = meta.get("musicSinger").and_then(Value::as_str);
-            assert_eq!(got, want, "{xml}");
+        ];
+        for ty in [3, 76, 92] {
+            for (inner, want) in cases {
+                let xml = format!(
+                    "<msg><appmsg><title>歌</title><des>d</des><type>{ty}</type>{inner}</appmsg></msg>"
+                );
+                let meta = extract_arkme_app_message_meta_in(&MsgXml::new(&xml), 49).unwrap();
+                let got = meta.get("musicSinger").and_then(Value::as_str);
+                assert_eq!(got, want, "{xml}");
+            }
         }
     }
 
