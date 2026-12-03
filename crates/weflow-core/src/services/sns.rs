@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use md5::{Digest, Md5};
 use serde_json::{json, Value};
 
+use super::identity::read_or_absent;
 use super::*;
 use crate::config::names_account;
 use crate::contract::{
@@ -218,12 +219,7 @@ impl ServiceHub {
         if !direct.is_empty() {
             return Ok(direct);
         }
-        if let Ok(from_timeline) = self.collect_timeline_usernames(&wcdb, 2000) {
-            if !from_timeline.is_empty() {
-                return Ok(from_timeline);
-            }
-        }
-        Ok(direct)
+        self.collect_timeline_usernames(&wcdb, 2000)
     }
 
     fn scan_timeline_rows(
@@ -269,23 +265,32 @@ impl ServiceHub {
 
     // ── 统计 ──
 
-    /// 朋友圈表中的动态数、发布者数，以及账号（[`Self::own_account_name`]）自己的动态数（没有配置账号时为 `None`）。
+    /// 朋友圈表中的动态数、发布者数，以及账号（[`Self::own_account_name`]）自己的动态数（没有配置账号时为 `None`）；
+    /// 账号没有朋友圈的数据库、表或列时为 `None`。
+    ///
+    /// # Errors
+    ///
+    /// 读不出朋友圈时返回数据库层的错误。
     fn export_stats_from_table(
         &self,
         wcdb: &weflow_native::wcdb::Wcdb,
         own_name: Option<&str>,
-    ) -> (i64, i64, Option<i64>) {
-        let Ok(counts) = wcdb.sns_export_stats(own_name) else {
-            return (0, 0, own_name.map(|_| 0));
-        };
-        (
-            crate::num::count_i64(counts.posts),
-            crate::num::count_i64(counts.posters),
-            counts.mine.map(crate::num::count_i64),
-        )
+    ) -> AppResult<Option<(i64, i64, Option<i64>)>> {
+        let counts = read_or_absent(wcdb.sns_export_stats(own_name).map(Some))?;
+        Ok(counts.map(|counts| {
+            (
+                crate::num::count_i64(counts.posts),
+                crate::num::count_i64(counts.posters),
+                counts.mine.map(crate::num::count_i64),
+            )
+        }))
     }
 
     /// 遍历时间线数出的 [`export_stats_from_table`](Self::export_stats_from_table)。
+    ///
+    /// # Errors
+    ///
+    /// 读不出朋友圈时返回数据库层的错误。
     fn export_stats_from_timeline(
         &self,
         wcdb: &weflow_native::wcdb::Wcdb,
@@ -313,11 +318,11 @@ impl ServiceHub {
     /// 朋友圈的数字：返回 `{totalPosts, totalFriends, myPosts}`。
     ///
     /// [`Freshness::Cached`]（`--prefer-cache`）时，保存的结果没过期就直接用，也不走较慢的遍历时间线的后备。
+    /// 账号没有朋友圈的数据库、表或列时各项为 0，不保存：有了之后 `--prefer-cache` 读到的才是真正的数字。
     ///
     /// # Errors
     ///
-    /// 账号没有配置好时返回配置错误，数据库打不开时返回数据库层的错误；
-    /// 表里没有数据、遍历时间线也失败时返回那次失败的错误。
+    /// 账号没有配置好时返回配置错误，读不出朋友圈时返回数据库层的错误（这时不保存结果）。
     pub fn sns_export_stats(&self, freshness: Freshness) -> AppResult<SnsStats> {
         let prefer_cache = freshness == Freshness::Cached;
         let allow_fallback = !prefer_cache;
@@ -331,10 +336,10 @@ impl ServiceHub {
             }
         }
         let wcdb = self.open_wcdb()?;
-        let (mut total, mut friends, mut mine) =
-            self.export_stats_from_table(&wcdb, own_name.as_deref());
-        let mut fallback_error: Option<String> = None;
-        let mut fallback_attempted = false;
+        let table = self.export_stats_from_table(&wcdb, own_name.as_deref())?;
+        let Some((mut total, mut friends, mut mine)) = table else {
+            return Ok(export_stats_value(0, 0, own_name.map(|_| 0)));
+        };
         let cooled_down = self
             .sns_state
             .lock_or_panic()
@@ -351,21 +356,16 @@ impl ServiceHub {
             }
         }
         if allow_fallback && incomplete && cooled_down {
-            fallback_attempted = true;
-            match self.export_stats_from_timeline(&wcdb, own_name.as_deref()) {
-                Ok((t, f, m)) => {
-                    self.sns_state.lock_or_panic().last_timeline_fallback = Some(Instant::now());
-                    if t > 0 {
-                        total = t;
-                    }
-                    if f > 0 {
-                        friends = f;
-                    }
-                    if m.is_some() {
-                        mine = m;
-                    }
-                }
-                Err(e) => fallback_error = Some(e.into_message()),
+            let (t, f, m) = self.export_stats_from_timeline(&wcdb, own_name.as_deref())?;
+            self.sns_state.lock_or_panic().last_timeline_fallback = Some(Instant::now());
+            if t > 0 {
+                total = t;
+            }
+            if f > 0 {
+                friends = f;
+            }
+            if m.is_some() {
+                mine = m;
             }
         }
         let normalized = export_stats_value(
@@ -382,22 +382,17 @@ impl ServiceHub {
         if let (false, Some((v, _))) = (has_data, cached_with_data) {
             return Ok(v);
         }
-        if !has_data && fallback_attempted {
-            if let Some(e) = fallback_error {
-                return Err(AppError::native(e));
-            }
-        }
         self.sns_state.lock_or_panic().export_stats = Some((normalized, Instant::now()));
         Ok(normalized)
     }
 
     /// 每个用户名的动态数，按用户名排序。
     ///
-    /// [`Freshness::Cached`] 时用没过期的保存结果；读数据库失败时用上次保存的结果。
+    /// [`Freshness::Cached`] 时用没过期的保存结果。账号没有朋友圈的数据库、表或列时为空，不保存。
     ///
     /// # Errors
     ///
-    /// 账号没有配置好时返回配置错误；读取失败且没有保存过结果时返回数据库层的错误。
+    /// 账号没有配置好时返回配置错误，读不出朋友圈时返回数据库层的错误。
     pub fn sns_user_post_counts(&self, freshness: Freshness) -> AppResult<BTreeMap<String, i64>> {
         if freshness == Freshness::Cached {
             if let Some((c, at)) = &self.sns_state.lock_or_panic().user_counts {
@@ -407,16 +402,11 @@ impl ServiceHub {
             }
         }
         let wcdb = self.open_wcdb()?;
-        match wcdb.sns_post_counts().map_err(AppError::from_native) {
-            Ok(counts) => {
-                self.sns_state.lock_or_panic().user_counts = Some((counts.clone(), Instant::now()));
-                Ok(counts)
-            }
-            Err(e) => match &self.sns_state.lock_or_panic().user_counts {
-                Some((c, _)) => Ok(c.clone()),
-                None => Err(e),
-            },
-        }
+        let Some(counts) = read_or_absent(wcdb.sns_post_counts().map(Some))? else {
+            return Ok(BTreeMap::new());
+        };
+        self.sns_state.lock_or_panic().user_counts = Some((counts.clone(), Instant::now()));
+        Ok(counts)
     }
 
     /// 一个人有多少条动态（`sns post-counts --user`），保存的计数没过期时直接用。

@@ -250,16 +250,19 @@ impl ServiceHub {
         lookup
     }
 
+    /// 群里每个发送者的消息数，以小写的用户名为键。
+    ///
+    /// # Errors
+    ///
+    /// 读不出消息时返回数据库层的错误。
     fn message_count_lookup(
         &self,
         wcdb: &weflow_native::wcdb::Wcdb,
         chatroom_id: &str,
-    ) -> HashMap<String, i64> {
+    ) -> AppResult<HashMap<String, i64>> {
         let mut lookup = HashMap::new();
         let (b, e) = normalize_range(0, 0);
-        let Ok(stats) = wcdb.group_stats(chatroom_id, b, e) else {
-            return lookup;
-        };
+        let stats = read_or_absent(wcdb.group_stats(chatroom_id, b, e))?;
         for (username, count) in stats.senders {
             let username = username.trim().to_lowercase();
             if username.is_empty() {
@@ -270,7 +273,7 @@ impl ServiceHub {
                 *entry = count;
             }
         }
-        lookup
+        Ok(lookup)
     }
 
     fn panel_fresh(
@@ -295,7 +298,7 @@ impl ServiceHub {
         let contact_lookup = self.member_contact_lookup(wcdb, &usernames);
         let owner = group_owner(&members);
         let counts = if include_counts {
-            self.message_count_lookup(wcdb, chatroom_id)
+            self.message_count_lookup(wcdb, chatroom_id)?
         } else {
             HashMap::new()
         };
@@ -384,11 +387,13 @@ impl ServiceHub {
 
     /// 成员面板，以及生成它的时间（Unix 毫秒）。
     ///
-    /// 每次调用都重新生成，遍历一遍群消息得到各成员的消息数；带消息数时顺带把自己的消息数保存为群提示。
+    /// 每次调用都重新生成。带消息数（`include_counts`）时遍历一遍群消息得到各成员的消息数，
+    /// 并顺带把自己的消息数保存为群提示；不带时不读消息，各人的消息数为 0。
     ///
     /// # Errors
     ///
-    /// `chatroom_id` 为空时返回用法错误；账号没有配置好时返回配置错误，读取数据库失败时返回数据库层的错误。
+    /// `chatroom_id` 为空时返回用法错误；账号没有配置好时返回配置错误；读不出成员时返回数据库层的错误，
+    /// 带消息数时读不出消息也是。
     pub fn group_members_panel(
         &self,
         chatroom_id: &str,
@@ -414,7 +419,7 @@ impl ServiceHub {
     ///
     /// # Errors
     ///
-    /// 账号没有配置好时返回配置错误，读不出会话列表时返回数据库层的错误。
+    /// 账号没有配置好时返回配置错误，读不出会话列表或成员数时返回数据库层的错误。
     pub fn group_chats(&self) -> AppResult<Vec<GroupChat>> {
         let wcdb = self.open_wcdb()?;
         let sessions = wcdb.sessions().map_err(AppError::from_native)?;
@@ -423,7 +428,7 @@ impl ServiceHub {
             .map(|s| s.username.trim().to_string())
             .filter(|u| u.contains("@chatroom"))
             .collect();
-        let counts = wcdb.group_member_counts(&ids).unwrap_or_default();
+        let counts = read_or_absent(wcdb.group_member_counts(&ids))?;
         let book = self.contact_book(&wcdb, &ids);
         let mut groups: Vec<GroupChat> = ids
             .iter()

@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use indexmap::IndexMap;
 use serde_json::{json, Map, Value};
 
+use super::identity::read_or_absent;
 use super::session_kind::may_be_friend;
 use super::{clean_account_dir_name, ServiceHub};
 use crate::chat_msg::{self, ChatMessage};
@@ -22,6 +23,7 @@ use crate::message::{collect_rows, export_msg_of, CollectOptions, ExportMsg};
 use weflow_native::media::SessionRow;
 use weflow_native::msg::{table_name_for, Order};
 use weflow_native::msg_row::{Columns, MsgRow};
+use weflow_native::stats::SessionTypeStats;
 use weflow_native::wcdb::Databases;
 
 /// 文件消息保存时用的 `local_type`：`<type>` 为 6 的 app 消息，保存为 49 或 `(6 << 32) | 49`（#1263）。
@@ -206,16 +208,16 @@ impl ServiceHub {
 
     // ── 按天统计 ──
 
-    /// 会话有消息的日期（本地时间），从早到晚（`chat dates`）；读不出时为空。
+    /// 会话有消息的日期（本地时间），从早到晚（`chat dates`）；没有消息或消息表没有时间时为空。
     ///
     /// # Errors
     ///
-    /// 账号没有配置好时返回配置错误，数据库打不开时返回数据库层的错误。
+    /// 账号没有配置好时返回配置错误，读取数据库失败时返回数据库层的错误。
     pub fn chat_dates(&self, session_id: &str) -> AppResult<SessionDates> {
         let wcdb = self.open_wcdb()?;
         Ok(SessionDates {
             session_id: session_id.to_string(),
-            dates: wcdb.message_dates(session_id).unwrap_or_default(),
+            dates: read_or_absent(wcdb.message_dates(session_id))?,
         })
     }
 
@@ -286,10 +288,10 @@ impl ServiceHub {
 
     // ── 会话详情 ──
 
-    /// 会话的对方是谁、有多少条消息（`chat detail --fast`）。
+    /// 会话的对方是谁、有多少条消息（`chat detail --fast`）；读不出联系人时没有各个名字和头像。
     ///
     /// # Errors
-    /// ID 为空时返回用法错误；账号没有配置好时返回配置错误，数据库打不开时返回数据库层的错误。
+    /// ID 为空时返回用法错误；账号没有配置好时返回配置错误，数据库打不开或数不出消息时返回数据库层的错误。
     pub fn chat_detail_fast(&self, session_id: &str) -> AppResult<SessionFacts> {
         let id = session_id.trim();
         if id.is_empty() {
@@ -304,7 +306,7 @@ impl ServiceHub {
             .ok()
             .and_then(|mut urls| urls.remove(id))
             .filter(|u| u.starts_with("http") || u.starts_with("data:"));
-        let count = wcdb.message_count(id).map(|c| c.max(0)).unwrap_or(0);
+        let count = read_or_absent(wcdb.message_count(id))?.max(0);
         Ok(SessionFacts {
             wxid: id.to_string(),
             display_name: display,
@@ -316,17 +318,17 @@ impl ServiceHub {
         })
     }
 
-    /// 会话的消息存放在哪些表里，以及最早和最晚的时间（`chat detail --extra`）。
+    /// 会话的消息存放在哪些表里，以及最早和最晚的时间（`chat detail --extra`）；有一张表没有时间的列时各项为空。
     ///
     /// # Errors
-    /// ID 为空时返回用法错误；账号没有配置好时返回配置错误，数据库打不开时返回数据库层的错误。
+    /// ID 为空时返回用法错误；账号没有配置好时返回配置错误，读取数据库失败时返回数据库层的错误。
     pub fn chat_detail_extra(&self, session_id: &str) -> AppResult<SessionTables> {
         let id = session_id.trim();
         if id.is_empty() {
             return Err(AppError::usage("session id cannot be empty"));
         }
         let wcdb = self.open_wcdb()?;
-        let stats = wcdb.message_table_stats(id).unwrap_or_default();
+        let stats = read_or_absent(wcdb.message_table_stats(id))?;
         Ok(SessionTables {
             first_message_time: stats.iter().filter_map(|t| t.times.first).min(),
             latest_message_time: stats.iter().filter_map(|t| t.times.last).max(),
@@ -341,15 +343,15 @@ impl ServiceHub {
         })
     }
 
-    /// [`Self::chat_detail_fast`] 和 [`Self::chat_detail_extra`] 合在一起（`chat detail`）；读不出表时表的部分为空。
+    /// [`Self::chat_detail_fast`] 和 [`Self::chat_detail_extra`] 合在一起（`chat detail`）。
     ///
     /// # Errors
     ///
-    /// 同 [`Self::chat_detail_fast`]。
+    /// 同 [`Self::chat_detail_fast`] 和 [`Self::chat_detail_extra`]。
     pub fn chat_detail(&self, session_id: &str) -> AppResult<SessionDetail> {
         Ok(SessionDetail {
             facts: self.chat_detail_fast(session_id)?,
-            tables: self.chat_detail_extra(session_id).unwrap_or_default(),
+            tables: self.chat_detail_extra(session_id)?,
         })
     }
 
@@ -371,26 +373,60 @@ impl ServiceHub {
         })
     }
 
-    fn friend_identities(&self, wcdb: &weflow_native::wcdb::Wcdb) -> HashSet<String> {
+    /// 好友各自的 [`identity_keys`]。
+    ///
+    /// # Errors
+    ///
+    /// 读不出联系人时返回数据库层的错误。
+    fn friend_identities(&self, wcdb: &weflow_native::wcdb::Wcdb) -> AppResult<HashSet<String>> {
         let mut set = HashSet::new();
-        for row in wcdb.contacts().unwrap_or_default() {
+        for row in read_or_absent(wcdb.contacts())? {
             let username = row.contact.username.trim();
             if may_be_friend(username) && row.contact.local_type == Some(1) {
                 set.extend(identity_keys(username));
             }
         }
-        set
+        Ok(set)
     }
 
-    fn group_session_ids(&self, wcdb: &weflow_native::wcdb::Wcdb) -> Vec<String> {
+    /// 会话列表里的群。
+    ///
+    /// # Errors
+    ///
+    /// 读不出会话列表时返回数据库层的错误。
+    fn group_session_ids(&self, wcdb: &weflow_native::wcdb::Wcdb) -> AppResult<Vec<String>> {
         let mut out: Vec<String> = Vec::new();
-        for session in wcdb.sessions().unwrap_or_default() {
+        for session in read_or_absent(wcdb.sessions())? {
             let name = session.username.trim();
             if name.ends_with("@chatroom") && !out.iter().any(|o| o == name) {
                 out.push(name.to_string());
             }
         }
-        out
+        Ok(out)
+    }
+
+    /// `ids` 中各会话按类型的消息数。消息表缺少要读的列的会话按没有消息算，不影响其他会话。
+    ///
+    /// # Errors
+    ///
+    /// 读不出消息时返回数据库层的错误。
+    fn type_stats(
+        &self,
+        wcdb: &weflow_native::wcdb::Wcdb,
+        ids: &[String],
+        begin: i64,
+        end: i64,
+    ) -> AppResult<HashMap<String, SessionTypeStats>> {
+        let of = |ids: &[String]| wcdb.session_message_type_stats_batch(ids, begin, end);
+        if let Ok(all) = of(ids) {
+            return Ok(all);
+        }
+        // 一起读时，一张缺列的表让全部会话都没有结果：逐个会话再读一遍
+        let mut all = HashMap::new();
+        for id in ids {
+            all.extend(read_or_absent(of(std::slice::from_ref(id)))?);
+        }
+        Ok(all)
     }
 
     /// `session_ids` 中各会话的导出统计：各类型的消息数，群的成员数、发言人数和自己的消息数；
@@ -400,7 +436,7 @@ impl ServiceHub {
     ///
     /// # Errors
     ///
-    /// 账号没有配置好时返回配置错误，数据库打不开时返回数据库层的错误。
+    /// 账号没有配置好时返回配置错误，读取数据库失败时返回数据库层的错误。
     pub fn chat_export_stats(
         &self,
         session_ids: &[String],
@@ -424,9 +460,7 @@ impl ServiceHub {
         .map_err(AppError::from_native)?;
         let begin = crate::message::time::normalize_timestamp_seconds(crate::num::i64_f64(begin));
         let end = crate::message::time::normalize_timestamp_seconds(crate::num::i64_f64(end));
-        let type_stats = wcdb
-            .session_message_type_stats_batch(&ids, begin, end)
-            .unwrap_or_default();
+        let type_stats = self.type_stats(&wcdb, &ids, begin, end)?;
         let groups: Vec<String> = ids
             .iter()
             .filter(|i| i.ends_with("@chatroom"))
@@ -440,7 +474,7 @@ impl ServiceHub {
         let member_counts = if groups.is_empty() {
             HashMap::new()
         } else {
-            wcdb.group_member_counts(&groups).unwrap_or_default()
+            read_or_absent(wcdb.group_member_counts(&groups))?
         };
 
         let mut private_mutual: HashMap<String, i64> = HashMap::new();
@@ -450,7 +484,7 @@ impl ServiceHub {
                 identity_keys(&self.my_wxid_cleaned()).into_iter().collect();
             let mut relation_groups: Vec<String> = Vec::new();
             if !privates.is_empty() {
-                relation_groups = self.group_session_ids(&wcdb);
+                relation_groups = self.group_session_ids(&wcdb)?;
                 for g in &groups {
                     if !relation_groups.contains(g) {
                         relation_groups.push(g.clone());
@@ -467,9 +501,9 @@ impl ServiceHub {
                     }
                     private_mutual.insert(sid.clone(), 0);
                 }
-                let friends = self.friend_identities(&wcdb);
+                let friends = self.friend_identities(&wcdb)?;
                 for gid in &relation_groups {
-                    let members = wcdb.group_members(gid).unwrap_or_default();
+                    let members = read_or_absent(wcdb.group_members(gid))?;
                     let mut touched: HashSet<String> = HashSet::new();
                     let mut friend_members: HashSet<String> = HashSet::new();
                     for m in &members {

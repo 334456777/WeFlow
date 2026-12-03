@@ -5567,7 +5567,7 @@
               "null"
             ],
             "format": "int64",
-            "description": "第一条消息的时间；消息表中读不出时为 `null`。"
+            "description": "第一条消息的时间；没有消息或消息没有时间时为 `null`。"
           },
           "latestMessageTime": {
             "type": [
@@ -5575,7 +5575,7 @@
               "null"
             ],
             "format": "int64",
-            "description": "最后一条消息的时间；消息表中读不出时为 `null`。"
+            "description": "最后一条消息的时间；没有消息或消息没有时间时为 `null`。"
           },
           "messageTables": {
             "type": "array",
@@ -5668,7 +5668,7 @@
               "null"
             ],
             "format": "int64",
-            "description": "第一条消息的时间；消息表中读不出时为 `null`。"
+            "description": "第一条消息的时间；没有消息或消息没有时间时为 `null`。"
           },
           "latestMessageTime": {
             "type": [
@@ -5676,7 +5676,7 @@
               "null"
             ],
             "format": "int64",
-            "description": "最后一条消息的时间；消息表中读不出时为 `null`。"
+            "description": "最后一条消息的时间；没有消息或消息没有时间时为 `null`。"
           },
           "messageTables": {
             "type": "array",
