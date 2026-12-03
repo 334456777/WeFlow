@@ -341,7 +341,7 @@ pub fn skip_ws(s: &str, i: usize) -> usize {
 /// # Panics
 ///
 /// `i` 大于 `s` 的长度或不在字符边界上时。
-pub fn assignment_end(s: &str, i: usize) -> Option<usize> {
+fn assignment_end(s: &str, i: usize) -> Option<usize> {
     let eq = skip_ws(s, i);
     (s.as_bytes().get(eq) == Some(&b'=')).then(|| skip_ws(s, eq + 1))
 }
@@ -388,7 +388,7 @@ fn find_open_each(h: &[u8], from: usize, name: &[u8]) -> Option<usize> {
 }
 
 /// `h[i..]` 是否以 `</name>` 开头，ASCII 大小写不敏感。
-pub(crate) fn is_close_at(h: &[u8], i: usize, name: &[u8]) -> bool {
+fn is_close_at(h: &[u8], i: usize, name: &[u8]) -> bool {
     h.get(i..i + 2) == Some(b"</")
         && h.get(i + 2..i + 2 + name.len())
             .is_some_and(|w| w.eq_ignore_ascii_case(name))
@@ -401,44 +401,6 @@ fn word_ends_at(s: &str, i: usize) -> bool {
         .chars()
         .next()
         .is_some_and(regex_syntax::is_word_character)
-}
-
-/// 双引号里的属性值，与 `(?i)<tag\s+[^>]*attr\s*=\s*"([^"]*)"` 捕获的相同。
-///
-/// `tag` 和 `attr` 必须是非空的 ASCII。与正则一样，`attr` 可以是另一个属性名的结尾（`cdnthumbmd5` 中的 `md5`），
-/// 而且标签的第一个 `>` 之前的最后一个匹配胜出，因为 `[^>]*` 是贪婪的。名字可能是另一个属性名的结尾时，
-/// 用按完整的名字读的 [`exact_attribute`]。
-///
-/// # Panics
-///
-/// 调试构建中 `tag` 或 `attr` 为空或不是 ASCII 时。
-pub fn attribute<'a>(xml: &'a str, tag: &str, attr: &str) -> Option<&'a str> {
-    debug_assert!(!tag.is_empty() && tag.is_ascii() && !attr.is_empty() && attr.is_ascii());
-    let h = xml.as_bytes();
-    let mut from = 0;
-    while let Some(p) = find_open(h, from, tag.as_bytes()) {
-        from = p + 1;
-        let after = p + 1 + tag.len();
-        let lo = skip_ws(xml, after);
-        if lo == after {
-            continue;
-        }
-        let gt = memchr::memchr(b'>', &h[lo..]).map_or(h.len(), |r| lo + r);
-        let value = find_all_ci(&xml[..gt], lo, attr)
-            .filter_map(|a| {
-                let open = assignment_end(xml, a + attr.len())?;
-                if h.get(open) != Some(&b'"') {
-                    return None;
-                }
-                let close = open + 1 + memchr::memchr(b'"', &h[open + 1..])?;
-                Some(&xml[open + 1..close])
-            })
-            .last();
-        if value.is_some() {
-            return value;
-        }
-    }
-    None
 }
 
 /// 一个开始标签的属性：名字和引号里的原文，按出现的顺序。`text` 从标签名之后开始，到引号外的第一个 `>` 为止。
@@ -502,7 +464,7 @@ pub fn exact_attribute<'a>(xml: &'a str, tag: &str, attr: &str) -> Option<&'a st
 
 /// 十六进制的属性值：`open` 是 `<img` 这样的 ASCII 前缀，`attr` 是 ASCII，`attr` 前面必须是空白；
 /// `open` 为 `<img`、`attr` 为 `md5` 时相当于 `(?i)<img[^>]*\smd5\s*=\s*['"]([a-fA-F0-9]+)['"]`。
-/// 与 [`attribute`] 一样，第一个 `>` 之前的最后一个匹配胜出。
+/// 与正则一样，第一个 `>` 之前的最后一个匹配胜出，因为 `[^>]*` 是贪婪的。
 pub fn spaced_hex_attribute<'a>(xml: &'a str, open: &str, attr: &str) -> Option<&'a str> {
     let h = xml.as_bytes();
     let mut from = 0;

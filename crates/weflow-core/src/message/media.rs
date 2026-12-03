@@ -3,7 +3,7 @@
 use super::emoji::{extract_loose_hex_md5, percent_decode};
 use super::xml::{
     extract_xml_attribute, extract_xml_value, last_hex_token, normalize_app_message_content, rx,
-    xml_attr_text, xml_text, MsgXml,
+    unescape_whole, xml_attr_or_text, xml_text, MsgXml,
 };
 
 /// 从 `<imgname>`、CDN 地址这类值中取出图片 `.dat` 文件名的十六进制部分（小写）：先找 `<hex>[.t].dat`；
@@ -121,6 +121,15 @@ pub(super) fn extract_video_md5(content: &str) -> Option<String> {
         .or_else(|| crate::xml::text_inner(content, "md5").map(str::to_lowercase))
 }
 
+/// 语音消息的时长（秒）：`<voicemsg>` 的 `voicelength`，单位是毫秒，四舍五入到秒，不到一秒的算一秒；
+/// 没有或不是正整数时为 `None`。同一个标签的 `length` 是字节数，不是时长。聊天窗口和 HTML 导出都用它（#1587）。
+pub(crate) fn voice_seconds(content: &str) -> Option<i64> {
+    let xml = unescape_whole(content);
+    let length = crate::xml::exact_attribute(&xml, "voicemsg", "voicelength")?;
+    let ms: i64 = length.trim().parse().ok().filter(|ms| *ms > 0)?;
+    Some((ms.saturating_add(500) / 1000).max(1))
+}
+
 /// app 消息带的文件，各字段与 [`super::ExportMsg`] 的同名字段相同。
 pub(super) struct FileMeta {
     pub xml_type: Option<String>,
@@ -151,9 +160,7 @@ pub(super) fn extract_file_app_message_meta_in(x: &MsgXml<'_>) -> Option<FileMet
     let raw_size = first(&["totallen", "datasize", "filesize"]);
     let mut raw_md5 = extract_xml_value(normalized, "md5");
     if raw_md5.is_empty() {
-        raw_md5 = crate::xml::exact_attribute(normalized, "appattach", "md5")
-            .unwrap_or_default()
-            .to_string();
+        raw_md5 = extract_xml_attribute(normalized, "appattach", "md5");
     }
     if raw_md5.is_empty() {
         raw_md5 = extract_loose_hex_md5(normalized).unwrap_or_default();
@@ -187,6 +194,13 @@ pub(crate) fn raw_coordinates(xml: &str) -> (&str, &str) {
     (first(["x", "latitude"]), first(["y", "longitude"]))
 }
 
+/// `<location>` 的地点名称（`poiname`）和标签（`label`）：取属性，没有时取同名元素，都没有时为空。
+/// 聊天窗口和导出都用它（#1587）。
+pub(crate) fn location_names(xml: &str) -> (String, String) {
+    let read = |name: &str| xml_attr_or_text(xml, "location", name);
+    (read("poiname"), read("label"))
+}
+
 /// 位置消息的（纬度，经度，地点名称，标签）。
 type LocationMeta = (Option<f64>, Option<f64>, Option<String>, Option<String>);
 
@@ -197,25 +211,8 @@ pub(super) fn extract_location_meta(content: &str, local_type: i64) -> Option<Lo
         return None;
     }
     let n = normalize_app_message_content(content);
-    let pick = |a: String, b: String| if !a.is_empty() { a } else { b };
     let (raw_lat, raw_lng) = raw_coordinates(&n);
-    let poiname = {
-        let a = xml_attr_text(&n, "location", "poiname");
-        if !a.is_empty() {
-            a
-        } else {
-            let b = xml_text(&n, "poiname");
-            if !b.is_empty() {
-                b
-            } else {
-                xml_text(&n, "poiName")
-            }
-        }
-    };
-    let label = pick(
-        xml_attr_text(&n, "location", "label"),
-        xml_text(&n, "label"),
-    );
+    let (poiname, label) = location_names(&n);
     let lat = raw_lat.trim().parse::<f64>().ok().filter(|v| v.is_finite());
     let lng = raw_lng.trim().parse::<f64>().ok().filter(|v| v.is_finite());
     let poi = if poiname.is_empty() {
@@ -234,16 +231,7 @@ pub(super) fn extract_location_meta(content: &str, local_type: i64) -> Option<Lo
 /// 都没有时为 `[位置]`。
 pub(super) fn location_text(content: &str) -> String {
     let n = normalize_app_message_content(content);
-    let first = |vals: Vec<String>| vals.into_iter().find(|v| !v.is_empty()).unwrap_or_default();
-    let poiname = first(vec![
-        xml_attr_text(&n, "location", "poiname"),
-        xml_text(&n, "poiname"),
-        xml_text(&n, "poiName"),
-    ]);
-    let label = first(vec![
-        xml_attr_text(&n, "location", "label"),
-        xml_text(&n, "label"),
-    ]);
+    let (poiname, label) = location_names(&n);
     let (lat, lng) = raw_coordinates(&n);
     let mut parts: Vec<String> = Vec::new();
     if !poiname.is_empty() {
@@ -264,6 +252,8 @@ pub(super) fn location_text(content: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use proptest::strategy::{BoxedStrategy, Strategy};
+
     use super::*;
     use crate::message::parse_message_content;
     use crate::message::xml::samples;
@@ -272,22 +262,33 @@ mod tests {
         #![proptest_config(crate::property_cases(256))]
 
         /// 任意位置的坐标、地点名称和标签，不论怎样写，读出的都是原来的；文字依次写出它们，
-        /// 标签与地点名称相同时只写一次。
+        /// 标签与地点名称相同时只写一次。名字以它们结尾的其他属性、值里写着的属性都不算（#1587）。
         #[test]
         fn any_location_reads_back(
             at in proptest::option::of((-90.0..90.0_f64, -180.0..180.0_f64)),
             poi in samples::text(),
             label in proptest::option::of(samples::text()),
             form in samples::attribute_form(),
+            (said, attrs) in samples::attributes(vec![
+                ("poiname", samples::attribute_text()),
+                ("label", samples::attribute_text()),
+                ("frompoiname", samples::attribute_text()),
+                ("sublabel", samples::attribute_text()),
+                ("max", samples::attribute_text()),
+            ]),
             elements in proptest::bool::ANY,
         ) {
-            let label = label.unwrap_or_else(|| poi.clone());
             let point = at.map_or(String::new(), |(x, y)| format!(" x=\"{x}\" y=\"{y}\""));
-            let (poi_xml, label_xml) = (form.write(&poi), form.write(&label));
-            let xml = if elements {
-                format!("<msg><location{point}/><poiname>{poi_xml}</poiname><label>{label_xml}</label></msg>")
+            let (poi, label, xml) = if elements {
+                let label = label.unwrap_or_else(|| poi.clone());
+                let (poi_xml, label_xml) = (form.write(&poi), form.write(&label));
+                let xml = format!(
+                    "<msg><location{point}/><poiname>{poi_xml}</poiname><label>{label_xml}</label></msg>"
+                );
+                (poi, label, xml)
             } else {
-                format!("<msg><location{point} label=\"{label_xml}\" poiname=\"{poi_xml}\"/></msg>")
+                let xml = format!("<msg><location{attrs}{point}/></msg>");
+                (said["poiname"].clone(), said["label"].clone(), xml)
             };
             let some = |t: &str| (!t.is_empty()).then(|| t.to_string());
             let got = extract_location_meta(&xml, 48).unwrap_or_default();
@@ -331,6 +332,26 @@ mod tests {
             proptest::prop_assert_eq!(meta.file_size, Some(size).filter(|n| *n > 0));
             proptest::prop_assert_eq!(meta.file_ext, some(&ext));
             proptest::prop_assert_eq!(meta.file_md5, some(&md5.to_lowercase()));
+        }
+
+        /// 任意语音的时长只取 `voicelength`（毫秒），不论各属性按什么顺序、怎样写：
+        /// 名字以它结尾或开头的其他属性都不算（#1587）。
+        #[test]
+        fn any_voice_length_reads_back(
+            (said, attrs) in samples::attributes(vec![
+                ("voicelength", number()),
+                ("length", number()),
+                ("time", number()),
+                ("createtime", number()),
+                ("playlength", number()),
+                ("xvoicelength", number()),
+                ("voicelengthms", number()),
+                ("clientmsgid", samples::attribute_text()),
+            ]),
+        ) {
+            let xml = format!("<msg><voicemsg{attrs}/></msg>");
+            let ms: i64 = said["voicelength"].parse().unwrap();
+            proptest::prop_assert_eq!(voice_seconds(&xml), Some(((ms + 500) / 1000).max(1)), "{}", xml);
         }
 
         /// `packed_info` 的任意位置上的图片文件名都读得出（小写），不论前后是什么字节、带不带 `_t` 一类的扩展名；
@@ -384,6 +405,54 @@ mod tests {
             Some((None, None, None, Some("Bund".into())))
         );
         assert_eq!(location_text(nowhere), "[位置] Bund");
+    }
+
+    /// 任意正整数，写成文字。
+    fn number() -> BoxedStrategy<String> {
+        (1..6_000_000_u64).prop_map(|n| n.to_string()).boxed()
+    }
+
+    /// 语音的时长是 `<voicemsg>` 的 `voicelength`（毫秒），四舍五入到秒，不到一秒的算一秒；
+    /// 字节数、时间等别的属性不算，没有 `voicelength` 时没有时长（#1587）。
+    #[test]
+    fn a_voice_lasts_its_voicelength_in_milliseconds() {
+        for (xml, want) in [
+            (
+                r#"<msg><voicemsg length="5120" voicelength="3400"/></msg>"#,
+                Some(3),
+            ),
+            (
+                r#"<msg><voicemsg createtime="1700000000" voicelength="3500"/></msg>"#,
+                Some(4),
+            ),
+            (
+                r"<msg><voicemsg voicelength = '60000' length='99999'/></msg>",
+                Some(60),
+            ),
+            // 一秒左右和不到一秒的
+            (r#"<msg><voicemsg voicelength="1000"/></msg>"#, Some(1)),
+            (r#"<msg><voicemsg voicelength="820"/></msg>"#, Some(1)),
+            (r#"<msg><voicemsg voicelength="300"/></msg>"#, Some(1)),
+            (
+                r#"<msg><voicemsg voicelength="0" length="5120"/></msg>"#,
+                None,
+            ),
+            (r#"<msg><voicemsg voicelength="-1"/></msg>"#, None),
+            (
+                r#"<msg><voicemsg voicelength="" length="5120"/></msg>"#,
+                None,
+            ),
+            (
+                r#"<msg><voicemsg length="5120" createtime="9"/></msg>"#,
+                None,
+            ),
+            (r#"<msg voicelength="3400"><voicemsg/></msg>"#, None),
+            ("", None),
+        ] {
+            assert_eq!(voice_seconds(xml), want, "{xml}");
+            let escaped = samples::Form::Named.write(xml);
+            assert_eq!(voice_seconds(&escaped), want, "{escaped}");
+        }
     }
 
     /// 文件的 MD5 按完整的属性名读：缩略图的 `cdnthumbmd5` 不算（#1557）。

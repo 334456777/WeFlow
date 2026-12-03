@@ -13,8 +13,7 @@ use crate::contract::{
     YearFirstChat,
 };
 use crate::error::{AppError, AppResult};
-use crate::message::emoji::percent_decode;
-use crate::message::xml::rx;
+use crate::message::emoji::{extract_emoji_md5, extract_emoji_thumb_url, extract_emoji_url};
 use crate::num::{count_i64, i64_f64, saturating_i32};
 use crate::services::identity::read_or_absent;
 use crate::services::{normalize_range, ServiceHub};
@@ -37,68 +36,10 @@ const EXCLUSIVE_PHRASES: usize = 20;
 
 // ── 双人报告的表情辅助函数 ──
 
-fn normalize_emoji_md5(raw: &str) -> Option<String> {
-    let t = raw.trim();
-    if t.is_empty() {
-        return None;
-    }
-    rx(r"([a-fA-F0-9]{16,64})")
-        .captures(t)
-        .map(|c| c[1].to_lowercase())
-}
-
-fn normalize_emoji_url(raw: &str) -> Option<String> {
-    let mut url = raw.trim().replace("&amp;", "&");
-    if url.is_empty() {
-        return None;
-    }
-    if url.contains('%') {
-        url = percent_decode(&url);
-    }
-    (!url.is_empty()).then_some(url)
-}
-
-fn extract_emoji_url(content: &str) -> Option<String> {
-    if content.is_empty() {
-        return None;
-    }
-    if let Some(d) = normalize_emoji_url(content).filter(|d| rx(r"(?i)^https?://").is_match(d)) {
-        return Some(d);
-    }
-    let attr = rx(r#"(?i)(?:cdnurl|thumburl)\s*=\s*['"]([^'"]+)['"]"#)
-        .captures(content)
-        .or_else(|| rx(r#"(?i)(?:cdnurl|thumburl)\s*=\s*([^'"\s>]+)"#).captures(content));
-    if let Some(c) = attr {
-        return normalize_emoji_url(&c[1]);
-    }
-    let tag = rx(r"(?i)<(?:cdnurl|thumburl)>([^<]+)</(?:cdnurl|thumburl)>")
-        .captures(content)
-        .or_else(|| rx(r"(?i)(?:cdnurl|thumburl)[^>]*>([^<]+)").captures(content));
-    tag.and_then(|c| normalize_emoji_url(&c[1]))
-}
-
-fn extract_emoji_md5(content: &str) -> Option<String> {
-    if content.is_empty() {
-        return None;
-    }
-    if let Some(d) = normalize_emoji_md5(content).filter(|d| d.len() >= 24) {
-        return Some(d);
-    }
-    let m = rx(r#"(?i)md5\s*=\s*['"]([a-fA-F0-9]{16,64})['"]"#)
-        .captures(content)
-        .or_else(|| rx(r"(?i)md5\s*=\s*([a-fA-F0-9]{16,64})").captures(content))
-        .or_else(|| rx(r"(?i)<md5>([a-fA-F0-9]{16,64})</md5>").captures(content));
-    m.and_then(|c| normalize_emoji_md5(&c[1]))
-}
-
-fn strip_emoji_owner_prefix(content: &str) -> String {
-    rx(r"^\s*[01]\s*:\s*").replace(content, "").to_string()
-}
-
-/// 从表情消息的 XML 中读出的 md5 和 CDN 地址。
+/// 表情消息的 md5 和地址；没有自己的地址时为缩略图的地址。
 fn emoji_of(content: &str) -> (Option<String>, Option<String>) {
-    let stripped = strip_emoji_owner_prefix(content);
-    (extract_emoji_md5(&stripped), extract_emoji_url(&stripped))
+    let url = extract_emoji_url(content).or_else(|| extract_emoji_thumb_url(content));
+    (extract_emoji_md5(content), url)
 }
 
 /// app 消息的种类（`appMsgKind`）：报告与聊天窗口一样按它称呼消息的种类（#1263）。不是 app 消息时为 `None`。
@@ -508,19 +449,41 @@ mod tests {
 
     #[test]
     fn emoji_urls_with_broken_escapes_do_not_panic() {
-        // `%` 后面紧跟多字节字符，在地址中和整条消息中各试一次
-        assert_eq!(normalize_emoji_url("%a中").as_deref(), Some("%a中"));
-        let xml = r#"<msg><emoji cdnurl="http://emoji.example/%a中?m=%E4%B8%AD" /></msg>"#;
-        assert_eq!(
-            extract_emoji_url(xml).as_deref(),
-            Some("http://emoji.example/%a中?m=中")
-        );
-        assert_eq!(emoji_of(&format!("0:{xml}")).1, extract_emoji_url(xml));
-        assert_eq!(
-            normalize_emoji_url("http://e.example/%+5").as_deref(),
-            Some("http://e.example/%+5"),
-            "a sign is not a hex digit"
-        );
+        // `%` 后面紧跟多字节字符或符号
+        for (written, url) in [
+            (
+                "http://e.example/%a中?m=%E4%B8%AD",
+                "http://e.example/%a中?m=中",
+            ),
+            ("http://e.example/%+5", "http://e.example/%+5"),
+        ] {
+            let xml = format!(r#"<msg><emoji cdnurl="{written}" /></msg>"#);
+            assert_eq!(emoji_of(&xml).1.as_deref(), Some(url), "{xml}");
+        }
+    }
+
+    /// 表情的 MD5 和地址的读法与聊天窗口、导出相同：按完整的属性名读，前面的别的十六进制不算（#1587）；
+    /// 没有 `cdnurl` 时用缩略图的地址。
+    #[test]
+    fn a_report_reads_a_sticker_as_the_chat_window_does() {
+        let (own, other) = ("a".repeat(32), "b".repeat(32));
+        for attrs in [
+            format!(r#"externmd5="{other}" md5="{own}" cdnurl="http://e/a""#),
+            format!(r#"aeskey="{other}" thumburl="http://t" cdnurl="http://e/a" md5="{own}""#),
+            format!(r#"md5="{own}" cdnurl="" thumburl="http://e/a""#),
+        ] {
+            let xml = format!("<msg><emoji {attrs}/></msg>");
+            assert_eq!(
+                emoji_of(&xml),
+                (Some(own.clone()), Some("http://e/a".into())),
+                "{xml}"
+            );
+        }
+        // 不是 32 位十六进制的不是 MD5，地址仍在
+        for md5 in ["0123456789abcdef", "0a1b2c", "../x", ""] {
+            let xml = format!(r#"<msg><emoji md5="{md5}" cdnurl="http://e/a'b"/></msg>"#);
+            assert_eq!(emoji_of(&xml), (None, Some("http://e/a'b".into())), "{xml}");
+        }
     }
 
     #[test]

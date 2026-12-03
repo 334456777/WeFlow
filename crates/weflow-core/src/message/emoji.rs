@@ -1,6 +1,6 @@
 //! 表情：地址、MD5 和描述，以及地址的百分号解码。
 
-use super::xml::{extract_xml_value, MsgXml};
+use super::xml::{extract_xml_value, unescape_whole, xml_attr_or_text, MsgXml};
 
 /// 去掉首尾空白、转成小写的 32 位十六进制 MD5；不是时为 `None`。
 pub(super) fn normalize_md5(value: &str) -> Option<String> {
@@ -87,67 +87,29 @@ fn first_hex32_each(s: &str) -> Option<&str> {
     None
 }
 
-/// 表情消息的 `cdnurl`：带引号的属性值，解码 `&amp;` 和百分号转义；没有时取元素的文字；都没有时为 `None`。
-pub fn extract_emoji_url(content: &str) -> Option<String> {
-    if content.is_empty() {
-        return None;
-    }
-    let h = content.as_bytes();
-    // 相当于 `(?i)cdnurl\s*=\s*['"]([^'"]+)['"]`
-    let quoted = crate::xml::find_all_ci(content, 0, "cdnurl").find_map(|p| {
-        let quote = crate::xml::assignment_end(content, p + "cdnurl".len())?;
-        if !matches!(h.get(quote), Some(b'\'' | b'"')) {
-            return None;
-        }
-        let start = quote + 1;
-        let end = start + h[start..].iter().position(|b| matches!(b, b'\'' | b'"'))?;
-        (end > start).then(|| &content[start..end])
-    });
-    if let Some(url) = quoted {
-        return Some(percent_decode(&url.replace("&amp;", "&")));
-    }
-    // 相当于 `(?i)cdnurl[^>]*>([^<]+)`
-    crate::xml::find_all_ci(content, 0, "cdnurl").find_map(|p| {
-        let start = p + 1 + memchr::memchr(b'>', &h[p..])?;
-        let end = memchr::memchr(b'<', &h[start..]).map_or(h.len(), |r| start + r);
-        (end > start).then(|| content[start..end].to_string())
-    })
+/// 表情消息的一项：`<emoji>` 的属性 `name`，没有或为空时取 `<name>` 元素；实体解码一次，去掉首尾空白。
+/// 都没有时为 `None`。
+fn emoji_field(content: &str, name: &str) -> Option<String> {
+    let text = xml_attr_or_text(&unescape_whole(content), "emoji", name);
+    let text = text.trim();
+    (!text.is_empty()).then(|| text.to_string())
 }
 
-/// 表情消息的 MD5（小写）：第一个是 32 位十六进制的 `md5` 属性或 `<md5>` 元素；都没有时按
-/// `extract_loose_hex_md5` 在全文中找，仍找不到时为 `None`。
+/// 表情消息的地址（`cdnurl`），解码百分号转义；没有时为 `None`。聊天窗口、导出、表情下载和双人报告都用它（#1587）。
+pub fn extract_emoji_url(content: &str) -> Option<String> {
+    emoji_field(content, "cdnurl").map(|url| percent_decode(&url))
+}
+
+/// 表情消息中缩略图的地址（`thumburl`），解码百分号转义；没有时为 `None`。
+pub(crate) fn extract_emoji_thumb_url(content: &str) -> Option<String> {
+    emoji_field(content, "thumburl").map(|url| percent_decode(&url))
+}
+
+/// 表情消息的 MD5（小写）：`md5` 一项；它不是 32 位十六进制时按 `extract_loose_hex_md5` 在全文中找，仍找不到时为
+/// `None`，这样的表情按地址下载，文件不用 MD5 命名。聊天窗口、导出、表情下载和双人报告都用它（#1587）。
 pub fn extract_emoji_md5(content: &str) -> Option<String> {
-    if content.is_empty() {
-        return None;
-    }
-    let h = content.as_bytes();
-    let assigned = || {
-        crate::xml::find_all_ci(content, 0, "md5")
-            .filter_map(|p| crate::xml::assignment_end(content, p + "md5".len()))
-    };
-    // 相当于 `(?i)md5\s*=\s*['"]([a-fA-F0-9]{32})['"]`
-    let found = assigned()
-        .find(|&q| {
-            matches!(h.get(q), Some(b'\'' | b'"'))
-                && hex_at(h, q + 1, 32)
-                && matches!(h.get(q + 33), Some(b'\'' | b'"'))
-        })
-        .map(|q| &content[q + 1..q + 33])
-        // 相当于 `(?i)md5\s*=\s*([a-fA-F0-9]{32})`
-        .or_else(|| {
-            assigned()
-                .find(|&q| hex_at(h, q, 32))
-                .map(|q| &content[q..q + 32])
-        })
-        // 相当于 `(?i)<md5>([a-fA-F0-9]{32})</md5>`
-        .or_else(|| {
-            crate::xml::find_all_ci(content, 0, "<md5>")
-                .map(|p| p + "<md5>".len())
-                .find(|&q| hex_at(h, q, 32) && crate::xml::is_close_at(h, q + 32, b"md5"))
-                .map(|q| &content[q..q + 32])
-        });
-    found
-        .and_then(normalize_md5)
+    emoji_field(content, "md5")
+        .and_then(|md5| normalize_md5(&md5))
         .or_else(|| extract_loose_hex_md5(content))
 }
 
@@ -199,7 +161,10 @@ pub(super) fn appmsg_emoticon_md5_in(x: &MsgXml<'_>) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use proptest::strategy::{BoxedStrategy, Strategy};
+
     use super::*;
+    use crate::message::xml::samples;
 
     /// 由长度在 32 上下的十六进制段、其他 ASCII 字符和多字节字符组成的文字：抽样查找找到的一段与逐个字节查找的相同。
     #[test]
@@ -255,23 +220,115 @@ mod tests {
             proptest::prop_assert_eq!(percent_decode(&plain), plain.as_str());
         }
 
-        /// 任意表情的地址和 MD5，不论属性按什么顺序、用什么引号、`=` 两边有没有空白，读出的都是原来的。
+        /// 任意表情的地址、缩略图的地址和 MD5，不论各属性按什么顺序、用什么引号、怎样转义，整条有没有转义，
+        /// 读出的都是原来的：名字以它们结尾或开头的其他属性、值里写着的属性都不算（#1587）。
         #[test]
         fn any_emoji_reads_back(
-            md5 in "[0-9a-fA-F]{32}",
-            path in "[a-z0-9]{1,8}",
-            query in "(&[a-z]=[0-9])?",
-            quote in proptest::sample::select(&["\"", "'"][..]),
-            equals in proptest::sample::select(&["=", " = ", "= "][..]),
-            first in proptest::bool::ANY,
+            (said, attrs) in samples::attributes(vec![
+                ("md5", md5()),
+                ("externmd5", md5()),
+                ("androidmd5", md5()),
+                ("s60v3md5", md5()),
+                ("md5sum", md5()),
+                ("aeskey", md5()),
+                ("cdnurl", address()),
+                ("tpcdnurl", address()),
+                ("cdnurls", address()),
+                ("thumburl", address()),
+                ("cdnthumburl", address()),
+                ("desc", samples::attribute_text()),
+            ]),
+            escaped in proptest::bool::ANY,
         ) {
-            let url = format!("http://emoji.example/{path}?x=1{query}");
-            let md5_attr = format!(" md5{equals}{quote}{md5}{quote}");
-            let url_attr = format!(" cdnurl{equals}{quote}{}{quote}", url.replace('&', "&amp;"));
-            let attrs = if first { md5_attr + &url_attr } else { url_attr + &md5_attr };
-            let xml = format!("<msg><emoji type=\"1\"{attrs} len=\"9\"/></msg>");
-            proptest::prop_assert_eq!(extract_emoji_md5(&xml), Some(md5.to_lowercase()), "{}", xml);
-            proptest::prop_assert_eq!(extract_emoji_url(&xml), Some(url), "{}", xml);
+            let mut xml = format!("<msg><emoji{attrs}/></msg>");
+            if escaped {
+                xml = samples::Form::Named.write(&xml);
+            }
+            proptest::prop_assert_eq!(extract_emoji_md5(&xml), Some(said["md5"].to_lowercase()), "{}", xml);
+            proptest::prop_assert_eq!(extract_emoji_url(&xml), Some(said["cdnurl"].clone()), "{}", xml);
+            proptest::prop_assert_eq!(extract_emoji_thumb_url(&xml), Some(said["thumburl"].clone()), "{}", xml);
+        }
+    }
+
+    /// 任意 MD5，字母有大写也有小写。
+    fn md5() -> BoxedStrategy<String> {
+        "[0-9a-fA-F]{32}".boxed()
+    }
+
+    /// 任意地址，查询串里有 `&` 和单引号。
+    fn address() -> BoxedStrategy<String> {
+        "http://emoji\\.example/[a-z0-9]{1,8}\\?x=1(&[a-z]=[0-9'])?".boxed()
+    }
+
+    /// 表情的 MD5 和地址按完整的属性名读：`externmd5`、`androidmd5` 等写在前面也不算（#1587）。
+    #[test]
+    fn an_emoji_is_read_by_whole_attribute_names() {
+        let (own, other) = ("a".repeat(32), "b".repeat(32));
+        for attrs in [
+            format!(r#"md5="{own}" androidmd5="{other}" externmd5="{other}""#),
+            format!(r#"externmd5="{other}" androidmd5="{other}" md5="{own}""#),
+            format!(r#"desc="md5='{other}'" md5="{own}""#),
+            format!("md5='{own}' desc='md5=\"{other}\"'"),
+        ] {
+            let xml = format!("<msg><emoji {attrs}/></msg>");
+            assert_eq!(
+                extract_emoji_md5(&xml).as_deref(),
+                Some(own.as_str()),
+                "{xml}"
+            );
+        }
+        let xml = r#"<emoji tpcdnurl="http://t" cdnurl="http://e/a'b" cdnthumburl="http://c" thumburl="http://s"/>"#;
+        assert_eq!(extract_emoji_url(xml).as_deref(), Some("http://e/a'b"));
+        assert_eq!(extract_emoji_thumb_url(xml).as_deref(), Some("http://s"));
+    }
+
+    /// 没有 `md5` 属性、或者它不是 32 位十六进制时，取 `<md5>` 元素，再取全文中像 MD5 的一段；都没有时没有 MD5。
+    #[test]
+    fn an_emoji_without_its_md5_takes_what_looks_like_one() {
+        let hex = "0123456789abcdef0123456789ABCDEF";
+        let lower = hex.to_lowercase();
+        for xml in [
+            format!(r#"<msg><emoji md5="" androidmd5="{hex}"/></msg>"#),
+            format!(r#"<msg><emoji md5="../x" androidmd5="{hex}"/></msg>"#),
+            format!(r#"<msg><emoji md5="0a1b2c" androidmd5="{hex}"/></msg>"#),
+            format!("<msg><emoji><md5>{hex}</md5></emoji></msg>"),
+            format!("<msg><emoji md5={hex}/></msg>"),
+            format!("0:{hex}"),
+        ] {
+            assert_eq!(
+                extract_emoji_md5(&xml).as_deref(),
+                Some(lower.as_str()),
+                "{xml}"
+            );
+        }
+        for xml in [
+            "",
+            "<msg><emoji/></msg>",
+            r#"<msg><emoji md5="0a1b2c"/></msg>"#,
+            r#"<msg><emoji md5="0123456789abcdef"/></msg>"#,
+        ] {
+            assert_eq!(extract_emoji_md5(xml), None, "{xml}");
+        }
+    }
+
+    /// 属性为空时取同名元素的文字；都没有时没有地址，属性之后的空白和别的文字不是地址。
+    #[test]
+    fn an_emoji_address_may_be_an_element() {
+        let url = "http://e.example/a?x=1&y=2";
+        for xml in [
+            "<msg><emoji><cdnurl>http://e.example/a?x=1&amp;y=2</cdnurl></emoji></msg>",
+            r#"<msg><emoji cdnurl=""/><cdnurl><![CDATA[http://e.example/a?x=1&y=2]]></cdnurl></msg>"#,
+        ] {
+            assert_eq!(extract_emoji_url(xml).as_deref(), Some(url), "{xml}");
+        }
+        for xml in [
+            "",
+            r#"<msg><emoji cdnurl="" thumburl=""></emoji></msg>"#,
+            "<msg><emoji cdnurl=\"\">\n</emoji>\n<gameext/></msg>",
+            "<msg><emoji cdnurl=\" \"></emoji>text</msg>",
+        ] {
+            assert_eq!(extract_emoji_url(xml), None, "{xml:?}");
+            assert_eq!(extract_emoji_thumb_url(xml), None, "{xml:?}");
         }
     }
 

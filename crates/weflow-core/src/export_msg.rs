@@ -1450,6 +1450,46 @@ mod tests {
         assert_eq!(msgs[1]["l"], "https://m/play");
     }
 
+    /// 名片写 `<msg>` 的昵称，按完整的属性名、读到它自己的引号为止，实体解码一次，由页面转义（#1587）；
+    /// 没有昵称时写消息的文字。
+    #[test]
+    fn html_card_shows_the_nickname_of_its_message() {
+        let html = with_exporter(false, |ex, msgs| {
+            let cards = [
+                r#"<msg username="wxid_c" nickname="A &amp; B's &lt;b&gt;"/>"#,
+                r"<msg shortnickname='x' nickname = '汤&#233; >'/>",
+                r#"<recommend nickname="other"/><msg username="wxid_c" nickname="Own"/>"#,
+                r#"<msg username="wxid_c" sign=" nickname='s'" nickname=""/>"#,
+            ];
+            let rows: Vec<ExportMsg> = cards
+                .iter()
+                .map(|card| ExportMsg {
+                    local_type: 42,
+                    content: (*card).into(),
+                    xml_type: None,
+                    media: None,
+                    ..msgs[0].clone()
+                })
+                .collect();
+            ex.render_html(&rows)
+        });
+        let open = "<script id=\"wf-data\" type=\"application/json\">";
+        let start = html.find(open).unwrap() + open.len();
+        let end = start + html[start..].find("</script>").unwrap();
+        let data: Value = serde_json::from_str(&html[start..end]).unwrap();
+        let names: Vec<&str> = data["msgs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["n"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, ["A & B's <b>", "汤é >", "Own", "[名片]"]);
+        assert!(
+            !html.contains("B's <b>"),
+            "no `<` of it is markup in the file"
+        );
+    }
+
     /// 流式导出：每种格式都能从迭代器写出；消息超过 `EXCEL_BIG` 条时 Excel 才换成常量内存的工作表。
     #[test]
     fn streamed_exports_cover_every_format_and_both_excel_sizes() {
