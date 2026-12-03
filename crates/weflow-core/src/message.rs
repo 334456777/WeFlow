@@ -26,7 +26,7 @@ use forward::{format_forward_chat_record_content, parse_chat_history};
 use kind::Told;
 use media::{
     dat_name_in_packed_info, extract_file_app_message_meta_in, extract_image_dat_name,
-    extract_image_md5, extract_location_meta, extract_video_md5, location_text,
+    extract_location_meta, image_md5, location_text, video_md5,
 };
 use quote::build_quoted_reply_text;
 use row::unsigned_token;
@@ -580,11 +580,11 @@ fn export_msg(
             .and_then(dat_name_in_packed_info)
             .or_else(|| extract_image_dat_name(&content));
         if !content.is_empty() {
-            msg.image_md5 = extract_image_md5(&content);
+            msg.image_md5 = image_md5(&content);
         }
     }
     if local_type == 43 && !content.is_empty() {
-        msg.video_md5 = extract_video_md5(&content);
+        msg.video_md5 = video_md5(&content);
     }
     {
         // 只解析一次，下面各项共用

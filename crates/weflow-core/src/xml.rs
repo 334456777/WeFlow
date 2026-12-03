@@ -462,58 +462,6 @@ pub fn exact_attribute<'a>(xml: &'a str, tag: &str, attr: &str) -> Option<&'a st
     None
 }
 
-/// 十六进制的属性值：`open` 是 `<img` 这样的 ASCII 前缀，`attr` 是 ASCII，`attr` 前面必须是空白；
-/// `open` 为 `<img`、`attr` 为 `md5` 时相当于 `(?i)<img[^>]*\smd5\s*=\s*['"]([a-fA-F0-9]+)['"]`。
-/// 与正则一样，第一个 `>` 之前的最后一个匹配胜出，因为 `[^>]*` 是贪婪的。
-pub fn spaced_hex_attribute<'a>(xml: &'a str, open: &str, attr: &str) -> Option<&'a str> {
-    let h = xml.as_bytes();
-    let mut from = 0;
-    while let Some(p) = find_ci(xml, from, open) {
-        from = p + 1;
-        let lo = p + open.len();
-        let gt = memchr::memchr(b'>', &h[lo..]).map_or(h.len(), |r| lo + r);
-        let value = find_all_ci(&xml[..gt], lo, attr)
-            .filter(|&a| {
-                xml[lo..a]
-                    .chars()
-                    .next_back()
-                    .is_some_and(char::is_whitespace)
-            })
-            .filter_map(|a| {
-                let quote = assignment_end(xml, a + attr.len())?;
-                if !matches!(h.get(quote), Some(b'\'' | b'"')) {
-                    return None;
-                }
-                let start = quote + 1;
-                let end = start
-                    + h[start..]
-                        .iter()
-                        .take_while(|b| b.is_ascii_hexdigit())
-                        .count();
-                (end > start && matches!(h.get(end), Some(b'\'' | b'"'))).then(|| &xml[start..end])
-            })
-            .last();
-        if value.is_some() {
-            return value;
-        }
-    }
-    None
-}
-
-/// `(?i)<tag>([^<]+)</tag>`：第一个只含文字的 `<tag>` 的文字。`tag` 必须是 ASCII。
-pub fn text_inner<'a>(xml: &'a str, tag: &str) -> Option<&'a str> {
-    let (h, name) = (xml.as_bytes(), tag.as_bytes());
-    let mut from = 0;
-    while let Some((_, start)) = find_tag(h, from, name, false) {
-        from = start;
-        let end = memchr::memchr(b'<', &h[start..]).map_or(h.len(), |r| start + r);
-        if end > start && is_close_at(h, end, name) {
-            return Some(&xml[start..end]);
-        }
-    }
-    None
-}
-
 /// 像 `captures_iter` 一样反复匹配 `(?is)<tag>(.*?)</tag>`：每个元素的文字。`tag` 必须是 ASCII。
 pub fn tag_inners<'a>(xml: &'a str, tag: &'a str) -> impl Iterator<Item = &'a str> + 'a {
     let (h, name) = (xml.as_bytes(), tag.as_bytes());

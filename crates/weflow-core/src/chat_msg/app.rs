@@ -1,8 +1,9 @@
 //! app 消息的 XML 中聊天窗口显示的信息（[`Type49Info`]）。
 
-use super::{app_xml_type, coordinates, opt, quote_of};
+use super::{app_xml_type, opt, quote_of};
 use crate::api::js_parse_int;
 use crate::message::appmsg::{kind_by_keywords, kind_of_app_type, location_label, without_quoted};
+use crate::message::media::coordinates;
 use crate::message::xml::{rx, xml_attr_text, xml_text};
 
 /// app 消息（类型 49）和其他几种消息的 XML 中的信息，取聊天窗口显示的那些。只输出找到的字段。

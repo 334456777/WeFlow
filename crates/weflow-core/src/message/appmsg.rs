@@ -510,6 +510,16 @@ fn app_message_fields(
     }
 }
 
+/// 名片上头像的地址：依次取 `<msg>` 的 `bigheadimgurl`、`smallheadimgurl`、`headimgurl`、`avatar` 中第一个不为空的，
+/// 各项取属性，没有时取同名元素；都没有时为空字符串。聊天窗口和导出都用它（#1626）。
+pub(crate) fn card_avatar(xml: &str) -> String {
+    ["bigheadimgurl", "smallheadimgurl", "headimgurl", "avatar"]
+        .iter()
+        .map(|name| xml_attr_or_text(xml, "msg", name))
+        .find(|url| !url.is_empty())
+        .unwrap_or_default()
+}
+
 /// 名片消息（`local_type` 42）的 Arkme 元数据：`cardKind` 为 `contact-card`，以及名片上的用户名、昵称、备注、
 /// 地区、签名、头像和性别；各项取 `<msg>` 的属性，没有时取同名元素。不是名片时为 `None`。
 pub fn extract_arkme_contact_card_meta(
@@ -545,10 +555,7 @@ pub fn extract_arkme_contact_card_meta(
     put("contactCardProvince", read("province"));
     put("contactCardCity", read("city"));
     put("contactCardSignature", first(&["sign", "signature"]));
-    put(
-        "contactCardAvatar",
-        first(&["smallheadimgurl", "bigheadimgurl", "headimgurl", "avatar"]),
-    );
+    put("contactCardAvatar", card_avatar(&n));
     let sex = read("sex");
     if let Ok(g) = sex.trim().parse::<i64>() {
         if g >= 0 {
@@ -730,7 +737,7 @@ mod tests {
                 ("contactCardProvince", &["province"]),
                 ("contactCardCity", &["city"]),
                 ("contactCardSignature", &["sign"]),
-                ("contactCardAvatar", &["smallheadimgurl", "bigheadimgurl", "headimgurl"]),
+                ("contactCardAvatar", &["bigheadimgurl", "smallheadimgurl", "headimgurl"]),
             ];
             let said: HashMap<&str, String> =
                 NAMES.into_iter().zip(values.iter().map(|(text, look, _)| format!("{text}{look}"))).collect();
@@ -1003,11 +1010,11 @@ mod tests {
         ];
         for [a, b, c] in [[0, 1, 2], [2, 1, 0], [1, 2, 0]] {
             let xml = format!("<msg {} {} {}/>", heads[a], heads[b], heads[c]);
-            assert_eq!(avatar(&xml), Some(json!("https://s")), "{xml}");
-            // 没有小头像时取大头像，再没有时取 `headimgurl`
-            let xml = xml.replace("https://s", "");
             assert_eq!(avatar(&xml), Some(json!("https://b")), "{xml}");
+            // 没有大头像时取小头像，再没有时取 `headimgurl`
             let xml = xml.replace("https://b", "");
+            assert_eq!(avatar(&xml), Some(json!("https://s")), "{xml}");
+            let xml = xml.replace("https://s", "");
             assert_eq!(avatar(&xml), Some(json!("https://h")), "{xml}");
         }
         assert_eq!(avatar(r#"<msg oldheadimgurl="https://o"/>"#), None);

@@ -2165,20 +2165,16 @@ impl ServiceHub {
         let my = self.my_wxid_cleaned();
         let msg =
             crate::chat_msg::map_msg_row(row, &weflow_native::msg::table_name_for(session_id), &my);
-        let raw_md5 = msg
-            .image_md5
-            .clone()
-            .filter(|m| !m.is_empty())
-            .or_else(|| crate::message::media::extract_image_md5(&msg.raw_content));
+        let md5 = msg.image_md5.clone();
         let dat_name = msg.image_dat_name.clone().filter(|m| !m.is_empty());
-        if raw_md5.is_none() && dat_name.is_none() {
+        if md5.is_none() && dat_name.is_none() {
             return Err(AppError::runtime(
                 "image has no md5 / datName, cannot locate the original file",
             ));
         }
         let payload = ImagePayload {
             session_id: Some(session_id.to_string()),
-            image_md5: raw_md5,
+            image_md5: md5,
             image_dat_name: dat_name,
             create_time: Some(msg.create_time).filter(|t| *t != 0),
             prefer_file_path: true,

@@ -17,17 +17,12 @@ use weflow_native::quote::{reply_text, QUOTE};
 
 use crate::message::appmsg::{location_label, row_kept_in};
 use crate::message::kind::{told_by_content, Told};
-use crate::message::media::raw_coordinates;
 use crate::message::system::{
     clean_system_message, extract_readable_system_message_text, parse_voip_message, pat_text,
 };
 use crate::message::transfer::is_same_wxid;
-use crate::message::xml::{
-    extract_xml_attribute, extract_xml_value, rx, strip_sender_line, strip_sender_prefix,
-    unescape_whole,
-};
+use crate::message::xml::{rx, strip_sender_line, strip_sender_prefix, unescape_whole};
 use crate::message::{app_message_text_as, other_message_text_as, TextForm};
-use crate::sns::parse_float;
 use crate::xml::decode_entities;
 
 // ───────────────────────── 文字的辅助函数 ─────────────────────────
@@ -51,14 +46,6 @@ fn extract_sender_from_content(content: &str) -> Option<String> {
     let normalized = clean_utf16(&decode_entities(content));
     let caps = rx(r"(?i)^\s*([A-Za-z0-9_@-]{4,}):\s*(?:\r?\n|<br\s*/?>)").captures(&normalized)?;
     Some(caps[1].trim().to_string()).filter(|s| !s.is_empty())
-}
-
-fn first_non_empty(values: &[String]) -> String {
-    values
-        .iter()
-        .find(|v| !v.is_empty())
-        .cloned()
-        .unwrap_or_default()
 }
 
 fn opt(s: String) -> Option<String> {
@@ -233,12 +220,6 @@ fn parsed_content(
     }
 }
 
-/// `<location>` 的（纬度，经度），像 JavaScript 的 `parseFloat` 一样读出开头的数字。
-fn coordinates(xml: &str) -> (Option<f64>, Option<f64>) {
-    let (lat, lng) = raw_coordinates(xml);
-    (parse_float(lat), parse_float(lng))
-}
-
 /// 回复所引用的内容和发送者 `(content, sender)`：即导出写在回复后面的预览（#1263）。
 fn quote_of(content: &str) -> (Option<String>, Option<String>) {
     let x = crate::message::xml::MsgXml::new(content);
@@ -311,22 +292,6 @@ fn video_token_in_packed(bytes: &[u8]) -> Option<String> {
         .map(|c| c.to_lowercase())
 }
 
-/// 视频消息的 MD5（小写）：`<videomsg>` 的 `md5` 属性，没有时取 `rawmd5` 属性，再没有时取 `<md5>` 元素。
-fn video_md5_from_content(content: &str) -> Option<String> {
-    if content.is_empty() {
-        return None;
-    }
-    let md5 = extract_xml_attribute(content, "videomsg", "md5");
-    if !md5.is_empty() {
-        return Some(md5.to_lowercase());
-    }
-    let raw = extract_xml_attribute(content, "videomsg", "rawmd5");
-    if !raw.is_empty() {
-        return Some(raw.to_lowercase());
-    }
-    opt(extract_xml_value(content, "md5")).map(|m| m.to_lowercase())
-}
-
 // ───────────────────────── 消息的模型 ─────────────────────────
 
 /// 聊天窗口显示的一条消息（`chat messages --parsed` 和其他解析过的读取，#399）。
@@ -369,7 +334,7 @@ pub struct ChatMessage {
     /// 被引用的人的名字。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub quoted_sender: Option<String>,
-    /// 图片的 MD5，取自它的 XML。
+    /// 图片的 MD5（小写），取自它的 XML。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub image_md5: Option<String>,
     /// 图片的 `.dat` 文件名，取自行的 `packed_info` 或 XML。
@@ -384,7 +349,7 @@ pub struct ChatMessage {
     /// 图片在微信服务器上的 AES 密钥（`<img aeskey>`）。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub aes_key: Option<String>,
-    /// 图片的 `encrypver`。
+    /// 图片的加密版本（`<img encryver>`）。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub encryp_ver: Option<i64>,
     /// 图片或表情的缩略图在微信服务器上的地址。
@@ -2075,9 +2040,13 @@ mod tests {
     /// 图片、视频、语音、名片和位置各自从 XML（视频和图片的文件名先从 `packed_info`）读出自己的字段。
     #[test]
     fn media_cards_and_locations_take_their_own_fields() {
-        let image = "<msg><img aeskey=\"k1\" encrypver=\"2\" cdnthumburl=\"https://t\" md5=\"AB12\"/></msg>";
+        let image = "<msg><img aeskey=\"k1\" encryver=\"2\" cdnthumburl=\"https://t\" \
+                     md5=\"0123456789ABCDEF0123456789ABCDEF\"/></msg>";
         let m = message_of(3, image);
-        assert_eq!(m.image_md5.as_deref(), Some("AB12"));
+        assert_eq!(
+            m.image_md5.as_deref(),
+            Some("0123456789abcdef0123456789abcdef")
+        );
         assert_eq!(m.aes_key.as_deref(), Some("k1"));
         assert_eq!(m.encryp_ver, Some(2));
         assert_eq!(m.cdn_thumb_url.as_deref(), Some("https://t"));

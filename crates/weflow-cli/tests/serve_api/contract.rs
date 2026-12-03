@@ -344,7 +344,7 @@ fn image_and_video_answers_fit_the_contract() {
     );
     let parse = format!(
         "/video/parse-md5?content={}",
-        percent("<msg><videomsg md5=\"abc\"/></msg>")
+        percent("<msg><videomsg md5=\"0123456789abcdef0123456789abcdef\"/></msg>")
     );
     for (verb, route, body, schema) in [
         ("POST", "/image/decrypt", image.to_string(), "ImageResult"),

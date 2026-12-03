@@ -1,10 +1,11 @@
 //! 图片、视频、文件和位置：文件名、MD5，以及它们的 XML 中的信息。
 
-use super::emoji::{extract_loose_hex_md5, percent_decode};
+use super::emoji::{extract_loose_hex_md5, normalize_md5, percent_decode};
 use super::xml::{
     extract_xml_attribute, extract_xml_value, last_hex_token, normalize_app_message_content, rx,
-    unescape_whole, xml_attr_or_text, xml_text, MsgXml,
+    strip_cdata, unescape_whole, xml_attr_or_text, xml_text, MsgXml,
 };
+use crate::sns::parse_float;
 
 /// 从 `<imgname>`、CDN 地址这类值中取出图片 `.dat` 文件名的十六进制部分（小写）：先找 `<hex>[.t].dat`；
 /// 没有时去掉查询串、目录和扩展名，在 `_` 前面的部分中取 16～64 位的十六进制。取不出时为 `None`。
@@ -104,21 +105,29 @@ fn hex_dat_name(text: &str) -> Option<String> {
         .map(|c| c[1].to_lowercase())
 }
 
-/// 图片的 MD5（小写）：`<img>` 的 `md5` 属性，没有时取 `<md5>` 元素。
-pub fn extract_image_md5(content: &str) -> Option<String> {
-    crate::xml::spaced_hex_attribute(content, "<img", "md5")
-        .map(str::to_ascii_lowercase)
-        .or_else(|| crate::xml::text_inner(content, "md5").map(str::to_lowercase))
+/// `<tag>` 的属性 `names` 中第一个是 MD5 的（[`normalize_md5`]，按完整的属性名读），都不是时取第一个是 MD5 的
+/// `<md5>` 元素；都没有时为 `None`。
+fn md5_in(content: &str, tag: &str, names: &[&str]) -> Option<String> {
+    let xml = unescape_whole(content);
+    names
+        .iter()
+        .filter_map(|name| crate::xml::exact_attribute(&xml, tag, name))
+        .find_map(normalize_md5)
+        .or_else(|| {
+            crate::xml::tag_inners(&xml, "md5").find_map(|inner| normalize_md5(&strip_cdata(inner)))
+        })
 }
 
-/// 视频的 MD5（小写）：`<videomsg>` 的 `md5` 属性，没有时取 `<md5>` 元素。
-pub(super) fn extract_video_md5(content: &str) -> Option<String> {
-    if content.is_empty() {
-        return None;
-    }
-    crate::xml::spaced_hex_attribute(content, "<videomsg", "md5")
-        .map(str::to_ascii_lowercase)
-        .or_else(|| crate::xml::text_inner(content, "md5").map(str::to_lowercase))
+/// 图片消息的 MD5（32 位十六进制，小写）：`<img>` 的 `md5` 属性，没有时取 `<md5>` 元素。
+/// 聊天窗口、导出和查找文件都用它（#1626）。
+pub(crate) fn image_md5(content: &str) -> Option<String> {
+    md5_in(content, "img", &["md5"])
+}
+
+/// 视频消息的 MD5（32 位十六进制，小写）：`<videomsg>` 的 `md5` 属性，没有时（自己发的视频）取 `rawmd5` 属性，
+/// 再没有时取 `<md5>` 元素。聊天窗口、导出和查找文件都用它（#1626）。
+pub(crate) fn video_md5(content: &str) -> Option<String> {
+    md5_in(content, "videomsg", &["md5", "rawmd5"])
 }
 
 /// 语音消息的时长（秒）：`<voicemsg>` 的 `voicelength`，单位是毫秒，四舍五入到秒，不到一秒的算一秒；
@@ -183,7 +192,7 @@ pub(super) fn extract_file_app_message_meta_in(x: &MsgXml<'_>) -> Option<FileMet
 
 /// `<location>` 的坐标（纬度，经度）的原文：`x`、`y` 属性，没有时为 `latitude`、`longitude`，都没有时为空。
 /// `x`、`y` 这样短的名字容易是别的属性名的结尾，所以按完整的名字读（#1557）。
-pub(crate) fn raw_coordinates(xml: &str) -> (&str, &str) {
+fn raw_coordinates(xml: &str) -> (&str, &str) {
     let first = |names: [&str; 2]| {
         names
             .into_iter()
@@ -192,6 +201,13 @@ pub(crate) fn raw_coordinates(xml: &str) -> (&str, &str) {
             .unwrap_or_default()
     };
     (first(["x", "latitude"]), first(["y", "longitude"]))
+}
+
+/// `<location>` 的（纬度，经度）：[`raw_coordinates`] 开头的数字（[`parse_float`]），读不出时为 `None`。
+/// 聊天窗口和导出都用它（#1626）。
+pub(crate) fn coordinates(xml: &str) -> (Option<f64>, Option<f64>) {
+    let (lat, lng) = raw_coordinates(xml);
+    (parse_float(lat), parse_float(lng))
 }
 
 /// `<location>` 的地点名称（`poiname`）和标签（`label`）：取属性，没有时取同名元素，都没有时为空。
@@ -204,17 +220,15 @@ pub(crate) fn location_names(xml: &str) -> (String, String) {
 /// 位置消息的（纬度，经度，地点名称，标签）。
 type LocationMeta = (Option<f64>, Option<f64>, Option<String>, Option<String>);
 
-/// 位置消息（`local_type` 48）的坐标、地点名称和标签：坐标取 `<location>` 的 `x`、`y` 属性（或 `latitude`、
-/// `longitude`）；四项都没有时为 `None`。
+/// 位置消息（`local_type` 48）的坐标（[`coordinates`]）、地点名称和标签（[`location_names`]）；
+/// 四项都没有时为 `None`。
 pub(super) fn extract_location_meta(content: &str, local_type: i64) -> Option<LocationMeta> {
     if content.is_empty() || local_type != 48 {
         return None;
     }
     let n = normalize_app_message_content(content);
-    let (raw_lat, raw_lng) = raw_coordinates(&n);
+    let (lat, lng) = coordinates(&n);
     let (poiname, label) = location_names(&n);
-    let lat = raw_lat.trim().parse::<f64>().ok().filter(|v| v.is_finite());
-    let lng = raw_lng.trim().parse::<f64>().ok().filter(|v| v.is_finite());
     let poi = if poiname.is_empty() {
         None
     } else {

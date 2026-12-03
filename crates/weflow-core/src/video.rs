@@ -9,7 +9,6 @@ use std::sync::OnceLock;
 use base64::Engine;
 
 use crate::chat_msg::normalize_video_file_token;
-use crate::message::xml::rx;
 
 /// 视频的封面和缩略图以什么形式给出。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -324,33 +323,10 @@ pub fn video_files(video_base_dir: &Path, md5: &str, month: &str) -> Option<Vide
     VideoFolder::new(video_base_dir.to_path_buf()).find(md5, month)
 }
 
-/// 从消息内容中取出视频的 md5，转成小写。按下面的顺序尝试五种写法，顺序与桌面版相同：
-/// `<videomsg>` 的 `md5`、`rawmd5` 属性，前面不是字母的任意 `md5` 属性，`<md5>` 元素，任意的 `rawmd5` 属性。
+/// 视频消息的内容中写的 md5（小写），规则与聊天窗口、导出的相同（`message/media.rs` 的 `video_md5`，#1626）：
+/// 依次取 `<videomsg>` 的 `md5`、`rawmd5` 属性和 `<md5>` 元素，不是 32 位十六进制的不算。没有时为 `None`。
 pub fn parse_video_md5(content: &str) -> Option<String> {
-    if content.is_empty() {
-        return None;
-    }
-    let lower = |c: &regex::Captures<'_>| c[1].to_lowercase();
-    if let Some(c) = rx(r#"(?i)<videomsg[^>]*\smd5\s*=\s*['"]([a-fA-F0-9]+)['"]"#).captures(content)
-    {
-        return Some(lower(&c));
-    }
-    if let Some(c) =
-        rx(r#"(?i)<videomsg[^>]*\srawmd5\s*=\s*['"]([a-fA-F0-9]+)['"]"#).captures(content)
-    {
-        return Some(lower(&c));
-    }
-    // 不用后顾断言实现 `(?<![a-z])md5\s*=`：要求前面是非字母字符或开头
-    if let Some(c) = rx(r#"(?i)(?:^|[^a-z])md5\s*=\s*['"]([a-fA-F0-9]+)['"]"#).captures(content) {
-        return Some(lower(&c));
-    }
-    if let Some(c) = rx(r"(?i)<md5>([a-fA-F0-9]+)</md5>").captures(content) {
-        return Some(lower(&c));
-    }
-    if let Some(c) = rx(r#"(?i)\srawmd5\s*=\s*['"]([a-fA-F0-9]+)['"]"#).captures(content) {
-        return Some(lower(&c));
-    }
-    None
+    crate::message::media::video_md5(content)
 }
 
 #[cfg(test)]
@@ -359,31 +335,6 @@ mod tests {
 
     fn tmp(tag: &str) -> weflow_native::fixture::TestDir {
         weflow_native::fixture::TestDir::new(&format!("weflow-video-{tag}"))
-    }
-
-    #[test]
-    fn md5_strategies_follow_the_desktop_priority() {
-        assert_eq!(
-            parse_video_md5(r#"<msg><videomsg length="1" md5="ABCD12" rawmd5="ffff"/></msg>"#)
-                .as_deref(),
-            Some("abcd12")
-        );
-        assert_eq!(
-            parse_video_md5(r#"<videomsg length="1" rawmd5="EEee"/>"#).as_deref(),
-            Some("eeee")
-        );
-        assert_eq!(parse_video_md5(r"<x md5='aa11'/>").as_deref(), Some("aa11"));
-        assert_eq!(parse_video_md5("<md5>ab12</md5>").as_deref(), Some("ab12"));
-        assert_eq!(
-            parse_video_md5(r#"<x newmd5="zz" rawmd5="beef"/>"#).as_deref(),
-            Some("beef")
-        );
-        assert_eq!(
-            parse_video_md5(r#"<x cdnthumbmd5="abcd"/>"#),
-            None,
-            "a longer attribute name never matches the bare md5 rule"
-        );
-        assert_eq!(parse_video_md5(""), None);
     }
 
     #[test]

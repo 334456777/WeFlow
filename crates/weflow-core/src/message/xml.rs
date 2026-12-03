@@ -699,10 +699,7 @@ pub(crate) mod samples {
 mod tests {
     use super::*;
     use crate::message::emoji::extract_loose_hex_md5;
-    use crate::message::media::{
-        dat_name_in_packed_info, extract_image_md5, extract_video_md5,
-        normalize_image_dat_name_token,
-    };
+    use crate::message::media::{dat_name_in_packed_info, normalize_image_dat_name_token};
 
     /// 类型不在类型表中的消息 `content` 是否为可读的系统消息。
     fn is_readable_system_message(content: &str) -> bool {
@@ -880,16 +877,6 @@ mod tests {
                 .captures(content)
                 .or_else(|| rx(r"(?i)([a-fA-F0-9]{32})").captures(content))
                 .and_then(|c| normalize_md5(&c[1]))
-        }
-
-        pub fn spaced_md5(content: &str, open: &str) -> Option<String> {
-            let attr = format!(r#"(?i){open}[^>]*\smd5\s*=\s*['"]([a-fA-F0-9]+)['"]"#);
-            if let Some(c) = rx(&attr).captures(content) {
-                return Some(c[1].to_lowercase());
-            }
-            rx(r"(?i)<md5>([^<]+)</md5>")
-                .captures(content)
-                .map(|c| c[1].to_lowercase())
         }
 
         pub fn all(re: &str, s: &str, group: usize) -> Vec<String> {
@@ -1172,7 +1159,6 @@ mod tests {
             hit("sender prefix", sender_prefix_len(&s) > 0);
             hit("sysmsg", crate::xml::has_open(&s, "sysmsg"));
             hit("loose md5", extract_loose_hex_md5(&s).is_some());
-            hit("image md5", extract_image_md5(&s).is_some());
             hit(
                 "dataitem",
                 crate::xml::elements(&s, "dataitem").next().is_some(),
@@ -1211,18 +1197,6 @@ mod tests {
                 regex_reference::loose_hex_md5(&s),
                 "{s:?}"
             );
-            assert_eq!(
-                extract_image_md5(&s),
-                regex_reference::spaced_md5(&s, "<img"),
-                "{s:?}"
-            );
-            if !s.is_empty() {
-                assert_eq!(
-                    extract_video_md5(&s),
-                    regex_reference::spaced_md5(&s, "<videomsg"),
-                    "{s:?}"
-                );
-            }
             let pairs = |it: &mut dyn Iterator<Item = (&str, &str)>| -> Vec<String> {
                 it.map(|(a, b)| format!("{a}|{b}")).collect()
             };
@@ -1249,13 +1223,6 @@ mod tests {
                 rx(r"(?i)<msgsource>[\s\S]*?</msgsource>")
                     .find(&s)
                     .map(|m| m.as_str()),
-                "{s:?}"
-            );
-            assert_eq!(
-                crate::xml::text_inner(&s, "md5"),
-                rx(r"(?i)<md5>([^<]+)</md5>")
-                    .captures(&s)
-                    .map(|c| c.get(1).unwrap().as_str()),
                 "{s:?}"
             );
         }
@@ -1570,14 +1537,6 @@ mod tests {
 
     #[test]
     fn xml_scanners_keep_the_regex_quirks() {
-        assert_eq!(
-            extract_image_md5(r#"<img aesmd5="ab" md5='CD"><md5>EF</md5>"#).as_deref(),
-            Some("cd")
-        );
-        assert_eq!(
-            extract_image_md5("<msg><md5> Ab </md5></msg>").as_deref(),
-            Some(" ab ")
-        );
         assert!(is_readable_system_message("wxid_a:\n<sysmsg type=\"x\">"));
         assert!(!is_readable_system_message("<sysmsgé>"));
         assert!(is_readable_system_message("<SYSMSG²>"));
