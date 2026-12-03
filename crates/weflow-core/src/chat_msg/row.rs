@@ -3,11 +3,12 @@
 use weflow_native::msg_row::MsgRow;
 use weflow_native::quote::QUOTE;
 
+use super::app::{parse_type49_message, Type49Info};
 use super::{
-    attr_text, build_message_key, extract_sender_from_content, first_non_empty,
-    normalize_video_file_token, opt, parse_emoji_info, parse_js_float, parse_type49_message,
-    parse_voice_duration_seconds, parsed_content, quote_of, resolve_is_send,
-    video_md5_from_content, video_token_in_packed, xml_attr, ChatMessage, SourceInfo, Type49Info,
+    attr_text, build_message_key, coordinates, extract_sender_from_content, first_non_empty,
+    normalize_video_file_token, opt, parse_emoji_info, parse_voice_duration_seconds,
+    parsed_content, quote_of, resolve_is_send, video_md5_from_content, video_token_in_packed,
+    xml_attr, ChatMessage, SourceInfo,
 };
 use crate::api::js_parse_int;
 use crate::message::appmsg::is_non_app_type;
@@ -235,16 +236,7 @@ fn fill_card(m: &mut ChatMessage, content: &str) {
 
 /// 位置消息的经纬度、标签和地点名称。
 fn fill_location_message(m: &mut ChatMessage, content: &str) {
-    let lat = first_non_empty(&[
-        xml_attr(content, "location", "x"),
-        xml_attr(content, "location", "latitude"),
-    ]);
-    let lng = first_non_empty(&[
-        xml_attr(content, "location", "y"),
-        xml_attr(content, "location", "longitude"),
-    ]);
-    m.location_lat = parse_js_float(&lat);
-    m.location_lng = parse_js_float(&lng);
+    (m.location_lat, m.location_lng) = coordinates(content);
     m.location_label = opt(first_non_empty(&[
         attr_text(content, "location", "label"),
         xml_text(content, "label"),
@@ -261,63 +253,19 @@ fn fill_quote(m: &mut ChatMessage, content: &str) {
 }
 
 /// 内容中有 `<appmsg>`、本身不是 app 消息的消息（如存成别的类型的回复，或存为 `(<type> << 32) | 49` 的 app 消息）：
-/// 填上 [`parse_type49_message`] 读出的、消息还没有的字段。
+/// [`parse_type49_message`] 读出的引用和位置填到消息上，其余的字段放进 `t49`。
 fn fill_from_appmsg(m: &mut ChatMessage, content: &str) {
     let t = parse_type49_message(content);
-    fill_missing_app_fields(m.t49.get_or_insert_default(), &t);
     fill_location(m, &t);
-    if m.quoted_content.is_none() {
-        m.quoted_content = t.quoted_content.clone();
-    }
-    if m.quoted_sender.is_none() {
-        m.quoted_sender = t.quoted_sender;
-    }
-}
-
-/// `cur` 还没有的、由 `t49` 输出的字段取 `t` 的；由消息自己输出的引用和位置不取。
-fn fill_missing_app_fields(cur: &mut Type49Info, t: &Type49Info) {
-    macro_rules! fill {
-        ($($f:ident),* $(,)?) => {
-            $(fill_none(&mut cur.$f, &t.$f);)*
-        };
-    }
-    fill!(
-        xml_type,
-        link_title,
-        link_url,
-        link_thumb,
-        file_name,
-        file_size,
-        file_ext,
-        file_md5,
-        app_msg_kind,
-        app_msg_desc,
-        app_msg_app_name,
-        app_msg_source_name,
-        app_msg_source_username,
-        app_msg_thumb_url,
-        app_msg_music_url,
-        app_msg_data_url,
-        app_msg_location_label,
-        finder_nickname,
-        finder_username,
-        finder_cover_url,
-        finder_avatar,
-        finder_duration,
-        music_album_url,
-        music_url,
-        gift_image_url,
-        gift_wish,
-        gift_price,
-        chat_record_title,
-        transfer_payer_username,
-        transfer_receiver_username,
-    );
-}
-
-/// `cur` 为 `None` 时取 `t` 的值。
-fn fill_none<T: Clone>(cur: &mut Option<T>, t: &Option<T>) {
-    if cur.is_none() {
-        *cur = t.clone();
-    }
+    m.quoted_content = m.quoted_content.take().or(t.quoted_content);
+    m.quoted_sender = m.quoted_sender.take().or(t.quoted_sender);
+    m.t49 = Some(Box::new(Type49Info {
+        quoted_content: None,
+        quoted_sender: None,
+        location_lat: None,
+        location_lng: None,
+        location_poiname: None,
+        location_label: None,
+        ..t
+    }));
 }
