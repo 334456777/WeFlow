@@ -12,33 +12,69 @@ pub(crate) fn temporary_sibling(path: &Path) -> PathBuf {
     PathBuf::from(name)
 }
 
+/// `path` 旁边的临时文件，写好之后用 [`replace`](Self::replace) 改名替换 `path`。
+///
+/// 没有替换就丢弃时（写到一半出错或 panic、改名失败）删掉临时文件，`path` 保持原样。
+/// Windows 上打开着的文件不能改名和删除，所以写临时文件的句柄要在替换和丢弃之前关闭。
+#[derive(Debug)]
+pub(crate) struct Temporary<'a> {
+    path: &'a Path,
+    file: PathBuf,
+    replaced: bool,
+}
+
+impl<'a> Temporary<'a> {
+    /// `path` 的临时文件（路径见 [`temporary_sibling`]），由调用方创建和写入。
+    pub(crate) fn beside(path: &'a Path) -> Self {
+        Self {
+            path,
+            file: temporary_sibling(path),
+            replaced: false,
+        }
+    }
+
+    /// 临时文件的路径。
+    pub(crate) fn file(&self) -> &Path {
+        &self.file
+    }
+
+    /// 用写好的临时文件替换 `path`（见 [`rename_replacing`]）；`path` 是符号链接时替换链接本身。
+    pub(crate) fn replace(mut self) -> std::io::Result<()> {
+        rename_replacing(&self.file, self.path)?;
+        self.replaced = true;
+        Ok(())
+    }
+
+    /// 同 [`replace`](Self::replace)，已有的文件是只读的也替换：从微信目录复制出来的文件带着原来的只读属性（#1534）。
+    fn replace_read_only(self) -> std::io::Result<()> {
+        #[cfg(windows)]
+        clear_read_only(self.path);
+        self.replace()
+    }
+}
+
+impl Drop for Temporary<'_> {
+    fn drop(&mut self) {
+        if !self.replaced {
+            let _ = std::fs::remove_file(&self.file);
+        }
+    }
+}
+
 /// 先写临时文件再改名替换，把 `bytes` 写到 `path`；`path` 上已有只读的文件时照样替换。
 /// 其他线程不会看到写了一半的文件（导出的媒体线程会检查另一个线程还在写的图片，#52），
 /// 两个线程同时写时都留下完整的文件。
 pub(crate) fn write_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let tmp = temporary_sibling(path);
-    let written = std::fs::write(&tmp, bytes).and_then(|()| put_in_place(&tmp, path));
-    if written.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    written
+    let tmp = Temporary::beside(path);
+    std::fs::write(tmp.file(), bytes)?;
+    tmp.replace_read_only()
 }
 
 /// 同 [`write_atomically`]，写入的是 `from` 的副本。
 pub(crate) fn copy_atomically(from: &Path, path: &Path) -> std::io::Result<()> {
-    let tmp = temporary_sibling(path);
-    let copied = std::fs::copy(from, &tmp).and_then(|_| put_in_place(&tmp, path));
-    if copied.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    copied
-}
-
-/// 用写好的 `tmp` 替换 `path`，已有的文件是只读的也替换：从微信目录复制出来的文件带着原来的只读属性（#1534）。
-fn put_in_place(tmp: &Path, path: &Path) -> std::io::Result<()> {
-    #[cfg(windows)]
-    clear_read_only(path);
-    rename_replacing(tmp, path)
+    let tmp = Temporary::beside(path);
+    std::fs::copy(from, tmp.file())?;
+    tmp.replace_read_only()
 }
 
 /// 去掉文件 `path` 的只读属性，Windows 不允许替换只读的文件。文件不存在或者去不掉时不做什么，由之后的替换报告。
@@ -61,26 +97,38 @@ fn clear_read_only(path: &Path) {
 /// 同 [`write_atomically`]，用于只允许所有者读取的文件（#812）：新文件按 [`crate::private_files::open_options`]
 /// 的方式创建，不论被替换的文件是什么权限，并在替换之前写到磁盘。
 pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let tmp = temporary_sibling(path);
-    let written = (|| {
-        let mut file = crate::private_files::open_options()
-            .write(true)
-            .create_new(true)
-            .open(&tmp)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        drop(file);
-        rename_replacing(&tmp, path)
-    })();
-    if written.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    written
+    let tmp = Temporary::beside(path);
+    let mut file = crate::private_files::open_options()
+        .write(true)
+        .create_new(true)
+        .open(tmp.file())?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    drop(file);
+    tmp.replace()
+}
+
+/// `path` 跟随链接后的规范路径；文件还不存在时，由所在文件夹的规范路径加上文件名得出。
+pub(crate) fn identity(path: &Path) -> Option<PathBuf> {
+    std::fs::canonicalize(path).ok().or_else(|| {
+        let folder = match path.parent() {
+            Some(p) if !p.as_os_str().is_empty() => p,
+            _ => Path::new("."),
+        };
+        Some(std::fs::canonicalize(folder).ok()?.join(path.file_name()?))
+    })
+}
+
+/// 文件 `path` 是否在 `files`（由 [`identity`] 得出的路径）里：打包文件夹时，用它略过正在写出的文件自己。
+pub(crate) fn is_one_of(path: &Path, files: &[PathBuf]) -> bool {
+    // 先比较文件名：为每个文件解析规范路径要逐级查一遍路径上的文件夹
+    files.iter().any(|f| f.file_name() == path.file_name())
+        && identity(path).is_some_and(|id| files.contains(&id))
 }
 
 /// 用 `fs::rename` 替换已有的文件。在 Windows 上，其他进程（读取的一方、杀毒扫描）打开着旧文件时，
 /// 替换会短暂地失败，所以在那里短时间内重试。
-pub(crate) fn rename_replacing(from: &Path, to: &Path) -> std::io::Result<()> {
+fn rename_replacing(from: &Path, to: &Path) -> std::io::Result<()> {
     let mut attempts = 0;
     loop {
         match std::fs::rename(from, to) {
