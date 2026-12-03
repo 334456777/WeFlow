@@ -69,31 +69,47 @@ fn stamp(account: &Path) -> Stamp {
 /// 一个 `Hub` 的推送引擎。查找新消息要读取每个会话的最新消息，大账号上约需 0.1 秒，
 /// 所以监视的文件都没有变化时跳过查找。
 struct Watcher {
+    hub: ServiceHub,
     engine: PushEngine,
     generation: u64,
     account: Option<PathBuf>,
+    /// 读出了基线；还没读出来（账号没有配置好、读不了）时每一轮都再读。
+    ready: bool,
     stamp: Stamp,
     last_full: Instant,
 }
 
 impl Watcher {
-    /// 以 `hub` 中现有的内容为基线启动引擎；读不出基线时为 `None`。
-    fn start(hub: ServiceHub, generation: u64) -> Option<Self> {
-        let account = hub.account_dir().ok();
-        // 先记下文件的状态：读取基线期间发生的变化会在下一轮看到
-        let stamp = account.as_deref().map(stamp).unwrap_or_default();
-        let mut engine = PushEngine::new(hub);
-        engine.bootstrap().then(|| Self {
-            engine,
+    /// 启动引擎，以 `hub` 中现有的内容为基线。
+    fn start(hub: ServiceHub, generation: u64) -> Self {
+        let mut watcher = Self {
+            engine: PushEngine::new(hub.clone()),
+            hub,
             generation,
-            account,
-            stamp,
+            account: None,
+            ready: false,
+            stamp: Stamp::new(),
             last_full: Instant::now(),
-        })
+        };
+        watcher.read_baseline();
+        watcher
+    }
+
+    /// 读取基线。
+    fn read_baseline(&mut self) {
+        self.account = self.hub.account_dir().ok();
+        // 先记下文件的状态：读取基线期间发生的变化会在下一轮看到
+        self.stamp = self.account.as_deref().map(stamp).unwrap_or_default();
+        self.ready = self.engine.bootstrap();
+        self.last_full = Instant::now();
     }
 
     /// 一轮查找得到的事件：没有变化时为空。
     fn round(&mut self) -> Vec<serde_json::Value> {
+        if !self.ready {
+            self.read_baseline();
+            return Vec::new();
+        }
         if let Some(account) = &self.account {
             let now = stamp(account);
             if now == self.stamp && self.last_full.elapsed() < FULL_ROUND {
@@ -137,7 +153,7 @@ impl Push {
                         return;
                     }
                 }
-                // 还没有配置，或者读不了账号：下一轮再试
+                // 读不了配置文件：下一轮再试
                 if let Ok((current, generation)) = hub.hub_and_generation() {
                     match &mut watcher {
                         Some(w) if w.generation == generation => {
@@ -146,7 +162,7 @@ impl Push {
                             }
                         }
                         // 换了新的 `Hub`（另一个账号或密钥）：以它现在的内容为基线重新开始
-                        _ => watcher = Watcher::start(current, generation),
+                        _ => watcher = Some(Watcher::start(current, generation)),
                     }
                 }
                 std::thread::sleep(INTERVAL);

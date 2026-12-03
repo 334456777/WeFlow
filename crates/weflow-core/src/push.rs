@@ -9,11 +9,22 @@ use weflow_native::msg_row::MsgRow;
 
 use crate::chat_msg::{self, ChatMessage};
 use crate::config::keys::{self, Setting};
+use crate::error::{AppError, AppResult};
+use crate::insight::fill;
+use crate::locale::tr;
 use crate::message::xml::rx;
+use crate::read_failures::{or_absent, ReadFailures};
 use crate::services::ServiceHub;
 use crate::sync::MutexExt;
 
 mod inspect;
+mod pending;
+mod recent;
+#[cfg(test)]
+mod unreadable;
+
+use pending::{Pending, Visit};
+use recent::Recent;
 
 /// 去重记录（见过的、推送过的和刚撤回的消息）和重放缓冲区中的事件保留的时间。
 const RECENT_TTL: Duration = Duration::from_secs(10 * 60);
@@ -21,14 +32,49 @@ const RECENT_TTL: Duration = Duration::from_secs(10 * 60);
 const GROUP_NICKNAME_TTL: Duration = Duration::from_secs(5 * 60);
 /// 扫描撤回提示时往前看的秒数。
 const RECENT_REVOKE_SCAN_SECONDS: i64 = 150;
-/// 扫描撤回提示时直接查数据库，每个消息表最多读的条数。
+/// 扫描撤回提示时直接查数据库，每个消息表最多读的条数；范围超过 [`RECENT_REVOKE_SCAN_SECONDS`] 时按比例增加。
 const DIRECT_REVOKE_SCAN_LIMIT: usize = 20;
+/// 按比例增加之后，扫描撤回提示时每个消息表最多读的条数。
+const WIDEST_REVOKE_SCAN_LIMIT: usize = 1_000;
 
 /// 会话的基线：上一轮的最后时间和未读数。
 #[derive(Clone, Copy, Debug, Default)]
 struct Baseline {
     last_timestamp: i64,
     unread_count: i64,
+}
+
+/// 推送读取数据库的一步，各步的失败分别提示。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Step {
+    /// 会话列表。
+    Sessions,
+    /// 会话的新消息。
+    Messages,
+    /// 最近的撤回提示。
+    Revokes,
+    /// 被撤回的消息。
+    Original,
+}
+
+impl Step {
+    /// 这一步读不出来时的警告，`{message}` 是原因。
+    fn warning(self) -> &'static str {
+        match self {
+            Self::Sessions => tr(
+                "push: Reading the chat list failed; new messages are pushed once it can be read: {message}",
+                "推送：读取会话列表失败，读出来之后再推送新消息：{message}",
+            ),
+            Self::Messages | Self::Revokes => tr(
+                "push: Reading the messages of a chat failed; its new and recalled messages are pushed once they can be read: {message}",
+                "推送：读取会话的消息失败，读出来之后再推送其中的新消息和撤回：{message}",
+            ),
+            Self::Original => tr(
+                "push: Reading a recalled message failed; the recall is pushed without its text if it cannot be read within a minute: {message}",
+                "推送：读取被撤回的消息失败，一分钟内读不出来就推送没有原文的撤回：{message}",
+            ),
+        }
+    }
 }
 
 /// 查看一个会话的结果：读到的最新消息时间，以及是否要下一轮再查（未读数增加了，却没读到那么多新消息）。
@@ -138,6 +184,15 @@ fn is_revoke_session_summary(s: &Session) -> bool {
         || s.summary.trim().contains("尝试撤回此消息")
 }
 
+/// 扫描最近撤回提示的起始时间：现在、会话的最后时间和基线时间中最晚的，再往前 [`RECENT_REVOKE_SCAN_SECONDS`] 秒。
+fn recent_revoke_scan_since(session: &Session, previous: Option<&Baseline>) -> i64 {
+    let now = chrono::Utc::now().timestamp();
+    let anchor = now
+        .max(session.last_timestamp)
+        .max(previous.map_or(0, |p| p.last_timestamp));
+    (anchor - RECENT_REVOKE_SCAN_SECONDS).max(0)
+}
+
 /// 能标识 `m` 的各个 ID（服务器 ID、本地 ID 和 XML 中写的消息 ID），按 [`normalize_id_token`] 的写法。
 fn message_id_tokens(m: &ChatMessage) -> HashSet<String> {
     let mut tokens = HashSet::new();
@@ -187,14 +242,21 @@ fn session_type(session_id: &str) -> &'static str {
     }
 }
 
-/// 找出新消息和撤回的引擎：保存上一轮的会话和最近处理过的消息。
+/// 找出新消息和撤回的引擎：保存上一轮的会话、最近处理过的消息和没读出来的会话。
 pub struct PushEngine {
     hub: ServiceHub,
     baseline: HashMap<String, Baseline>,
-    recent: HashMap<String, Instant>,
-    seen: HashMap<String, Instant>,
-    recently_revoked: HashMap<String, Instant>,
+    /// 最近推送过的消息的键。
+    recent: Recent,
+    /// 最近读到过的消息的键。
+    seen: Recent,
+    /// 最近被撤回的消息的 ID。
+    recently_revoked: Recent,
     seen_primed: HashSet<String>,
+    /// 上一轮没读出来的会话。
+    pending: HashMap<String, Pending>,
+    /// 读不出来、警告过的。
+    failures: ReadFailures<Step>,
     group_nicknames: HashMap<String, (HashMap<String, String>, Instant)>,
     baseline_ready: bool,
 }
@@ -216,22 +278,18 @@ fn normalize_avatar(avatar: Option<String>) -> Option<String> {
         .filter(|a| !a.is_empty())
 }
 
-/// 删掉早于 [`RECENT_TTL`] 的条目；每轮做一次，[`PushEngine::is_fresh`] 本来就不看它们。
-fn prune(map: &mut HashMap<String, Instant>) {
-    let now = Instant::now();
-    map.retain(|_, t| now.duration_since(*t) <= RECENT_TTL);
-}
-
 impl PushEngine {
     /// `hub` 打开的账号的引擎，还没有见过任何会话。
     pub fn new(hub: ServiceHub) -> Self {
         Self {
             hub,
             baseline: HashMap::new(),
-            recent: HashMap::new(),
-            seen: HashMap::new(),
-            recently_revoked: HashMap::new(),
+            recent: Recent::default(),
+            seen: Recent::default(),
+            recently_revoked: Recent::default(),
             seen_primed: HashSet::new(),
+            pending: HashMap::new(),
+            failures: ReadFailures::default(),
             group_nicknames: HashMap::new(),
             baseline_ready: false,
         }
@@ -260,12 +318,35 @@ impl PushEngine {
         }
     }
 
-    /// 当前的会话列表；读不了时为 `None`。
-    fn sessions(&self) -> Option<Vec<Session>> {
-        self.hub
-            .chat_sessions_list()
-            .ok()
-            .map(|s| s.iter().map(Session::from_listed).collect())
+    /// 当前的会话列表；读不出来时为 `None`，给出警告（账号还没有配置好或没有会话表时不警告）。
+    fn sessions(&mut self) -> Option<Vec<Session>> {
+        match self.hub.chat_sessions_list() {
+            Ok(sessions) => {
+                self.failures.read(Step::Sessions, "");
+                Some(sessions.iter().map(Session::from_listed).collect())
+            }
+            Err(e) => {
+                if e.code != "config_error" && !e.missing {
+                    self.warn(Step::Sessions, "", &e);
+                }
+                None
+            }
+        }
+    }
+
+    /// 步骤 `step` 读不出会话 `session`（原因 `why`）时给出警告：同一个原因连续出现时只提示一次（[`ReadFailures`]）。
+    fn warn(&mut self, step: Step, session: &str, why: &AppError) {
+        if self.failures.failed(step, session, &why.message) {
+            let vars = [("message", why.message.clone())];
+            crate::output::warn(&fill(step.warning(), &vars));
+        }
+    }
+
+    /// 同 [`Self::warn`]，不推送的会话不警告。
+    fn warn_of_chat(&mut self, step: Step, session: &str, why: &AppError) {
+        if self.filter_allows(session) {
+            self.warn(step, session, why);
+        }
     }
 
     /// 以 `sessions` 为基线：每个会话取它的最后时间与上一次基线中较晚的；第一次出现、又没有最后时间的会话用现在的时间。
@@ -332,9 +413,14 @@ impl PushEngine {
     }
 
     /// 一轮检查，返回要广播的事件内容。`scan_message_backed` 时，摘要没变的会话也读最新消息。
+    ///
+    /// 读不出来的会话留到下一轮补上，别的会话照常推送。
     pub fn flush(&mut self, scan_message_backed: bool) -> Vec<Value> {
         let mut out = Vec::new();
         let Some(sessions) = self.sessions() else {
+            self.seen.keep_all();
+            self.recent.keep_all();
+            self.recently_revoked.keep_all();
             return out;
         };
         if !self.baseline_ready {
@@ -342,9 +428,9 @@ impl PushEngine {
             self.baseline_ready = true;
             return out;
         }
-        prune(&mut self.seen);
-        prune(&mut self.recent);
-        prune(&mut self.recently_revoked);
+        self.seen.prune();
+        self.recent.prune();
+        self.recently_revoked.prune();
         let previous = self.baseline.clone();
         let mut candidate_ids: HashSet<String> = HashSet::new();
         let candidates: Vec<&Session> = sessions
@@ -352,6 +438,7 @@ impl PushEngine {
             .filter(|s| {
                 let prev = previous.get(&s.username);
                 self.should_inspect(prev, s)
+                    || self.pending.contains_key(&s.username)
                     || (scan_message_backed && Self::should_scan_message_backed(prev, s))
             })
             .collect();
@@ -363,11 +450,19 @@ impl PushEngine {
                 .get(&s.username)
                 .or_else(|| self.baseline.get(&s.username))
                 .copied();
-            let decreased = prev.is_some_and(|p| s.unread_count < p.unread_count);
-            let changed = prev.is_some_and(|p| s.unread_count != p.unread_count);
-            let scan_revokes = decreased || (changed && is_revoke_session_summary(s));
-            let result = self.push_session_messages(s, prev.as_ref(), scan_revokes, &mut out);
-            self.update_inspected_baseline(s, previous.get(&s.username), &result);
+            let was = self.pending.remove(&s.username).unwrap_or_default();
+            let mut visit = Visit::new(s, prev.as_ref(), was);
+            match self.push_session_messages(s, prev.as_ref(), &mut visit, &mut out) {
+                Ok(result) => {
+                    self.update_inspected_baseline(s, previous.get(&s.username), &result);
+                }
+                // 基线不动，读出来之后从那里读起
+                Err(e) => {
+                    self.warn_of_chat(Step::Messages, &s.username, &e);
+                    visit.leave_messages(s);
+                }
+            }
+            self.leave(s, visit);
         }
         for s in &sessions {
             if s.username.is_empty() || candidate_ids.contains(&s.username) {
@@ -382,7 +477,20 @@ impl PushEngine {
                 },
             );
         }
+        let listed: HashSet<&str> = sessions.iter().map(|s| s.username.as_str()).collect();
+        self.pending.retain(|id, _| listed.contains(id.as_str()));
+        self.failures.retain(|id| listed.contains(id));
         out
+    }
+
+    /// 查看完会话 `s`，把 `visit` 没读出来的留到下一轮；留着的期间一直认得处理过的消息，补上时不重复推送。
+    fn leave(&mut self, s: &Session, visit: Visit) {
+        if let Some(left) = visit.left() {
+            self.pending.insert(s.username.clone(), left);
+            self.seen.keep(&s.username);
+            self.recent.keep(&s.username);
+            self.recently_revoked.keep(&s.username);
+        }
     }
 
     /// 查看过会话之后更新它的基线：要下一轮再查时保留上一次的基线，否则取上一次、当前和读到的最新时间中最晚的。
@@ -422,15 +530,6 @@ impl PushEngine {
         );
     }
 
-    fn remember(map: &mut HashMap<String, Instant>, key: &str) {
-        map.insert(key.to_string(), Instant::now());
-    }
-
-    /// `key` 是否在 [`RECENT_TTL`] 内记下过。
-    fn is_fresh(map: &HashMap<String, Instant>, key: &str) -> bool {
-        map.get(key).is_some_and(|t| t.elapsed() < RECENT_TTL)
-    }
-
     /// 推送了 `m` 之后，把会话的基线时间推进到它的时间。
     fn bump_baseline(&mut self, session_id: &str, m: &ChatMessage) {
         let key = session_id.trim();
@@ -449,63 +548,78 @@ impl PushEngine {
         }
     }
 
-    /// 扫描最近撤回提示的起始时间：现在、会话的最后时间和基线时间中最晚的，再往前 [`RECENT_REVOKE_SCAN_SECONDS`] 秒。
-    fn recent_revoke_scan_since(&self, session: &Session, previous: Option<&Baseline>) -> i64 {
-        let now = chrono::Utc::now().timestamp();
-        let anchor = now
-            .max(session.last_timestamp)
-            .max(previous.map_or(0, |p| p.last_timestamp));
-        (anchor - RECENT_REVOKE_SCAN_SECONDS).max(0)
-    }
-
     /// `session_id` 中在 `since` 及之后发出、符合 `condition`（对消息表 `m` 的 SQL 条件）的消息，
-    /// 每个消息表最多 `limit` 条，按聊天窗口的顺序从旧到新。
+    /// 每个消息表最多 `limit` 条，按聊天窗口的顺序从旧到新；账号没有要读的表或列时为空。
+    ///
+    /// # Errors
+    ///
+    /// 读不出来时返回数据库层的错误。
     fn messages_where(
         &self,
         session_id: &str,
         since: i64,
         condition: &str,
         limit: usize,
-    ) -> Vec<ChatMessage> {
-        let Ok(wcdb) = self.hub.open_wcdb_pub() else {
-            return Vec::new();
-        };
-        let Ok(mut rows) = wcdb.messages_where(session_id, since, condition, limit) else {
-            return Vec::new();
-        };
+    ) -> AppResult<Vec<ChatMessage>> {
+        let wcdb = self.hub.open_wcdb_pub()?;
+        let mut rows = or_absent(
+            wcdb.messages_where(session_id, since, condition, limit)
+                .map_err(AppError::from_native),
+        )?;
         rows.sort_by(MsgRow::oldest_first);
-        chat_msg::map_msg_rows(rows, session_id, &self.hub.my_wxid_pub())
+        Ok(chat_msg::map_msg_rows(
+            rows,
+            session_id,
+            &self.hub.my_wxid_pub(),
+        ))
     }
 
-    /// `since` 之后的撤回提示，每个消息表最多 [`DIRECT_REVOKE_SCAN_LIMIT`] 条。
-    fn recent_revoke_messages(&self, session_id: &str, since: i64) -> Vec<ChatMessage> {
+    /// `since` 之后的撤回提示，每个消息表最多 [`DIRECT_REVOKE_SCAN_LIMIT`] 条，范围更大时更多。
+    ///
+    /// # Errors
+    ///
+    /// 同 [`Self::messages_where`]。
+    fn recent_revoke_messages(&self, session_id: &str, since: i64) -> AppResult<Vec<ChatMessage>> {
+        let span = chrono::Utc::now().timestamp() - since;
+        let spans = usize::try_from(span / RECENT_REVOKE_SCAN_SECONDS).unwrap_or(0);
+        let limit = DIRECT_REVOKE_SCAN_LIMIT
+            .saturating_mul(spans)
+            .clamp(DIRECT_REVOKE_SCAN_LIMIT, WIDEST_REVOKE_SCAN_LIMIT);
         let mut msgs = self.messages_where(
             session_id,
             since,
             "m.local_type IN (10000, 10002) OR m.message_content LIKE '%撤回%' \
              OR m.message_content LIKE '%revokemsg%' OR m.message_content LIKE '%<replacemsg%' \
              OR m.compress_content LIKE '%撤回%' OR m.compress_content LIKE '%revokemsg%'",
-            DIRECT_REVOKE_SCAN_LIMIT,
-        );
+            limit,
+        )?;
         msgs.retain(is_revoke_system_message);
-        msgs
+        Ok(msgs)
     }
 
     /// `since` 之后的消息，每个消息表最多 [`DIRECT_REVOKE_SCAN_LIMIT`] 的 4 倍条，用来找被撤回的消息。
-    fn recent_context_messages(&self, session_id: &str, since: i64) -> Vec<ChatMessage> {
+    ///
+    /// # Errors
+    ///
+    /// 同 [`Self::messages_where`]。
+    fn recent_context_messages(&self, session_id: &str, since: i64) -> AppResult<Vec<ChatMessage>> {
         self.messages_where(session_id, since, "1", DIRECT_REVOKE_SCAN_LIMIT * 4)
     }
 
     /// 在数据库中按服务器 ID 查找被撤回的消息，不包括撤回提示 `revoke` 本身和其他系统消息。
+    ///
+    /// # Errors
+    ///
+    /// 同 [`Self::messages_where`]。
     fn find_by_server_id_direct(
         &self,
         session_id: &str,
         revoke: &ChatMessage,
         server_id: &str,
-    ) -> Option<ChatMessage> {
+    ) -> AppResult<Option<ChatMessage>> {
         let id = normalize_id_token(server_id);
         if id.is_empty() {
-            return None;
+            return Ok(None);
         }
         let pred = if id.chars().all(|c| c.is_ascii_digit()) {
             format!("(m.server_id = {id} OR CAST(m.server_id AS TEXT) = '{id}')")
@@ -517,14 +631,13 @@ impl PushEngine {
         } else {
             String::new()
         };
-        self.messages_where(
+        let found = self.messages_where(
             session_id,
             0,
             &format!("{pred} {local_filter} AND m.local_type NOT IN (10000, 10002)"),
             1,
-        )
-        .into_iter()
-        .find(|m| !is_revoke_system_message(m))
+        )?;
+        Ok(found.into_iter().find(|m| !is_revoke_system_message(m)))
     }
 
     /// 在 `messages` 中找撤回提示 `revoke` 撤回的消息，即 ID 为 `revoked_id` 的那一条。
@@ -547,27 +660,31 @@ impl PushEngine {
 
     /// 找撤回提示 `revoke` 撤回的、ID 为 `revoked_id` 的原消息：先在 `fetched` 中找，再在数据库中找，
     /// 最后在提示之前 5 分钟内的消息中找。
+    ///
+    /// # Errors
+    ///
+    /// 同 [`Self::messages_where`]。
     fn find_revoked_original(
-        &self,
+        &mut self,
         session_id: &str,
         revoke: &ChatMessage,
         fetched: &[ChatMessage],
         revoked_id: &str,
-    ) -> Option<ChatMessage> {
+    ) -> AppResult<Option<ChatMessage>> {
         if let Some(m) = Self::find_revoked_in(fetched, revoke, revoked_id) {
-            return Some(m.clone());
+            return Ok(Some(m.clone()));
         }
         if revoke.create_time <= 0 {
-            return None;
+            return Ok(None);
         }
-        if let Some(m) = self.find_by_server_id_direct(session_id, revoke, revoked_id) {
-            return Some(m);
+        let mut found = self.find_by_server_id_direct(session_id, revoke, revoked_id)?;
+        if found.is_none() {
+            let since = (revoke.create_time - 5 * 60).max(0);
+            let lookup = self.recent_context_messages(session_id, since)?;
+            found = Self::find_revoked_in(&lookup, revoke, revoked_id).cloned();
         }
-        let lookup = self.recent_context_messages(session_id, (revoke.create_time - 5 * 60).max(0));
-        if lookup.is_empty() {
-            return None;
-        }
-        Self::find_revoked_in(&lookup, revoke, revoked_id).cloned()
+        self.failures.read(Step::Original, session_id);
+        Ok(found)
     }
 
     /// `m` 是否是最近被撤回的消息（它的某个 ID 记在 `recently_revoked` 中）。
@@ -578,7 +695,7 @@ impl PushEngine {
         }
         message_id_tokens(m)
             .iter()
-            .any(|t| Self::is_fresh(&self.recently_revoked, &format!("{prefix}\u{0}{t}")))
+            .any(|t| self.recently_revoked.has(prefix, t))
     }
 
     /// 记下一次撤回涉及的 ID（原消息的、提示中写的和提示自己的服务器 ID），之后读到原消息时不再当新消息推送。
@@ -610,19 +727,25 @@ impl PushEngine {
         add(&revoke.server_id_raw);
         add(&revoke.server_id.to_string());
         for t in tokens {
-            self.recently_revoked
-                .insert(format!("{prefix}\u{0}{t}"), Instant::now());
+            self.recently_revoked.remember(prefix, &t);
         }
     }
 
     /// 群 `chatroom_id` 中可信的群昵称，缓存 [`GROUP_NICKNAME_TTL`]。
+    /// 读不出来时为空，也不缓存：推送照发，发送者用联系人的名称。
     fn group_nicknames_for(&mut self, chatroom_id: &str) -> HashMap<String, String> {
         if let Some((n, at)) = self.group_nicknames.get(chatroom_id) {
             if at.elapsed() < GROUP_NICKNAME_TTL {
                 return n.clone();
             }
         }
-        let nicks = self.hub.group_nicknames_pub(chatroom_id);
+        let read = self.hub.open_wcdb_pub().and_then(|wcdb| {
+            let nicknames = wcdb.group_nicknames(chatroom_id);
+            or_absent(nicknames.map_err(AppError::from_native))
+        });
+        let Ok(nicks) = read else {
+            return HashMap::new();
+        };
         let trusted = crate::export_msg::names::build_trusted_group_nicknames(nicks);
         self.group_nicknames
             .insert(chatroom_id.to_string(), (trusted.clone(), Instant::now()));
@@ -752,21 +875,33 @@ impl PushEngine {
     }
 
     /// 撤回提示 `m` 的推送事件，内容写明被撤回消息的 ID 和文字，提示里没有这个 ID 时只说有消息被撤回；
-    /// 账号自己撤回的不推送（`None`）。
+    /// 账号自己撤回的不推送（`None`）。被撤回的消息读不出来时也先不推送，提示留到之后（[`Visit::wait_for_original`]）。
     fn build_revoke_payload(
         &mut self,
         session: &Session,
         m: &ChatMessage,
         fetched: &[ChatMessage],
+        visit: &mut Visit,
     ) -> Option<Value> {
         let session_id = session.username.trim().to_string();
         if session_id.is_empty() || m.message_key.trim().is_empty() || is_self_revoke(m) {
             return None;
         }
         let revoked_id = extract_revoked_message_id(m);
-        let original = revoked_id
-            .as_deref()
-            .and_then(|id| self.find_revoked_original(&session_id, m, fetched, id));
+        let found = match &revoked_id {
+            Some(id) => self.find_revoked_original(&session_id, m, fetched, id),
+            None => Ok(None),
+        };
+        let original = match found {
+            Ok(original) => original,
+            Err(e) => {
+                self.warn_of_chat(Step::Original, &session_id, &e);
+                if visit.wait_for_original(m.create_time) {
+                    return None;
+                }
+                None
+            }
+        };
         // 提示里没有被撤回消息的 ID 时，只说有消息被撤回，不带 rawid 和内容（#1358）
         let raw_id = original
             .as_ref()
@@ -1200,21 +1335,6 @@ mod tests {
         assert_eq!(message_display_content(&m[0]).as_deref(), Some("[图片]"));
         assert_eq!(message_display_content(&m[1]).as_deref(), Some("T"));
         assert_eq!(message_display_content(&m[2]).as_deref(), Some("hi"));
-    }
-
-    #[test]
-    fn remembered_keys_expire_before_the_pass_prunes_them() {
-        let mut map = HashMap::new();
-        PushEngine::remember(&mut map, "new");
-        assert!(PushEngine::is_fresh(&map, "new"));
-        assert!(!PushEngine::is_fresh(&map, "missing"));
-        // 刚开机时可能还没有那么早的 `Instant`
-        if let Some(old) = Instant::now().checked_sub(RECENT_TTL + Duration::from_secs(1)) {
-            map.insert("old".into(), old);
-            assert!(!PushEngine::is_fresh(&map, "old"));
-            prune(&mut map);
-            assert_eq!(map.keys().collect::<Vec<_>>(), ["new"]);
-        }
     }
 
     #[test]
@@ -1933,10 +2053,10 @@ mod tests {
                 ("message.new", "你撤回了一条消息吗"),
             ]
         );
+        let revoked = engine.recently_revoked.keys();
         assert!(
-            engine.recently_revoked.is_empty(),
-            "no message is taken as revoked: {:?}",
-            engine.recently_revoked.keys().collect::<Vec<_>>()
+            revoked.is_empty(),
+            "no message is taken as revoked: {revoked:?}"
         );
     }
 
@@ -1971,7 +2091,7 @@ mod tests {
     fn a_revoke_notice_without_an_id_names_no_message() {
         let root = TestDir::new("weflow-push-revoke-no-id");
         let earlier = MsgSpec::text(1, PEER, 100, "明天几点出发？");
-        let earlier_key = format!("{PEER}\u{0}{}", earlier.server_id);
+        let earlier_id = earlier.server_id.to_string();
         let notice = MsgSpec::text(
             2,
             PEER,
@@ -1983,10 +2103,10 @@ mod tests {
         let pushed = engine.flush(false);
         assert_eq!(events(&pushed), [("message.revoke", "对方撤回了一条消息")]);
         assert!(pushed[0].get("rawid").is_none(), "{}", pushed[0]);
+        let revoked = engine.recently_revoked.keys();
         assert!(
-            !engine.recently_revoked.contains_key(&earlier_key),
-            "the earlier message is not taken as revoked: {:?}",
-            engine.recently_revoked.keys().collect::<Vec<_>>()
+            !revoked.contains(&(PEER, earlier_id.as_str())),
+            "the earlier message is not taken as revoked: {revoked:?}"
         );
     }
 
@@ -2097,6 +2217,7 @@ mod tests {
         );
         let ids: Vec<i64> = engine
             .messages_where(PEER, 0, "1", 10)
+            .unwrap()
             .iter()
             .map(|m| m.local_id)
             .collect();

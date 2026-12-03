@@ -580,6 +580,31 @@ impl Fixture {
         self.account_dir.join("db_storage")
     }
 
+    /// 弄坏 `rel` 处数据库里 `damaged` 选中的页（从 1 数起），其余的页照样读得出来；返回原来的内容，
+    /// 用 [`overwrite`](Self::overwrite) 写回去就恢复。
+    pub fn damage(&self, rel: &str, damaged: impl Fn(usize) -> bool) -> Vec<u8> {
+        let whole = std::fs::read(self.db_storage().join(rel)).unwrap();
+        let mut bytes = whole.clone();
+        for (i, page) in bytes.chunks_mut(crate::sqlcipher::PAGE_SIZE).enumerate() {
+            if damaged(i + 1) {
+                page[100] ^= 0xff;
+            }
+        }
+        self.overwrite(rel, &bytes);
+        whole
+    }
+
+    /// 把 `rel` 处数据库文件的内容改成 `bytes`，修改时间一定与之前不同：已经打开它的账号按大小和修改时间判断它变没变，
+    /// 文件系统的时间却可能几毫秒才走一格。
+    pub fn overwrite(&self, rel: &str, bytes: &[u8]) {
+        let path = self.db_storage().join(rel);
+        let before = std::fs::metadata(&path).unwrap().modified().unwrap();
+        std::fs::write(&path, bytes).unwrap();
+        let file = std::fs::File::options().write(true).open(&path).unwrap();
+        file.set_modified(before + std::time::Duration::from_secs(1))
+            .unwrap();
+    }
+
     fn write(&self, rel: &str, plain: Vec<u8>) {
         let encrypted = self.with_cipher(rel, |cipher| encrypt_db(&plain, cipher));
         std::fs::write(self.db_storage().join(rel), encrypted).unwrap();
