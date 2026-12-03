@@ -14,7 +14,7 @@ use rusqlite::types::ValueRef;
 use rusqlite::Connection;
 use serde_json::{json, Map, Value};
 
-use crate::cipher_vfs::{self, CipherFile};
+use crate::cipher_vfs::{self, CipherFile, Failing};
 use crate::sqlcipher;
 
 /// 每个连接的 SQLite 页缓存（KiB）：保留查询运行期间会再次读取的页，如 B 树的内部页。无论缓存多大，
@@ -24,7 +24,7 @@ const PAGE_CACHE_KIB: i64 = 16 * 1024;
 const HEAP_SOFT_LIMIT: i64 = 1024 * 1024 * 1024;
 /// 同时保持打开的快照数（最近最少使用的先关闭）。
 const MAX_SNAPSHOTS: usize = 32;
-/// 微信在查询期间不断改动文件时，一次查询最多运行的次数，含第一次。
+/// 读取失败（微信在查询期间改动了文件，或者文件坏了）时，一次查询最多运行的次数，含第一次。
 const STALE_RETRIES: usize = 4;
 
 /// 快照的一个连接，以及它的页缓存大小是否已经设置。
@@ -247,7 +247,8 @@ impl Account {
     ///
     /// # Errors
     ///
-    /// 快照无法打开、`f` 返回错误，或者文件在 `STALE_RETRIES` 次运行中一直在变化时返回错误。
+    /// 快照无法打开，或者 `f` 返回错误。`STALE_RETRIES` 次运行都因快照过期而失败时，文件没有变的报告它损坏了，
+    /// 或者系统读不出来的原因；其余的报告它一直在变化。
     pub fn with_db<T>(
         &self,
         path: &Path,
@@ -266,6 +267,8 @@ impl Account {
         mut read: impl FnMut(&CipherFile, P) -> Result<T>,
     ) -> Result<T> {
         let mut attempt = 0;
+        // 前面的一次失败：文件从那时起一直没有变的话，失败就不是改写造成的（#1631）
+        let mut failing: Option<Failing> = None;
         loop {
             let (conn, file) = self.snapshot(path)?;
             let result = {
@@ -291,12 +294,19 @@ impl Account {
                     self.stale_reruns
                         .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     attempt += 1;
+                    let lasting = failing.as_ref().is_some_and(|f| f.lasts(&file));
                     if attempt >= STALE_RETRIES {
-                        let why = file.read_error().unwrap_or_else(|| e.to_string());
-                        return Err(e.context(format!(
-                            "{} kept changing while it was being read: {why}",
-                            path.display()
-                        )));
+                        let unchanging = file.unchanging_failure().filter(|_| lasting);
+                        let why = unchanging.unwrap_or_else(|| {
+                            let last = file.read_error().unwrap_or_else(|| e.to_string());
+                            let path = path.display();
+                            format!("{path} kept changing while it was being read: {last}")
+                        });
+                        return Err(e.context(why));
+                    }
+                    // 第一次失败可能只是因为快照是以前打开的，所以第二次失败时还可以重新取
+                    if !lasting {
+                        failing = (attempt <= 2).then(|| file.failing());
                     }
                 }
                 Err(e) => {

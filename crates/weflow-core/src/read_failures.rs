@@ -120,6 +120,23 @@ mod tests {
         assert!(!failures.failed("messages", "c", &page("message_1.db", 12)));
     }
 
+    /// 一个库有多页损坏时，不论界面是哪种语言，都算同一个原因（#1631）。
+    #[test]
+    fn a_damaged_database_is_one_reason_in_either_language() {
+        let english = |n: u32| {
+            format!(
+                "db/a.db is damaged or incomplete: HMAC check failed for page {n}: \
+                 wrong key, or the page is corrupt: disk I/O error"
+            )
+        };
+        let chinese = |n: u32| crate::messages_zh::translate(&english(n)).unwrap();
+        let mut failures = ReadFailures::default();
+        assert!(failures.failed("messages", "a", &english(7)));
+        assert!(!failures.failed("messages", "b", &english(12)));
+        assert!(failures.failed("messages", "c", &chinese(7)));
+        assert!(!failures.failed("messages", "d", &chinese(12)));
+    }
+
     /// 一遍读完，每个原因只在上一遍没有时提示一次，不论这一遍是哪几个会话、按什么顺序；别的步骤不受影响。
     #[test]
     fn a_pass_tells_the_reasons_the_last_one_did_not_have() {

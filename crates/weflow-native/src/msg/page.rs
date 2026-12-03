@@ -28,24 +28,14 @@ pub(super) enum OffsetPosition {
 impl Account {
     /// [`newest_rows`](Self::newest_rows) 对一张表的 SQL：先是有 `sort_seq` 的最新 `want`（`?1`）行，
     /// `floor` 为真时只取 `?2` 及之后的；再是没有 `sort_seq` 的最新 `want` 行。
-    /// 读取连接了发送者的 [`MsgRow`] 各列，给出 `columns` 时只读这些列。
-    fn newest_sql(t: &MsgTable, columns: Option<&str>, floor: bool) -> String {
+    fn newest_sql(t: &MsgTable, floor: bool) -> String {
         let order = format!("order by m.sort_seq desc, {TIME_SQL} desc, m.local_id desc limit ?1");
         let floor = if floor { "m.sort_seq >= ?2 and " } else { "" };
         let indexed = format!("where {floor}m.sort_seq <> 0 {order}");
         // 没有 sort_seq 的行按发送时间排序（见 [`MsgPos`]），在 sort_seq 索引里不在自己的位置，所以另外读取
         let unsequenced =
             format!("where {UNSEQUENCED_SQL} order by {TIME_SQL} desc, m.local_id desc limit ?1");
-        match columns {
-            None => Self::select_both_sql(t, &indexed, &unsequenced),
-            Some(columns) => {
-                let table = &t.table;
-                format!(
-                    "select * from (select {columns} from \"{table}\" m {indexed}) \
-                     union all select * from (select {columns} from \"{table}\" m {unsequenced})"
-                )
-            }
-        }
+        Self::select_both_sql(t, &indexed, &unsequenced)
     }
 
     /// 跳过 `offset` 条消息的一页从哪里开始：它跳过的最后一条消息的位置。
@@ -184,7 +174,7 @@ impl Account {
             } else {
                 None
             };
-            let sql = Self::newest_sql(t, None, floor.is_some());
+            let sql = Self::newest_sql(t, floor.is_some());
             rows.extend(match floor {
                 Some(floor) => self.read_rows(t, &sql, &[&want, &floor])?,
                 None => self.read_rows(t, &sql, &[&want])?,

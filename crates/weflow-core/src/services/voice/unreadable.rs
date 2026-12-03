@@ -121,7 +121,11 @@ fn voices_none_of_which_can_be_read_are_an_error() {
     let whole = world.fixture.damage(MEDIA, |page| page > 1);
     let why = world.prepare(&[1, 2]).unwrap_err();
     assert_eq!(why.code, "native_error", "{why}");
-    assert!(why.message.contains("HMAC check failed"), "{why}");
+    assert!(
+        why.message
+            .contains("media_0.db is damaged or incomplete: HMAC check failed"),
+        "{why}"
+    );
     assert!(captured::take().is_empty());
 
     world.cache(&format!("{BOB}_{}_5.wav", T0 + 5));
@@ -160,7 +164,7 @@ fn voices_that_cannot_be_decoded_or_saved_are_warned_of() {
     assert!(why.message.contains("failed to write"), "{why}");
 }
 
-/// 账号没有媒体库、没有语音的表或列时按没有语音处理，不警告。
+/// 账号没有媒体库、没有语音的表或列时按没有语音处理，不警告；后面的媒体库里有的照样准备（#1640）。
 #[test]
 fn an_account_without_voices_has_none_to_prepare() {
     let world = World::new("absent", vec![]);
@@ -174,6 +178,8 @@ fn an_account_without_voices_has_none_to_prepare() {
         world.fixture.db_from(MEDIA, sql);
         assert_eq!(world.prepare(&[1]).unwrap(), 0, "{sql}");
     }
+    world.fixture.media_db(1, &[voice(1, tone())]);
+    assert_eq!(world.prepare(&[1]).unwrap(), 1);
     assert!(captured::take().is_empty());
 }
 
