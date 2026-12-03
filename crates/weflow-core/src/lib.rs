@@ -39,6 +39,7 @@ pub mod percent;
 pub mod private_files;
 pub mod process;
 pub mod push;
+mod read_failures;
 pub mod reads;
 pub mod render;
 pub mod serve_files;

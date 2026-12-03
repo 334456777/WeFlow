@@ -109,7 +109,42 @@ pub fn event(event: Value) {
 
 /// 在 stderr 上输出一条警告：给人看时为 `warning: <message>`，处理办法写在后面几行；带 `--json` 时为 `warning` 事件。
 pub fn warn(message: &str) {
+    #[cfg(test)]
+    if captured::keep(message) {
+        return;
+    }
     event(serde_json::json!({ "type": "warning", "message": message }));
+}
+
+/// 单元测试读自己线程上的警告。
+#[cfg(test)]
+pub(crate) mod captured {
+    use std::cell::RefCell;
+
+    thread_local! {
+        static WARNINGS: RefCell<Option<Vec<String>>> = const { RefCell::new(None) };
+    }
+
+    /// 从现在起留下这个线程上的警告，不再输出，供 [`take`] 取走。
+    pub(crate) fn start() {
+        WARNINGS.with_borrow_mut(|w| *w = Some(Vec::new()));
+    }
+
+    /// 取走 [`start`] 或上一次取走之后的警告。
+    pub(crate) fn take() -> Vec<String> {
+        WARNINGS.with_borrow_mut(|w| w.as_mut().map(std::mem::take).unwrap_or_default())
+    }
+
+    /// 正在留下警告时留下 `message`，返回是否留下了。
+    pub(super) fn keep(message: &str) -> bool {
+        WARNINGS.with_borrow_mut(|w| match w {
+            Some(kept) => {
+                kept.push(message.to_string());
+                true
+            }
+            None => false,
+        })
+    }
 }
 
 /// 给人看的 `event` 文字；以其他方式表达的事件（进行中的行、结果）为空。

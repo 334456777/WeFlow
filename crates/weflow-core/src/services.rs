@@ -24,7 +24,7 @@ mod identity;
 mod image;
 mod insight;
 pub use image::{ImageBatch, ImagePayload, ImageResult, ImageVariant};
-pub use insight::Trigger as InsightTrigger;
+pub use insight::{InsightFailure, Trigger as InsightTrigger};
 mod key;
 mod media;
 mod reports;

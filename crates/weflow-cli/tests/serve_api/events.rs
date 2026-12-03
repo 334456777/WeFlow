@@ -566,3 +566,48 @@ fn new_messages_are_pushed_as_events() {
         401
     );
 }
+
+/// 推送开始时读不出会话列表：警告一次，不随每秒的重试重复；读出来之后以那时的内容为基线，之后的新消息照常推送。
+#[test]
+fn a_push_baseline_that_cannot_be_read_is_warned_of_once_and_read_later() {
+    use std::time::{Duration, Instant};
+    let root = temp_root("push-unread");
+    let (home, fixture) = account(&root);
+    fixture.damage("session/session.db", |page| page > 1);
+    let server = start(&home, &["--api-token", TOKEN]);
+    let mut events = EventStream::open(&server, &[]);
+    assert!(events.wait_for("event: ready", WAIT), "{}", events.text);
+    let warned = || -> Vec<String> {
+        let lines = server.stderr.lock().unwrap();
+        lines
+            .iter()
+            .filter(|line| line.contains("push: Reading the chat list failed"))
+            .cloned()
+            .collect()
+    };
+    let deadline = Instant::now() + Duration::from_secs(WAIT);
+    while warned().is_empty() {
+        assert!(Instant::now() < deadline, "no warning");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    // 引擎每秒重试一次
+    events.wait_for("not in the stream", 4);
+    assert_eq!(warned().len(), 1, "{:?}", warned());
+
+    // 改写会话库就恢复了它；基线读出来之前写入的消息不推送，所以几秒内没有推送出来就再写一条更新的
+    let deadline = Instant::now() + Duration::from_secs(2 * WAIT);
+    let mut probes = 0;
+    loop {
+        probes += 1;
+        write_push_account(&fixture, probes, false);
+        if events.wait_for(&probe(probes), 5) {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "none of {probes} probes was pushed: {}",
+            events.text
+        );
+    }
+    assert_eq!(warned().len(), 1, "{:?}", warned());
+}

@@ -71,15 +71,7 @@ fn hub_for(
 
 /// 弄坏 `rel` 处数据库除第一页以外的每一页：表结构读得出来，表里的内容读不出来。
 pub fn damage(f: &Fixture, rel: &str) {
-    let path = f.db_storage().join(rel);
-    let mut bytes = std::fs::read(&path).unwrap();
-    for page in bytes
-        .chunks_mut(weflow_native::sqlcipher::PAGE_SIZE)
-        .skip(1)
-    {
-        page[100] ^= 0xff;
-    }
-    std::fs::write(&path, bytes).unwrap();
+    f.damage(rel, |page| page > 1);
 }
 
 /// 连到 `account_dir` 中账号的 hub，`wxid` 是账号目录的名字，输出放在 `root` 下。

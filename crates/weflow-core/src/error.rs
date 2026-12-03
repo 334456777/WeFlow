@@ -33,6 +33,9 @@ pub struct AppErrorInner {
     pub exit_code: i32,
     /// 某些错误码附带的信息，同 [`ErrorPayload::details`]。
     pub details: Option<Value>,
+    /// 是不是因为账号里没有要读的数据（[`is_missing`](weflow_native::anomaly::is_missing)），
+    /// 由 [`AppError::from_native`] 判断；回答中不带。
+    pub missing: bool,
 }
 
 /// 每个服务调用的错误。
@@ -69,6 +72,7 @@ impl AppError {
             message: crate::locale::localize(message.into()),
             exit_code,
             details: None,
+            missing: false,
         }))
     }
 
@@ -100,7 +104,9 @@ impl AppError {
 
     /// 数据库层的错误（[`native`](Self::native)），说明中带有每一层上下文和最底层的错误。
     pub fn from_native(err: anyhow::Error) -> Self {
-        Self::native(format!("{err:#}"))
+        let mut error = Self::native(format!("{err:#}"));
+        error.missing = weflow_native::anomaly::is_missing(&err);
+        error
     }
 
     /// 加上 `details` 的这个错误（见 [`AppErrorInner::details`]）。
@@ -201,6 +207,9 @@ mod tests {
         let err = AppError::from_native(anyhow::anyhow!("disk I/O error").context("while reading"));
         assert_eq!((err.code.as_str(), err.exit_code), ("native_error", 4));
         assert_eq!(err.message, "while reading: disk I/O error");
+        assert!(!err.missing);
+        let absent = anyhow::anyhow!("no such table: SnsTimeLine").context("while reading");
+        assert!(AppError::from_native(absent).missing);
     }
 
     #[test]
