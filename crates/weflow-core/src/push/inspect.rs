@@ -21,6 +21,12 @@ const NEW_SESSION_READ: usize = 200;
 /// 没有基线的会话最多推送的条数：对方发的最新消息，条数与未读数相同。
 const NEW_SESSION_PUSH_LIMIT: i64 = 100;
 
+/// 有基线的会话读新消息的起点：基线时间 `baseline` 往前 [`LOOKBACK_SECONDS`]。
+pub(super) fn read_since(baseline: i64) -> i64 {
+    // 消息游标的起点是 32 位的
+    (baseline.max(0) - LOOKBACK_SECONDS).clamp(0, i64::from(i32::MAX))
+}
+
 /// 查看会话时它所处的阶段，决定与基线同一秒的消息怎样处理。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Stage {
@@ -68,11 +74,6 @@ impl Inspection {
         }
     }
 
-    /// 有基线时读新消息的起点：基线时间往前 [`LOOKBACK_SECONDS`]。
-    fn since(&self) -> i64 {
-        (self.prev_ts - LOOKBACK_SECONDS).max(0)
-    }
-
     /// 没有基线时要推送的消息的键：`fetched` 中对方发的最新几条，条数与未读数（`arrived`）相同，
     /// 最多 [`NEW_SESSION_PUSH_LIMIT`] 条；有基线时为空。
     fn unread_keys<'m>(&self, fetched: &'m [ChatMessage]) -> HashSet<&'m str> {
@@ -117,8 +118,6 @@ enum Pick {
     Candidate,
     /// 与基线同一秒的对方消息，在未读数的配额内推送。
     SameSecond,
-    /// 不推送，记为见过。
-    Seen,
     /// 不推送。
     Skip,
 }
@@ -251,7 +250,7 @@ impl PushEngine {
         })
     }
 
-    /// 这一轮读的消息：有基线时读 [`Inspection::since`] 之后的，没有基线时读最新的 [`NEW_SESSION_READ`] 条；
+    /// 这一轮读的消息：有基线时读 [`read_since`] 之后的，没有基线时读最新的 [`NEW_SESSION_READ`] 条；
     /// 账号没有要读的表或列时为空。
     ///
     /// # Errors
@@ -267,14 +266,17 @@ impl PushEngine {
             // 所以未读的就是对方发的最新几条（#1229）
             self.hub.chat_latest_messages(session_id, NEW_SESSION_READ)
         } else {
-            self.hub
-                .chat_new_messages(session_id, inspection.since(), NEW_MESSAGES_READ)
+            self.hub.chat_new_messages(
+                session_id,
+                read_since(inspection.prev_ts),
+                NEW_MESSAGES_READ,
+            )
         })
     }
 
-    /// 挑出 `session` 的 `fetched` 中要推送的消息，同时记下不推送、以后也不用再看的消息（[`Pick::Seen`]）。
+    /// 挑出 `session` 的 `fetched` 中要推送的消息。
     fn pick<'m>(
-        &mut self,
+        &self,
         session: &Session,
         inspection: &Inspection,
         fetched: &'m [ChatMessage],
@@ -287,7 +289,6 @@ impl PushEngine {
                 continue;
             }
             if inspection.stage == Stage::New && !unread_keys.contains(key) {
-                self.seen.remember(&session.username, key);
                 continue;
             }
             if m.is_send != 1 && inspection.counts_as_incoming(m.create_time) {
@@ -296,14 +297,14 @@ impl PushEngine {
             match self.classify(session, inspection, m, key) {
                 Pick::Candidate => picked.candidates.push(m),
                 Pick::SameSecond => picked.same_second.push(m),
-                Pick::Seen => self.seen.remember(&session.username, key),
                 Pick::Skip => {}
             }
         }
         picked
     }
 
-    /// 按消息的时间、是否见过（`seen`）和是否推送过（`recent`）决定怎样处理 `session` 中键为 `key` 的消息 `m`。
+    /// 按消息的时间、是否见过（`seen`）和这次撤回是否推送过（`pushed_revokes`）决定怎样处理 `session` 中键为 `key`
+    /// 的消息 `m`。
     fn classify(
         &self,
         session: &Session,
@@ -311,33 +312,23 @@ impl PushEngine {
         m: &ChatMessage,
         key: &str,
     ) -> Pick {
-        let seen = self.seen.has(&session.username, key);
-        let recent = self.recent.has(&session.username, key);
-        let revoke = is_revoke_system_message(m);
+        // 时间也相同才是同一条：消息表重建之后，本地 ID 从头编起
+        let seen = self.seen.time_of(&session.username, key) == Some(m.create_time);
         let unprimed = inspection.stage == Stage::Unprimed;
-        if unprimed && m.create_time < inspection.prev_ts {
-            return if revoke && !recent {
-                Pick::Candidate
-            } else {
-                Pick::Seen
-            };
-        }
-        if seen || recent {
-            return if seen && !recent && revoke {
-                Pick::Candidate
-            } else {
+        let before = unprimed && m.create_time < inspection.prev_ts;
+        if is_revoke_system_message(m) {
+            let pushed = self.pushed_revokes.time_of(&session.username, key);
+            return if pushed.is_some() || (m.is_send == 1 && !seen && !before) {
                 Pick::Skip
+            } else {
+                Pick::Candidate
             };
         }
-        if m.is_send == 1 {
+        if seen || before || m.is_send == 1 {
             return Pick::Skip;
         }
         if unprimed && m.create_time == inspection.prev_ts {
-            return if revoke {
-                Pick::Candidate
-            } else {
-                Pick::SameSecond
-            };
+            return Pick::SameSecond;
         }
         Pick::Candidate
     }
@@ -359,13 +350,10 @@ impl PushEngine {
                 continue;
             }
             let revoke = is_revoke_system_message(m);
-            if !revoke && suppressed.contains(&key) {
-                self.recent.remember(&session.username, &key);
-                continue;
-            }
-            if !revoke && self.is_recently_revoked_original(&session.username, m) {
-                self.recent.remember(&session.username, &key);
-                self.seen.remember(&session.username, &key);
+            if !revoke
+                && (suppressed.contains(&key)
+                    || self.is_recently_revoked_original(&session.username, m))
+            {
                 continue;
             }
             let payload = if revoke {
@@ -378,7 +366,7 @@ impl PushEngine {
         }
     }
 
-    /// 会话过滤（[`Self::filter_allows`]）允许时推送消息 `m` 的事件 `payload`：放进 `out`，记下推送过 `m`，
+    /// 会话过滤（[`Self::filter_allows`]）允许时推送消息 `m` 的事件 `payload`：放进 `out`，`m` 是撤回提示时记下推送过，
     /// 把会话 `session_id` 的基线推进到它的时间。返回是否推送了。
     fn emit(
         &mut self,
@@ -391,17 +379,20 @@ impl PushEngine {
             return false;
         }
         out.push(payload);
-        self.recent.remember(session_id, m.message_key.trim());
+        if is_revoke_system_message(m) {
+            self.pushed_revokes
+                .remember(session_id, m.message_key.trim(), m.create_time);
+        }
         self.bump_baseline(session_id, m);
         true
     }
 
-    /// 记下 `fetched` 中的消息都见过、会话 `session_id` 查看过（之后按 [`Stage::Primed`] 处理）。
+    /// 记下 `fetched` 中的消息（不论推送了没有）都见过、会话 `session_id` 查看过（之后按 [`Stage::Primed`] 处理）。
     fn mark_seen(&mut self, session_id: &str, fetched: &[ChatMessage]) {
         for m in fetched {
             let k = m.message_key.trim();
             if !k.is_empty() {
-                self.seen.remember(session_id, k);
+                self.seen.remember(session_id, k, m.create_time);
             }
         }
         if !session_id.is_empty() {
@@ -419,7 +410,8 @@ impl PushEngine {
         visit: &mut Visit,
         out: &mut Vec<Value>,
     ) -> i64 {
-        let revokes = match self.recent_revoke_messages(&session.username, since) {
+        let now = visit.round.now;
+        let revokes = match self.recent_revoke_messages(&session.username, since, now) {
             Ok(revokes) => revokes,
             Err(e) => {
                 self.warn_of_chat(Step::Revokes, &session.username, &e);
@@ -435,15 +427,14 @@ impl PushEngine {
         let mut max_pushed = 0i64;
         for m in &revokes {
             let key = m.message_key.trim().to_string();
-            let pushed = self.recent.has(&session.username, &key);
-            if key.is_empty() || !is_revoke_system_message(m) || pushed {
+            let pushed = self.pushed_revokes.time_of(&session.username, &key);
+            if key.is_empty() || !is_revoke_system_message(m) || pushed.is_some() {
                 continue;
             }
             let Some(payload) = self.build_revoke_payload(session, m, &merged, visit) else {
                 continue;
             };
             if self.emit(&session.username, m, payload, out) {
-                self.seen.remember(&session.username, &key);
                 max_pushed = max_pushed.max(m.create_time);
             }
         }

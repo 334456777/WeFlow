@@ -18,6 +18,8 @@ pub(super) const SESSIONS: &str = "session/session.db";
 pub(super) struct World {
     pub(super) engine: PushEngine,
     pub(super) fixture: Fixture,
+    /// 下一轮的时间（Unix 秒）。
+    pub(super) now: i64,
     pub(super) root: TestDir,
 }
 
@@ -57,6 +59,7 @@ impl World {
         Self {
             engine,
             fixture,
+            now: chrono::Utc::now().timestamp(),
             root,
         }
     }
@@ -72,16 +75,16 @@ impl World {
 
     /// 一轮推送的内容。
     pub(super) fn round(&mut self) -> Vec<String> {
-        let pushed = self.engine.flush(true);
+        let pushed = self.engine.flush_at(true, self.now);
         let contents = pushed.iter().map(|p| p["content"].as_str().unwrap());
         contents.map(str::to_string).collect()
     }
 
-    /// 如同引擎记下的都过去了 `by`；刚开机、没有那么早的 [`Instant`] 时返回 `false`。
+    /// 如同过去了 `by`；刚开机、没有那么早的 [`Instant`] 时返回 `false`。
     pub(super) fn age(&mut self, by: Duration) -> bool {
-        let e = &mut self.engine;
-        let mut aged = e.seen.age(by) && e.recent.age(by) && e.recently_revoked.age(by);
-        for pending in e.pending.values_mut() {
+        self.now += i64::try_from(by.as_secs()).unwrap();
+        let mut aged = true;
+        for pending in self.engine.pending.values_mut() {
             aged &= pending.age(by);
         }
         aged
@@ -90,6 +93,13 @@ impl World {
 
 /// 写入会话列表和各会话的消息。
 pub(super) fn write(f: &Fixture, chats: &[(&'static str, i64, Vec<MsgSpec>)]) {
+    list(f, chats);
+    let messages: Vec<_> = chats.iter().map(|chat| (chat.0, chat.2.clone())).collect();
+    f.message_shard(0, &messages);
+}
+
+/// 写入会话列表。
+pub(super) fn list(f: &Fixture, chats: &[(&'static str, i64, Vec<MsgSpec>)]) {
     let sessions: Vec<SessionSpec<'_>> = chats
         .iter()
         .map(|(id, unread, messages)| SessionSpec {
@@ -102,8 +112,6 @@ pub(super) fn write(f: &Fixture, chats: &[(&'static str, i64, Vec<MsgSpec>)]) {
         })
         .collect();
     f.session_db(&sessions);
-    let messages: Vec<_> = chats.iter().map(|chat| (chat.0, chat.2.clone())).collect();
-    f.message_shard(0, &messages);
 }
 
 pub(super) fn text(id: i64, sender: &'static str, at: i64, content: &str) -> MsgSpec {

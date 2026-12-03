@@ -10,7 +10,7 @@ use super::world::{recall, text, write, World, BOB, CAROL, ME, MESSAGES, SESSION
 use super::*;
 use crate::output::captured;
 
-/// 读不出来的时间比去重记录保留的长，读出来之后也不推送之前处理过的：推送过的消息和撤回、推送开始前就有的消息都一样，
+/// 读不出来的时间再长，读出来之后也不推送之前处理过的：推送过的消息和撤回、推送开始前就有的消息都一样，
 /// 会话列表读不出来时也一样。
 #[test]
 fn what_was_pushed_before_a_long_failure_is_not_pushed_again() {
@@ -38,7 +38,7 @@ fn what_was_pushed_before_a_long_failure_is_not_pushed_again() {
         let whole = world.damage(rel);
         for _ in 0..4 {
             assert!(world.round().is_empty(), "{rel}");
-            if !world.age(RECENT_TTL / 2) {
+            if !world.age(Duration::from_secs(5 * 60)) {
                 return;
             }
         }
@@ -55,10 +55,9 @@ fn a_recall_missed_long_ago_is_still_found() {
     let now = chrono::Utc::now().timestamp();
     let last = text(99, BOB, now - 10, "last");
     let mut world = World::new("recall-long", &[(BOB, 2, vec![last.clone()])], |_| {});
-    let notices =
-        (1..=60).map(|i| text(i, BOB, now - 1_000 + i, "你们已经是好友了").of_type(10000));
+    let notices = (1..=60).map(|i| text(i, BOB, now - 100 + i, "你们已经是好友了").of_type(10000));
     let mut messages: Vec<MsgSpec> = notices.collect();
-    messages.push(recall(70, now - 900, 9_999));
+    messages.push(recall(70, now - 30, 9_999));
     messages.push(last);
     write(&world.fixture, &[(BOB, 1, messages)]);
     let whole = world.damage(MESSAGES);
@@ -124,6 +123,36 @@ fn a_recall_waits_a_minute_for_the_message_it_recalls() {
         assert!(world.round().is_empty(), "pushed once");
         assert!(captured::take().is_empty(), "the reason is told once");
     }
+}
+
+/// 一次撤回等被撤回的消息读出来的期间，每一轮都从它扫描起：在它之后推送过的撤回不再推送，哪怕会话又往后走了很久。
+#[test]
+fn a_recall_pushed_while_an_earlier_one_waits_is_pushed_once() {
+    let start = 1_700_000_000;
+    let original = text(1, BOB, start, &"x".repeat(60_000));
+    let recalled = original.server_id;
+    let mut all = vec![original, text(2, BOB, start + 130, "old")];
+    let mut world = World::new("recall-behind", &[(BOB, 0, all.clone())], |_| {});
+    assert!(world.round().is_empty());
+    let mut arrive = |world: &mut World, messages: &[MsgSpec]| {
+        all.extend_from_slice(messages);
+        write(&world.fixture, &[(BOB, 0, all.clone())]);
+        // 这些页放着原文的后半截，只有读这一条消息时才读
+        world
+            .fixture
+            .damage(MESSAGES, |page| (15..18).contains(&page))
+    };
+    let notice = text(4, BOB, start + 161, "\"Bob\" 撤回了一条消息").of_type(10000);
+    arrive(&mut world, &[recall(3, start + 160, recalled), notice]);
+    assert_eq!(world.round(), ["对方撤回了一条消息"]);
+    let whole = arrive(&mut world, &[text(5, BOB, start + 1_000, "later")]);
+    assert_eq!(world.round(), ["later"]);
+    for _ in 0..2 {
+        assert!(world.round().is_empty());
+    }
+    world.restore(MESSAGES, &whole);
+    assert_eq!(world.round().len(), 1);
+    assert!(world.round().is_empty());
 }
 
 /// 读不出来时的警告：同一个原因在几轮、几个会话中只提示一次，读出来之后再出现才再提示；
