@@ -162,13 +162,12 @@ pub(crate) fn percent_decode(s: &str) -> String {
 /// 把 `%XX` 转义（两位十六进制数字）换成字节，其他内容原样保留。
 pub fn percent_decode_bytes(s: &str) -> Vec<u8> {
     let bytes = s.as_bytes();
-    let hex = |b: u8| (b as char).to_digit(16).and_then(|d| u8::try_from(d).ok());
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let (Some(h), Some(l)) = (hex(bytes[i + 1]), hex(bytes[i + 2])) {
-                out.push(h * 16 + l);
+            if let Some(byte) = weflow_native::hex::byte(bytes[i + 1], bytes[i + 2]) {
+                out.push(byte);
                 i += 3;
                 continue;
             }

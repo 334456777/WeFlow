@@ -18,17 +18,12 @@ fn decode_voice_blob(raw: &str) -> Option<Vec<u8>> {
     if trimmed.is_empty() {
         return None;
     }
-    if trimmed.len().is_multiple_of(2) && trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
-        let bytes: Option<Vec<u8>> = (0..trimmed.len())
-            .step_by(2)
-            .map(|i| u8::from_str_radix(&trimmed[i..i + 2], 16).ok())
-            .collect();
-        return bytes;
-    }
-    use base64::Engine;
-    base64::engine::general_purpose::STANDARD
-        .decode(trimmed)
-        .ok()
+    weflow_native::hex::decode(trimmed.as_bytes()).or_else(|| {
+        use base64::Engine;
+        base64::engine::general_purpose::STANDARD
+            .decode(trimmed)
+            .ok()
+    })
 }
 
 /// 16 位 PCM 的 WAV 文件：文件头，后接 `pcm`。
@@ -378,6 +373,30 @@ mod tests {
             "odd-length / non-hex falls back to base64"
         );
         assert_eq!(decode_voice_blob(""), None);
+        assert_eq!(
+            decode_voice_blob("+fAA"),
+            Some(vec![0xf9, 0xf0, 0x00]),
+            "a sign is a base64 character, not a hex digit"
+        );
+    }
+
+    proptest::proptest! {
+        #![proptest_config(crate::property_cases(256))]
+
+        /// 任意字节写成的十六进制（大写小写都一样）读回的就是它；写成的 base64 中有不是十六进制数字的字符时也读回它。
+        #[test]
+        fn any_voice_blob_reads_back(
+            bytes in proptest::collection::vec(proptest::num::u8::ANY, 1..32),
+        ) {
+            use base64::Engine;
+            let hex = weflow_native::db::hex(&bytes);
+            proptest::prop_assert_eq!(decode_voice_blob(&hex), Some(bytes.clone()));
+            proptest::prop_assert_eq!(decode_voice_blob(&hex.to_uppercase()), Some(bytes.clone()));
+            let base64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+            if !base64.bytes().all(|b| b.is_ascii_hexdigit()) {
+                proptest::prop_assert_eq!(decode_voice_blob(&base64), Some(bytes), "{}", base64);
+            }
+        }
     }
 
     #[test]
