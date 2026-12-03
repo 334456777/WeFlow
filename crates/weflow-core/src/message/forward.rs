@@ -481,15 +481,10 @@ mod tests {
             let mut ids = 0_u32..;
             let list: String = items.iter().map(|i| i.xml(&mut ids)).collect();
             let info = format!("<recordinfo><datalist>{list}</datalist></recordinfo>");
-            // 记录转义过时整条消息再解开一层，标题里的实体会解码两次（#1556）
-            let mut title = title;
             let info = match form {
                 None => info,
                 Some(samples::Form::Cdata) => samples::Form::Cdata.write(&info),
-                Some(_) => {
-                    title = title.replace('&', "").trim().to_string();
-                    samples::Form::Named.write(&info)
-                }
+                Some(_) => samples::Form::Named.write(&info),
             };
             let xml = format!(
                 "<msg><appmsg><title>{}</title><type>19</type><recorditem>{info}</recorditem></appmsg></msg>",

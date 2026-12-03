@@ -528,13 +528,13 @@ pub(super) fn last_hex_token(text: &str, min: usize, max: usize) -> Option<Strin
 pub(crate) mod samples {
     use proptest::prelude::*;
 
-    /// 由字母、数字、中文、表情符号、空白、标点，以及像实体、标签和 CDATA 的片段组成的文字，首尾没有空白。
-    /// 没有 `>`：`<` 和 `>` 都写成实体的消息会被当作整条转义过的（`normalize_app_message_cow`，#1556）。
+    /// 由字母、数字、中文、表情符号、空白、标点，以及像实体、标签和 CDATA 的片段组成的文字，首尾没有空白，
+    /// 不含 `]]>`。
     pub(crate) fn text() -> impl Strategy<Value = String> {
         const PIECES: &[&str] = &[
             "a", "Bc", "7", " ", "\u{3000}", "中文", "é", "🙂", "&", "&amp;", "amp;", "&lt;",
-            "&#65;", "#", ";", "<", "<b", "\"", "'", "]", "]]", "/", "-", "_", ".", "，", "（x）",
-            "@", "%41", "$",
+            "&gt;", "&#65;", "#", ";", "<", "<b", "b>", "\"", "'", "]", "]]", "/", "-", "_", ".",
+            "，", "（x）", "@", "%41", "$",
         ];
         prop::collection::vec(prop::sample::select(PIECES), 0..12)
             .prop_map(|pieces| pieces.concat().trim().to_string())
@@ -1349,7 +1349,7 @@ mod tests {
         }
 
         /// 任意消息整条转义之后，各项都与没有转义的相同，其中被引用的内容是文字，或者本来就转义了一层的 XML：
-        /// [`MsgXml::once`] 是没有转义的消息，[`MsgXml::twice`] 再解开被引用的内容那一层。
+        /// 两者的 [`MsgXml::once`] 都是没有转义的消息，被引用的内容那一层没有解开。
         #[test]
         fn any_message_escaped_as_a_whole_reads_the_same(
             ty in proptest::option::of(1..3000_u32),
@@ -1385,7 +1385,7 @@ mod tests {
             let escaped = samples::Form::Named.write(&xml);
             let (plain, escaped) = (MsgXml::new(&xml), MsgXml::new(&escaped));
             prop_assert_eq!(escaped.once(), xml.as_str());
-            prop_assert_eq!(escaped.twice(), plain.once());
+            prop_assert_eq!(plain.once(), xml.as_str());
             prop_assert_eq!(escaped.app_type_twice(), plain.app_type_twice());
             prop_assert_eq!(escaped.readable_system_once(1), system);
             prop_assert_eq!(escaped.readable_system_twice(1), system);

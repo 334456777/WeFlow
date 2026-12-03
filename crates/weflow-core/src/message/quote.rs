@@ -610,19 +610,19 @@ mod tests {
             proptest::prop_assert!(!looks_like_xml_payload(&d.quoted_preview), "{} from {}", d.quoted_preview, xml);
         }
 
-        /// 任意文字中表示空白的数字实体换成的结果与正则换成的相同，其他文字不动。
+        /// 任意文字中表示空白的数字实体（`&` 可以多转义一层）换成的结果与正则换成的相同，其他文字不动。
         #[test]
         fn any_white_space_reference_becomes_a_space(
             pieces in proptest::collection::vec(
                 proptest::sample::select(&[
                     "&#x0A;", "&#x0a;", "&#X0D;", "&#10;", "&#13;", "&#9;", "&#x09;", "&#32;", "&#x20;", "&#65;", "&#",
-                    "&", "#", ";", "10;", "x0A;", "中", "a", "&amp;",
+                    "&", "#", ";", "10;", "x0A;", "中", "a", "&amp;", "amp;",
                 ][..]),
                 0..16,
             ),
         ) {
             let text = pieces.concat();
-            let re = regex::Regex::new(r"(?i)&#(?:x0a|10|x0d|13|x09|9|x20|32);").unwrap();
+            let re = regex::Regex::new(r"&(?:amp;)?(?i:#(?:x0a|10|x0d|13|x09|9|x20|32);)").unwrap();
             proptest::prop_assert_eq!(white_space_references_as_spaces(&text), re.replace_all(&text, " "));
         }
     }
