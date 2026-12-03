@@ -257,14 +257,10 @@ impl<'a> MsgXml<'a> {
     }
 
     /// 消息是否为文字可读的系统消息：类型是系统消息（[`is_system_type`](super::kind::is_system_type)），
-    /// 或者内容在发送者之后有 `<sysmsg>`。
+    /// 或者类型不在类型表中（`is_listed_type`）而内容在发送者之后有自己的 `<sysmsg>`。
     pub fn readable_system_once(&self, local_type: i64) -> bool {
-        super::kind::is_system_type(local_type) || has_sysmsg(self.once())
-    }
-
-    /// 同 [`readable_system_once`](Self::readable_system_once)。
-    pub(crate) fn readable_system_twice(&self, local_type: i64) -> bool {
-        self.readable_system_once(local_type)
+        super::kind::is_system_type(local_type)
+            || (!super::kind::is_listed_type(local_type) && has_sysmsg(self.once()))
     }
 
     /// `<refermsg>` 块；原文中没有 `refermsg` 这个词就没有（见 [`normalized_may_contain`]）。
@@ -308,8 +304,11 @@ impl<'a> MsgXml<'a> {
             .as_ref()
     }
 
-    /// 内容所回复的消息的服务器 ID（`<svrid>`）。
-    pub fn reply_to_message_id(&self) -> Option<String> {
+    /// 消息所回复的消息的服务器 ID（`<svrid>`）；不能回复消息的类型（`can_reply`）没有。
+    pub fn reply_to_message_id(&self, local_type: i64) -> Option<String> {
+        if !super::appmsg::can_reply(local_type) {
+            return None;
+        }
         unsigned_token(&extract_xml_value(self.refer()?, "svrid"))
     }
 
@@ -392,14 +391,31 @@ pub(super) fn extract_app_message_type(content: &str) -> String {
     app_type_in(&unescape_whole(content))
 }
 
+/// 消息自己的 XML：规范化后的 `normalized` 去掉回复的 `<refermsg>`、拍一拍的 `<patmsg>` 和聊天记录的 `<recorditem>`。
+/// 它们里面是别的消息，各有自己的 `<type>`（#1241），其中的系统消息还有 `<sysmsg>`（#1571）。
+pub(super) fn own_xml(normalized: &str) -> std::borrow::Cow<'_, str> {
+    use std::borrow::Cow;
+    let mut own = Cow::Borrowed(normalized);
+    for (open, close) in [
+        ("<refermsg", "</refermsg>"),
+        ("<patmsg", "</patmsg>"),
+        ("<recorditem", "</recorditem>"),
+    ] {
+        let removed = match crate::xml::remove_blocks(&own, open, close) {
+            Cow::Owned(removed) => Some(removed),
+            Cow::Borrowed(_) => None,
+        };
+        if let Some(removed) = removed {
+            own = Cow::Owned(removed);
+        }
+    }
+    own
+}
+
 /// 已有规范化后的 `normalized` 时的 [`extract_app_message_type`]。
 fn app_type_in(normalized: &str) -> String {
-    // 消息自己的 XML：回复的 `<refermsg>`、拍一拍的 `<patmsg>` 和聊天记录的 `<recorditem>` 里是别的消息，
-    // 各有自己的 `<type>`，被引用消息的 `</appmsg>` 还会让 `<appmsg>` 提前结束，
-    // 所以找 `<appmsg>` 之前先去掉它们（#1241）
-    let own = crate::xml::remove_blocks(normalized, "<refermsg", "</refermsg>");
-    let own = crate::xml::remove_blocks(&own, "<patmsg", "</patmsg>");
-    let own = crate::xml::remove_blocks(&own, "<recorditem", "</recorditem>");
+    // 被引用消息的 `</appmsg>` 会让 `<appmsg>` 提前结束，所以只在消息自己的 XML 里找
+    let own = own_xml(normalized);
     // 相当于 `(?is)<appmsg.*?>(.*?)</appmsg>`，再取其中第一个 `<type>`，微信写成 CDATA 的也算
     if let Some(c) = crate::xml::element_inner(&own, "<appmsg", "</appmsg>") {
         if let Some(t) = crate::xml::tag_inner(c, "type") {
@@ -598,7 +614,11 @@ mod tests {
         dat_name_in_packed_info, extract_image_md5, extract_video_md5,
         normalize_image_dat_name_token,
     };
-    use crate::message::system::is_readable_system_message;
+
+    /// 类型不在类型表中的消息 `content` 是否为可读的系统消息。
+    fn is_readable_system_message(content: &str) -> bool {
+        MsgXml::new(content).readable_system_once(0)
+    }
 
     #[test]
     fn xml_value_strips_cdata() {
@@ -756,7 +776,19 @@ mod tests {
 
         pub fn is_readable_system_message(content: &str) -> bool {
             let normalized = normalize_app_message_content(content);
-            rx(r"(?i)<sysmsg\b").is_match(&strip_sender_prefix(&normalized))
+            rx(r"(?i)<sysmsg\b").is_match(&own_xml(&strip_sender_prefix(&normalized)))
+        }
+
+        fn own_xml(normalized: &str) -> String {
+            let mut own = normalized.to_string();
+            for block in [
+                r"(?is)<refermsg.*?</refermsg>",
+                r"(?is)<patmsg.*?</patmsg>",
+                r"(?is)<recorditem.*?</recorditem>",
+            ] {
+                own = rx(block).replace_all(&own, "").to_string();
+            }
+            own
         }
 
         pub fn sysmsg_body(content: &str) -> Option<String> {
@@ -811,14 +843,7 @@ mod tests {
                 return String::new();
             }
             let normalized = normalize_app_message_content(content);
-            let mut own = normalized.clone();
-            for block in [
-                r"(?is)<refermsg.*?</refermsg>",
-                r"(?is)<patmsg.*?</patmsg>",
-                r"(?is)<recorditem.*?</recorditem>",
-            ] {
-                own = rx(block).replace_all(&own, "").to_string();
-            }
+            let own = own_xml(&normalized);
             if let Some(c) = rx(r"(?is)<appmsg.*?>(.*?)</appmsg>").captures(&own) {
                 if let Some(t) = rx(r"(?is)<type>(.*?)</type>").captures(&c[1]) {
                     return t[1]
@@ -1047,6 +1072,8 @@ mod tests {
             "<sysmsg",
             "<SysMsg ",
             "</sysmsg>",
+            "<refermsg>",
+            "</refermsg>",
             "wxid_ab",
             "gh_",
             "a-b",
@@ -1122,7 +1149,7 @@ mod tests {
                 "{s:?}"
             );
             assert_eq!(
-                is_readable_system_message(1, &s),
+                is_readable_system_message(&s),
                 regex_reference::is_readable_system_message(&s),
                 "{s:?}"
             );
@@ -1387,15 +1414,15 @@ mod tests {
             prop_assert_eq!(escaped.once(), xml.as_str());
             prop_assert_eq!(plain.once(), xml.as_str());
             prop_assert_eq!(escaped.app_type_twice(), plain.app_type_twice());
-            prop_assert_eq!(escaped.readable_system_once(1), system);
-            prop_assert_eq!(escaped.readable_system_twice(1), system);
+            prop_assert_eq!(escaped.readable_system_once(0), system);
+            prop_assert_eq!(plain.readable_system_once(0), system);
             prop_assert_eq!(
                 format!("{:?}", escaped.quoted_display()),
                 format!("{:?}", plain.quoted_display())
             );
             prop_assert_eq!(escaped.quoted_display().is_some(), svrid.is_some());
             for x in [&plain, &escaped] {
-                prop_assert_eq!(&x.reply_to_message_id(), &svrid);
+                prop_assert_eq!(&x.reply_to_message_id(49), &svrid);
                 prop_assert_eq!(&x.quoted_sender_username(), &from);
             }
         }
@@ -1501,12 +1528,9 @@ mod tests {
             extract_image_md5("<msg><md5> Ab </md5></msg>").as_deref(),
             Some(" ab ")
         );
-        assert!(is_readable_system_message(
-            1,
-            "wxid_a:\n<sysmsg type=\"x\">"
-        ));
-        assert!(!is_readable_system_message(1, "<sysmsgé>"));
-        assert!(is_readable_system_message(1, "<SYSMSG²>"));
+        assert!(is_readable_system_message("wxid_a:\n<sysmsg type=\"x\">"));
+        assert!(!is_readable_system_message("<sysmsgé>"));
+        assert!(is_readable_system_message("<SYSMSG²>"));
     }
 
     /// 只有整条转义过的内容才解开一层：发送者行之后以 `&lt;` 开头、以 `&gt;` 结尾。没有转义的 XML 里，

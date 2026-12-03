@@ -38,6 +38,7 @@ use super::{chrome, Exporter};
 use crate::locale;
 use crate::message::appmsg::extract_arkme_app_message_meta_in;
 use crate::message::forward::RecordKind;
+use crate::message::kind::is_system_message_in;
 use crate::message::xml::{rx, xml_text, MsgXml};
 use crate::message::ExportMsg;
 
@@ -330,13 +331,9 @@ impl Exporter<'_, '_> {
             }
         }
         let low = msg.local_type & 0xFFFF_FFFF;
-        // 先看是不是引用（引用系统消息的回复的内容里有那条系统消息的 XML）；拍一拍（app 类型 62）显示为一行系统消息
+        // 系统消息（包括拍一拍）显示为一行
         let quoted = self.quoted_with_names(msg.local_type, &x);
-        if quoted.is_none()
-            && (crate::message::kind::is_system_type(msg.local_type)
-                || x.app_type_twice() == "62"
-                || x.readable_system_twice(msg.local_type))
-        {
+        if quoted.is_none() && is_system_message_in(msg.local_type, &x) {
             m.u = -1;
             m.k = Kind::System as u8;
             m.x = Some(self.html_message_text(msg, &x));
@@ -349,7 +346,10 @@ impl Exporter<'_, '_> {
             m.x = opt(q.reply_text);
             m.qn = q.quoted_sender.filter(|s| !s.is_empty());
             m.qx = opt(q.quoted_preview);
-            if let Some(to) = x.reply_to_message_id().and_then(|s| s.parse::<u64>().ok()) {
+            if let Some(to) = x
+                .reply_to_message_id(msg.local_type)
+                .and_then(|s| s.parse::<u64>().ok())
+            {
                 match state.ids.get(&to) {
                     Some(&i) => m.r = Some(i),
                     None => {
@@ -752,6 +752,46 @@ fn mp4_info_of(b: &[u8]) -> Option<VideoInfo> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::export_msg::tests::with_exporter;
+
+    /// 页面上的文字、图片和回复，不论内容里写着什么 XML（#1549、#1553、#1571）；系统消息和拍一拍是一行系统消息。
+    #[test]
+    fn a_message_is_drawn_as_its_type_whatever_its_content_mentions() {
+        let notice = "<sysmsg type=\"x\"><plain>p</plain></sysmsg>";
+        let pat = "<msg><appmsg><title>\"A\" 拍了拍 \"B\"</title><type>62</type></appmsg></msg>";
+        let reply = format!(
+            "<msg><appmsg><title>嗯</title><type>57</type><refermsg><type>10002</type><svrid>9</svrid>\
+             <displayname>Bob</displayname><content><![CDATA[{notice}]]></content></refermsg></appmsg></msg>"
+        );
+        let group = "<msg><img/><extcommoninfo><groupinfo><type>62</type></groupinfo></extcommoninfo></msg>";
+        for (local_type, content, kind) in [
+            (1, notice, Kind::Text),
+            (1, pat, Kind::Text),
+            (1, reply.as_str(), Kind::Text),
+            (3, group, Kind::Picture),
+            (3, notice, Kind::Picture),
+            (49, reply.as_str(), Kind::Quote),
+            ((57 << 32) | 49, reply.as_str(), Kind::Quote),
+            (49, pat, Kind::System),
+            ((62 << 32) | 49, pat, Kind::System),
+            (10000, notice, Kind::System),
+            (12345, notice, Kind::System),
+        ] {
+            let msg = ExportMsg {
+                local_type,
+                content: content.into(),
+                sender_username: "wxid_bob".into(),
+                ..ExportMsg::default()
+            };
+            let drawn = with_exporter(false, |ex, _| {
+                ex.page_msg(&mut PageState::default(), &msg, 0)
+            });
+            assert_eq!(drawn.k, kind as u8, "{content} as {local_type}");
+            if local_type == 1 {
+                assert_eq!(drawn.x.as_deref(), Some(content));
+            }
+        }
+    }
 
     /// 页面上聊天记录各项的标签，按记录自己的 `datatype` 编号确定（#1171）。
     #[test]

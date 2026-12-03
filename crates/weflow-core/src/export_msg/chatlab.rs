@@ -119,7 +119,7 @@ impl Exporter<'_, '_> {
             kind: convert_message_type_in(msg.local_type, &x),
             content,
             platform_message_id: msg.platform_message_id(),
-            reply_to_message_id: x.reply_to_message_id(),
+            reply_to_message_id: x.reply_to_message_id(msg.local_type),
             chat_records,
         }
     }

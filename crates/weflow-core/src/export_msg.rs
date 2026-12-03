@@ -12,7 +12,7 @@ use anyhow::{Context, Result};
 use crate::config::names_account;
 use crate::locale;
 use crate::message::emoji::format_emoji_semantic_text;
-use crate::message::kind::is_system_type;
+use crate::message::kind::{is_listed_type, is_system_type};
 use crate::message::link::{format_link_card_export_text, LinkStyle};
 use crate::message::quote::{build_quoted_reply_text, is_text_quote_message_in, QuotedDisplay};
 use crate::message::system::extract_readable_system_message_text;
@@ -429,12 +429,13 @@ impl Exporter<'_, '_> {
         if let Some(q) = &quoted {
             content = Some(build_quoted_reply_text(q));
         }
-        if let (None, Some(style), true) = (&quoted, link, msg.local_type != 3) {
+        if let (None, Some(style)) = (&quoted, link) {
             if let Some(l) = format_link_card_export_text(&msg.content, msg.local_type, style) {
                 content = Some(l);
             }
         }
-        if let Some(c) = content.clone() {
+        // 文字消息可以写着 `[转账]`，转账是 app 消息（#1549）
+        if let Some(c) = content.clone().filter(|_| !is_listed_type(msg.local_type)) {
             if is_transfer_export_content(&c) && !msg.content.is_empty() {
                 if let Some(desc) = self.transfer_desc(&msg.content) {
                     content = Some(append_transfer_desc(&c, &desc));
@@ -674,25 +675,16 @@ impl Exporter<'_, '_> {
 
 /// [`Exporter::message_text_with`] 的快速路径：文字、图片、语音、视频和表情消息的文字。
 ///
-/// 这几种消息约占九成，不含 XML，不需要解析引用、链接、转账和系统消息（每一步都要规范化内容并运行正则表达式）。
-/// 内容里含 `appmsg`、`sysmsg` 或 `refermsg` 的仍走完每一步。结果与完整路径相同，由测试检查。
+/// 这几种消息约占九成，它们不是 app 消息和系统消息，不需要解析引用、链接、转账和系统消息
+/// （每一步都要规范化内容并运行正则表达式）。结果与完整路径相同，由测试检查。
 fn plain_message_text(msg: &ExportMsg) -> Option<String> {
-    if !matches!(msg.local_type, 1 | 3 | 34 | 43 | 47) {
-        return None;
-    }
-    let c = msg.content.as_str();
-    if ["appmsg", "sysmsg", "refermsg"]
-        .iter()
-        .any(|k| c.contains(k))
-    {
-        return None;
-    }
     Some(match msg.local_type {
-        1 => strip_sender_line(c, Some(&msg.sender_username)),
+        1 => strip_sender_line(&msg.content, Some(&msg.sender_username)),
         3 => "[图片]".into(),
         34 => "[语音消息]".into(),
         43 => "[视频]".into(),
-        _ => format_emoji_semantic_text(msg.emoji_caption.as_deref()),
+        47 => format_emoji_semantic_text(msg.emoji_caption.as_deref()),
+        _ => return None,
     })
 }
 
@@ -986,6 +978,101 @@ mod tests {
         assert!(weclone.contains("[语音消息]"), "{weclone}");
     }
 
+    /// 文字里写着 app 消息、回复、聊天记录或系统消息的 XML 时，读取和各格式都按文字写，没有 app 消息的字段；
+    /// 带 `<groupinfo>` 的图片是图片（#1549、#1553）。
+    #[test]
+    fn a_text_that_mentions_xml_is_exported_as_text() {
+        let app = |inner: &str| format!("<msg><appmsg><title>T</title>{inner}</appmsg></msg>");
+        let texts = [
+            app("<type>5</type><url>https://example.com/x</url>"),
+            app("<type>6</type><appattach><totallen>12</totallen></appattach><md5>0123456789abcdef0123456789abcdef</md5>"),
+            app("<type>8</type><emoticonmd5>0123456789abcdef0123456789abcdef</emoticonmd5>"),
+            app("<type>19</type><recorditem><recordinfo><datalist><dataitem datatype=\"1\"><datadesc>d</datadesc>\
+                 </dataitem></datalist></recordinfo></recorditem>"),
+            app("<type>57</type><refermsg><type>1</type><displayname>Me</displayname><content>hello</content>\
+                 <svrid>111</svrid></refermsg>"),
+            app("<type>62</type>"),
+            app("<type>2000</type><payer_username>a</payer_username><receiver_username>b</receiver_username>"),
+            "看 <refermsg><svrid>111</svrid></refermsg>".into(),
+            "<type>57</type>".into(),
+            "<sysmsg type=\"x\"><plain>p</plain></sysmsg>".into(),
+            "[转账] <appmsg><payer_username>a</payer_username><receiver_username>b</receiver_username>".into(),
+        ];
+        let escape = |s: &str| s.replace('<', "&lt;").replace('>', "&gt;");
+        let texts: Vec<String> = texts.iter().flat_map(|t| [t.clone(), escape(t)]).collect();
+        let rows: Vec<MsgRow> = texts
+            .iter()
+            .zip(1..)
+            .map(|(text, id)| row(id, 1_700_000_000 + id, 1, text, Some("wxid_bob")))
+            .collect();
+        for m in crate::chat_msg::map_msg_rows(rows.clone(), "wxid_bob", "wxid_me") {
+            assert_eq!(m.parsed_content, m.raw_content);
+            assert!(m.t49.is_none(), "{}: {:?}", m.raw_content, m.t49);
+            assert_eq!(m.quoted_content, None, "{}", m.raw_content);
+        }
+        let msgs = collect_rows(
+            rows,
+            &CollectOptions {
+                session_id: "wxid_bob",
+                my_wxid: "wxid_me",
+                start: None,
+                end: None,
+                sender_filter: None,
+                unrecognized: None,
+            },
+        );
+        for m in &msgs {
+            assert_eq!(m.xml_type, None, "{}", m.content);
+            assert_eq!(m.file_name, None, "{}", m.content);
+            assert_eq!(m.file_md5, None, "{}", m.content);
+            assert_eq!(m.sticker_md5, None, "{}", m.content);
+            assert!(m.chat_record_list.is_none(), "{}", m.content);
+        }
+        exporter_with(HashMap::new(), false, |ex| {
+            let (json, arkme) = (ex.build_json(&msgs, false), ex.build_json(&msgs, true));
+            let chatlab = ex.build_chatlab(&msgs);
+            for (i, text) in texts.iter().enumerate() {
+                for m in [&json["messages"][i], &arkme["messages"][i]] {
+                    assert_eq!(m["type"], "文本消息", "{text}");
+                    assert_eq!(m["content"], text.as_str());
+                    for key in [
+                        "appMsgKind",
+                        "appMsgType",
+                        "linkUrl",
+                        "quotedContent",
+                        "replyToMessageId",
+                    ] {
+                        assert_eq!(m.get(key), None, "{key}: {text}");
+                    }
+                }
+                let m = &chatlab["messages"][i];
+                assert_eq!(m["type"], 0, "{text}");
+                assert_eq!(m["content"], text.as_str());
+                assert_eq!(m.get("replyToMessageId"), None, "{text}");
+                assert_eq!(m.get("chatRecords"), None, "{text}");
+            }
+            // 引用才不写进 WeClone
+            let weclone = ex.render_weclone(&msgs);
+            assert_eq!(weclone.lines().count(), texts.len() + 1, "{weclone}");
+        });
+
+        let image = "<msg><img md5=\"0123456789abcdef0123456789abcdef\"/><extcommoninfo><groupinfo><type>1</type>\
+                     <id>0a1b</id><count>2</count></groupinfo></extcommoninfo></msg>";
+        let image = export_msg_of(
+            row(1, 1_700_000_000, 3, image, Some("wxid_bob")),
+            "wxid_bob",
+            "wxid_me",
+        );
+        exporter_with(HashMap::new(), false, |ex| {
+            let msgs = [image];
+            assert_eq!(
+                ex.build_json(&msgs, true)["messages"][0]["type"],
+                "图片消息"
+            );
+            assert_eq!(ex.build_chatlab(&msgs)["messages"][0]["type"], 1);
+        });
+    }
+
     /// 常见几种消息的快速路径与完整路径的结果相同。
     #[test]
     fn plain_message_text_matches_the_full_path() {
@@ -1000,6 +1087,24 @@ mod tests {
             (1, "  带空格  ", None),
             (1, "[转账] 看起来像转账的文字", None),
             (1, "<凡人修仙传>看了100多集", None),
+            // 内容里写着 app 消息、转账、系统消息和回复的 XML
+            (
+                1,
+                "<msg><appmsg><title>T</title><type>5</type><url>https://a.example</url></appmsg></msg>",
+                None,
+            ),
+            (
+                1,
+                "[转账] <payer_username>a</payer_username><receiver_username>b</receiver_username>",
+                None,
+            ),
+            (1, "<sysmsg><plain>p</plain></sysmsg>", None),
+            (
+                34,
+                "<msg><voicemsg/><extcommoninfo><refermsg><type>49</type><content><msg><appmsg><type>5</type>\
+                 <url>https://a.example</url></appmsg></msg></content></refermsg></extcommoninfo></msg>",
+                None,
+            ),
             (3, "wxid_bob:\n<msg><img md5=\"x\"/></msg>", None),
             (3, "", None),
             (34, "wxid_bob:\n<msg><voicemsg length=\"1\"/></msg>", None),
@@ -1043,7 +1148,6 @@ mod tests {
             };
             let fast = plain_message_text(&msg)
                 .unwrap_or_else(|| panic!("no fast path: {ty} {content:?}"));
-            // 完整路径直接调用 `message_text_generic`：在内容里写上 appmsg 虽然能关掉快速路径，但内容也就变了
             let full = ex.message_text_generic(
                 &msg,
                 &MsgXml::new(&msg.content),
@@ -1055,15 +1159,6 @@ mod tests {
                 let expected = content.strip_prefix("wxid_bob:\n").unwrap_or(content);
                 assert_eq!(fast, expected, "{content:?}");
             }
-        }
-        // 内容里含 appmsg、sysmsg 或 refermsg 时走完整路径
-        for k in ["appmsg", "sysmsg", "refermsg"] {
-            let msg = ExportMsg {
-                local_type: 1,
-                content: format!("<{k}>"),
-                ..Default::default()
-            };
-            assert!(plain_message_text(&msg).is_none(), "{k}");
         }
     }
 

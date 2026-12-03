@@ -253,7 +253,6 @@ pub fn parse_message_content_in(
         return None;
     }
     let normalized = x.once();
-    let xml_type = x.app_type_twice();
     match local_type {
         1 => Some(strip_sender_line(content, sender_wxid)),
         3 => Some("[图片]".into()),
@@ -289,7 +288,7 @@ pub fn parse_message_content_in(
             }),
         ),
         _ => {
-            if !xml_type.is_empty() {
+            if !x.app_type_twice().is_empty() {
                 if let Some(text) = app_message_text(x, local_type, my_wxid, sender_wxid) {
                     return Some(text);
                 }
@@ -577,8 +576,10 @@ fn export_msg(
     {
         // 只解析一次，下面各项共用
         let x = MsgXml::new(&content);
-        let app_like =
-            local_type == 49 || content.contains("<appmsg") || content.contains("&lt;appmsg");
+        // 文字、图片等不是 app 消息，它们的内容里写着的 `<appmsg>` 不算（#1549）
+        let maybe_app = !kind::is_listed_type(local_type);
+        let app_like = maybe_app
+            && (local_type == 49 || content.contains("<appmsg") || content.contains("&lt;appmsg"));
         if !content.is_empty() && app_like {
             if let Some(meta) = extract_file_app_message_meta_in(&x) {
                 msg.xml_type = meta.xml_type;
@@ -591,7 +592,7 @@ fn export_msg(
                 msg.chat_record_list = parse_chat_history(x.once());
             }
         }
-        if local_type != 47 {
+        if maybe_app {
             msg.sticker_md5 = appmsg_emoticon_md5_in(&x);
         }
         if let Some(found) = unrecognized {

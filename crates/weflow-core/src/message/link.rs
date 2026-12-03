@@ -48,9 +48,10 @@ pub(super) fn normalize_http_link_url(raw: &str) -> String {
 }
 
 /// 链接消息的卡片：`<type>` 在表中算作链接（4、5、49）或没有 `<type>` 的 app 消息，取第一个能打开的地址；
-/// 标题依次取 `<title>`、`<des>` 和地址，去掉发送者前缀。没有能打开的地址时为 `None`。
+/// 标题依次取 `<title>`、`<des>` 和地址，去掉发送者前缀。没有能打开的地址时为 `None`；文字、图片等不是 app 消息，
+/// 也为 `None`。
 pub fn extract_html_link_card(content: &str, local_type: i64) -> Option<LinkCard> {
-    if content.is_empty() {
+    if content.is_empty() || super::kind::is_listed_type(local_type) {
         return None;
     }
     let normalized = normalize_app_message_content(content);

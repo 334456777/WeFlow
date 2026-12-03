@@ -2252,7 +2252,7 @@ mod tests {
         assert_eq!(sender.as_deref(), Some("Me Nick"));
         assert_eq!(
             crate::message::xml::MsgXml::new(xml)
-                .reply_to_message_id()
+                .reply_to_message_id(QUOTE)
                 .as_deref(),
             Some("9")
         );
@@ -2558,11 +2558,11 @@ mod tests {
     const APP_LOCATION: &str = "<msg><appmsg><title>Bund</title><type>17</type></appmsg>\
         <location x=\"31.2\" y=\"121.5\" label=\"Bund\" poiname=\"外滩\"/></msg>";
 
-    /// 存成别的类型的回复（`(57 << 32) | 49`，或内容写着 `<type>57</type>`）引用的内容和发送者与导出写的预览相同；
-    /// 其中 `<appmsg>` 的字段放进 `t49`，引用和位置只放在消息上（#1263）。
+    /// 存成别的类型的回复（`(57 << 32) | 49`，或不认识的类型、内容写着 `<type>57</type>`）：
+    /// 引用的内容和发送者与导出写的预览相同；其中 `<appmsg>` 的字段放进 `t49`，引用和位置只放在消息上（#1263）。
     #[test]
     fn a_quote_kept_as_another_type_previews_what_it_quotes() {
-        for local_type in [QUOTE, 1, (5 << 32) | 49] {
+        for local_type in [QUOTE, 12345, (5 << 32) | 49] {
             let m = message_of(local_type, REPLY);
             assert_eq!(
                 (m.quoted_content.as_deref(), m.quoted_sender.as_deref()),
@@ -2596,7 +2596,7 @@ mod tests {
         let bare =
             "<msg><title>好看</title><type>57</type><refermsg><type>1</type><svrid>9</svrid>\
                     <displayname>Bob</displayname><content>原话</content></refermsg></msg>";
-        for local_type in [QUOTE, 1] {
+        for local_type in [QUOTE, 12345] {
             let m = message_of(local_type, bare);
             assert_eq!(
                 (m.quoted_content.clone(), m.quoted_sender.clone()),

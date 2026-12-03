@@ -4,7 +4,7 @@ use std::path::Path;
 
 use anyhow::Result;
 
-use crate::message::kind::weclone_type_name;
+use crate::message::kind::weclone_type_name_in;
 use crate::message::quote::is_text_quote_message_in;
 use crate::message::time::format_iso_timestamp;
 use crate::message::xml::{xml_text, MsgXml};
@@ -60,7 +60,7 @@ impl Exporter<'_, '_> {
     /// WeClone CSV 的一行（含换行符）；`id` 是行号，从 1 开始。
     fn weclone_row(&mut self, msg: &ExportMsg, id: usize) -> String {
         let my = self.my_wxid.clone();
-        let type_name = weclone_type_name(msg.local_type, &msg.content);
+        let type_name = weclone_type_name_in(msg.local_type, &MsgXml::of_export(msg));
         let sender_wxid = if msg.is_send {
             my.clone()
         } else if self.session.is_group && !msg.sender_username.is_empty() {
