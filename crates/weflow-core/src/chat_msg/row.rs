@@ -16,7 +16,7 @@ use crate::message::media::{
     coordinates, dat_name_in_packed_info, extract_image_dat_name, image_md5, location_names,
     video_md5, voice_seconds,
 };
-use crate::message::xml::{extract_xml_attribute, xml_attr_or_text, MsgXml};
+use crate::message::xml::{extract_xml_attribute, xml_attr_or_text, xml_attr_text, MsgXml};
 use crate::owner::Owner;
 
 /// [`chat_message`] 转换成消息的各列。
@@ -211,7 +211,7 @@ fn fill_image(m: &mut ChatMessage, own: &str, packed_info: Option<&[u8]>) {
     m.image_md5 = image_md5(own);
     m.aes_key = opt(read("aeskey"));
     m.encryp_ver = js_parse_int(&read("encryver"));
-    m.cdn_thumb_url = opt(read("cdnthumburl"));
+    m.cdn_thumb_url = opt(xml_attr_text(own, "img", "cdnthumburl"));
     m.image_dat_name = packed_info
         .and_then(dat_name_in_packed_info)
         .or_else(|| extract_image_dat_name(own));

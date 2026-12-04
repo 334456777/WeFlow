@@ -6,10 +6,15 @@ use std::rc::Rc;
 
 use regex::Regex;
 
+/// 解码实体和读元素里的文字在读取层实现，搜索和报告读标题时用的是同一份（#1572）。
+pub(crate) use weflow_native::entities::{decode_text_entities, element_text};
+
 use super::cdata::cdata_as_text_outside;
 use super::quote::QuoteInfo;
 use super::quote::QuotedDisplay;
-use super::quote::{format_quoted_reference_preview, quote_info_of, refer_fields, refermsg_xml};
+use super::quote::{
+    format_quoted_reference_preview, quote_info_of, quoted_content_of, refer_fields, refermsg_xml,
+};
 use super::row::unsigned_token;
 use super::system::has_sysmsg;
 
@@ -55,75 +60,10 @@ pub fn extract_xml_value(xml: &str, tag: &str) -> String {
     tag_inside(xml, tag).map_or_else(String::new, strip_cdata)
 }
 
-/// `xml` 中第一个 `<tag>` 给人读的文字（#1199）：去掉首尾空白，
-/// CDATA 之外的实体解码一次（[`decode_text_entities`]），CDATA 里的文字原样保留。
+/// `xml` 中第一个 `<tag>` 给人读的文字（[`element_text`]）：CDATA 之外的实体解码一次，CDATA 里的原样保留，
+/// 去掉首尾空白；没有时为空字符串。
 pub(crate) fn xml_text(xml: &str, tag: &str) -> String {
-    let Some(inside) = tag_inside(xml, tag) else {
-        return String::new();
-    };
-    let mut text = String::with_capacity(inside.len());
-    let mut rest = inside;
-    while let Some(open) = rest.find("<![CDATA[") {
-        text.push_str(&decode_text_entities(&rest[..open].replace("]]>", "")));
-        let body = &rest[open + "<![CDATA[".len()..];
-        let (cdata, after) = body.split_once("]]>").unwrap_or((body, ""));
-        text.push_str(cdata);
-        rest = after;
-    }
-    text.push_str(&decode_text_entities(&rest.replace("]]>", "")));
-    text.trim().to_string()
-}
-
-/// 一遍解码 XML 文字中的实体，解码得到的内容不再参与解码（`&amp;lt;` 得到 `&lt;`）：包括
-/// [`crate::xml::decode_entities`] 认识的实体和数字实体（`&#233;`、`&#xE9;`）。`&` 后面的其他内容原样保留。
-pub(crate) fn decode_text_entities(s: &str) -> std::borrow::Cow<'_, str> {
-    use std::borrow::Cow;
-    if !s.contains('&') {
-        return Cow::Borrowed(s);
-    }
-    // 两种实体中最长的是 `&#x10FFFF;`
-    const LONGEST: usize = 9;
-    let mut out = String::with_capacity(s.len());
-    let mut rest = s;
-    while let Some(amp) = rest.find('&') {
-        out.push_str(&rest[..amp]);
-        let after = &rest[amp + 1..];
-        let end = after.as_bytes()[..after.len().min(LONGEST)]
-            .iter()
-            .position(|&b| b == b';');
-        let decoded = end.and_then(|end| {
-            let name = &after[..end];
-            match name.strip_prefix('#') {
-                Some(number) => match number.strip_prefix(['x', 'X']) {
-                    Some(hex) if hex.bytes().all(|b| b.is_ascii_hexdigit()) => {
-                        u32::from_str_radix(hex, 16).ok()
-                    }
-                    Some(_) => None,
-                    None if number.bytes().all(|b| b.is_ascii_digit()) => number.parse().ok(),
-                    None => None,
-                }
-                .and_then(char::from_u32),
-                // 认识的名字解码成对应的一个字符，其他的保持原样
-                None => match crate::xml::decode_entities(&rest[amp..amp + end + 2]) {
-                    Cow::Owned(c) if c.chars().count() == 1 => c.chars().next(),
-                    _ => None,
-                },
-            }
-            .map(|c| (c, end))
-        });
-        rest = match decoded {
-            Some((c, end)) => {
-                out.push(c);
-                &after[end + 1..]
-            }
-            None => {
-                out.push('&');
-                after
-            }
-        };
-    }
-    out.push_str(rest);
-    Cow::Owned(out)
+    tag_inside(xml, tag).map_or_else(String::new, |inside| element_text(inside).into_owned())
 }
 
 /// 相当于 `c.replace("<![CDATA[", "").replace("]]>", "").trim()`，没有要去掉的标记时省去中间的复制。
@@ -160,12 +100,7 @@ pub(crate) fn extract_xml_attribute(xml: &str, tag: &str, attr: &str) -> String 
         .to_string()
 }
 
-/// 解码 `text` 中的实体，规则见 [`crate::xml::decode_entities`]。
-pub(crate) fn decode_html_entities(text: &str) -> String {
-    decode_html_entities_cow(text).into_owned()
-}
-
-/// 没有 `&` 时不复制的 [`decode_html_entities`]。
+/// 解码 `text` 中的实体，规则见 [`crate::xml::decode_entities`]；没有 `&` 时不复制。
 pub(super) fn decode_html_entities_cow(text: &str) -> std::borrow::Cow<'_, str> {
     crate::xml::decode_entities(text)
 }
@@ -339,7 +274,7 @@ impl<'a> MsgXml<'a> {
                 // 预览不会是空的：`quote_info_of` 写不出时为 `None`，按类型写的预览没有内容时写「[消息]」
                 let quoted_preview = info.content.clone().unwrap_or_else(|| {
                     format_quoted_reference_preview(
-                        &extract_xml_value(refer, "content"),
+                        quoted_content_of(refer),
                         info.quote_type.as_deref().unwrap_or_default(),
                     )
                 });
@@ -1288,7 +1223,7 @@ mod tests {
             ("&amp;quot;&amp;#39;&amp;apos;", "&quot;&#39;&apos;"),
             ("a &amp; b", "a & b"),
         ] {
-            assert_eq!(decode_html_entities(input), want, "{input:?}");
+            assert_eq!(decode_text_entities(input), want, "{input:?}");
         }
     }
 

@@ -51,6 +51,82 @@ pub fn decode_entities(s: &str) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
+/// 一遍解码 XML 文字中的实体，解码得到的内容不再参与解码（`&amp;lt;` 得到 `&lt;`）：包括 [`decode_entities`]
+/// 认识的实体和数字实体（`&#233;`、`&#xE9;`）。`&` 后面的其他内容原样保留。没有 `&` 时不复制。
+pub fn decode_text_entities(s: &str) -> Cow<'_, str> {
+    if !s.contains('&') {
+        return Cow::Borrowed(s);
+    }
+    // 两种实体中最长的是 `&#x10FFFF;`
+    const LONGEST: usize = 9;
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(amp) = rest.find('&') {
+        out.push_str(&rest[..amp]);
+        let after = &rest[amp + 1..];
+        let end = after.as_bytes()[..after.len().min(LONGEST)]
+            .iter()
+            .position(|&b| b == b';');
+        let decoded = end.and_then(|end| {
+            let name = &after[..end];
+            match name.strip_prefix('#') {
+                Some(number) => match number.strip_prefix(['x', 'X']) {
+                    Some(hex) if hex.bytes().all(|b| b.is_ascii_hexdigit()) => {
+                        u32::from_str_radix(hex, 16).ok()
+                    }
+                    Some(_) => None,
+                    None if number.bytes().all(|b| b.is_ascii_digit()) => number.parse().ok(),
+                    None => None,
+                }
+                .and_then(char::from_u32),
+                // 认识的名字解码成对应的一个字符，其他的保持原样
+                None => match decode_entities(&rest[amp..amp + end + 2]) {
+                    Cow::Owned(c) if c.chars().count() == 1 => c.chars().next(),
+                    _ => None,
+                },
+            }
+            .map(|c| (c, end))
+        });
+        rest = match decoded {
+            Some((c, end)) => {
+                out.push(c);
+                &after[end + 1..]
+            }
+            None => {
+                out.push('&');
+                after
+            }
+        };
+    }
+    out.push_str(rest);
+    Cow::Owned(out)
+}
+
+/// 元素里的原文 `inside` 给人读的文字（#1199）：CDATA 之外的实体解码一次（[`decode_text_entities`]），
+/// CDATA 里的原样保留；去掉 CDATA 标记和首尾空白。
+pub fn element_text(inside: &str) -> Cow<'_, str> {
+    const OPEN: &str = "<![CDATA[";
+    const CLOSE: &str = "]]>";
+    // 大多数文字没有 CDATA，不必拼接
+    if !inside.contains(OPEN) && !inside.contains(CLOSE) {
+        return match decode_text_entities(inside) {
+            Cow::Borrowed(text) => Cow::Borrowed(text.trim()),
+            Cow::Owned(text) => Cow::Owned(text.trim().to_string()),
+        };
+    }
+    let mut text = String::with_capacity(inside.len());
+    let mut rest = inside;
+    while let Some((before, body)) = rest.split_once(OPEN) {
+        text.push_str(&decode_text_entities(&before.replace(CLOSE, "")));
+        // 没有结尾的 CDATA 到末尾为止
+        let (cdata, after) = body.split_once(CLOSE).unwrap_or((body, ""));
+        text.push_str(cdata);
+        rest = after;
+    }
+    text.push_str(&decode_text_entities(&rest.replace(CLOSE, "")));
+    Cow::Owned(text.trim().to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

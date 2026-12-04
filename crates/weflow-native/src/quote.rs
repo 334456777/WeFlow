@@ -1,16 +1,14 @@
 //! 引用消息（`local_type` 为 [`QUOTE`]）：引用之前一条消息的回复，以及取出回复的文字。
 
-use std::borrow::Cow;
-
-use crate::entities::decode_entities;
+use crate::entities::{decode_entities, element_text};
 
 /// 引用消息的 `local_type`：子类型为 57 的 app 消息，它的 `<appmsg>` XML 中 `<title>` 是回复的文字，
 /// `<refermsg>` 是被引用的消息。
 pub const QUOTE: i64 = 244_813_135_921;
 
-/// 从引用消息的 `content` 取出回复的文字：它自己的 `<title>`（`own_title`）的内容，去掉 CDATA 标记、
-/// 解码实体、去掉制表符和换行符以外的控制字符，再去掉首尾空白；没有 `<title>` 时为空，
-/// 被引用的消息的标题不算。只解码标题的内容，所以回复里转义过的 `</title>` 属于回复的文字；
+/// 从引用消息的 `content` 取出回复的文字：它自己的 `<title>`（`own_title`）的文字（[`element_text`]：CDATA
+/// 之外的实体解码一次，CDATA 里的原样），去掉制表符和换行符以外的控制字符，再去掉首尾空白；没有 `<title>`
+/// 时为空，被引用的消息的标题不算。只解码标题的内容，所以回复里转义过的 `</title>` 属于回复的文字；
 /// 整段 XML 都被转义时（解码前没有 `<title>`）先解开这一层。
 pub fn reply_text(content: &str) -> String {
     let unescaped;
@@ -21,29 +19,13 @@ pub fn reply_text(content: &str) -> String {
             own_title(&unescaped).unwrap_or_default()
         }
     };
-    without_controls(&decode_entities(&without_cdata(raw)))
-        .trim()
-        .to_string()
+    without_controls(&element_text(raw)).trim().to_string()
 }
 
-/// app 消息 XML 中它自己的 `<title>`（[`own_title`]）的文字，已解码实体。用普通的字符串查找：搜索读到的每条
-/// app 消息都要运行它。
+/// app 消息 XML 中它自己的 `<title>`（`own_title`）的文字（[`element_text`]）。用普通的字符串查找：
+/// 搜索读到的每条 app 消息都要运行它。
 pub(crate) fn title_text(xml: &str) -> Option<String> {
-    let raw = own_title(xml)?;
-    let raw = raw
-        .strip_prefix("<![CDATA[")
-        .and_then(|r| r.strip_suffix("]]>"))
-        .unwrap_or(raw);
-    if !raw.contains('&') {
-        return Some(raw.to_string());
-    }
-    Some(
-        raw.replace("&lt;", "<")
-            .replace("&gt;", ">")
-            .replace("&quot;", "\"")
-            .replace("&apos;", "'")
-            .replace("&amp;", "&"),
-    )
+    own_title(xml).map(|raw| element_text(raw).into_owned())
 }
 
 /// 里面是别的消息的元素：被引用的消息、拍一拍和聊天记录的条目，各写作开始标签（不带 `>`）和结束标签。
@@ -53,8 +35,8 @@ const OTHER_MESSAGES: [(&str, &str); 3] = [
     ("<recorditem", "</recorditem>"),
 ];
 
-/// 消息自己的第一个 `<title>` 与其后第一个 `</title>` 之间的文字，标签不区分 ASCII 大小写；
-/// [`OTHER_MESSAGES`] 里的是别的消息的，不算。
+/// 消息自己的第一个 `<title>` 与其后第一个 `</title>` 之间的原文，标签不区分 ASCII 大小写；
+/// [`OTHER_MESSAGES`] 里的是别的消息的，CDATA 里写着的标签是文字，都不算。
 fn own_title(xml: &str) -> Option<&str> {
     const OPEN: &str = "<title>";
     const CLOSE: &str = "</title>";
@@ -87,27 +69,35 @@ fn find_tag(xml: &str, from: usize, tag: &str) -> Option<usize> {
     tags(xml, from, tag).next()
 }
 
-/// `xml` 中从 `from` 起每个 `tag`（以 `<` 开头，不区分 ASCII 大小写）的字节偏移。
-/// 匹配从 `<` 开始，所以偏移落在 `char` 的边界上。
+/// `xml` 中从 `from` 起每个 `tag`（以 `<` 开头，不区分 ASCII 大小写）的字节偏移，CDATA 里写着的不算。
+/// `from` 不在 CDATA 里面。匹配从 `<` 开始，所以偏移落在 `char` 的边界上。
 fn tags<'a>(xml: &'a str, from: usize, tag: &'a str) -> impl Iterator<Item = usize> + 'a {
     let bytes = xml.as_bytes();
-    xml[from..]
-        .match_indices('<')
-        .map(move |(i, _)| from + i)
-        .filter(move |&p| {
-            bytes
-                .get(p..p + tag.len())
-                .is_some_and(|w| w.eq_ignore_ascii_case(tag.as_bytes()))
-        })
+    brackets(xml, from).filter(move |&p| {
+        bytes
+            .get(p..p + tag.len())
+            .is_some_and(|w| w.eq_ignore_ascii_case(tag.as_bytes()))
+    })
 }
 
-/// 去掉所有 `<![CDATA[` 和 `]]>` 标记的 `text`，不论标记在哪里。没有标记时不复制。
-fn without_cdata(text: &str) -> Cow<'_, str> {
-    if text.contains("<![CDATA[") || text.contains("]]>") {
-        Cow::Owned(text.replace("<![CDATA[", "").replace("]]>", ""))
-    } else {
-        Cow::Borrowed(text)
-    }
+/// `xml` 中从 `from` 起每个在 CDATA 之外的 `<` 的字节偏移；没有结尾的 CDATA 按标签看。
+fn brackets(xml: &str, from: usize) -> impl Iterator<Item = usize> + '_ {
+    const OPEN: &str = "<![CDATA[";
+    const CLOSE: &str = "]]>";
+    let mut at = from;
+    std::iter::from_fn(move || loop {
+        let p = at + xml[at..].find('<')?;
+        let cdata = xml[p..]
+            .strip_prefix(OPEN)
+            .and_then(|text| text.find(CLOSE));
+        match cdata {
+            Some(len) => at = p + OPEN.len() + len + CLOSE.len(),
+            None => {
+                at = p + 1;
+                return Some(p);
+            }
+        }
+    })
 }
 
 /// 去掉 C0 和 C1 控制字符的 `text`，保留制表符、换行符和回车符。
@@ -153,6 +143,28 @@ mod tests {
         ] {
             assert_eq!(reply_text(content), "回复", "{content}");
         }
+    }
+
+    /// 标题与其他给人读的文字一样读：CDATA 之外的实体（包括数字实体）解码一次，CDATA 里的原样，
+    /// 里面写着的标签是文字（#1572）。
+    #[test]
+    fn a_title_is_decoded_once_outside_cdata() {
+        for (title, said) in [
+            ("Caf&#233; &#xE9; &amp;#233;", "Café é &#233;"),
+            ("<![CDATA[a &amp; b]]>", "a &amp; b"),
+            ("\n <![CDATA[a &amp; b]]> \n", "a &amp; b"),
+            ("x &amp; <![CDATA[&amp;]]>", "x & &amp;"),
+            ("<![CDATA[写 </title> 就行]]>", "写 </title> 就行"),
+            ("<![CDATA[<refermsg> 是什么]]>", "<refermsg> 是什么"),
+        ] {
+            let xml = quote(title);
+            assert_eq!(reply_text(&xml), said, "{title:?}");
+            assert_eq!(title_text(&xml).as_deref(), Some(said), "{title:?}");
+        }
+        // 前面的元素在 CDATA 里写着的标签不算
+        let xml = "<msg><appmsg><des><![CDATA[<recorditem><title>别的</title>]]></des><title>自己</title></appmsg></msg>";
+        assert_eq!(reply_text(xml), "自己");
+        assert_eq!(title_text(xml).as_deref(), Some("自己"));
     }
 
     #[test]
@@ -219,10 +231,6 @@ mod tests {
                 assert_eq!(title_text(&xml).as_deref(), Some("A &lt; B"), "{xml}");
             }
         }
-        assert_eq!(
-            title_text("<msg><title><![CDATA[a &amp; b]]></title></msg>").as_deref(),
-            Some("a & b")
-        );
         assert_eq!(title_text("<msg/>"), None);
     }
 

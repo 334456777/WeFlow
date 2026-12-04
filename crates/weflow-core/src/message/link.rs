@@ -1,7 +1,7 @@
 //! 链接卡片：标题、地址和文字。
 
 use super::appmsg::kind_of_app_type;
-use super::xml::{extract_xml_value, rx, strip_sender_prefix, xml_text, MsgXml};
+use super::xml::{rx, strip_sender_prefix, xml_text, MsgXml};
 
 /// 链接消息的卡片。
 pub struct LinkCard {
@@ -11,8 +11,9 @@ pub struct LinkCard {
     pub url: String,
 }
 
-/// 把 `raw` 规范化成可以打开的 `http:` 或 `https:` 地址：`&amp;` 换成 `&`，以 `//` 开头的和像域名的补上
-/// `https://`；其他协议（如 `javascript:`）、含空格的和太短的为空字符串。
+/// 把 `raw`（元素的文字，实体已按 [`xml_text`] 解码）规范化成可以打开的 `http:` 或 `https:` 地址：
+/// 剩下的 `&amp;`（写在 CDATA 里的）换成 `&`，以 `//` 开头的和像域名的补上 `https://`；其他协议（如 `javascript:`）、
+/// 含空格的和太短的为空字符串。
 pub(super) fn normalize_http_link_url(raw: &str) -> String {
     let value = raw.trim().replace("&amp;", "&");
     if value.is_empty() {
@@ -80,7 +81,7 @@ pub(super) fn link_card_in(x: &MsgXml<'_>, local_type: i64) -> Option<LinkCard> 
         "weburl",
     ]
     .iter()
-    .map(|k| normalize_http_link_url(&extract_xml_value(own, k)))
+    .map(|k| normalize_http_link_url(&xml_text(own, k)))
     .find(|u| !u.is_empty())?;
     let mut title = xml_text(own, "title");
     if title.is_empty() {
@@ -203,7 +204,7 @@ mod tests {
                 "<msg><appmsg><title>{}</title><des>{}</des><type>5</type><url>{}</url></appmsg></msg>",
                 form.write(&title),
                 form.write(&des),
-                samples::Form::Named.write(&url)
+                form.write(&url)
             );
             if escaped {
                 xml = samples::Form::Named.write(&xml);

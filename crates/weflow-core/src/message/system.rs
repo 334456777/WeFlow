@@ -4,7 +4,7 @@ use std::borrow::Cow;
 
 use super::cdata::cdata_as_text;
 use super::xml::{
-    decode_text_entities, rx, sender_prefix_len, strip_sender_prefix, unescape_whole,
+    decode_text_entities, element_text, rx, sender_prefix_len, strip_sender_prefix, unescape_whole,
     without_quoted, xml_text, MsgXml,
 };
 use crate::chat_msg::clean_utf16;
@@ -250,40 +250,27 @@ fn text_without_tags(xml: &str) -> String {
     rx(r"\s+").replace_all(&text, " ").trim().to_string()
 }
 
-/// 拍一拍（`(62 << 32) | 49`）的文字，聊天窗口与导出相同（#1196）：把保存的整条消息 `content` 的实体解码一次，
-/// 再取 `<title>`；没有标题时取「拍了拍」那一句，都没有时为「拍一拍」。它所引用的消息的标题不算（#1627）。
+/// 拍一拍（`(62 << 32) | 49`）的文字，聊天窗口与导出相同（#1196）：取 `<title>`；没有标题时取「拍了拍」那一句，
+/// 都没有时为「拍一拍」。它所引用的消息的标题不算（#1627）。与其他文字一样，CDATA 之外的实体解码一次，
+/// CDATA 里的原样，写着的标签是文字（#1572）。
 pub(crate) fn pat_text(content: &str) -> String {
-    let decoded = match unescape_whole(content) {
-        // 整条转义过的，这一次解码就是解开这一层
-        Cow::Owned(unescaped) => without_quoted(&unescaped).into_owned(),
-        Cow::Borrowed(content) => {
-            crate::xml::decode_entities(&without_quoted(content)).into_owned()
-        }
-    };
-    clean_pat_message(&clean_utf16(&decoded))
-}
-
-/// 对已经解码了实体的内容求 [`pat_text`]。
-fn clean_pat_message(content: &str) -> String {
-    if content.is_empty() {
-        return "拍一拍".into();
+    let unescaped = unescape_whole(content);
+    let markup = cdata_as_text(&unescaped);
+    let own = without_quoted(&markup);
+    let title = clean_utf16(&xml_text(&own, "title")).trim().to_string();
+    if !title.is_empty() {
+        return title;
     }
-    if let Some(c) = rx(r"(?is)<title>(.*?)</title>").captures(content) {
-        let title = c[1]
-            .replace("<![CDATA[", "")
-            .replace("]]>", "")
-            .trim()
-            .to_string();
-        if !title.is_empty() {
-            return title;
-        }
-    }
-    if let Some(sentence) = pat_sentence(content) {
+    if let Some(sentence) = pat_sentence(&own) {
         return sentence;
     }
-    let mut cleaned = rx(r"wxid_[a-zA-Z0-9_-]+")
-        .replace_all(content, "")
-        .to_string();
+    cleaned_pat(&clean_utf16(&element_text(&own)))
+}
+
+/// 既没有标题也没有「拍了拍」那一句的拍一拍：去掉 wxid、微信附在后面的字符和长数字后的文字 `said`；
+/// 剩下的不到两个字，或者是带 XML 声明的 XML 时为「拍一拍」。
+fn cleaned_pat(said: &str) -> String {
+    let mut cleaned = rx(r"wxid_[a-zA-Z0-9_-]+").replace_all(said, "").to_string();
     // 微信附在后面的那串字符以老挝文字符开头，夹着 i、h、t（如 `ງ໐໐໓ ຖiງht`）：
     // 只去掉以老挝文字符开头的一段，英文单词里的 i、h、t 不动
     cleaned = rx(r"[ງ໐໓ຖ][ງ໐໓ຖiht]*")
@@ -298,10 +285,11 @@ fn clean_pat_message(content: &str) -> String {
     "拍一拍".into()
 }
 
-/// 去掉标签后第一行含「拍了拍」的那一句，到 `wxid_` 或微信附在后面的字符为止；标签之间的文字各占一行。
-fn pat_sentence(content: &str) -> Option<String> {
-    let text = content.replace("<![CDATA[", "").replace("]]>", "");
-    let text = rx(r"<[/?]?[A-Za-z_][^>]*>").replace_all(&text, "\n");
+/// `xml` 去掉标签后第一行含「拍了拍」的那一句，到 `wxid_` 或微信附在后面的字符为止；标签之间的文字各占一行。
+/// `xml` 中里面有 `<` 的 CDATA 已经换成转义过的文字（[`cdata_as_text`]）。
+fn pat_sentence(xml: &str) -> Option<String> {
+    let text = rx(r"<[/?]?[A-Za-z_][^>]*>").replace_all(xml, "\n");
+    let text = clean_utf16(&element_text(&text));
     text.lines().find_map(|line| {
         rx(r"^(.+?拍了拍.+?)(?:ງ|wxid_|$)")
             .captures(line.trim())
