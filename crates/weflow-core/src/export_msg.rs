@@ -1732,10 +1732,12 @@ pub(crate) mod tests {
         #![proptest_config(crate::property_cases(64))]
 
         /// 文字消息的任意文字、时间和服务器 ID，经流式写出的 JSON、ChatLab 和 ChatLab JSONL 文件读回后都不变（#502）。
+        /// 时间从 2000 年起：更小的整数里，8 位的会先按紧凑日期 `YYYYMMDD` 读（`int_timestamp_seconds`），
+        /// 读出的不是原来的数。
         #[test]
         fn text_messages_come_back_from_the_files_unchanged(
             messages in proptest::collection::vec(text_message(), 1..6),
-            first in 0i64..4_000_000_000,
+            first in 946_684_800i64..4_000_000_000,
         ) {
             let dir = TestDir::new("weflow-lossless");
             let rows: Vec<MsgRow> = (1i64..)
