@@ -288,7 +288,11 @@ impl ServiceHub {
 
     /// 当前账号的见解记录。
     fn record_store(&self) -> RecordStore {
-        RecordStore::load(&self.ctx.home_dir, &self.insight_scope())
+        let (home, scope) = (&self.ctx.home_dir, self.insight_scope());
+        if let Some(id) = self.legacy_path_id() {
+            ins::move_records(home, &ins::account_scope(&id), &scope);
+        }
+        RecordStore::load(home, &scope)
     }
 
     // ── 记录 ──

@@ -15,10 +15,21 @@ use crate::contract::CachePart;
 use crate::image::session_folder;
 use crate::owner::{same_wxid, Owner};
 
-/// `path` 下文件的总字节数和个数（`path` 是文件时就是它自己）；不存在时为 0。
+/// 删除 `path` 能释放的字节数和文件数：它下面的文件，是文件时就是它自己；不存在时为 0。
+///
+/// 符号链接和目录联接只删链接本身（`remove_path`），所以 `path` 是链接时为 0，其中的链接也不算（#1664）。
 pub fn disk_usage(path: &Path) -> (u64, u64) {
-    WalkDir::new(path)
-        .into_iter()
+    files_of(WalkDir::new(path).follow_root_links(false))
+}
+
+/// 删除文件夹 `dir` 里的条目能释放的字节数和文件数；`dir` 自己不删，是链接时就是它指向的文件夹里的。
+fn entries_usage(dir: &Path) -> (u64, u64) {
+    files_of(WalkDir::new(dir))
+}
+
+/// `walk` 走到的文件的总字节数和个数。
+fn files_of(walk: WalkDir) -> (u64, u64) {
+    walk.into_iter()
         .filter_map(Result::ok)
         .filter(|e| e.file_type().is_file())
         .fold((0, 0), |(bytes, files), e| {
@@ -122,12 +133,12 @@ struct AccountFiles {
 impl ServiceHub {
     /// 清理的是哪个账号的文件；没有设置 wxid 时为 `None`。
     ///
-    /// 配置的 wxid 一般是一个名字（[`Self::owner_of_files`]）。它也可以写成账号目录的路径，读取照常，
-    /// 使用者看不出来（#1661）。这时按找到的账号目录的名称认文件，而且要是微信分配的 id：
+    /// 配置的 wxid 一般是一个名字（[`Self::owner_of_files`]）。它也可以写成账号目录的路径，这时账号是按目录名认的
+    /// （[`Self::owner`]，#1663），但只有微信分配的 id 才按名字认文件（#1661）：路径可以指到任意的文件夹，
     /// 别的名字（`data`、`lily_ab12`）可能与缓存和导出里不相干的东西同名，没有文件以它命名。
     ///
-    /// WeFlow 按这个 wxid 写的群提示和见解记录照样是它的。找不到账号目录时，去掉后缀的路径可能是另一个账号的，
-    /// 只算没有去过后缀的。
+    /// WeFlow 为这个账号写的群提示和见解记录总是它的，包括早期版本按路径写的（[`Self::legacy_path_id`]）。
+    /// 找不到账号目录时，去掉后缀的路径可能是另一个账号的，只算没有去过后缀的。
     fn account_files(&self) -> Option<AccountFiles> {
         let configured = self.configured_wxid().unwrap_or_default();
         let configured = configured.trim();
@@ -139,22 +150,21 @@ impl ServiceHub {
             let ids = vec![named.wxid().to_string()];
             return Some(AccountFiles { named, ids });
         }
-        let dir = self.found_account_dir();
-        let named = dir
-            .as_ref()
-            .and_then(|dir| dir.file_name())
-            .map(|name| Owner::configured(None, &name.to_string_lossy()))
-            .filter(|owner| is_assigned(owner.wxid()))
-            .unwrap_or_default();
-        let written = if dir.is_some() {
-            self.my_wxid_cleaned()
-        } else {
-            configured.to_string()
-        };
-        let mut ids = vec![written];
-        if !named.wxid().is_empty() {
-            ids.push(named.wxid().to_string());
+        let owner = self.owner();
+        if owner.name() == configured {
+            // 找不到账号目录
+            return Some(AccountFiles {
+                named: Owner::default(),
+                ids: vec![configured.to_string()],
+            });
         }
+        let mut ids = vec![owner.wxid().to_string()];
+        ids.extend(self.legacy_path_id());
+        let named = if is_assigned(owner.wxid()) {
+            owner
+        } else {
+            Owner::default()
+        };
         Some(AccountFiles { named, ids })
     }
 
@@ -242,7 +252,17 @@ impl ServiceHub {
         self.cache_base().join("serve-files")
     }
 
-    /// `weflow cache list`：每个部分的路径、大小和文件数。
+    /// `cache clear` 删除 [`Self::cache_part_paths`] 中的 `path` 能释放的字节数和文件数（[`disk_usage`]）；
+    /// [`Self::serve_files_dir`] 只删其中的条目。
+    pub fn cache_path_usage(&self, path: &Path) -> (u64, u64) {
+        if path == self.serve_files_dir() {
+            entries_usage(path)
+        } else {
+            disk_usage(path)
+        }
+    }
+
+    /// `weflow cache list`：每个部分的路径，以及清理能释放的大小和文件数。
     pub fn cache_list(&self) -> Vec<crate::contract::CacheUsage> {
         CachePart::ALL
             .iter()
@@ -250,7 +270,7 @@ impl ServiceHub {
                 let paths = self.cache_part_paths(part);
                 let (bytes, files) = paths
                     .iter()
-                    .map(|p| disk_usage(p))
+                    .map(|p| self.cache_path_usage(p))
                     .fold((0, 0), |(b, f), (pb, pf)| (b + pb, f + pf));
                 crate::contract::CacheUsage {
                     part,
@@ -271,21 +291,21 @@ impl ServiceHub {
             if part == CachePart::Web {
                 // 与 `web prune` 一样，保留运行中的服务正在显示的版本（#1139）
                 let store = self.web_store();
-                let before = disk_usage(store.root()).0;
+                let before = entries_usage(store.root()).0;
                 let (gone, failed) = store.clear();
                 removed.extend(gone.iter().map(|p| p.to_string_lossy().into_owned()));
                 warnings.extend(failed);
-                freed += before.saturating_sub(disk_usage(store.root()).0);
+                freed += before.saturating_sub(entries_usage(store.root()).0);
                 continue;
             }
             for path in self.cache_part_paths(part) {
-                let (bytes, _) = disk_usage(&path);
+                let (bytes, _) = self.cache_path_usage(&path);
                 if path == serve_files {
                     // 保留运行中的服务的文件夹（#815）
                     let (gone, failed) = crate::serve_files::remove_unheld(&path);
                     removed.extend(gone.iter().map(|p| p.to_string_lossy().into_owned()));
                     warnings.extend(failed);
-                    freed += bytes.saturating_sub(disk_usage(&path).0);
+                    freed += bytes.saturating_sub(self.cache_path_usage(&path).0);
                 } else if remove_path(&path, &mut removed, &mut warnings) {
                     freed += bytes;
                 }

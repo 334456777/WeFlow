@@ -179,6 +179,13 @@ fn selected_account_is_deduplicated_and_siblings_are_excluded() {
     fs::create_dir_all(root.join("wxid_other_suffix")).unwrap();
     let identities = account_identities(&root.join("wxid_me_suffix"), Some("wxid_me"));
     assert_eq!(identities.into_iter().collect::<Vec<_>>(), ["wxid_me"]);
+    // 配置的 wxid 写成账号目录的路径，包括以 `..` 结尾的：账号目录名仍在其中（#1663）
+    fs::create_dir_all(root.join("wxid_me_suffix/msg")).unwrap();
+    for path in ["wxid_me_suffix/", "wxid_me_suffix/msg/.."] {
+        let account = root.join(path);
+        let identities = account_identities(&account, account.to_str());
+        assert!(identities.contains("wxid_me"), "{path}: {identities:?}");
+    }
     assert_eq!(
         account_identities(Path::new("/private/custom"), Some("plain-id")).len(),
         2

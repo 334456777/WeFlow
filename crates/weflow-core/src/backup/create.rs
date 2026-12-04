@@ -142,11 +142,7 @@ fn write_backup(
     progress_cb: &dyn Fn(usize, usize),
     copied: &dyn Fn(&Path),
 ) -> Result<BackupManifest> {
-    let wxid = account_dir
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("")
-        .to_string();
+    let wxid = crate::config::account_folder_name(account_dir).unwrap_or_default();
 
     let mut databases = Vec::new();
     collect_dir(

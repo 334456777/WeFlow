@@ -490,6 +490,51 @@ fn clearing_an_account_can_be_looked_at_first() {
     assert_eq!(r.status, 400, "{}", r.body);
 }
 
+/// 缓存的一部分是链接（Windows 上是目录联接）时，`--dry-run` 和清理释放的大小不含它指向的文件，
+/// 清理后它们还在；`serve-files` 是链接时删的是其中的条目，大小也是其中的（#1664）。
+#[test]
+fn what_a_link_in_the_cache_points_to_is_not_in_the_size_cleared() {
+    let root = temp_root("clear-link");
+    let home = account_home(&root);
+    let outside = |name: &str| {
+        let dir = root.join(name);
+        std::fs::create_dir_all(dir.join("0123")).unwrap();
+        std::fs::write(dir.join("0123/a.jpg"), b"jpeg").unwrap();
+        dir
+    };
+    for (option, link, bytes) in [("--images", "Images", 0), ("--api", "serve-files", 4)] {
+        let target = outside(link);
+        let link = home.join("cache").join(link);
+        std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        #[cfg(windows)]
+        {
+            // `mklink` 把 `/` 当作选项
+            let plain = [&link, &target].map(|path| path.components().collect::<PathBuf>());
+            let made = std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .args(plain)
+                .stdout(Stdio::null())
+                .status()
+                .unwrap();
+            assert!(made.success(), "mklink /J failed: {made}");
+        }
+        let clear = |confirm: &str| {
+            let (exit, out, err) = run_cli(&home, &["--json", "cache", "clear", option, confirm]);
+            assert_eq!(exit, 0, "{err}");
+            serde_json::from_str::<Value>(&out).unwrap()["data"].clone()
+        };
+        let plan = clear("--dry-run");
+        let planned = json!([{ "path": link, "bytes": bytes }]);
+        assert_eq!((&plan["bytes"], &plan["paths"]), (&json!(bytes), &planned));
+        let cleared = clear("-y");
+        assert_eq!(cleared["freedBytes"], bytes, "{cleared}");
+        assert_eq!(target.join("0123/a.jpg").exists(), bytes == 0, "{cleared}");
+        assert!(target.exists());
+    }
+}
+
 #[test]
 fn commands_answer_with_the_keys_the_server_hands_over() {
     let root = temp_root("keys");

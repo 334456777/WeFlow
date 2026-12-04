@@ -133,9 +133,10 @@ pub fn collect_codes(directories: &[PathBuf]) -> CodeCollection {
 
 /// 选定账号自己的身份：配置的 wxid 和账号目录名，清洗后去重；不含兄弟账号的名称和 `unknown`。
 pub fn account_identities(account: &Path, configured_wxid: Option<&str>) -> BTreeSet<String> {
+    let folder = crate::config::account_folder_name(account);
     configured_wxid
         .into_iter()
-        .chain(account.file_name().and_then(|s| s.to_str()))
+        .chain(folder.as_deref())
         .map(str::trim)
         .filter(|s| !s.is_empty() && *s != "unknown")
         .map(clean_wxid)

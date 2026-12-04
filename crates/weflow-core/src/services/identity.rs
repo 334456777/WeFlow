@@ -4,7 +4,9 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use super::*;
-use crate::config::{account_name, account_wxid};
+use crate::config::{
+    account_folder_name, account_name, account_wxid, clean_account_dir_name, expand_home, is_path,
+};
 use crate::owner::Owner;
 use crate::read_failures::or_absent;
 use crate::sns::CachedContact;
@@ -36,6 +38,26 @@ impl ServiceHub {
             self.configured_db_path().as_deref(),
             &self.configured_wxid().unwrap_or_default(),
         )
+    }
+
+    /// 档案的 wxid 写成账号目录的路径时，去掉后缀的路径；找不到账号目录时为 `None`。WeFlow 8.0.0
+    /// 及更早的版本把它当作账号的裸 wxid，按它写见解记录和群提示（#1663）。
+    ///
+    /// 可能是另一个账号的不算：去掉后缀后是一个名字的（`wxid_me_ab12/../wxid_bob_cd34` 得到 `wxid_me`），
+    /// 以及 `db_path` 就是账号目录、`wxid` 却是别的账号目录的路径时（读的是前者）。
+    pub(super) fn legacy_path_id(&self) -> Option<String> {
+        let configured = self.configured_wxid()?;
+        let configured = configured.trim();
+        let owner = self.owner();
+        if !is_path(configured) || owner.name() == configured {
+            return None;
+        }
+        let path = expand_home(&self.configured_db_path()?).join(configured);
+        let leads_to = account_folder_name(&path)?;
+        if leads_to != owner.name() && clean_account_dir_name(&leads_to) != owner.wxid() {
+            return None;
+        }
+        Some(clean_account_dir_name(configured)).filter(|id| is_path(id))
     }
 
     /// 按档案找到的账号目录，不需要数据库密钥（有时用它分清形似的目录，见 [`Self::profile_account_dir`]）：
@@ -71,7 +93,7 @@ impl ServiceHub {
             .ok()
             .and_then(|p| p.cache_path.clone())
             .filter(|p| !p.trim().is_empty())
-            .map(|p| crate::config::expand_home(&p))
+            .map(|p| expand_home(&p))
             .unwrap_or_else(|| self.ctx.cache_dir());
         // 在 `sudo` 下运行时，调用者的缓存目录仍归调用者所有（#855）
         crate::sudo_caller::adopt(&base);
