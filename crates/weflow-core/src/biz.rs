@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 use crate::chat_msg::text_message_text;
 use crate::contract::{BizArticle, BizMessage, PayRecord};
 use crate::message::cdata::cdata_as_text;
-use crate::message::xml::{extract_xml_value, xml_text};
+use crate::message::xml::{extract_xml_value, unescape_whole, xml_text};
 use weflow_native::msg_row::MsgRow;
 use weflow_native::session::Session;
 
@@ -33,15 +33,15 @@ fn parse_biz_content_list(xml_str: &str) -> Vec<BizArticle> {
             let item_xml = &xml_str[abs_start..abs_start + end];
             let title = xml_text(item_xml, "title");
             if !title.is_empty() {
-                let cover = fallback_or_empty(&extract_xml_value(item_xml, "cover"), || {
-                    extract_xml_value(item_xml, "thumburl")
+                let cover = fallback_or_empty(&xml_text(item_xml, "cover"), || {
+                    xml_text(item_xml, "thumburl")
                 });
                 let summary = fallback_or_empty(&xml_text(item_xml, "summary"), || {
                     xml_text(item_xml, "digest")
                 });
                 items.push(BizArticle {
                     title,
-                    url: extract_xml_value(item_xml, "url"),
+                    url: xml_text(item_xml, "url"),
                     cover,
                     summary,
                 });
@@ -76,7 +76,9 @@ fn parse_pay_xml(xml_str: &str, local_id: i64, create_time: Option<i64>) -> Opti
     if xml_str.is_empty() {
         return None;
     }
-    let xml = cdata_as_text(xml_str);
+    // 整条转义过的先解开这一层
+    let unescaped = unescape_whole(xml_str);
+    let xml = cdata_as_text(&unescaped);
     let xml_str = xml.as_ref();
     let title = xml_text(xml_str, "title");
     let description = xml_text(xml_str, "des");
@@ -99,7 +101,7 @@ fn parse_pay_xml(xml_str: &str, local_id: i64, create_time: Option<i64>) -> Opti
         title,
         description,
         merchant_name,
-        merchant_icon: extract_xml_value(xml_str, "icon_url"),
+        merchant_icon: xml_text(xml_str, "icon_url"),
         timestamp: pub_time,
         local_id,
         create_time,
@@ -173,16 +175,15 @@ pub fn parse_biz_messages(messages: &[MsgRow]) -> Vec<BizMessage> {
             });
             continue;
         }
-        // 标题等写成 CDATA 的文字里写着的元素不算（#1647）
-        let content = cdata_as_text(content);
+        // 整条转义过的先解开这一层；标题等写成 CDATA 的文字里写着的元素不算（#1647）
+        let unescaped = unescape_whole(content);
+        let content = cdata_as_text(&unescaped);
         // 取头条文章自己的字段，而不是后面列出的其他文章中的第一篇
         let lead = without_section(&content, "content_list");
         let title = xml_text(&lead, "title");
         let des = xml_text(&lead, "des");
-        let url = extract_xml_value(&lead, "url");
-        let cover = fallback_or_empty(&extract_xml_value(&lead, "cover"), || {
-            extract_xml_value(&lead, "thumburl")
-        });
+        let url = xml_text(&lead, "url");
+        let cover = fallback_or_empty(&xml_text(&lead, "cover"), || xml_text(&lead, "thumburl"));
         // 取原文：各篇文章的字段要看到自己的 CDATA 标记
         let content_list =
             parse_biz_content_list(crate::xml::tag_inner(&content, "content_list").unwrap_or(""));
@@ -390,6 +391,60 @@ mod tests {
         assert_eq!(result.as_array().unwrap().len(), 2);
         assert_eq!(result[0]["title"], "A1");
         assert_eq!(result[1]["title"], "A2");
+    }
+
+    /// 文章和支付通知里的地址与文字一样解码一次实体，CDATA 里的原样（#1572）。
+    #[test]
+    fn the_addresses_of_a_push_are_decoded_once() {
+        let news = [row(
+            8,
+            1_700_000_001,
+            49,
+            "<msg><appmsg><title>t</title><url>http://n/?a=1&amp;b=2</url><thumburl>http://t/?a=1&#38;b=2</thumburl>\
+             <content_list><item><title>A</title><url>http://a/?x=&amp;amp;</url><cover>http://c/?a=1&amp;b=2</cover>\
+             </item><item><title>B</title><url><![CDATA[http://b/?x=&amp;]]></url>\
+             <thumburl>http://d/?a=1&amp;b=2</thumburl></item></content_list></appmsg></msg>",
+        )];
+        let push = parse_biz_messages(&news).remove(0);
+        assert_eq!(
+            (push.url.as_str(), push.cover.as_str()),
+            ("http://n/?a=1&b=2", "http://t/?a=1&b=2")
+        );
+        let articles: Vec<(&str, &str)> = push
+            .content_list
+            .iter()
+            .map(|a| (a.url.as_str(), a.cover.as_str()))
+            .collect();
+        assert_eq!(
+            articles,
+            [
+                ("http://a/?x=&amp;", "http://c/?a=1&b=2"),
+                ("http://b/?x=&amp;", "http://d/?a=1&b=2")
+            ]
+        );
+        let paid = "<msg><title>t</title><icon_url>http://i/?a=1&amp;b=2</icon_url></msg>";
+        assert_eq!(
+            parse_pay_xml(paid, 0, None).unwrap().merchant_icon,
+            "http://i/?a=1&b=2"
+        );
+    }
+
+    /// 整条转义过的推送和支付通知与别的 app 消息一样先解开这一层（#1572）。
+    #[test]
+    fn a_push_escaped_as_a_whole_is_read() {
+        let xml = "<msg><appmsg><title>A &amp; B</title><des>d</des><url>http://n/?a=1&amp;b=2</url><content_list>\
+                   <item><title>C</title></item></content_list></appmsg></msg>";
+        let escaped = xml
+            .replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;");
+        let push = parse_biz_messages(&[row(8, 1_700_000_001, 49, &escaped)]).remove(0);
+        assert_eq!(
+            (push.title.as_str(), push.url.as_str()),
+            ("A & B", "http://n/?a=1&b=2")
+        );
+        assert_eq!(push.content_list.len(), 1);
+        assert_eq!(parse_pay_xml(&escaped, 0, None).unwrap().title, "A & B");
     }
 
     /// 文章和支付通知里给人读的文字解码一次实体，CDATA 里的原样（#1554）。

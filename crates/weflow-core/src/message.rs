@@ -7,6 +7,8 @@ use weflow_native::msg_row::MsgRow;
 
 pub(crate) mod appmsg;
 pub(crate) mod cdata;
+#[cfg(test)]
+mod decoded_tests;
 pub mod emoji;
 pub(crate) mod forward;
 pub(crate) mod kind;
@@ -37,8 +39,8 @@ use system::{parse_voip_message, pat_text, recaller, system_message_text, Recall
 use time::{normalize_timestamp_seconds, parse_compact_datetime};
 use transfer::transfer_text;
 use xml::{
-    decode_html_entities, decode_html_entities_cow, extract_xml_value, rx, strip_sender_line,
-    strip_sender_prefix, without_quoted, xml_text, MsgXml,
+    decode_html_entities_cow, extract_xml_value, rx, strip_sender_line, strip_sender_prefix,
+    without_quoted, xml_text, MsgXml,
 };
 
 use crate::owner::{same_wxid, Owner};
@@ -167,22 +169,6 @@ fn parse_duration_seconds(value: &str) -> Option<i64> {
     })
 }
 
-/// 解码 `text` 中 `&#x0A;`、`&#32;` 这类数字实体（笔记的正文这样保存换行和空格）。
-fn decode_numeric_entities(text: &str) -> String {
-    rx(r"&#(?:[xX]([0-9a-fA-F]+)|([0-9]+));")
-        .replace_all(text, |c: &regex::Captures<'_>| {
-            let code = match (c.get(1), c.get(2)) {
-                (Some(h), _) => u32::from_str_radix(h.as_str(), 16).ok(),
-                (_, Some(d)) => d.as_str().parse::<u32>().ok(),
-                _ => None,
-            };
-            code.and_then(char::from_u32)
-                .map(String::from)
-                .unwrap_or_else(|| c[0].to_string())
-        })
-        .into_owned()
-}
-
 /// 微信笔记（app 消息的 `<type>` 24）的文字。
 ///
 /// `<des>` 只有截断的预览，完整的正文在 `<recorditem>` 里：`datatype="1"` 的条目是一段文字，各有一个 `<datadesc>`；
@@ -203,10 +189,10 @@ fn note_text(x: &MsgXml<'_>, title: &str) -> String {
     {
         match &c[1] {
             "1" => {
-                let t = extract_xml_value(&c[2], "datadesc");
-                let t = decode_html_entities(&decode_numeric_entities(&t));
-                if !t.trim().is_empty() {
-                    parts.push(t.trim().to_string());
+                // 正文用 `&#x0A;`、`&#32;` 这样的数字实体保存换行和空格
+                let t = xml_text(&c[2], "datadesc");
+                if !t.is_empty() {
+                    parts.push(t);
                 }
             }
             "2" => parts.push("[图片]".into()),
@@ -277,7 +263,7 @@ pub fn parse_message_content_in(
         50 => Some(parse_voip_message(content)),
         // 类型是系统消息的，以及内容是系统消息的 app 消息和不认识的类型（#1638）
         t if x.readable_system_once(t) => Some(system_message_text(content)),
-        // 拍一拍的标题带转义的实体：与聊天窗口一样由 `pat_text` 先解码整条内容的实体，再取 `<title>`（#1196）
+        // 拍一拍与聊天窗口一样由 `pat_text` 读（#1196）
         266287972401 => Some(pat_text(content)),
         244813135921 => match x.quoted_display() {
             Some(d) => Some(build_quoted_reply_text(d)),

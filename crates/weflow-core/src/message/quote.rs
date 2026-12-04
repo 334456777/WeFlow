@@ -6,8 +6,9 @@ use super::cdata::cdata_as_text_outside;
 use super::kind::{is_listed_type, is_system_type};
 use super::system::{parse_voip_message, system_message_text};
 use super::xml::{
-    decode_html_entities_cow, decode_text_entities, extract_xml_value, looks_like_wxid,
-    sanitize_quoted_content, strip_sender_prefix, unescape_whole, xml_text, MsgXml,
+    decode_html_entities_cow, decode_text_entities, element_text, extract_xml_value,
+    looks_like_wxid, sanitize_quoted_content, strip_cdata, strip_sender_prefix, unescape_whole,
+    xml_text, MsgXml,
 };
 
 /// 回复中被引用的消息，各项取自 `<refermsg>`，没有时为 `None`。
@@ -54,14 +55,22 @@ pub(super) fn refer_fields(refer: &str) -> Cow<'_, str> {
     crate::xml::without_outer_elements(refer, "content")
 }
 
+/// `<refermsg>` 块中被引用内容（`<content>`）的原文，CDATA 标记和实体都在；CDATA 里写着的 `</content>`
+/// 不是它的结尾（#1572）。没有时为空。
+pub(super) fn quoted_content_of(refer: &str) -> &str {
+    crate::xml::outer_elements(refer, "content")
+        .next()
+        .map_or("", |(_, inside)| inside)
+}
+
 /// 回复选中的部分引用：`full` 中从 `<start>` 到 `<end>` 的一段（含两端），没有时按 `<startindex>`、`<endindex>`
 /// 的字符下标截取；都没有时为空字符串。
 fn extract_partial_quoted_text(xml: &str, full: &str) -> String {
     if xml.is_empty() || full.is_empty() {
         return String::new();
     }
-    let start_char = quoted_value(xml, "start");
-    let end_char = quoted_value(xml, "end");
+    let start_char = xml_text(xml, "start");
+    let end_char = xml_text(xml, "end");
     let start_index = extract_xml_value(xml, "startindex").parse::<i64>().ok();
     let end_index = extract_xml_value(xml, "endindex").parse::<i64>().ok();
     if !start_char.is_empty() && !end_char.is_empty() {
@@ -135,15 +144,19 @@ fn on_one_line(text: &str) -> String {
     words.join(" ")
 }
 
+/// 被引用者的名字 `name`，与预览一样是一行（#1572）：有换行时把换行和连续的空白并成一个空格；
+/// 没有换行的原样返回，其中的全角空格和连续空格是名字的一部分。
+fn name_on_one_line(name: String) -> String {
+    if !name.contains(['\n', '\r']) {
+        return name;
+    }
+    let words: Vec<&str> = name.split_whitespace().collect();
+    words.join(" ")
+}
+
 /// 并成一行并清理过（[`sanitize_quoted_content`]）的被引用的文字。
 fn clean_quoted_text(text: &str) -> String {
     sanitize_quoted_content(&white_space_references_as_spaces(text))
-}
-
-/// `<refermsg>` 块（或其中的 msgsource）里 `<tag>` 的文字：去掉 CDATA 标记，实体解码一次。
-fn quoted_value(xml: &str, tag: &str) -> String {
-    let value = extract_xml_value(xml, tag);
-    decode_text_entities(&value).trim().to_string()
 }
 
 /// `<refermsg>` 块中被引用的文字：回复选了其中一部分时取那一部分（按 `<start>`、`<end>`，下标，
@@ -156,7 +169,7 @@ fn extract_preferred_quoted_text(refer_xml: &str, fields: &str) -> String {
     let msgsource = extract_xml_value(fields, "msgsource");
     let msgsource = decode_html_entities_cow(&msgsource);
     let sources = [fields, msgsource.as_ref()];
-    let full = clean_quoted_text(&quoted_value(refer_xml, "content"));
+    let full = clean_quoted_text(&element_text(quoted_content_of(refer_xml)));
     let partial = sources
         .iter()
         .map(|source| extract_partial_quoted_text(source, &full))
@@ -179,7 +192,7 @@ fn extract_preferred_quoted_text(refer_xml: &str, fields: &str) -> String {
     ];
     for source in sources {
         for tag in tags {
-            let v = clean_quoted_text(&quoted_value(source, tag));
+            let v = clean_quoted_text(&xml_text(source, tag));
             if !v.is_empty() {
                 return v;
             }
@@ -194,25 +207,23 @@ fn extract_preferred_quoted_text(refer_xml: &str, fields: &str) -> String {
 pub(super) fn quote_info_of(refer: impl AsRef<str>) -> QuoteInfo {
     let refer = refer.as_ref();
     let fields = refer_fields(refer);
-    let mut sender = xml_text(&fields, "displayname");
+    let mut sender = name_on_one_line(xml_text(&fields, "displayname"));
     if !sender.is_empty() && looks_like_wxid(&sender) {
         sender.clear();
     }
-    let refer_content = extract_xml_value(refer, "content");
+    let content = quoted_content_of(refer);
     let refer_type = extract_xml_value(&fields, "type");
     let svrid = extract_xml_value(&fields, "svrid");
     let quoted_type = refer_type.parse().ok();
     let quotes_system = match quoted_type {
         Some(listed) if is_listed_type(listed) => is_system_type(listed),
-        _ => strip_sender_prefix(&decode_text_entities(&refer_content))
+        _ => strip_sender_prefix(&decode_text_entities(&strip_cdata(content)))
             .trim_start()
             .starts_with("<sysmsg"),
     };
-    // `<content>` 的原文，CDATA 标记和实体都在
-    let content = || crate::xml::tag_inner(refer, "content").unwrap_or_default();
     let display = if quotes_system {
         // 被引用的是系统消息（撤回提示等）：写提示的文字，不写它的 XML（#1432）
-        system_quote_text(content())
+        system_quote_text(content)
     } else {
         match quoted_type {
             Some(1) => extract_preferred_quoted_text(refer, &fields),
@@ -222,9 +233,9 @@ pub(super) fn quote_info_of(refer: impl AsRef<str>) -> QuoteInfo {
             Some(47) => "[表情]".into(),
             Some(42) => "[名片]".into(),
             Some(48) => "[位置]".into(),
-            Some(50) => call_quote_text(content(), &refer_content),
+            Some(50) => call_quote_text(content),
             // app 消息按它自己的 XML 写：回复写它的文字，链接写标题，文件写文件名（#1263）
-            _ => quoted_other_preview(&refer_content),
+            _ => quoted_other_preview(content),
         }
     };
     let opt = |s: String| if s.is_empty() { None } else { Some(s) };
@@ -236,16 +247,22 @@ pub(super) fn quote_info_of(refer: impl AsRef<str>) -> QuoteInfo {
     }
 }
 
-/// `<refermsg>` 的 `<content>`（`content` 是它的原文，CDATA 标记和实体都在）中被引用的消息，去掉了发送者：
-/// 整个放在 CDATA 里的取里面的，整条转义过的解开这一层。微信会截短较长的内容，没有结尾的 CDATA，
-/// 以及开头是转义过的 XML 声明或 `<element>` 的同样解开。
-fn quoted_message(content: &str, element: &str) -> String {
+/// 整个放在一段 CDATA 里的 `content`（去掉首尾空白后）取里面的；微信会截短较长的内容，没有结尾的也取。
+/// 其他的原样返回，其中的 CDATA 还在。
+fn without_whole_cdata(content: &str) -> &str {
     let content = content.trim();
-    let content = content
+    content
         .strip_prefix("<![CDATA[")
         .map(|inner| inner.strip_suffix("]]>").unwrap_or(inner))
         .filter(|inner| !inner.contains("]]>"))
-        .unwrap_or(content);
+        .unwrap_or(content)
+}
+
+/// `<refermsg>` 的 `<content>`（`content` 是它的原文，见 [`quoted_content_of`]）中被引用的消息，去掉了发送者：
+/// 整个放在 CDATA 里的取里面的，整条转义过的解开这一层。微信会截短较长的内容，没有结尾的 CDATA，
+/// 以及开头是转义过的 XML 声明或 `<element>` 的同样解开。
+fn quoted_message(content: &str, element: &str) -> String {
+    let content = without_whole_cdata(content);
     let own = strip_sender_prefix(content);
     let starts_xml = own
         .trim_start()
@@ -272,27 +289,30 @@ fn system_quote_text(content: &str) -> String {
 }
 
 /// 被引用的通话的文字，与通话自己的相同（[`parse_voip_message`]），不写它的 XML（#1638）；纯文字的内容就是它，
-/// 没有内容时为「[通话]」。`content` 同 [`quoted_message`]，`refer_content` 同 [`quoted_other_preview`]。
-fn call_quote_text(content: &str, refer_content: &str) -> String {
+/// 没有内容时为「[通话]」。`content` 同 [`quoted_message`]。
+fn call_quote_text(content: &str) -> String {
     let call = quoted_message(content, "voipmsg");
     let call = call.trim_start();
     if call.is_empty() || call.starts_with('<') {
         on_one_line(&parse_voip_message(call))
     } else {
-        quoted_other_preview(refer_content)
+        quoted_other_preview(content)
     }
 }
 
-/// 被引用的内容（`<refermsg>` 的 `<content>`，去掉了 CDATA 标记）本身是 XML 时的 XML，去掉了发送者：原样放着的不变，
-/// 转义过的解开这一层（被引用的消息自己也整条转义过时再解开一层），其中文字的实体由读它的地方解码。
-/// 不是 XML 时为 `None`。
-fn quoted_xml(refer_content: &str) -> Option<String> {
+/// 被引用的内容（`content` 是它的原文，见 [`quoted_content_of`]）本身是 XML 时的 XML，去掉了发送者：
+/// 原样放着的和整个放在 CDATA 里的不变，转义过的解开这一层（被引用的消息自己也整条转义过时再解开一层）。
+/// 其中的 CDATA 和文字的实体由读它的地方解开（#1572）。不是 XML 时为 `None`。
+fn quoted_xml(content: &str) -> Option<String> {
+    // 整个放在 CDATA 里的，发送者可能在 CDATA 里面或外面
     let as_xml = |content: &str| {
-        Some(strip_sender_prefix(content)).filter(|xml| looks_like_xml_payload(xml))
+        let own = strip_sender_prefix(without_whole_cdata(content));
+        let xml = strip_sender_prefix(without_whole_cdata(&own));
+        Some(xml).filter(|xml| looks_like_xml_payload(xml))
     };
-    as_xml(refer_content).or_else(|| {
-        let content = decode_text_entities(refer_content);
-        as_xml(&content).or_else(|| as_xml(&unescape_whole(&content)))
+    as_xml(content).or_else(|| {
+        let decoded = decode_text_entities(without_whole_cdata(content));
+        as_xml(&decoded).or_else(|| as_xml(&unescape_whole(&decoded)))
     })
 }
 
@@ -360,33 +380,28 @@ fn looks_like_xml_payload(text: &str) -> bool {
     .any(|p| head.starts_with(p))
 }
 
-/// 被引用内容的文字：XML 换成可读的预览，其他文字解码一次实体、清理后返回；为空或含 wxid 的内容为 `[消息]`。
-fn quoted_other_preview(refer_content: &str) -> String {
-    if let Some(xml) = quoted_xml(refer_content) {
+/// 被引用内容（`content` 是它的原文，见 [`quoted_content_of`]）的文字：XML 换成可读的预览，其他文字按
+/// [`element_text`] 读（CDATA 里的原样）、清理后返回；为空或含 wxid 的内容为 `[消息]`。
+fn quoted_other_preview(content: &str) -> String {
+    if let Some(xml) = quoted_xml(content) {
         return quoted_xml_preview(&xml);
     }
-    let decoded = decode_text_entities(refer_content);
-    if decoded.is_empty() || decoded.contains("wxid_") {
-        "[消息]".into()
+    let said = element_text(content);
+    if said.is_empty() || said.contains("wxid_") {
+        return "[消息]".into();
+    }
+    let text = clean_quoted_text(&said);
+    // 清理掉开头的分隔符之后才像 XML 的
+    if looks_like_xml_payload(&text) {
+        quoted_xml_preview(&text)
     } else {
-        text_or_xml_preview(clean_quoted_text(&decoded), refer_content)
+        text
     }
-}
-
-/// 类型没有说明是什么的被引用内容 `text`：本身是 XML 的换成可读的预览，其他原样返回。
-/// `refer_content` 是它出自的 `<refermsg>` 的 `<content>`（去掉了 CDATA 标记）。
-fn text_or_xml_preview(text: String, refer_content: &str) -> String {
-    if !looks_like_xml_payload(&text) {
-        return text;
-    }
-    // `text` 的实体已经解码过，XML 从 `<content>` 里取
-    let xml = quoted_xml(refer_content).map_or(text, |xml| clean_quoted_text(&xml));
-    quoted_xml_preview(&xml)
 }
 
 /// [`quote_info_of`] 写不出预览时（如被引用的内容为空或只剩分隔符）按被引用消息的类型 `refer_type` 写的预览：
 /// app 消息（49）写「[链接]」，它走到这里时内容只剩分隔符，没有标题和文件名；其他类型写导出给这种消息的文字；
-/// 类型不是数字时按 [`quoted_other_preview`]。
+/// 类型不是数字时按 [`quoted_other_preview`]。`content` 是被引用内容的原文（[`quoted_content_of`]）。
 pub(super) fn format_quoted_reference_preview(content: &str, refer_type: &str) -> String {
     let t: Option<i64> = refer_type.trim().parse().ok();
     let Some(ty) = t else {
@@ -397,7 +412,7 @@ pub(super) fn format_quoted_reference_preview(content: &str, refer_type: &str) -
         return "[链接]".into();
     }
     // 导出给这种类型的消息写的文字（#1263）
-    let content = decode_text_entities(content);
+    let content = element_text(content);
     let out = super::parse_message_content(&content, ty, None, None, None).unwrap_or_default();
     let out = on_one_line(&out);
     if out.is_empty() {
