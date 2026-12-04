@@ -24,6 +24,9 @@ on:
       - "!crates/weflow-core/src/export_msg/build.mjs"
       # 模糊测试，不属于根目录的工作区：Linux 的 `make ci` 之后编译它，docs_consistency 检查它的 Rust 代码的注释
       - "fuzz/**"
+      # 任何目录里的 Rust 代码和 Makefile：它们的注释只由本工作流检查，新增的顶层目录不用再列进来
+      - "**.rs"
+      - "**/Makefile"
       - "Cargo.toml"
       - "Cargo.lock"
       - "rust-toolchain.toml"
@@ -74,8 +77,9 @@ jobs:
           while read -r path; do
             case "$path" in
               "$t"/template*.html | "$t"/list*.html | "$t"/moments*.html | "$t"/colours.css | "$t"/build.mjs) ;;
-              crates/* | fuzz/* | Cargo.toml | Cargo.lock | rust-toolchain.toml | clippy.toml | .cargo/* | Makefile | \
-                web/contract/* | web/package.json | .github/workflows/ci.yml) code=true ;;
+              # `case` 的 `*` 也匹配 `/`：`*.rs` 是任何目录里的 Rust 代码
+              crates/* | fuzz/* | *.rs | */Makefile | Cargo.toml | Cargo.lock | rust-toolchain.toml | clippy.toml | \
+                .cargo/* | Makefile | web/contract/* | web/package.json | .github/workflows/ci.yml) code=true ;;
             esac
           done <<< "$files"
           echo "code=$code" | tee -a "$GITHUB_OUTPUT"
