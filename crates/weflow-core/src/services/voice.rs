@@ -6,6 +6,7 @@ use serde_json::Value;
 
 use super::identity::read_or_absent;
 use super::*;
+use crate::api::sanitize_file_name;
 use crate::chat_msg;
 use crate::insight::fill;
 use crate::locale::tr;
@@ -54,12 +55,14 @@ fn create_wav(pcm: &[u8], sample_rate: u32, channels: u16) -> Vec<u8> {
     out
 }
 
-/// 解码后的语音缓存所用的文件名：会话、发送时间（知道时）和消息 ID。
+/// 解码后的语音缓存所用的文件名：会话、发送时间（知道时）和消息 ID。会话和消息 ID 由请求给出，
+/// 文件名不能用的字符换成 `_`（[`sanitize_file_name`]），文件总在缓存的文件夹里。
 fn voice_cache_key(session_id: &str, msg_id: &str, create_time: Option<i64>) -> String {
-    match create_time.filter(|t| *t != 0) {
+    let key = match create_time.filter(|t| *t != 0) {
         Some(t) => format!("{session_id}_{t}_{msg_id}"),
         None => format!("{session_id}_{msg_id}"),
-    }
+    };
+    sanitize_file_name(&key, "voice")
 }
 
 /// 读语音数据时依次试的用户名：发送者、会话和账号 `my`，去掉空的和重复的。
@@ -500,5 +503,24 @@ mod tests {
         );
         assert_eq!(voice_cache_key("wxid_bob", "7", None), "wxid_bob_7");
         assert_eq!(voice_cache_key("wxid_bob", "7", Some(0)), "wxid_bob_7");
+        assert_eq!(
+            voice_cache_key("12345@chatroom", "7", Some(1)),
+            "12345@chatroom_1_7"
+        );
+    }
+
+    proptest::proptest! {
+        #![proptest_config(crate::property_cases(256))]
+
+        /// 会话和消息 ID 由请求给出：不论是什么，缓存的文件都是语音文件夹的直接下级（#1661）。
+        #[test]
+        fn any_cached_voice_is_a_file_of_the_folder(
+            session in r"([.][.]|[a-b./\\: ]){0,8}|.{0,8}",
+            id in r"([.][.]|[0-9./\\:]){0,8}",
+            time in proptest::option::of(0i64..3),
+        ) {
+            let name = format!("{}.wav", voice_cache_key(&session, &id, time));
+            proptest::prop_assert!(weflow_native::db::is_plain_name(&name), "{}", name);
+        }
     }
 }
