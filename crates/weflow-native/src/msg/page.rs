@@ -4,7 +4,7 @@ use anyhow::{Context, Result};
 
 use super::typed_row_key;
 use super::MsgPos;
-use super::{MsgTable, PageFrom, Ties};
+use super::{Gaps, MsgTable, PageFrom, Shards, Ties};
 use crate::db::Account;
 use crate::msg_row::{
     newest_first, range_sql, time_seq, Columns, MsgRow, SortKey, TIME_SEQ_SQL, TIME_SQL,
@@ -160,6 +160,17 @@ impl Account {
         offset: usize,
         limit: usize,
     ) -> Result<Vec<MsgRow>> {
+        self.newest_readable(tables, offset, limit, &mut Shards::new(Gaps::Fail))
+    }
+
+    /// 同 [`newest_rows`](Self::newest_rows)，由 `shards` 决定缺少要用的表或列的库怎么办。
+    pub(super) fn newest_readable(
+        &self,
+        tables: &[MsgTable],
+        offset: usize,
+        limit: usize,
+        shards: &mut Shards,
+    ) -> Result<Vec<MsgRow>> {
         let want = if limit == 0 {
             -1
         } else {
@@ -167,18 +178,8 @@ impl Account {
         };
         let mut rows: Vec<MsgRow> = Vec::new();
         for t in tables {
-            // 直接这样查询时 SQLite 会给整张表排序（为了连接，它遍历发送者的索引）。
-            // 从 sort_seq 索引读出第 `want` 新的 sort_seq，把同样的行限定在这个索引能直接给出的范围里。
-            let floor = if want > 0 {
-                self.sort_seq_floor(t, want)?
-            } else {
-                None
-            };
-            let sql = Self::newest_sql(t, floor.is_some());
-            rows.extend(match floor {
-                Some(floor) => self.read_rows(t, &sql, &[&want, &floor])?,
-                None => self.read_rows(t, &sql, &[&want])?,
-            });
+            let read = self.newest_of(t, want);
+            rows.extend(shards.admit(t.shard, read)?.unwrap_or_default());
         }
         rows.sort_by(MsgRow::newest_first);
         let it = rows.into_iter().skip(offset);
@@ -187,6 +188,22 @@ impl Account {
         } else {
             it.take(limit).collect()
         })
+    }
+
+    /// `t` 中最新的 `want` 行（为负数时取全部），见 [`newest_rows`](Self::newest_rows)。
+    fn newest_of(&self, t: &MsgTable, want: i64) -> Result<Vec<MsgRow>> {
+        // 直接这样查询时 SQLite 会给整张表排序（为了连接，它遍历发送者的索引）。
+        // 从 sort_seq 索引读出第 `want` 新的 sort_seq，把同样的行限定在这个索引能直接给出的范围里。
+        let floor = if want > 0 {
+            self.sort_seq_floor(t, want)?
+        } else {
+            None
+        };
+        let sql = Self::newest_sql(t, floor.is_some());
+        match floor {
+            Some(floor) => self.read_rows(t, &sql, &[&want, &floor]),
+            None => self.read_rows(t, &sql, &[&want]),
+        }
     }
 
     /// 紧挨着某条消息（见 [`MsgPos`]）的一页消息，最新的在前：取比它早的 `limit` 条，或者比它新、离它最近的
@@ -767,7 +784,12 @@ mod tests {
                 .unwrap();
             assert_eq!(cursor.page(0).unwrap(), typed, "{begin} to {end}");
         }
-        let since = |time| ids(&acct.messages_where("wxid_bob", time, "1", 50).unwrap());
+        let since = |time| {
+            ids(&acct
+                .messages_where("wxid_bob", time, "1", 50, None)
+                .unwrap()
+                .found)
+        };
         assert_eq!(since(0), [6, 1, 7]);
         assert_eq!(since(6), [7]);
     }

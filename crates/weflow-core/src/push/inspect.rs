@@ -3,6 +3,8 @@
 use std::collections::HashSet;
 
 use serde_json::Value;
+use weflow_native::msg::Readable;
+use weflow_native::msg_row::MsgRow;
 
 use super::{
     extract_revoked_message_id, is_revoke_system_message, revokes_since, Baseline, PushEngine,
@@ -11,12 +13,11 @@ use super::{
 use crate::chat_msg::ChatMessage;
 use crate::error::AppResult;
 use crate::message::kind::SYSTEM_ROW;
-use crate::read_failures::or_absent;
 
 /// 读新消息时从基线时间往前多读的秒数，覆盖时间戳的边界。
 const LOOKBACK_SECONDS: i64 = 2;
 /// 有基线的会话一次读取的新消息条数。
-const NEW_MESSAGES_READ: i32 = 1_000;
+pub(super) const NEW_MESSAGES_READ: i32 = 1_000;
 /// 没有基线的会话（推送开始后才出现的会话）读取的最新消息条数。
 const NEW_SESSION_READ: usize = 200;
 /// 没有基线的会话最多推送的条数：对方发的最新消息，条数与未读数相同。
@@ -73,6 +74,17 @@ impl Inspection {
             prev_ts: previous.last_timestamp.max(0),
             arrived,
             expected_incoming: arrived,
+        }
+    }
+
+    /// 没有基线的会话跳过了一些消息库时的阶段：读到的最新几条不一定是未读的，从上一次读到会话列表的时间 `listed` 起算，
+    /// 那之前它没有新消息。不与未读数的增量 `arrived` 比较：未读的可能在跳过的库里。
+    fn of_part(listed: i64, arrived: i64) -> Self {
+        Self {
+            stage: Stage::Unprimed,
+            prev_ts: listed.max(0),
+            arrived,
+            expected_incoming: 0,
         }
     }
 
@@ -206,7 +218,8 @@ fn merge_by_key(fetched: &[ChatMessage], revokes: &[ChatMessage]) -> Vec<ChatMes
 impl PushEngine {
     /// 推送开始时读一遍 `sessions` 各自最后的消息，以后不推送它们：每一轮都会读到的最后几秒的消息，
     /// 以及扫描会读到的撤回提示（#1620）。读不出来的会话给出警告，之后按 [`Stage::Unprimed`] 处理。
-    pub(super) fn note_existing(&mut self, sessions: &[Session]) {
+    /// `now` 是推送开始的时间（Unix 秒）。
+    pub(super) fn note_existing(&mut self, sessions: &[Session], now: i64) {
         for session in sessions {
             let id = &session.username;
             let baseline = self.baseline.get(id).copied();
@@ -214,11 +227,13 @@ impl PushEngine {
             if !Self::should_scan_message_backed(Some(&baseline), session) {
                 continue;
             }
-            match self.existing_messages(id, baseline.last_timestamp) {
-                Ok(messages) => {
+            match self.existing_rows(id, baseline.last_timestamp, None) {
+                Ok(existing) => {
                     self.failures.read(Step::Messages, id);
+                    let messages = self.messages_of(id, existing.found);
                     self.note_revokes(id, &messages);
                     self.mark_seen(id, &messages);
+                    self.note_lacking_at_start(id, &existing.skipped, now);
                 }
                 Err(e) => self.warn_of_chat(Step::Messages, id, &e),
             }
@@ -227,20 +242,27 @@ impl PushEngine {
 
     /// 会话 `session_id` 中不晚于基线时间 `baseline` 的、之后还会读到的消息：[`read_since`] 起的全部，
     /// 以及 [`revokes_since`] 起的系统消息。晚于基线的是读取会话列表之后到的，不算已有的。
+    /// 给出 `only` 时只读这个分片号的消息库。
     ///
     /// # Errors
     ///
-    /// 同 [`Self::messages_where`]。
-    fn existing_messages(&self, session_id: &str, baseline: i64) -> AppResult<Vec<ChatMessage>> {
+    /// 同 [`Self::rows_where`]。
+    pub(super) fn existing_rows(
+        &self,
+        session_id: &str,
+        baseline: i64,
+        only: Option<u32>,
+    ) -> AppResult<Readable<Vec<MsgRow>>> {
         let last = read_since(baseline);
         let condition =
             format!("m.create_time <= {baseline} AND (m.create_time >= {last} OR {SYSTEM_ROW})");
         let since = revokes_since(baseline);
-        self.messages_where(session_id, since, &condition, WIDEST_REVOKE_SCAN_LIMIT)
+        let limit = WIDEST_REVOKE_SCAN_LIMIT;
+        self.rows_where(session_id, since, &condition, limit, only)
     }
 
     /// 记下会话 `session_id` 的 `messages` 中的撤回提示，以后不推送它们，也不推送它们撤回的、之后才到的消息。
-    fn note_revokes<'m>(
+    pub(super) fn note_revokes<'m>(
         &mut self,
         session_id: &str,
         messages: impl IntoIterator<Item = &'m ChatMessage>,
@@ -271,12 +293,22 @@ impl PushEngine {
     ) -> AppResult<PushResult> {
         let primed = self.seen_primed.contains(&session.username);
         let mut inspection = Inspection::new(previous, visit.arrived, primed);
-        let fetched = self.fetch_new_messages(&session.username, &inspection)?;
-        self.failures.read(Step::Messages, &session.username);
+        let Readable {
+            found: mut fetched,
+            skipped,
+        } = self.fetch_new_messages(&session.username, &inspection)?;
+        if inspection.stage == Stage::New && !skipped.is_empty() {
+            inspection = Inspection::of_part(visit.round.listed, visit.arrived);
+        }
         if fetched.len() >= usize::try_from(NEW_MESSAGES_READ).unwrap_or(usize::MAX) {
             // 读满了：未读的还有在后面的，读到的条数不能与未读数的增量比较；下一轮接着往后读
             inspection.expected_incoming = 0;
         }
+        let since = read_since(inspection.prev_ts);
+        let missed = self.catch_up(&session.username, &skipped, since)?;
+        fetched.splice(0..0, missed);
+        self.note_lacking(&session.username, &skipped, inspection.prev_ts);
+        self.failures.read(Step::Messages, &session.username);
         if fetched.is_empty() && visit.scan_since.is_none() {
             return Ok(PushResult {
                 max_fetched_timestamp: inspection.prev_ts,
@@ -312,7 +344,7 @@ impl PushEngine {
     }
 
     /// 这一轮读的消息：有基线时读 [`read_since`] 之后的，没有基线时读最新的 [`NEW_SESSION_READ`] 条；
-    /// 账号没有要读的表或列时为空。
+    /// 缺少要用的表或列的消息库跳过。
     ///
     /// # Errors
     ///
@@ -321,18 +353,18 @@ impl PushEngine {
         &self,
         session_id: &str,
         inspection: &Inspection,
-    ) -> AppResult<Vec<ChatMessage>> {
-        or_absent(if inspection.stage == Stage::New {
+    ) -> AppResult<Readable<Vec<ChatMessage>>> {
+        if inspection.stage == Stage::New {
             // 它的历史都早于推送开始，只有未读的消息算新消息；账号自己发消息会清零未读数，
             // 所以未读的就是对方发的最新几条（#1229）
-            self.hub.chat_latest_messages(session_id, NEW_SESSION_READ)
+            self.hub.latest_messages(session_id, NEW_SESSION_READ)
         } else {
-            self.hub.chat_new_messages(
+            self.hub.new_messages(
                 session_id,
                 read_since(inspection.prev_ts),
                 NEW_MESSAGES_READ,
             )
-        })
+        }
     }
 
     /// 挑出 `session` 的 `fetched` 中要推送的消息。
@@ -445,7 +477,7 @@ impl PushEngine {
     }
 
     /// 记下 `fetched` 中的消息（不论推送了没有）都见过、会话 `session_id` 查看过（之后按 [`Stage::Primed`] 处理）。
-    fn mark_seen(&mut self, session_id: &str, fetched: &[ChatMessage]) {
+    pub(super) fn mark_seen(&mut self, session_id: &str, fetched: &[ChatMessage]) {
         for m in fetched {
             let k = m.message_key.trim();
             if !k.is_empty() {

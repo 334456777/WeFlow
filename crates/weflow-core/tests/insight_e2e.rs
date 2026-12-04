@@ -420,6 +420,38 @@ async fn trigger_test_builds_context_and_stores_a_record() {
     );
 }
 
+/// 会话的一个消息库缺少要用的表或列时，提问带上另一个库里的聊天记录；那个库读不出来时不提问（#1643）。
+#[tokio::test]
+async fn a_prompt_carries_the_chat_of_the_databases_that_can_be_read() {
+    use weflow_native::fixture::{Fixture, MsgSpec, SessionSpec, T0};
+    for item in ["Name2Id", "create_time", "status"] {
+        let fake = FakeModel::start().unwrap();
+        let root = common::temp_dir("ins-partial");
+        let fixture = Fixture::new(&root.join("data"), "wxid_me_ab12");
+        fixture.session_db(&[SessionSpec {
+            username: "wxid_bob",
+            last_timestamp: T0,
+            ..Default::default()
+        }]);
+        let said = |id, text| vec![MsgSpec::text(id, "wxid_bob", T0 + id, text)];
+        let lacking = ("wxid_bob", said(1, "in the one that lacks"));
+        fixture.message_shard_lacking(0, &[lacking], &[item]);
+        fixture.message_shard(1, &[("wxid_bob", said(2, "in the other"))]);
+        let settings = || ai_settings(&fake, "openai", "fake-chat", &["wxid_bob"]);
+        let hub = hub_over(&root, &fixture, settings());
+        hub.insight_trigger_session("wxid_bob").await.unwrap();
+        let body = fake.requests()[0].json().unwrap();
+        let user = body["messages"][1]["content"].as_str().unwrap();
+        assert!(
+            user.contains("in the other") && !user.contains("in the one that lacks"),
+            "{item}: {user}"
+        );
+        common::damage(&fixture, "message/message_1.db");
+        assert!(hub.insight_trigger_session("wxid_bob").await.is_err());
+        assert_eq!(fake.requests().len(), 1, "{item}");
+    }
+}
+
 #[tokio::test]
 async fn an_anthropic_model_writes_insights_too() {
     let fake = FakeModel::start().unwrap();

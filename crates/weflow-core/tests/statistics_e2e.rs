@@ -362,7 +362,7 @@ fn group_messages_by_sender_hour_and_kind() {
     );
 }
 
-/// 群有一张表没有 `create_time`：成员面板的消息数为 0，排行、时段和种类报告数据库层的错误。
+/// 群有一张表没有 `create_time`：成员面板的消息数由其余的表得出，排行、时段和种类报告数据库层的错误。
 #[test]
 fn a_group_that_cannot_be_counted() {
     let (_root, hub, _f) = common::custom_hub("st-group-bad", |f| {
@@ -376,8 +376,14 @@ fn a_group_that_cannot_be_counted() {
         );
     });
     let (members, _) = hub.group_members_panel("room@chatroom", true).unwrap();
-    assert_eq!(members.len(), 4);
-    assert!(members.iter().all(|m| m.message_count == 0), "{members:?}");
+    let counts: Vec<String> = members
+        .iter()
+        .map(|m| format!("{} {}", m.username, m.message_count))
+        .collect();
+    assert_eq!(
+        counts,
+        ["wxid_pal 9", "wxid_amy 6", "wxid_mute 0", "wxid_me 2"]
+    );
     for err in [
         hub.group_message_ranking("room@chatroom", 0, 0, 0).err(),
         hub.group_active_hours("room@chatroom", 0, 0).err(),
@@ -689,7 +695,7 @@ fn the_moments_of_an_annual_report() {
 }
 
 /// 读不了某个消息库的表时：年度报告（基本统计失败，或者扩展统计和逐条读取都失败）和双人报告
-/// （第一次聊天或统计失败）报告数据库层的错误，年份改由别的办法得出。
+/// （第一次聊天或统计失败）报告数据库层的错误，年份由其余的表得出。
 #[test]
 fn reports_that_cannot_be_counted() {
     let lacking = |tag: &str, column: &str, rows: &str| {
@@ -715,7 +721,7 @@ fn reports_that_cannot_be_counted() {
     let years = hub.report_available_years().unwrap();
     assert_eq!(
         (years.strategy.as_str(), years.years),
-        ("table-scan", vec![2023])
+        ("native", vec![2023])
     );
 
     let rows = format!(

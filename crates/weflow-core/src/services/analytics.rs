@@ -5,7 +5,6 @@ use std::sync::{Arc, Condvar, Mutex};
 
 use serde_json::{json, Value};
 
-use super::identity::read_or_absent;
 use super::session_kind::is_private_session;
 use super::*;
 use crate::contract::{ContactRank, ExcludeCandidate, OverallStatistics, TimeDistribution};
@@ -144,7 +143,7 @@ fn normalize_excluded(v: &Value) -> Vec<String> {
 }
 
 /// 用游标逐批读出会话 `session_id` 在 `begin` 到 `end`（秒，0 表示不限）之间的消息，得出的统计。
-/// 与数据库层的统计一样，只数发送时间为正的。
+/// 与数据库层的统计一样，只数发送时间为正的。缺少要用的表或列的消息库跳过。
 ///
 /// # Errors
 ///
@@ -156,7 +155,7 @@ fn stats_by_cursor(
     end: i64,
 ) -> anyhow::Result<MessageStats> {
     use chrono::{Datelike, Local, TimeZone, Timelike};
-    let cursor = wcdb.open_message_cursor(
+    let cursor = wcdb.open_readable_cursor(
         session_id,
         500,
         Order::OldestFirst,
@@ -306,7 +305,7 @@ impl ServiceHub {
     }
 
     /// 数据库层的聚合统计失败或为空时的后备：逐批读出各会话的消息再统计（[`stats_by_cursor`]）。
-    /// 没有消息表的会话没有消息，消息表缺少要读的列的会话同样按没有消息算（[`read_or_absent`]）。
+    /// 没有消息表的会话没有消息，缺少要用的表或列的消息库里的不算。
     ///
     /// # Errors
     ///
@@ -320,8 +319,8 @@ impl ServiceHub {
     ) -> AppResult<MessageStats> {
         let mut stats = MessageStats::default();
         for session_id in session_ids {
-            let one = read_or_absent(stats_by_cursor(wcdb, session_id, begin, end))?;
-            add_stats(&mut stats, one);
+            let one = stats_by_cursor(wcdb, session_id, begin, end);
+            add_stats(&mut stats, one.map_err(AppError::from_native)?);
         }
         Ok(stats)
     }

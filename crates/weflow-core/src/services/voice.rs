@@ -11,8 +11,8 @@ use crate::chat_msg;
 use crate::insight::fill;
 use crate::locale::tr;
 use crate::message::row::unsigned_token;
-use crate::read_failures::or_absent;
 use weflow_native::media::VoiceRequest;
+use weflow_native::msg::Gaps;
 
 const VOICE_SAMPLE_RATE: i32 = 24000;
 
@@ -86,7 +86,7 @@ fn server_id(item: &Value) -> i64 {
 }
 
 /// 会话中本地 ID 为 `local_id` 的语音消息：多个消息库可能都有这个本地 ID，先按发送时间、再按语音类型选出一条。
-/// 没有，或者有几条而选不出一条时为 `None`。
+/// 没有，或者有几条而选不出一条时为 `None`。由 `gaps` 决定缺少要用的表或列的消息库怎么办。
 ///
 /// # Errors
 ///
@@ -96,8 +96,9 @@ fn voice_message(
     session_id: &str,
     local_id: i64,
     create_time: Option<i64>,
+    gaps: Gaps,
 ) -> AppResult<Option<MsgRow>> {
-    match chat::message_by_local_id(wcdb, session_id, local_id, create_time, Some(VOICE)) {
+    match chat::message_by_local_id(wcdb, session_id, local_id, create_time, Some(VOICE), gaps) {
         Err(e) if e.code == "native_error" => Err(e),
         found => Ok(found.ok().flatten()),
     }
@@ -233,7 +234,8 @@ impl ServiceHub {
         let strong = create_time.is_some_and(|t| t > 0) && !server.is_empty();
         if !strong {
             // 几条消息都有这个本地 ID、选不出一条时，用调用方给的值
-            if let Some(row) = voice_message(wcdb, session_id, local_id, create_time)? {
+            let found = voice_message(wcdb, session_id, local_id, create_time, Gaps::Fail)?;
+            if let Some(row) = found {
                 // 找到的那条就是要的消息，不论它是什么类型
                 if !is_voice(&row) {
                     return Err(AppError::usage("the message is not a voice message"));
@@ -329,7 +331,7 @@ impl ServiceHub {
             return Ok(None);
         };
         let wcdb = self.open_wcdb()?;
-        let found = or_absent(voice_message(&wcdb, session_id, local_id, None))?;
+        let found = voice_message(&wcdb, session_id, local_id, None, Gaps::Skip)?;
         let time = found.filter(is_voice).and_then(|row| row.create_time);
         Ok(time.filter(|t| *t > 0))
     }

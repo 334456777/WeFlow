@@ -61,6 +61,11 @@ impl SessionList {
         is_official(username) || is_special_weixin(username) || is_enterprise_openim(username)
     }
 
+    /// 会话 `username` 的时间是否由它的消息得出，而不是会话表写的。
+    pub(crate) fn times_from_messages(username: &str) -> bool {
+        is_official(username)
+    }
+
     /// 读到的联系人 `read`；账号没有时为空，读不出来时记下原因，也为空。
     pub(super) fn contacts(&mut self, read: anyhow::Result<Vec<Contact>>) -> Vec<Contact> {
         read_or_absent(read).unwrap_or_else(|why| {

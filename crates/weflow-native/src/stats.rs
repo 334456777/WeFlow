@@ -13,7 +13,7 @@ use serde_json::Value;
 
 use crate::cell::{opt_text_of, text_of};
 use crate::db::Account;
-use crate::msg::MsgTable;
+use crate::msg::{Gaps, MsgTable, Shards};
 use crate::msg_row::{int_sql, range_sql, sent_sql};
 
 const VOICE: i64 = 34;
@@ -414,10 +414,23 @@ impl Account {
         &self,
         tables: impl IntoIterator<Item = &'t MsgTable>,
     ) -> Result<HashMap<PathBuf, String>> {
+        let mine = self.my_ids_in(tables, Gaps::Fail)?;
+        Ok(mine
+            .into_iter()
+            .filter_map(|(db, ids)| Some((db, ids?)))
+            .collect())
+    }
+
+    /// 同 [`my_ids_of`](Self::my_ids_of)，由 `gaps` 决定没有可用的 `Name2Id` 的数据库怎么办；跳过的为 `None`。
+    fn my_ids_in<'t>(
+        &self,
+        tables: impl IntoIterator<Item = &'t MsgTable>,
+        gaps: Gaps,
+    ) -> Result<HashMap<PathBuf, Option<String>>> {
         let mut mine = HashMap::new();
         for t in tables {
             if !mine.contains_key(&t.db) {
-                mine.insert(t.db.clone(), self.my_ids(&t.db)?);
+                mine.insert(t.db.clone(), gaps.admit(self.my_ids(&t.db))?);
             }
         }
         Ok(mine)
@@ -696,13 +709,15 @@ impl Account {
         })
     }
 
-    /// 会话在每个分片中的表各一项：路径、表名、行数，以及最早和最晚的消息时间。
+    /// 会话在每个分片中的表各一项：路径、表名、行数，以及最早和最晚的消息时间；
+    /// 没有时间的列的表不列出（[`Gaps::Skip`]）。
     ///
     /// # Errors
     ///
     /// 某个消息库无法读取（打开、解密或查询失败）。
     pub fn message_table_stats(&self, session_id: &str) -> Result<Vec<TableStats>> {
-        self.tables_stats(&self.message_tables(session_id)?)
+        let tables = self.tables_of_session(session_id, &mut Shards::new(Gaps::Skip))?;
+        self.tables_stats(&tables)
     }
 
     /// `session_ids` 中每个会话的 [`message_table_stats`](Self::message_table_stats)，顺序与 `session_ids` 相同。
@@ -717,7 +732,7 @@ impl Account {
         session_ids: &[String],
     ) -> Result<Vec<Result<Vec<TableStats>>>> {
         Ok(self
-            .message_tables_of(session_ids)?
+            .tables_of_sessions(session_ids, Gaps::Skip)?
             .iter()
             .map(|tables| self.tables_stats(tables))
             .collect())
@@ -725,18 +740,15 @@ impl Account {
 
     /// `tables` 的 [`message_table_stats`](Self::message_table_stats)。
     fn tables_stats(&self, tables: &[MsgTable]) -> Result<Vec<TableStats>> {
-        tables
-            .iter()
-            .map(|t| {
-                let (count, times) = self.table_extent(&t.db, &t.table)?;
-                Ok(TableStats {
-                    db: t.db.clone(),
-                    table: t.table.clone(),
-                    count,
-                    times,
-                })
+        Shards::new(Gaps::Skip).read_each(tables, |t| {
+            let (count, times) = self.table_extent(&t.db, &t.table)?;
+            Ok(TableStats {
+                db: t.db.clone(),
+                table: t.table.clone(),
+                count,
+                times,
             })
-            .collect()
+        })
     }
 
     /// 数据库 `db` 中消息表 `table` 的消息数，以及最早和最晚的时间；不是整数的时间是缺失的。
@@ -781,53 +793,55 @@ impl Account {
         Ok(self.table_extent(&path, table)?.1)
     }
 
-    /// 这些会话中任一会话有消息的年份（本地时间，降序）。
+    /// 这些会话中任一会话有消息的年份（本地时间，降序）；没有时间的列的表跳过（[`Gaps::Skip`]）。
     ///
     /// # Errors
     ///
     /// 某个消息库无法读取（打开、解密或查询失败）。
     pub fn available_years(&self, session_ids: &[String]) -> Result<Vec<i64>> {
-        let tables = self.message_tables_of(session_ids)?;
+        let tables = self.tables_of_sessions(session_ids, Gaps::Skip)?;
         let every: Vec<&MsgTable> = tables.iter().flatten().collect();
-        let found = each_table(&every, |t| -> Result<Vec<i64>> {
-            let t = *t;
-            // 有消息的每一刻钟的本地年份（见 `time_groups`）
-            let scanned = self.scan_messages(
-                t,
-                (0, 0),
-                BTreeSet::<i64>::new,
-                |quarters, m| {
-                    quarters.insert(m.time / 900);
-                },
-                |conn, parts| {
-                    let quarters: BTreeSet<i64> = parts.iter().flatten().copied().collect();
-                    Ok(local_quarters(conn, &quarters)?
-                        .into_values()
-                        .filter_map(|(_, _, day)| day.get(..4)?.parse::<i64>().ok())
-                        .collect::<Vec<_>>())
-                },
-            )?;
-            match scanned {
-                Some(found) => Ok(found),
-                None => {
-                    let sql = format!(
-                        "select distinct cast({} as integer) as y from \"{}\" where {}",
-                        local("%Y"),
-                        t.table,
-                        sent_sql("create_time")
-                    );
-                    self.query_as(&t.db, &sql, &[], |_| {
-                        |row: &Row<'_>| Ok(sql_int(row.get_ref(0)?))
-                    })
-                }
-            }
-        })?;
-        let years: BTreeSet<i64> = found.into_iter().flatten().collect();
+        let found = each_table(&every, |t| Gaps::Skip.admit(self.years_of(t)))?;
+        let years: BTreeSet<i64> = found.into_iter().flatten().flatten().collect();
         Ok(years.into_iter().rev().collect())
     }
 
+    /// 一张表有消息的年份，可能重复，顺序不定。
+    fn years_of(&self, t: &MsgTable) -> Result<Vec<i64>> {
+        // 有消息的每一刻钟的本地年份（见 `time_groups`）
+        let scanned = self.scan_messages(
+            t,
+            (0, 0),
+            BTreeSet::<i64>::new,
+            |quarters, m| {
+                quarters.insert(m.time / 900);
+            },
+            |conn, parts| {
+                let quarters: BTreeSet<i64> = parts.iter().flatten().copied().collect();
+                Ok(local_quarters(conn, &quarters)?
+                    .into_values()
+                    .filter_map(|(_, _, day)| day.get(..4)?.parse::<i64>().ok())
+                    .collect::<Vec<_>>())
+            },
+        )?;
+        match scanned {
+            Some(found) => Ok(found),
+            None => {
+                let sql = format!(
+                    "select distinct cast({} as integer) as y from \"{}\" where {}",
+                    local("%Y"),
+                    t.table,
+                    sent_sql("create_time")
+                );
+                self.query_as(&t.db, &sql, &[], |_| {
+                    |row: &Row<'_>| Ok(sql_int(row.get_ref(0)?))
+                })
+            }
+        }
+    }
+
     /// 每个会话按类型的消息数，以及最早和最晚的时间，以会话的用户名为键；群聊另有自己的消息数和发言的人数。
-    /// `begin`、`end` 为秒，0 表示不限。
+    /// `begin`、`end` 为秒，0 表示不限。缺少要用的表或列的消息库跳过（[`Gaps::Skip`]）。
     ///
     /// # Errors
     ///
@@ -839,14 +853,22 @@ impl Account {
         end: i64,
     ) -> Result<HashMap<String, SessionTypeStats>> {
         let mut out = HashMap::new();
-        let tables = self.message_tables_of(session_ids)?;
-        let mine = self.my_ids_of(tables.iter().flatten())?;
+        let mut shards = Shards::new(Gaps::Skip);
+        let tables = self.tables_of_sessions(session_ids, Gaps::Skip)?;
+        let mine = self.my_ids_in(tables.iter().flatten(), Gaps::Skip)?;
         for (sid, tables) in session_ids.iter().zip(&tables) {
             let is_group = sid.ends_with("@chatroom");
             let mut all = TypeCounts::default();
             let mut senders: BTreeSet<String> = BTreeSet::new();
-            for t in tables {
-                let (counts, names) = self.type_counts(t, &mine[&t.db], (begin, end), is_group)?;
+            let each = shards.read_each(tables, |t| {
+                // 不知道哪些是账号所有者发的库整个跳过
+                let Some(mine) = &mine[&t.db] else {
+                    return Ok(None);
+                };
+                let counted = self.type_counts(t, mine, (begin, end), is_group)?;
+                Ok(Some(counted))
+            })?;
+            for (counts, names) in each.into_iter().flatten() {
                 all.add(&counts);
                 senders.extend(names);
             }
@@ -1026,20 +1048,28 @@ impl Account {
     }
 
     /// 群的统计：每个发送者的消息数（按用户名合并，同一发送者在不同分片中的行号不同）、按小时的分布和按类型的数量。
+    /// 由 `gaps` 决定缺少要用的表或列的消息库怎么办。
     ///
     /// # Errors
     ///
     /// 某个消息库无法读取（打开、解密或查询失败）。
-    pub fn group_stats(&self, chatroom_id: &str, begin: i64, end: i64) -> Result<GroupStats> {
+    pub fn group_stats(
+        &self,
+        chatroom_id: &str,
+        begin: i64,
+        end: i64,
+        gaps: Gaps,
+    ) -> Result<GroupStats> {
+        let mut shards = Shards::new(gaps);
+        let tables = self.tables_of_session(chatroom_id, &mut shards)?;
+        let each = shards.read_each(&tables, |t| self.sender_groups(t, (begin, end)))?;
         let mut stats = GroupStats::default();
-        for t in self.message_tables(chatroom_id)? {
-            for (name, kind, hour, n) in self.sender_groups(&t, (begin, end))? {
-                if let Some(name) = name {
-                    *stats.senders.entry(name).or_default() += n;
-                }
-                *stats.types.entry(kind).or_default() += n;
-                *stats.hourly.entry(hour).or_default() += n;
+        for (name, kind, hour, n) in each.into_iter().flatten() {
+            if let Some(name) = name {
+                *stats.senders.entry(name).or_default() += n;
             }
+            *stats.types.entry(kind).or_default() += n;
+            *stats.hourly.entry(hour).or_default() += n;
         }
         Ok(stats)
     }
@@ -1293,14 +1323,14 @@ mod tests {
     #[test]
     fn group_stats_merge_senders_across_shards_by_username() {
         let (_dir, a) = account("group");
-        let v = a.group_stats("room1@chatroom", 0, 0).unwrap();
+        let v = a.group_stats("room1@chatroom", 0, 0, Gaps::Fail).unwrap();
         let names: Vec<&str> = v.senders.keys().map(String::as_str).collect();
         assert_eq!(names, ["wxid_bob", "wxid_me", "wxid_quiet"]);
         assert_eq!(sum(&v.types), 3);
         assert_eq!(sum(&v.hourly), 3);
         // bob 的私聊在两个分片里都有，但这个群只在分片 0 里
         assert_eq!(
-            a.group_stats("room1@chatroom", T0 + DAY, 0)
+            a.group_stats("room1@chatroom", T0 + DAY, 0, Gaps::Fail)
                 .unwrap()
                 .senders
                 .len(),

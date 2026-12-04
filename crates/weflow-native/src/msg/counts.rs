@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashMap};
 use anyhow::Result;
 use rusqlite::Row;
 
-use super::MsgTable;
+use super::{Gaps, MsgTable, Shards};
 use crate::cell::{int_of, opt_text_of};
 use crate::db::Account;
 use crate::msg_row::sent_sql;
@@ -14,13 +14,15 @@ use crate::msg_row::sent_sql;
 const QUARTER: i64 = 900;
 
 impl Account {
-    /// 会话的各个消息表的行数之和，最多为 `i32::MAX`。
+    /// 会话的各个消息表的行数之和，最多为 `i32::MAX`；读取时不在了的消息库或表跳过（[`Gaps::Skip`]）。
     ///
     /// # Errors
     ///
     /// 某个消息库无法读取（打开、解密或查询失败）。
     pub fn message_count(&self, session_id: &str) -> Result<i32> {
-        self.count_rows(&self.message_tables(session_id)?)
+        let mut shards = Shards::new(Gaps::Skip);
+        let tables = self.tables_of_session(session_id, &mut shards)?;
+        self.count_rows(&tables, &mut shards)
     }
 
     /// `session_ids` 中每个会话的 [`Self::message_count`]，以会话的用户名为键。
@@ -29,22 +31,21 @@ impl Account {
     ///
     /// 某个消息库无法读取（打开、解密或查询失败）。
     pub fn session_message_counts(&self, session_ids: &[String]) -> Result<HashMap<String, i32>> {
+        let mut shards = Shards::new(Gaps::Fail);
         session_ids
             .iter()
             .zip(self.message_tables_of(session_ids)?)
-            .map(|(id, tables)| Ok((id.clone(), self.count_rows(&tables)?)))
+            .map(|(id, tables)| Ok((id.clone(), self.count_rows(&tables, &mut shards)?)))
             .collect()
     }
 
-    /// `tables` 的行数之和，最多为 `i32::MAX`。
-    fn count_rows(&self, tables: &[MsgTable]) -> Result<i32> {
-        let mut total = 0i64;
-        for t in tables {
+    /// `tables` 的行数之和，最多为 `i32::MAX`；由 `shards` 决定不在了的表怎么办。
+    fn count_rows(&self, tables: &[MsgTable], shards: &mut Shards) -> Result<i32> {
+        let counts = shards.read_each(tables, |t| {
             let sql = format!("select count(*) as n from \"{}\"", t.table);
-            let counts: Vec<i64> =
-                self.query_as(&t.db, &sql, &[], |_| |row: &Row<'_>| row.get(0))?;
-            total += counts.iter().sum::<i64>();
-        }
+            self.query_as(&t.db, &sql, &[], |_| |row: &Row<'_>| row.get::<_, i64>(0))
+        })?;
+        let total: i64 = counts.into_iter().flatten().sum();
         Ok(i32::try_from(total).unwrap_or(i32::MAX))
     }
 
@@ -56,15 +57,20 @@ impl Account {
     ///
     /// 某个消息库无法读取（打开、解密或查询失败），包括扫描到的页的 HMAC 校验失败。
     pub fn session_message_date_counts(&self, session_id: &str) -> Result<BTreeMap<String, i64>> {
+        self.date_counts(session_id, Gaps::Fail)
+    }
+
+    /// [`session_message_date_counts`](Self::session_message_date_counts)，由 `gaps` 决定缺少表或列的库怎么办。
+    fn date_counts(&self, session_id: &str, gaps: Gaps) -> Result<BTreeMap<String, i64>> {
+        let mut shards = Shards::new(gaps);
+        let tables = self.tables_of_session(session_id, &mut shards)?;
+        let each = shards.read_each(&tables, |t| match self.date_counts_by_scan(t)? {
+            Some(days) => Ok(days),
+            None => self.date_counts_by_sql(t),
+        })?;
         let mut counts: BTreeMap<String, i64> = BTreeMap::new();
-        for t in self.message_tables(session_id)? {
-            let days = match self.date_counts_by_scan(&t)? {
-                Some(days) => days,
-                None => self.date_counts_by_sql(&t)?,
-            };
-            for (d, n) in days {
-                *counts.entry(d).or_default() += n;
-            }
+        for (d, n) in each.into_iter().flatten() {
+            *counts.entry(d).or_default() += n;
         }
         Ok(counts)
     }
@@ -140,13 +146,13 @@ impl Account {
         Ok(days.into_iter().flatten().collect())
     }
 
-    /// 至少有一条消息的日期 `YYYY-MM-DD`，按日期升序。
+    /// 至少有一条消息的日期 `YYYY-MM-DD`，按日期升序；没有时间的列的消息库跳过（[`Gaps::Skip`]）。
     ///
     /// # Errors
     ///
     /// 同 [`session_message_date_counts`](Self::session_message_date_counts)。
     pub fn message_dates(&self, session_id: &str) -> Result<Vec<String>> {
-        let counts = self.session_message_date_counts(session_id)?;
+        let counts = self.date_counts(session_id, Gaps::Skip)?;
         Ok(counts.into_keys().collect())
     }
 }
@@ -307,7 +313,7 @@ mod tests {
                 acct.annual_report_stats(&ids, b, e).unwrap(),
                 acct.session_totals(&ids, b, e).unwrap(),
                 acct.available_years(&ids).unwrap(),
-                acct.group_stats("wxid_bob", 0, e).unwrap(),
+                acct.group_stats("wxid_bob", 0, e, Gaps::Fail).unwrap(),
             )
         };
         let scanned = read(&acct);
@@ -400,7 +406,7 @@ mod tests {
                         acct.session_totals(&ids, begin, end).unwrap(),
                         acct.session_message_type_stats_batch(&ids, begin, end)
                             .unwrap(),
-                        acct.group_stats(session, begin, end).unwrap(),
+                        acct.group_stats(session, begin, end, Gaps::Fail).unwrap(),
                     ),
                     (
                         acct.annual_report_extras(&ids, begin, end, 0, 0).unwrap(),

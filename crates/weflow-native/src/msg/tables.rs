@@ -8,7 +8,7 @@ use rusqlite::OptionalExtension;
 
 use super::is_message_db;
 use super::page::OffsetPosition;
-use super::{table_name_for, MsgTable, PageFrom};
+use super::{table_name_for, Gaps, MsgTable, PageFrom, Readable, Shards};
 use crate::db::Account;
 use crate::msg_row::{int_sql, Columns, MsgRow, RowContext};
 
@@ -60,11 +60,20 @@ impl Account {
     /// 列不出消息库，或者某个分片的表结构读不出来时返回错误（微信改动了数据库时，以 `with_db` 重读之后为准）：
     /// 只有能读出、但没有这张表的分片才被略过。
     pub fn message_tables(&self, session_id: &str) -> Result<Vec<MsgTable>> {
+        self.tables_of_session(session_id, &mut Shards::new(Gaps::Fail))
+    }
+
+    /// 同 [`message_tables`](Self::message_tables)，由 `shards` 决定列出之后不在了的分片怎么办。
+    pub(crate) fn tables_of_session(
+        &self,
+        session_id: &str,
+        shards: &mut Shards,
+    ) -> Result<Vec<MsgTable>> {
         let table = table_name_for(session_id);
         let mut out = Vec::new();
-        let (shards, dbs) = self.numbered_message_dbs()?;
+        let (numbers, dbs) = self.numbered_message_dbs()?;
         self.prefetch(&dbs);
-        for (shard, db) in shards.into_iter().zip(dbs) {
+        for (shard, db) in numbers.into_iter().zip(dbs) {
             let hit = self.with_db(&db, |c| {
                 Ok(c.query_row(
                     "select 1 from sqlite_master where type='table' and name=?1",
@@ -73,8 +82,8 @@ impl Account {
                 )
                 .optional()?
                 .is_some())
-            })?;
-            if hit {
+            });
+            if shards.admit(shard, hit)?.unwrap_or(false) {
                 out.push(MsgTable {
                     db,
                     table: table.clone(),
@@ -175,7 +184,8 @@ impl Account {
     }
 
     /// `session_id` 在 `since` 及之后发送、`condition`（消息表为 `m` 的 SQL 条件）保留的消息，每张表内最早的在前：
-    /// 每张表最多 `limit` 条，各表依次排列。不知道什么时候发送的（时间缺失、为负或不是整数）都不取。
+    /// 每张表最多 `limit` 条，各表依次排列。不知道什么时候发送的（时间缺失、为负或不是整数）都不取，
+    /// 缺少要用的表或列的消息库跳过（[`Gaps::Skip`]）。给出 `only` 时只读这个分片号的库。
     ///
     /// # Errors
     ///
@@ -186,19 +196,22 @@ impl Account {
         since: i64,
         condition: &str,
         limit: usize,
-    ) -> Result<Vec<MsgRow>> {
+        only: Option<u32>,
+    ) -> Result<Readable<Vec<MsgRow>>> {
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
         let tail = format!(
             "where m.create_time >= ?1 and ({condition}) and {} \
              order by m.create_time asc, m.sort_seq asc, m.local_id asc limit ?2",
             int_sql("m.create_time")
         );
-        let mut out = Vec::new();
-        for t in self.message_tables(session_id)? {
-            let sql = Self::select_sql(&t, &tail);
-            out.extend(self.read_rows(&t, &sql, &[&since.max(0), &limit])?);
-        }
-        Ok(out)
+        let mut shards = Shards::new(Gaps::Skip);
+        let mut tables = self.tables_of_session(session_id, &mut shards)?;
+        tables.retain(|t| only.is_none_or(|shard| t.shard == shard));
+        let found = shards.read_each(&tables, |t| {
+            let sql = Self::select_sql(t, &tail);
+            self.read_rows(t, &sql, &[&since.max(0), &limit])
+        })?;
+        Ok(shards.into_readable(found.into_iter().flatten().collect()))
     }
 
     /// 合并全部分片后最新在前的一页消息：跳过 `offset` 条，最多取 `limit` 条（`limit` 不大于 0 时取全部）。
@@ -230,15 +243,38 @@ impl Account {
         self.newest_rows(&tables, offset, limit)
     }
 
+    /// 最新的 `limit` 条消息，最新的在前，与 [`messages`](Self::messages) 的第一页相同；
+    /// 缺少要用的表或列的消息库跳过（[`Gaps::Skip`]）。
+    ///
+    /// # Errors
+    ///
+    /// 某个消息库无法读取（打开、解密或查询失败）。
+    pub fn latest_messages(&self, session_id: &str, limit: usize) -> Result<Readable<Vec<MsgRow>>> {
+        let mut shards = Shards::new(Gaps::Skip);
+        let tables = self.tables_of_session(session_id, &mut shards)?;
+        let found = self.newest_readable(&tables, 0, limit, &mut shards)?;
+        Ok(shards.into_readable(found))
+    }
+
     /// `session_ids` 中每个会话的 [`message_tables`](Self::message_tables)，顺序与 `session_ids` 相同。
     /// 多个会话在一次列出的全部分片的表中查找（[`message_tables_by_name`](Self::message_tables_by_name)），
     /// 每个分片的表结构只读一次，不是每个会话读一次。
     pub(crate) fn message_tables_of(&self, session_ids: &[String]) -> Result<Vec<Vec<MsgTable>>> {
+        self.tables_of_sessions(session_ids, Gaps::Fail)
+    }
+
+    /// 同 [`message_tables_of`](Self::message_tables_of)，由 `gaps` 决定列出之后不在了的分片怎么办。
+    pub(crate) fn tables_of_sessions(
+        &self,
+        session_ids: &[String],
+        gaps: Gaps,
+    ) -> Result<Vec<Vec<MsgTable>>> {
+        let mut shards = Shards::new(gaps);
         match session_ids {
             [] => Ok(Vec::new()),
-            [one] => Ok(vec![self.message_tables(one)?]),
+            [one] => Ok(vec![self.tables_of_session(one, &mut shards)?]),
             many => {
-                let by_name = self.message_tables_by_name()?;
+                let by_name = self.tables_by_name(&mut shards)?;
                 Ok(many
                     .iter()
                     .map(|sid| {
@@ -259,10 +295,15 @@ impl Account {
     ///
     /// 列不出消息库，或者某个分片的表结构读不出来。
     pub fn message_tables_by_name(&self) -> Result<HashMap<String, Vec<MsgTable>>> {
-        let (shards, dbs) = self.numbered_message_dbs()?;
+        self.tables_by_name(&mut Shards::new(Gaps::Fail))
+    }
+
+    /// 同 [`message_tables_by_name`](Self::message_tables_by_name)，由 `shards` 决定列出之后不在了的分片怎么办。
+    fn tables_by_name(&self, shards: &mut Shards) -> Result<HashMap<String, Vec<MsgTable>>> {
+        let (numbers, dbs) = self.numbered_message_dbs()?;
         self.prefetch(&dbs);
         let mut out: HashMap<String, Vec<MsgTable>> = HashMap::new();
-        for (shard, db) in shards.into_iter().zip(dbs) {
+        for (shard, db) in numbers.into_iter().zip(dbs) {
             let names = self.with_db(&db, |c| {
                 let mut stmt = c.prepare(
                     "select name from sqlite_master where type = 'table' and name like 'Msg\\_%' escape '\\'",
@@ -271,8 +312,8 @@ impl Account {
                     .query_map([], |r| r.get::<_, String>(0))?
                     .collect::<rusqlite::Result<Vec<_>>>()?;
                 Ok(names)
-            })?;
-            for table in names {
+            });
+            for table in shards.admit(shard, names)?.unwrap_or_default() {
                 out.entry(table.clone()).or_default().push(MsgTable {
                     db: db.clone(),
                     table,
@@ -464,8 +505,9 @@ mod tests {
         let all: Vec<MsgRow> = acct.messages("wxid_bob", 0, 0).unwrap();
         let since = all.iter().filter_map(|m| m.create_time).min().unwrap() + 1;
         let kept: Vec<MsgRow> = acct
-            .messages_where("wxid_bob", since, "m.local_type = 1", 1000)
-            .unwrap();
+            .messages_where("wxid_bob", since, "m.local_type = 1", 1000, None)
+            .unwrap()
+            .found;
         let mut want: Vec<i64> = all
             .iter()
             .filter(|m| m.local_type == 1 && m.create_time.unwrap_or(0) >= since)
@@ -477,7 +519,10 @@ mod tests {
         got.sort_unstable();
         assert_eq!(got, want);
         // 每张表最多 `limit` 条，取最早的
-        let one: Vec<MsgRow> = acct.messages_where("wxid_bob", 0, "1", 1).unwrap();
+        let one: Vec<MsgRow> = acct
+            .messages_where("wxid_bob", 0, "1", 1, None)
+            .unwrap()
+            .found;
         let tables = acct.message_tables("wxid_bob").unwrap().len();
         assert!(!one.is_empty() && one.len() <= tables);
     }

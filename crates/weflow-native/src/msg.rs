@@ -11,11 +11,14 @@ use crate::msg_row::{self, sort_key, time_seq, SortKey};
 
 mod counts;
 mod cursor;
+mod gaps;
 mod lookup;
 mod page;
 mod tables;
 
 pub use cursor::MessageCursor;
+pub(crate) use gaps::Shards;
+pub use gaps::{Gaps, Readable};
 
 /// 消息所在的一处位置：哪个分片的哪张表，由 [`Account::message_tables`] 和 [`Account::message_tables_by_name`] 列出。
 #[derive(Clone, Debug)]
