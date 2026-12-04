@@ -7,6 +7,7 @@ use serde_json::json;
 use super::identity::read_or_absent;
 use super::{chat, ServiceHub};
 use crate::error::{AppError, AppResult};
+use weflow_native::msg::Gaps;
 
 impl ServiceHub {
     /// 按 md5 找到的消息的视频和封面在哪里（`video info`）。
@@ -57,8 +58,15 @@ impl ServiceHub {
         let local_id = crate::api::js_parse_int(msg_id)
             .ok_or_else(|| AppError::usage("invalid message id"))?;
         let wcdb = self.open_wcdb()?;
-        let row = chat::message_by_local_id(&wcdb, session_id, local_id, create_time, Some(43))?
-            .ok_or_else(|| AppError::not_found("message not found"))?;
+        let row = chat::message_by_local_id(
+            &wcdb,
+            session_id,
+            local_id,
+            create_time,
+            Some(43),
+            Gaps::Fail,
+        )?
+        .ok_or_else(|| AppError::not_found("message not found"))?;
         let msg = crate::chat_msg::map_msg_row(
             row,
             &weflow_native::msg::table_name_for(session_id),

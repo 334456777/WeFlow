@@ -13,7 +13,6 @@ use super::session_kind::{is_official, session_kind, SessionKind, NOT_FRIENDS};
 use super::*;
 use crate::chat_msg::{self, ChatMessage};
 use crate::contract::{Contact, ContactKind, Session};
-use crate::read_failures::or_absent;
 use crate::sync::MutexExt;
 use weflow_native::db::names_account;
 use weflow_native::stats::TableStats;
@@ -231,12 +230,14 @@ impl ServiceHub {
             .map(|s| s.username.clone())
             .collect();
         // 所有公众号的表在每个数据库的一次列表中找出，而不是为每个公众号搜一遍每个数据库的表结构；
-        // 某个数据库列不出来时，每个公众号都读不出来
-        let stats: Vec<AppResult<Vec<TableStats>>> =
-            match read_or_absent(wcdb.message_table_stats_of(&official)) {
-                Ok(each) => each.into_iter().map(read_or_absent).collect(),
-                Err(why) => vec![Err(why); official.len()],
-            };
+        // 某个数据库列不出来时，每个公众号都读不出来；没有时间的列的表跳过
+        let stats: Vec<AppResult<Vec<TableStats>>> = match wcdb.message_table_stats_of(&official) {
+            Ok(each) => each
+                .into_iter()
+                .map(|stats| stats.map_err(AppError::from_native))
+                .collect(),
+            Err(why) => vec![Err(AppError::from_native(why)); official.len()],
+        };
         for (s, stats) in sessions
             .iter_mut()
             .filter(|s| official_session(s))
@@ -266,9 +267,10 @@ impl ServiceHub {
             let now = chrono::Utc::now().timestamp();
             if latest > 0 && (now - latest).abs() <= 10 * 60 {
                 let since = (latest - 1).max(0);
-                match or_absent(self.new_messages_with(wcdb, &name, since, 20)) {
+                match self.new_messages_with(wcdb, &name, since, 20) {
                     Ok(msgs) => {
                         let fresh: Vec<&ChatMessage> = msgs
+                            .found
                             .iter()
                             .filter(|m| m.create_time >= latest && m.is_send != 1)
                             .collect();

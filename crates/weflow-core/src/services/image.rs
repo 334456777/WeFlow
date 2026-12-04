@@ -16,6 +16,7 @@ use super::*;
 use crate::fs_atomic::{temporary_sibling, write_atomically};
 use crate::image::{self as img};
 use crate::sync::MutexExt;
+use weflow_native::msg::Gaps;
 
 mod index;
 
@@ -2149,8 +2150,15 @@ impl ServiceHub {
         let local_id = crate::api::js_parse_int(msg_id)
             .ok_or_else(|| AppError::usage("invalid message id"))?;
         let wcdb = self.open_wcdb()?;
-        let row = chat::message_by_local_id(&wcdb, session_id, local_id, create_time, Some(3))?
-            .ok_or_else(|| AppError::not_found("message not found"))?;
+        let row = chat::message_by_local_id(
+            &wcdb,
+            session_id,
+            local_id,
+            create_time,
+            Some(3),
+            Gaps::Fail,
+        )?
+        .ok_or_else(|| AppError::not_found("message not found"))?;
         // 查找时只在这个 ID 对应多条消息时才优先选图片：找到的那条可能是任何类型
         if row.local_type & 0xFFFF_FFFF != 3 {
             return Err(AppError::usage("the message is not an image"));

@@ -1,6 +1,6 @@
 //! 会话消息的游标（[`MessageCursor`]）：游标的键（从行或 `sort_seq` 索引读取）和游标的分页。
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{LazyLock, Mutex, MutexGuard};
 
@@ -8,7 +8,7 @@ use anyhow::{anyhow, Context, Result};
 
 use super::SenderFilter;
 use super::KEYS_CHANGED;
-use super::{int, sort_keys, Key, MsgTable, Order};
+use super::{int, sort_keys, Gaps, Key, MsgTable, Order, Readable, Shards};
 use crate::db::Account;
 use crate::msg_row::{range_sql, sort_key, Columns, MsgRow};
 
@@ -18,8 +18,8 @@ static EXACT_KEY_TABLES: LazyLock<Mutex<HashSet<(PathBuf, String)>>> =
 
 /// 游标列出哪些消息，以及怎样读取它们的键。
 enum CursorKeys<'a> {
-    /// 全部消息，键从行读取。
-    All,
+    /// 全部消息，键从行读取；缺少要用的表或列的消息库怎么办。
+    All(Gaps),
     /// 部分发送者的消息（见 [`Account::open_message_cursor_for_senders`]）。
     Senders(SenderFilter<'a>),
     /// 全部消息，键从 `sort_seq` 索引读取（见 [`Account::open_export_cursor`]）。
@@ -56,6 +56,8 @@ pub struct MessageCursor<'a> {
     columns: Columns,
     range: (i64, i64),
     order: Order,
+    /// 缺少要用的表或列的消息库怎么办。
+    gaps: Gaps,
     /// 从行重新读取键（[`rekey`](Self::rekey)）期间持有：几个线程的页同时发现同一张表的键不对时，
     /// 等待同一次扫描，而不是各自扫描整张表。
     rekeying: Mutex<()>,
@@ -64,11 +66,13 @@ pub struct MessageCursor<'a> {
     alive: std::sync::Arc<()>,
 }
 
-/// 游标列出的消息；重新读取某张表的键（[`MessageCursor::rekey`]）时改写。
+/// 游标列出的消息；重新读取某张表的键（[`MessageCursor::rekey`]）、跳过某张表（[`MessageCursor::leave_out`]）时改写。
 struct Listed {
     keys: Vec<Key>,
     /// 每张表一项：它的键是否来自 `sort_seq` 索引（[`Account::open_export_cursor`]），还要与读到的行核对。
     derived: Vec<bool>,
+    /// 跳过的消息库的分片号。
+    skipped: BTreeSet<u32>,
 }
 
 /// 游标的一批在读取之前的样子，以及它在游标中的位置。
@@ -82,6 +86,16 @@ struct Batch {
     more: bool,
 }
 
+/// 按一批键读出的行。
+struct Fetched {
+    /// 按键的顺序。
+    rows: Vec<MsgRow>,
+    /// 键来自 `sort_seq` 索引（[`Listed::derived`]）、且有某一行的键与列出它时的键不同的表。
+    mismatched: Vec<usize>,
+    /// 缺少要用的表或列、要跳过的表，它们的行不在 `rows` 中。
+    lacking: Vec<usize>,
+}
+
 /// 只显示游标的大小和位置，不显示表名和键。
 impl std::fmt::Debug for MessageCursor<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -92,6 +106,7 @@ impl std::fmt::Debug for MessageCursor<'_> {
             .field("columns", &self.columns)
             .field("range", &self.range)
             .field("order", &self.order)
+            .field("gaps", &self.gaps)
             .finish_non_exhaustive()
     }
 }
@@ -120,7 +135,32 @@ impl Account {
             order,
             (begin, end),
             columns,
-            CursorKeys::All,
+            CursorKeys::All(Gaps::Fail),
+        )
+    }
+
+    /// 同 [`open_message_cursor`](Self::open_message_cursor)，跳过缺少要用的表或列的消息库（[`Gaps::Skip`]）：
+    /// 依次读出的消息与没有这些库的账号的相同（最后可能多一批空的），跳过了哪些见 [`MessageCursor::skipped`]。
+    ///
+    /// # Errors
+    ///
+    /// 某个消息库无法读取（打开、解密或查询失败）。
+    pub fn open_readable_cursor(
+        &self,
+        session_id: &str,
+        batch: i32,
+        order: Order,
+        begin: i32,
+        end: i32,
+        columns: Columns,
+    ) -> Result<MessageCursor<'_>> {
+        self.open_cursor(
+            session_id,
+            batch,
+            order,
+            (begin, end),
+            columns,
+            CursorKeys::All(Gaps::Skip),
         )
     }
 
@@ -189,12 +229,13 @@ impl Account {
         columns: Columns,
         listed: CursorKeys<'_>,
     ) -> Result<MessageCursor<'_>> {
-        let (senders, derive) = match listed {
-            CursorKeys::All => (None, false),
-            CursorKeys::Senders(s) => (Some(s), false),
-            CursorKeys::Export => (None, true),
+        let (senders, derive, gaps) = match listed {
+            CursorKeys::All(gaps) => (None, false, gaps),
+            CursorKeys::Senders(s) => (Some(s), false, Gaps::Fail),
+            CursorKeys::Export => (None, true, Gaps::Fail),
         };
-        let tables = self.message_tables(session_id)?;
+        let mut shards = Shards::new(gaps);
+        let tables = self.tables_of_session(session_id, &mut shards)?;
         let (begin, end) = (i64::from(begin.max(0)), i64::from(end.max(0)));
         let mut keys: Vec<Key> = Vec::new();
         let mut derived: Vec<bool> = Vec::with_capacity(tables.len());
@@ -234,18 +275,28 @@ impl Account {
                     )
                 }
             };
-            keys.extend(self.table_keys(t, idx, range, &who)?);
+            let read = self.table_keys(t, idx, range, &who);
+            keys.extend(shards.admit(t.shard, read)?.unwrap_or_default());
         }
         sort_keys(&mut keys, order);
+        let Readable {
+            found: keys,
+            skipped,
+        } = shards.into_readable(keys);
         Ok(MessageCursor {
             account: self,
             tables,
-            listed: Mutex::new(Listed { keys, derived }),
+            listed: Mutex::new(Listed {
+                keys,
+                derived,
+                skipped,
+            }),
             pos: 0,
             batch: usize::try_from(batch.max(1)).unwrap_or(1),
             columns,
             range: (begin, end),
             order,
+            gaps,
             rekeying: Mutex::default(),
             #[cfg(test)]
             alive: std::sync::Arc::default(),
@@ -325,13 +376,22 @@ impl Account {
 }
 
 impl<'a> MessageCursor<'a> {
-    /// 游标的消息数。
+    /// 游标的消息数。跳过消息库的游标（[`Account::open_readable_cursor`]）读到那个库之前，其中的消息算在内。
     ///
     /// # Errors
     ///
     /// 游标的锁已中毒。
     pub fn message_count(&self) -> Result<usize> {
         Ok(self.listed()?.keys.len())
+    }
+
+    /// 打开和到目前为止的读取中跳过的消息库的分片号；游标里没有它的消息的库看不出缺不缺。
+    ///
+    /// # Errors
+    ///
+    /// 游标的锁已中毒。
+    pub fn skipped(&self) -> Result<BTreeSet<u32>> {
+        Ok(self.listed()?.skipped.clone())
     }
 
     /// 每批的条数（至少为 1）：按游标的顺序，每批取这么多条消息。
@@ -345,9 +405,16 @@ impl<'a> MessageCursor<'a> {
     ///
     /// 游标的锁已中毒，某个消息库无法读取，或者导出游标重读键后分页改变（[`KEYS_CHANGED`]）。
     pub fn next_batch(&mut self) -> Result<(Vec<MsgRow>, bool)> {
-        let batch = self.batch_from(self.pos)?;
-        self.pos = batch.end;
-        Ok((self.read(&batch)?, batch.more))
+        loop {
+            let batch = self.batch_from(self.pos)?;
+            let fetched = self.rows_for_keys(&batch.keys, &batch.derived, self.gaps)?;
+            if fetched.lacking.is_empty() {
+                self.pos = batch.end;
+                return Ok((self.checked(fetched)?, batch.more));
+            }
+            // 每次至少去掉一张表还没读的全部消息，所以不会一直重取
+            self.leave_out(&fetched.lacking)?;
+        }
     }
 
     /// 一批一批地读到后面没有了为止，即依次调用 [`next_batch`](Self::next_batch)：一条消息也没有时同样有一批，是空的；
@@ -371,10 +438,11 @@ impl<'a> MessageCursor<'a> {
     ///
     /// # Errors
     ///
-    /// 同 [`next_batch`](Self::next_batch)。
+    /// 同 [`next_batch`](Self::next_batch)；消息库缺少要用的表或列总是错误，
+    /// 因为跳过它会改变别的线程已经读过的批的位置。
     pub fn page(&self, page: usize) -> Result<Vec<MsgRow>> {
         let batch = self.batch_from(page.saturating_mul(self.batch))?;
-        self.read(&batch)
+        self.checked(self.rows_for_keys(&batch.keys, &batch.derived, Gaps::Fail)?)
     }
 
     fn listed(&self) -> Result<MutexGuard<'_, Listed>> {
@@ -396,13 +464,24 @@ impl<'a> MessageCursor<'a> {
         })
     }
 
-    /// `batch` 的行，按它的键的顺序。读到的行表明某些表的键与实际不符时重新读取这些表的键。
-    fn read(&self, batch: &Batch) -> Result<Vec<MsgRow>> {
-        let (rows, mismatched) = self.rows_for_keys(&batch.keys, &batch.derived)?;
-        if !mismatched.is_empty() {
-            self.rekey(&mismatched)?;
+    /// `fetched` 的行。读到的行表明某些表的键与实际不符时重新读取这些表的键。
+    fn checked(&self, fetched: Fetched) -> Result<Vec<MsgRow>> {
+        if !fetched.mismatched.is_empty() {
+            self.rekey(&fetched.mismatched)?;
         }
-        Ok(rows)
+        Ok(fetched.rows)
+    }
+
+    /// 去掉 `lacking`（表的序号）中各表还没读的消息。已经读过的留着：少了它们，后面的消息的位置就变了。
+    fn leave_out(&self, lacking: &[usize]) -> Result<()> {
+        let mut listed = self.listed()?;
+        let unread = self.pos.min(listed.keys.len());
+        let mut later = listed.keys.split_off(unread);
+        later.retain(|key| !lacking.contains(&key.3));
+        listed.keys.extend(later);
+        let shards = lacking.iter().map(|&idx| self.tables[idx].shard);
+        listed.skipped.extend(shards);
+        Ok(())
     }
 
     /// 某一页的行表明 `fix`（表的序号）中各表从 `sort_seq` 索引得到的键与实际不符：从这些表的行重新读取键，
@@ -477,14 +556,15 @@ impl<'a> MessageCursor<'a> {
         }
     }
 
-    /// 按 `keys` 的顺序读出的行，以及键来自 `sort_seq` 索引（`derived`）、且有某一行的键与列出它时的键不同的表。
-    fn rows_for_keys(&self, keys: &[Key], derived: &[bool]) -> Result<(Vec<MsgRow>, Vec<usize>)> {
+    /// 按 `keys` 读出的行（`derived` 见 [`Listed::derived`]），由 `gaps` 决定缺少要用的表或列的表怎么办。
+    fn rows_for_keys(&self, keys: &[Key], derived: &[bool], gaps: Gaps) -> Result<Fetched> {
         let listed: HashMap<(usize, i64), (i64, i64)> = keys
             .iter()
             .filter(|k| derived.get(k.3).copied().unwrap_or(false))
             .map(|&(seq, create, local, idx)| ((idx, local), (seq, create)))
             .collect();
         let mut mismatched: Vec<usize> = Vec::new();
+        let mut lacking: Vec<usize> = Vec::new();
         let mut by_shard: HashMap<usize, Vec<i64>> = HashMap::new();
         for (_, _, local, idx) in keys {
             by_shard.entry(*idx).or_default().push(*local);
@@ -495,7 +575,11 @@ impl<'a> MessageCursor<'a> {
             let list = ids.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
             let tail = format!("where m.local_id in ({list})");
             let sql = Account::select_sql_of(t, &tail, self.columns);
-            for r in self.account.read_rows(t, &sql, &[])? {
+            let Some(read) = gaps.admit(self.account.read_rows(t, &sql, &[]))? else {
+                lacking.push(idx);
+                continue;
+            };
+            for r in read {
                 let (seq, create, local) = r.key();
                 if listed
                     .get(&(idx, local))
@@ -511,7 +595,11 @@ impl<'a> MessageCursor<'a> {
             .iter()
             .filter_map(|(_, _, local, idx)| fetched.remove(&(*idx, *local)))
             .collect();
-        Ok((rows, mismatched))
+        Ok(Fetched {
+            rows,
+            mismatched,
+            lacking,
+        })
     }
 }
 

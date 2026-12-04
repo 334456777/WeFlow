@@ -685,7 +685,7 @@ impl ServiceHub {
         name: &str,
         count: usize,
     ) -> Result<String, InsightFailure> {
-        match or_absent(self.chat_latest_messages(session_id, count)) {
+        match self.chat_latest_messages(session_id, count) {
             Ok(messages) => {
                 self.insight_read(Reading::Chat, session_id);
                 Ok(ins::build_context_section(&messages, name))
@@ -1222,7 +1222,7 @@ impl ServiceHub {
                 if sid.is_empty() || sid.to_lowercase().contains("placeholder") || cooling(sid) {
                     continue;
                 }
-                let latest = match or_absent(self.chat_latest_messages(sid, 1)) {
+                let latest = match self.chat_latest_messages(sid, 1) {
                     Ok(latest) => latest,
                     Err(e) => {
                         if self.insight_unreadable(Reading::Latest, sid, &e) {

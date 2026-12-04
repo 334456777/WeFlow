@@ -300,7 +300,7 @@ fn reads_register_the_columns_they_lack() {
         build(f);
         f.message_shard_lacking(0, &[(BOB, known_messages(1))], &["status"]);
     });
-    assert!(hub.chat_latest_messages(BOB, 10).is_err());
+    assert!(hub.messages(BOB, 10, 0).is_err());
     assert_eq!(
         lines(&hub.unrecognized().snapshot()),
         ["missingColumn Msg_* status x1"]

@@ -25,6 +25,12 @@ impl Recent {
         self.0.get(session)?.get(key).copied()
     }
 
+    /// 会话 `session` 记下的、`of` 选中的键中最晚的时间；没有时为 `None`。
+    pub(super) fn latest(&self, session: &str, of: impl Fn(&str) -> bool) -> Option<i64> {
+        let keys = self.0.get(session)?.iter();
+        keys.filter(|(key, _)| of(key)).map(|(_, at)| *at).max()
+    }
+
     /// 会话 `session` 的 `key` 是否记下过、消息的时间是 `at`。时间也相同才是同一条：消息表重建之后，
     /// 本地 ID 从头编起，另一条消息可以用同一个键（#1635）。
     pub(super) fn knows(&self, session: &str, key: &str, at: i64) -> bool {

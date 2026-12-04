@@ -22,9 +22,8 @@ use crate::message::appmsg::app_message_kind;
 use crate::message::{collect_rows, export_msg_of, CollectOptions, ExportMsg};
 use crate::owner::{in_file_name, Owner};
 use weflow_native::media::SessionRow;
-use weflow_native::msg::{table_name_for, Order};
+use weflow_native::msg::{table_name_for, Gaps, Order, Readable};
 use weflow_native::msg_row::{Columns, MsgRow};
-use weflow_native::stats::SessionTypeStats;
 use weflow_native::wcdb::Databases;
 
 /// 文件消息保存时用的 `local_type`：`<type>` 为 6 的 app 消息，保存为 49 或 `(6 << 32) | 49`（#1263）。
@@ -35,16 +34,18 @@ pub(super) const FILE_APP_TYPES: [i64; 2] = [49, (6 << 32) | 49];
 ///
 /// 本地 ID 只在一个消息库内唯一，所以多个消息库都有它时，先按 `create_time`（秒）、
 /// 再按 `local_type`（调用方要的消息类型，如图片为 3）选出一条；仍有多条时，返回的错误中列出它们。
+/// 由 `gaps` 决定缺少要用的表或列的消息库怎么办。
 pub(crate) fn message_by_local_id(
     wcdb: &weflow_native::wcdb::Wcdb,
     session_id: &str,
     local_id: i64,
     create_time: Option<i64>,
     local_type: Option<i64>,
+    gaps: Gaps,
 ) -> AppResult<Option<MsgRow>> {
     let create_time = create_time.filter(|t| *t > 0);
     let mut rows = wcdb
-        .messages_by_local_id(session_id, local_id, create_time)
+        .messages_by_local_id(session_id, local_id, create_time, gaps)
         .map_err(AppError::from_native)?;
     if rows.len() > 1 {
         if let Some(want) = local_type {
@@ -171,7 +172,7 @@ impl ServiceHub {
         create_time: Option<i64>,
     ) -> AppResult<MsgRow> {
         let wcdb = self.open_wcdb()?;
-        message_by_local_id(&wcdb, session_id, local_id, create_time, None)?
+        message_by_local_id(&wcdb, session_id, local_id, create_time, None, Gaps::Fail)?
             .ok_or_else(|| AppError::not_found("message not found"))
     }
 
@@ -206,7 +207,7 @@ impl ServiceHub {
 
     // ── 按天统计 ──
 
-    /// 会话有消息的日期（本地时间），从早到晚（`chat dates`）；没有消息或消息表没有时间时为空。
+    /// 会话有消息的日期（本地时间），从早到晚（`chat dates`），没有消息时为空；没有时间的列的消息库跳过。
     ///
     /// # Errors
     ///
@@ -215,7 +216,9 @@ impl ServiceHub {
         let wcdb = self.open_wcdb()?;
         Ok(SessionDates {
             session_id: session_id.to_string(),
-            dates: read_or_absent(wcdb.message_dates(session_id))?,
+            dates: wcdb
+                .message_dates(session_id)
+                .map_err(AppError::from_native)?,
         })
     }
 
@@ -304,7 +307,7 @@ impl ServiceHub {
             .ok()
             .and_then(|mut urls| urls.remove(id))
             .filter(|u| u.starts_with("http") || u.starts_with("data:"));
-        let count = read_or_absent(wcdb.message_count(id))?.max(0);
+        let count = wcdb.message_count(id).map_err(AppError::from_native)?;
         Ok(SessionFacts {
             wxid: id.to_string(),
             display_name: display,
@@ -312,11 +315,11 @@ impl ServiceHub {
             nick_name: set(contact.nick_name),
             alias: set(contact.alias),
             avatar_url: avatar,
-            message_count: count.into(),
+            message_count: count.max(0).into(),
         })
     }
 
-    /// 会话的消息存放在哪些表里，以及最早和最晚的时间（`chat detail --extra`）；有一张表没有时间的列时各项为空。
+    /// 会话的消息存放在哪些表里，以及最早和最晚的时间（`chat detail --extra`）；没有时间的列的表不列出。
     ///
     /// # Errors
     /// ID 为空时返回用法错误；账号没有配置好时返回配置错误，读取数据库失败时返回数据库层的错误。
@@ -326,7 +329,9 @@ impl ServiceHub {
             return Err(AppError::usage("session id cannot be empty"));
         }
         let wcdb = self.open_wcdb()?;
-        let stats = read_or_absent(wcdb.message_table_stats(id))?;
+        let stats = wcdb
+            .message_table_stats(id)
+            .map_err(AppError::from_native)?;
         Ok(SessionTables {
             first_message_time: stats.iter().filter_map(|t| t.times.first).min(),
             latest_message_time: stats.iter().filter_map(|t| t.times.last).max(),
@@ -403,32 +408,9 @@ impl ServiceHub {
         Ok(out)
     }
 
-    /// `ids` 中各会话按类型的消息数。消息表缺少要读的列的会话按没有消息算，不影响其他会话。
-    ///
-    /// # Errors
-    ///
-    /// 读不出消息时返回数据库层的错误。
-    fn type_stats(
-        &self,
-        wcdb: &weflow_native::wcdb::Wcdb,
-        ids: &[String],
-        begin: i64,
-        end: i64,
-    ) -> AppResult<HashMap<String, SessionTypeStats>> {
-        let of = |ids: &[String]| wcdb.session_message_type_stats_batch(ids, begin, end);
-        if let Ok(all) = of(ids) {
-            return Ok(all);
-        }
-        // 一起读时，一张缺列的表让全部会话都没有结果：逐个会话再读一遍
-        let mut all = HashMap::new();
-        for id in ids {
-            all.extend(read_or_absent(of(std::slice::from_ref(id)))?);
-        }
-        Ok(all)
-    }
-
     /// `session_ids` 中各会话的导出统计：各类型的消息数，群的成员数、发言人数和自己的消息数；
     /// `include_relations` 时还有群和私聊之间的关系（群里的好友数、和对方共同的群数）。
+    /// 缺少要用的表或列的消息库跳过。
     ///
     /// 不限时间范围时，顺带把群里自己的消息数保存为群提示。
     ///
@@ -458,7 +440,9 @@ impl ServiceHub {
         .map_err(AppError::from_native)?;
         let begin = crate::message::time::normalize_timestamp_seconds(crate::num::i64_f64(begin));
         let end = crate::message::time::normalize_timestamp_seconds(crate::num::i64_f64(end));
-        let type_stats = self.type_stats(&wcdb, &ids, begin, end)?;
+        let type_stats = wcdb
+            .session_message_type_stats_batch(&ids, begin, end)
+            .map_err(AppError::from_native)?;
         let groups: Vec<String> = ids
             .iter()
             .filter(|i| i.ends_with("@chatroom"))
@@ -1242,6 +1226,7 @@ impl ServiceHub {
     }
 
     /// 从 `min_time`（不大于 0 时不限）起发送的一批消息，按聊天窗口的顺序从旧到新（游标的一次读取）。
+    /// 缺少要用的表或列的消息库跳过。
     ///
     /// # Errors
     ///
@@ -1252,19 +1237,38 @@ impl ServiceHub {
         min_time: i64,
         limit: i32,
     ) -> AppResult<Vec<ChatMessage>> {
+        Ok(self.new_messages(session_id, min_time, limit)?.found)
+    }
+
+    /// [`Self::chat_new_messages`]，以及跳过的消息库。
+    ///
+    /// # Errors
+    ///
+    /// 同 [`Self::chat_new_messages`]。
+    pub(crate) fn new_messages(
+        &self,
+        session_id: &str,
+        min_time: i64,
+        limit: i32,
+    ) -> AppResult<Readable<Vec<ChatMessage>>> {
         let wcdb = self.open_wcdb()?;
         self.new_messages_with(&wcdb, session_id, min_time, limit)
     }
 
+    /// 用已经打开的数据库 `wcdb` 的 [`Self::new_messages`]。
+    ///
+    /// # Errors
+    ///
+    /// 读取数据库失败时返回数据库层的错误。
     pub(super) fn new_messages_with(
         &self,
         wcdb: &weflow_native::wcdb::Wcdb,
         session_id: &str,
         min_time: i64,
         limit: i32,
-    ) -> AppResult<Vec<ChatMessage>> {
-        let (rows, _) = wcdb
-            .open_message_cursor(
+    ) -> AppResult<Readable<Vec<ChatMessage>>> {
+        let (rows, skipped) = wcdb
+            .open_readable_cursor(
                 session_id,
                 limit,
                 Order::OldestFirst,
@@ -1272,14 +1276,20 @@ impl ServiceHub {
                 0,
                 Columns::All,
             )
-            .and_then(|mut cursor| cursor.next_batch())
+            .and_then(|mut cursor| {
+                let (rows, _) = cursor.next_batch()?;
+                Ok((rows, cursor.skipped()?))
+            })
             .map_err(AppError::from_native)?;
-        Ok(self.chat_messages(rows, session_id))
+        Ok(Readable {
+            found: self.chat_messages(rows, session_id),
+            skipped,
+        })
     }
 
     /// 最新的 `limit` 条消息（1 到 500），按聊天窗口的顺序从旧到新（按偏移直接读取）。
     ///
-    /// 私聊中只留对方和自己发的消息，全被滤掉时保留全部。
+    /// 私聊中只留对方和自己发的消息，全被滤掉时保留全部。缺少要用的表或列的消息库跳过。
     ///
     /// # Errors
     ///
@@ -1289,11 +1299,28 @@ impl ServiceHub {
         session_id: &str,
         limit: usize,
     ) -> AppResult<Vec<ChatMessage>> {
+        Ok(self.latest_messages(session_id, limit)?.found)
+    }
+
+    /// [`Self::chat_latest_messages`]，以及跳过的消息库。
+    ///
+    /// # Errors
+    ///
+    /// 同 [`Self::chat_latest_messages`]。
+    pub(crate) fn latest_messages(
+        &self,
+        session_id: &str,
+        limit: usize,
+    ) -> AppResult<Readable<Vec<ChatMessage>>> {
         let wcdb = self.open_wcdb()?;
-        let page = limit.clamp(1, 500);
-        let mut rows = wcdb
-            .messages(session_id, crate::num::saturating_i32(page), 0)
+        let read = wcdb
+            .latest_messages(session_id, limit.clamp(1, 500))
             .map_err(AppError::from_native)?;
+        Ok(read.map(|rows| self.visible_messages(rows, session_id)))
+    }
+
+    /// [`Self::chat_latest_messages`] 由读到的 `rows` 得出的。
+    fn visible_messages(&self, mut rows: Vec<MsgRow>, session_id: &str) -> Vec<ChatMessage> {
         rows.sort_by(MsgRow::oldest_first);
         let mapped = self.chat_messages(rows, session_id);
         let is_group = session_id.contains("@chatroom");
@@ -1308,11 +1335,11 @@ impl ServiceHub {
             })
             .cloned()
             .collect();
-        Ok(if visible.is_empty() && !mapped.is_empty() {
+        if visible.is_empty() && !mapped.is_empty() {
             mapped
         } else {
             visible
-        })
+        }
     }
 }
 

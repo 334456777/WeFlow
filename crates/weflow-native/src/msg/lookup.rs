@@ -2,7 +2,7 @@
 
 use anyhow::{anyhow, Result};
 
-use super::Order;
+use super::{Gaps, Order, Shards};
 use crate::db::Account;
 use crate::msg_row::MsgRow;
 
@@ -33,6 +33,7 @@ impl Account {
 
     /// 会话中 `local_id` 为这个值的全部消息，最新的分片在前：本地 ID 只在一个 `message_N.db` 内唯一，
     /// 不同分片里的不同消息可能相同。给出 `create_time`（秒）时只保留那一刻发送的消息。
+    /// 由 `gaps` 决定缺少要用的表或列的消息库怎么办。
     ///
     /// # Errors
     ///
@@ -42,23 +43,24 @@ impl Account {
         session_id: &str,
         local_id: i64,
         create_time: Option<i64>,
+        gaps: Gaps,
     ) -> Result<Vec<MsgRow>> {
-        let mut out = Vec::new();
-        for t in self.message_tables(session_id)?.into_iter().rev() {
-            out.extend(match create_time {
-                Some(ct) => self.read_rows(
-                    &t,
-                    &Self::select_sql(&t, "where m.local_id = ?1 and m.create_time = ?2 limit 1"),
-                    &[&local_id, &ct],
-                )?,
-                None => self.read_rows(
-                    &t,
-                    &Self::select_sql(&t, "where m.local_id = ?1 limit 1"),
-                    &[&local_id],
-                )?,
-            });
-        }
-        Ok(out)
+        let mut shards = Shards::new(gaps);
+        let mut tables = self.tables_of_session(session_id, &mut shards)?;
+        tables.reverse();
+        let found = shards.read_each(&tables, |t| match create_time {
+            Some(ct) => self.read_rows(
+                t,
+                &Self::select_sql(t, "where m.local_id = ?1 and m.create_time = ?2 limit 1"),
+                &[&local_id, &ct],
+            ),
+            None => self.read_rows(
+                t,
+                &Self::select_sql(t, "where m.local_id = ?1 limit 1"),
+                &[&local_id],
+            ),
+        })?;
+        Ok(found.into_iter().flatten().collect())
     }
 
     /// 按服务器 ID（十进制字符串，可能超过 2^53）查找一条消息。
@@ -93,7 +95,7 @@ impl Account {
 mod tests {
     use crate::msg::tests::{account, keyed_account};
     use crate::msg::tests::{texts, DAY, T0};
-    use crate::msg::Order;
+    use crate::msg::{Gaps, Order};
     use crate::msg_row::MsgRow;
 
     proptest::proptest! {
@@ -121,12 +123,12 @@ mod tests {
             for id in 0..10 {
                 let mut want: Vec<MsgRow> = every.iter().filter(|r| r.local_id == id).cloned().collect();
                 want.sort_by_key(|r| std::cmp::Reverse(r.shard));
-                proptest::prop_assert_eq!(&acct.messages_by_local_id("wxid_bob", id, None).unwrap(), &want);
+                proptest::prop_assert_eq!(&acct.messages_by_local_id("wxid_bob", id, None, Gaps::Fail).unwrap(), &want);
                 for time in 0..4 {
                     let sent: Vec<MsgRow> =
                         want.iter().filter(|r| r.create_time == Some(T0 + time)).cloned().collect();
                     proptest::prop_assert_eq!(
-                        acct.messages_by_local_id("wxid_bob", id, Some(T0 + time)).unwrap(),
+                        acct.messages_by_local_id("wxid_bob", id, Some(T0 + time), Gaps::Fail).unwrap(),
                         sent
                     );
                 }
@@ -164,19 +166,31 @@ mod tests {
             .is_empty());
         // 两个分片里都有 local_id 1：最新的分片在前
         assert_eq!(
-            texts(&acct.messages_by_local_id("wxid_bob", 1, None).unwrap()),
+            texts(
+                &acct
+                    .messages_by_local_id("wxid_bob", 1, None, Gaps::Fail)
+                    .unwrap()
+            ),
             ["fourth", "hello"]
         );
         assert_eq!(
-            texts(&acct.messages_by_local_id("wxid_bob", 1, Some(T0)).unwrap()),
+            texts(
+                &acct
+                    .messages_by_local_id("wxid_bob", 1, Some(T0), Gaps::Fail)
+                    .unwrap()
+            ),
             ["hello"]
         );
         assert_eq!(
-            texts(&acct.messages_by_local_id("wxid_bob", 3, None).unwrap()),
+            texts(
+                &acct
+                    .messages_by_local_id("wxid_bob", 3, None, Gaps::Fail)
+                    .unwrap()
+            ),
             ["third"]
         );
         assert!(acct
-            .messages_by_local_id("wxid_bob", 77, None)
+            .messages_by_local_id("wxid_bob", 77, None, Gaps::Fail)
             .unwrap()
             .is_empty());
         assert_eq!(

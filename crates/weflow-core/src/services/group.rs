@@ -22,7 +22,7 @@ use crate::output_file::save_workbook;
 use crate::owner::Owner;
 use weflow_native::contact::{ChatroomMember, Contact};
 use weflow_native::db::names_account;
-use weflow_native::msg::{MessageCursor, Order};
+use weflow_native::msg::{Gaps, MessageCursor, Order};
 use weflow_native::msg_row::{Columns, MsgRow};
 use weflow_native::stats::GroupStats;
 use weflow_native::wcdb::Databases;
@@ -256,7 +256,7 @@ impl ServiceHub {
         Ok(lookup)
     }
 
-    /// 群里每个发送者的消息数，以小写的用户名为键。
+    /// 群里每个发送者的消息数，以小写的用户名为键。缺少要用的表或列的消息库跳过。
     ///
     /// # Errors
     ///
@@ -268,7 +268,9 @@ impl ServiceHub {
     ) -> AppResult<HashMap<String, i64>> {
         let mut lookup = HashMap::new();
         let (b, e) = normalize_range(0, 0);
-        let stats = read_or_absent(wcdb.group_stats(chatroom_id, b, e))?;
+        let stats = wcdb
+            .group_stats(chatroom_id, b, e, Gaps::Skip)
+            .map_err(AppError::from_native)?;
         for (username, count) in stats.senders {
             let username = username.trim().to_lowercase();
             if username.is_empty() {
@@ -535,7 +537,7 @@ impl ServiceHub {
         end: i64,
     ) -> AppResult<GroupStats> {
         let (b, e) = normalize_range(start, end);
-        wcdb.group_stats(chatroom_id, b, e)
+        wcdb.group_stats(chatroom_id, b, e, Gaps::Fail)
             .map_err(AppError::from_native)
     }
 

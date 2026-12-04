@@ -429,7 +429,7 @@ fn odd_tables(f: &Fixture) {
     f.db_from("message/message_0.db", &sql);
 }
 
-/// 会话详情的表：没有时间的消息照样计数，最早和最晚的时间没有；读不了的表（没有 `create_time`）整个会话的表都不列。
+/// 会话详情的表：没有时间的消息照样计数，最早和最晚的时间没有；读不了的表（没有 `create_time`）不列。
 #[test]
 fn the_tables_of_a_session_without_times() {
     let (_root, hub, _f) = common::custom_hub("tables-detail", odd_tables);
@@ -539,14 +539,33 @@ fn official_accounts_take_what_can_be_read_of_their_tables() {
     );
 }
 
-/// 有一张表没有 `create_time` 时，年份改由各表的时间范围得出：毫秒的时间换成秒，最早和最晚之间的年份都算，
-/// 没有时间的表不算。排行改为逐批读出消息再数。
+/// 有一张表没有 `create_time` 时，年份由其余的表得出；其余的表都没有能换算成日期的时间时，由各表的时间范围得出：
+/// 毫秒的时间换成秒，最早和最晚之间的年份都算，没有时间的表不算。排行改为逐批读出消息再数。
 #[test]
 fn years_and_rankings_fall_back_when_a_table_cannot_be_counted() {
-    let (_root, hub, _f) = common::custom_hub("tables-years", odd_tables);
-    let years = hub.report_available_years().unwrap();
-    assert_eq!(years.strategy, "table-scan");
-    assert_eq!(years.years, [2014, 2013, 2012, 2010]);
+    let years = |sessions_listed: &[&'static str]| {
+        let (_root, hub, _f) = common::custom_hub("tables-years", |f| {
+            odd_tables(f);
+            let ms = table_name_for("wxid_ms2");
+            let sql = format!(
+                "{} insert into \"{ms}\"(local_id, create_time) values (1, 1338508800000), (2, 1401580800000);",
+                message_table("wxid_ms2", COLUMNS)
+            );
+            f.db_from("message/message_1.db", &sql);
+            sessions(f, sessions_listed);
+        });
+        let years = hub.report_available_years().unwrap();
+        (years.strategy, years.years)
+    };
+    assert_eq!(
+        years(&["wxid_none", "wxid_bad", "wxid_ms", "wxid_old"]),
+        ("native".to_string(), vec![2014, 2012])
+    );
+    assert_eq!(
+        years(&["wxid_none", "wxid_bad", "wxid_ms", "wxid_ms2"]),
+        ("table-scan".to_string(), vec![2014, 2013, 2012, 2010])
+    );
+    let (_root, hub, _f) = common::custom_hub("tables-rankings", odd_tables);
     assert_eq!(
         json!(hub.analytics_contact_rankings(0, 0, 0).unwrap()).to_string(),
         r#"[{"username":"wxid_old","displayName":"Old","wechatId":"","messageCount":2,"sentCount":1,"receivedCount":1,"lastMessageTime":1401580800},{"username":"wxid_ms","displayName":"wxid_ms","wechatId":"","messageCount":1,"sentCount":0,"receivedCount":1,"lastMessageTime":1262400000000}]"#

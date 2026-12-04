@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Map, Value};
 use tokio::sync::broadcast;
+use weflow_native::msg::Readable;
 use weflow_native::msg_row::MsgRow;
 
 use crate::chat_msg::{self, ChatMessage};
@@ -24,10 +25,13 @@ mod existing;
 #[cfg(test)]
 mod incomplete;
 mod inspect;
+mod lacking;
 #[cfg(test)]
 mod model;
 #[cfg(test)]
 mod originals;
+#[cfg(test)]
+mod partial;
 mod pending;
 #[cfg(test)]
 mod recallers;
@@ -40,6 +44,7 @@ mod unreadable;
 mod world;
 
 use inspect::read_since;
+use lacking::Lacking;
 use pending::{Pending, Round, Visit};
 use recent::Recent;
 
@@ -246,6 +251,8 @@ pub struct PushEngine {
     seen_primed: HashSet<String>,
     /// 上一轮没读出来的会话。
     pending: HashMap<String, Pending>,
+    /// 各会话跳过的消息库。
+    lacking: Lacking,
     /// 读不出来、警告过的。
     failures: ReadFailures<Step>,
     group_nicknames: HashMap<String, (HashMap<String, String>, Instant)>,
@@ -282,6 +289,7 @@ impl PushEngine {
             recently_revoked: Recent::default(),
             seen_primed: HashSet::new(),
             pending: HashMap::new(),
+            lacking: Lacking::default(),
             failures: ReadFailures::default(),
             group_nicknames: HashMap::new(),
             baseline_ready: false,
@@ -347,7 +355,7 @@ impl PushEngine {
         self.listed_at = Some(now);
         self.lacking_since = list.may_lack_chats.then_some(now);
         self.set_baseline(&list.sessions, now);
-        self.note_existing(&list.sessions);
+        self.note_existing(&list.sessions, now);
         self.baseline_ready = true;
     }
 
@@ -614,12 +622,39 @@ impl PushEngine {
         }
     }
 
-    /// `session_id` 中在 `since` 及之后发出、符合 `condition`（对消息表 `m` 的 SQL 条件）的消息，
-    /// 每个消息表最多 `limit` 条，按聊天窗口的顺序从旧到新；账号没有要读的表或列时为空。
+    /// `session_id` 中在 `since` 及之后发出、符合 `condition`（对消息表 `m` 的 SQL 条件）的行，
+    /// 每个消息表最多 `limit` 条，按聊天窗口的顺序从旧到新；缺少要用的表或列的消息库跳过。
+    /// 给出 `only` 时只读这个分片号的消息库。
     ///
     /// # Errors
     ///
     /// 读不出来时返回数据库层的错误。
+    fn rows_where(
+        &self,
+        session_id: &str,
+        since: i64,
+        condition: &str,
+        limit: usize,
+        only: Option<u32>,
+    ) -> AppResult<Readable<Vec<MsgRow>>> {
+        let wcdb = self.hub.open_wcdb_pub()?;
+        let mut read = wcdb
+            .messages_where(session_id, since, condition, limit, only)
+            .map_err(AppError::from_native)?;
+        read.found.sort_by(MsgRow::oldest_first);
+        Ok(read)
+    }
+
+    /// 会话 `session_id` 的 `rows` 各是什么消息。
+    fn messages_of(&self, session_id: &str, rows: Vec<MsgRow>) -> Vec<ChatMessage> {
+        chat_msg::map_msg_rows(rows, session_id, &self.hub.owner())
+    }
+
+    /// [`Self::rows_where`] 读到的消息。
+    ///
+    /// # Errors
+    ///
+    /// 同 [`Self::rows_where`]。
     fn messages_where(
         &self,
         session_id: &str,
@@ -627,13 +662,8 @@ impl PushEngine {
         condition: &str,
         limit: usize,
     ) -> AppResult<Vec<ChatMessage>> {
-        let wcdb = self.hub.open_wcdb_pub()?;
-        let mut rows = or_absent(
-            wcdb.messages_where(session_id, since, condition, limit)
-                .map_err(AppError::from_native),
-        )?;
-        rows.sort_by(MsgRow::oldest_first);
-        Ok(chat_msg::map_msg_rows(rows, session_id, &self.hub.owner()))
+        let read = self.rows_where(session_id, since, condition, limit, None)?;
+        Ok(self.messages_of(session_id, read.found))
     }
 
     /// `since` 到现在（`now`）的撤回提示，每个消息表最多 [`DIRECT_REVOKE_SCAN_LIMIT`] 条，范围更大时更多。

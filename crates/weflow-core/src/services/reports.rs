@@ -170,6 +170,7 @@ impl ServiceHub {
     }
 
     /// 可以生成年度报告的年份：先用数据库层的查询，再看各表的时间范围，最后看最早和最晚的消息。
+    /// 缺少要用的表或列的消息库跳过。
     ///
     /// # Errors
     ///
@@ -181,7 +182,9 @@ impl ServiceHub {
         if sessions.is_empty() {
             return Err(AppError::runtime("no message sessions found"));
         }
-        let native = read_or_absent(wcdb.available_years(&sessions))?;
+        let native = wcdb
+            .available_years(&sessions)
+            .map_err(AppError::from_native)?;
         if !native.is_empty() {
             return Ok(crate::contract::ReportYears {
                 years: Self::normalize_years(native),
@@ -191,7 +194,8 @@ impl ServiceHub {
         // 按表扫描
         let mut years: HashSet<i32> = HashSet::new();
         for sid in &sessions {
-            for t in read_or_absent(wcdb.message_table_stats(sid))? {
+            let tables = wcdb.message_table_stats(sid);
+            for t in tables.map_err(AppError::from_native)? {
                 let db = t.db.to_string_lossy();
                 let range = read_or_absent(wcdb.message_table_time_range(&db, &t.table))?;
                 // 毫秒的时间换成秒
@@ -208,10 +212,10 @@ impl ServiceHub {
             strategy = "edge-scan";
             for sid in &sessions {
                 let edge = |order: Order| -> AppResult<i64> {
-                    let batch = wcdb
-                        .open_message_cursor(sid, 1, order, 0, 0, Columns::Lite)
-                        .and_then(|mut cursor| cursor.next_batch());
-                    let (rows, _) = read_or_absent(batch)?;
+                    let (rows, _) = wcdb
+                        .open_readable_cursor(sid, 1, order, 0, 0, Columns::Lite)
+                        .and_then(|mut cursor| cursor.next_batch())
+                        .map_err(AppError::from_native)?;
                     Ok(rows.first().and_then(|r| r.create_time).unwrap_or(0))
                 };
                 Self::add_years_from_range(

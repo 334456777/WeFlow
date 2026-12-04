@@ -15,7 +15,7 @@ use crate::contact::{
 };
 use crate::db::{exists, Account};
 use crate::media::VoiceRequest;
-use crate::msg::{MessageCursor, Order};
+use crate::msg::{Gaps, MessageCursor, Order, Readable};
 use crate::msg_row::{Columns, MsgRow};
 use crate::report::{AnnualExtras, DualReportStats, Footprint};
 use crate::session::Session;
@@ -191,9 +191,15 @@ impl Wcdb {
         since: i64,
         condition: &str,
         limit: usize,
-    ) -> Result<Vec<MsgRow>> {
+        only: Option<u32>,
+    ) -> Result<Readable<Vec<MsgRow>>> {
         self.account()?
-            .messages_where(session_id, since, condition, limit)
+            .messages_where(session_id, since, condition, limit, only)
+    }
+
+    /// 读得出的消息库中最新的 `limit` 条消息（见 [`Account::latest_messages`]）。
+    pub fn latest_messages(&self, session_id: &str, limit: usize) -> Result<Readable<Vec<MsgRow>>> {
+        self.account()?.latest_messages(session_id, limit)
     }
 
     /// 见 [`Account::message_tables_by_name`]。
@@ -287,15 +293,17 @@ impl Wcdb {
             .messages_by_type(session_id, local_type, order)
     }
 
-    /// `local_id` 为这个值的全部消息（每个消息库最多一条），给出 `create_time` 时只取这个时间发送的。
+    /// `local_id` 为这个值的全部消息（每个消息库最多一条），给出 `create_time` 时只取这个时间发送的
+    /// （见 [`Account::messages_by_local_id`]）。
     pub fn messages_by_local_id(
         &self,
         session_id: &str,
         local_id: i64,
         create_time: Option<i64>,
+        gaps: Gaps,
     ) -> Result<Vec<MsgRow>> {
         self.account()?
-            .messages_by_local_id(session_id, local_id, create_time)
+            .messages_by_local_id(session_id, local_id, create_time, gaps)
     }
 
     /// 会话中服务器 ID 为 `svrid` 的消息，
@@ -316,6 +324,21 @@ impl Wcdb {
     ) -> Result<MessageCursor<'_>> {
         self.account()?
             .open_message_cursor(session_id, batch_size, order, begin, end, columns)
+    }
+
+    /// 同 [`open_message_cursor`](Self::open_message_cursor)，只含读得出的消息库
+    /// （见 [`Account::open_readable_cursor`]）。
+    pub fn open_readable_cursor(
+        &self,
+        session_id: &str,
+        batch_size: i32,
+        order: Order,
+        begin: i32,
+        end: i32,
+        columns: Columns,
+    ) -> Result<MessageCursor<'_>> {
+        self.account()?
+            .open_readable_cursor(session_id, batch_size, order, begin, end, columns)
     }
 
     /// 导出用的游标（见 [`Account::open_export_cursor`]）。
@@ -472,9 +495,15 @@ impl Wcdb {
     }
 
     /// 群在 `begin` 到 `end` 之间的统计：按发送者、按小时和按类型的消息数（见 [`Account::group_stats`]）。
-    pub fn group_stats(&self, chatroom_id: &str, begin: i32, end: i32) -> Result<GroupStats> {
+    pub fn group_stats(
+        &self,
+        chatroom_id: &str,
+        begin: i32,
+        end: i32,
+        gaps: Gaps,
+    ) -> Result<GroupStats> {
         self.account()?
-            .group_stats(chatroom_id, i64::from(begin), i64::from(end))
+            .group_stats(chatroom_id, i64::from(begin), i64::from(end), gaps)
     }
 
     /// `session_ids` 中任一会话有消息的年份（本地时间），最新的在前（见 [`Account::available_years`]）。
