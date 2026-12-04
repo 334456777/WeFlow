@@ -754,6 +754,8 @@ fn removing_a_link_keeps_what_it_points_to() {
     ];
     for link in &links {
         link_dir(&outside, link);
+        // 清除释放的不含它指向的文件（#1664）
+        assert_eq!(weflow_core::services::disk_usage(link), (0, 0));
     }
     world.clear(&hub, "links of the account");
     for link in &links {
@@ -773,4 +775,72 @@ fn removing_a_link_keeps_what_it_points_to() {
         assert!(!is_there(link), "{} stays", link.display());
     }
     assert!(kept.exists());
+}
+
+/// 缓存的一部分是链接或目录联接、或者其中有时，列出的大小就是清理释放的：链接只算链接本身，它指向的文件留下。
+/// `serve-files` 和网页版本的文件夹只删其中的条目，它们是链接时算的是指向的文件夹里的（#1664）。
+#[test]
+fn the_size_of_a_part_is_what_clearing_it_frees() {
+    for versions_linked in [false, true] {
+        let world = World::new("wxid_me_ab12", false);
+        let hub = world.hub("wxid_me_ab12");
+        let outside = world.root.join("outside");
+        let kept = put(outside.join("keep.txt"));
+        for link in ["Images", "Voices/inner", "sns_cache", "api-media"] {
+            link_dir(&outside, &world.cache.join(link));
+        }
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&kept, world.cache.join("analytics_cache.json")).unwrap();
+        for file in ["Voices/v.wav", "Emojis/e.gif", "push-avatar-files/a.png"] {
+            put(world.cache.join(file));
+        }
+        let emptied = [world.root.join("served"), world.root.join("versions")];
+        let served = put(emptied[0].join("0123/x.zip"));
+        link_dir(&emptied[0], &hub.serve_files_dir());
+        let store = hub.web_store();
+        if versions_linked {
+            put(emptied[1].join("0.5.0/index.html"));
+            link_dir(&emptied[1], store.root());
+        } else {
+            link_dir(&outside, &store.dir("0.5.0"));
+        }
+        let listed = hub.cache_list();
+        let sizes: Vec<_> = listed.iter().map(|u| (u.part, u.bytes, u.files)).collect();
+        let web = u64::from(versions_linked);
+        let want = [
+            (CachePart::Images, 0),
+            (CachePart::Voices, 1),
+            (CachePart::Emojis, 1),
+            (CachePart::Sns, 0),
+            (CachePart::Analytics, 0),
+            (CachePart::Api, 2),
+            (CachePart::Keys, 0),
+            (CachePart::Runtime, 0),
+            (CachePart::Web, web),
+        ];
+        assert_eq!(sizes, want.map(|(part, files)| (part, files, files)));
+        for usage in listed {
+            let part = usage.part;
+            let paths = usage.paths.iter();
+            let each: u64 = paths.map(|path| hub.cache_path_usage(path).0).sum();
+            assert_eq!(each, usage.bytes, "{part:?}");
+            let cleared = hub.cache_clear(&[part]);
+            assert!(cleared.warnings.is_empty(), "{cleared:?}");
+            assert_eq!(cleared.freed_bytes, usage.bytes, "{part:?}: {cleared:?}");
+        }
+        assert!(kept.exists());
+        assert!(!served.exists());
+        assert!(!store.dir("0.5.0").exists());
+        for link in ["Images", "Voices", "sns_cache", "api-media"] {
+            let left = std::fs::symlink_metadata(world.cache.join(link));
+            assert!(left.is_err(), "{link} stays");
+        }
+        for dir in emptied {
+            assert!(
+                !versions_linked || dir.exists(),
+                "{} is gone",
+                dir.display()
+            );
+        }
+    }
 }

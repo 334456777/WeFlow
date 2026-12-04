@@ -118,7 +118,7 @@ pub(crate) fn handle_cache(
     use weflow_core::locale::tr;
     use weflow_core::services::disk_usage;
 
-    let hub = ServiceHub::new(ctx.clone(), config.clone());
+    let hub = &ServiceHub::new(ctx.clone(), config.clone());
     match &command.command {
         CacheSubcommand::List => unreachable!("a read"),
         CacheSubcommand::Clear(args) => {
@@ -142,7 +142,7 @@ pub(crate) fn handle_cache(
                         .filter(|p| p.exists())
                         .map(move |path| RemovalTarget {
                             label: cache_part_label(part),
-                            bytes: disk_usage(&path).0,
+                            bytes: hub.cache_path_usage(&path).0,
                             path,
                         })
                 })

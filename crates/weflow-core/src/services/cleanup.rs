@@ -15,10 +15,21 @@ use crate::contract::CachePart;
 use crate::image::session_folder;
 use crate::owner::{same_wxid, Owner};
 
-/// `path` 下文件的总字节数和个数（`path` 是文件时就是它自己）；不存在时为 0。
+/// 删除 `path` 能释放的字节数和文件数：它下面的文件，是文件时就是它自己；不存在时为 0。
+///
+/// 符号链接和目录联接只删链接本身（`remove_path`），所以 `path` 是链接时为 0，其中的链接也不算（#1664）。
 pub fn disk_usage(path: &Path) -> (u64, u64) {
-    WalkDir::new(path)
-        .into_iter()
+    files_of(WalkDir::new(path).follow_root_links(false))
+}
+
+/// 删除文件夹 `dir` 里的条目能释放的字节数和文件数；`dir` 自己不删，是链接时就是它指向的文件夹里的。
+fn entries_usage(dir: &Path) -> (u64, u64) {
+    files_of(WalkDir::new(dir))
+}
+
+/// `walk` 走到的文件的总字节数和个数。
+fn files_of(walk: WalkDir) -> (u64, u64) {
+    walk.into_iter()
         .filter_map(Result::ok)
         .filter(|e| e.file_type().is_file())
         .fold((0, 0), |(bytes, files), e| {
@@ -241,7 +252,17 @@ impl ServiceHub {
         self.cache_base().join("serve-files")
     }
 
-    /// `weflow cache list`：每个部分的路径、大小和文件数。
+    /// `cache clear` 删除 [`Self::cache_part_paths`] 中的 `path` 能释放的字节数和文件数（[`disk_usage`]）；
+    /// [`Self::serve_files_dir`] 只删其中的条目。
+    pub fn cache_path_usage(&self, path: &Path) -> (u64, u64) {
+        if path == self.serve_files_dir() {
+            entries_usage(path)
+        } else {
+            disk_usage(path)
+        }
+    }
+
+    /// `weflow cache list`：每个部分的路径，以及清理能释放的大小和文件数。
     pub fn cache_list(&self) -> Vec<crate::contract::CacheUsage> {
         CachePart::ALL
             .iter()
@@ -249,7 +270,7 @@ impl ServiceHub {
                 let paths = self.cache_part_paths(part);
                 let (bytes, files) = paths
                     .iter()
-                    .map(|p| disk_usage(p))
+                    .map(|p| self.cache_path_usage(p))
                     .fold((0, 0), |(b, f), (pb, pf)| (b + pb, f + pf));
                 crate::contract::CacheUsage {
                     part,
@@ -270,21 +291,21 @@ impl ServiceHub {
             if part == CachePart::Web {
                 // 与 `web prune` 一样，保留运行中的服务正在显示的版本（#1139）
                 let store = self.web_store();
-                let before = disk_usage(store.root()).0;
+                let before = entries_usage(store.root()).0;
                 let (gone, failed) = store.clear();
                 removed.extend(gone.iter().map(|p| p.to_string_lossy().into_owned()));
                 warnings.extend(failed);
-                freed += before.saturating_sub(disk_usage(store.root()).0);
+                freed += before.saturating_sub(entries_usage(store.root()).0);
                 continue;
             }
             for path in self.cache_part_paths(part) {
-                let (bytes, _) = disk_usage(&path);
+                let (bytes, _) = self.cache_path_usage(&path);
                 if path == serve_files {
                     // 保留运行中的服务的文件夹（#815）
                     let (gone, failed) = crate::serve_files::remove_unheld(&path);
                     removed.extend(gone.iter().map(|p| p.to_string_lossy().into_owned()));
                     warnings.extend(failed);
-                    freed += bytes.saturating_sub(disk_usage(&path).0);
+                    freed += bytes.saturating_sub(self.cache_path_usage(&path).0);
                 } else if remove_path(&path, &mut removed, &mut warnings) {
                     freed += bytes;
                 }
