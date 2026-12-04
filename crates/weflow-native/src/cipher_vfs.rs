@@ -271,6 +271,16 @@ impl CipherFile {
     /// 或者 5 次尝试中 WAL 一直读不出来、wal-index 一直被别的程序占着，或文件一直在变化（WAL 被写入或重置、
     /// checkpoint 正在进行、主文件被换掉）时返回错误。第 1 页正在被改写的不算解不开（#1644）。
     pub fn open(path: &Path, raw_key: &[u8; 32], cipher: Option<Arc<PageCipher>>) -> Result<Self> {
+        Self::open_waiting(path, raw_key, cipher, pause)
+    }
+
+    /// [`CipherFile::open`]，每次重试之前由 `wait` 等待，参数是第几次重试（从 1 起）。
+    fn open_waiting(
+        path: &Path,
+        raw_key: &[u8; 32],
+        cipher: Option<Arc<PageCipher>>,
+        mut wait: impl FnMut(u64),
+    ) -> Result<Self> {
         let mut cipher = cipher;
         let mut attempt = 0;
         loop {
@@ -280,7 +290,7 @@ impl CipherFile {
                 ControlFlow::Continue(_) => {}
             }
             attempt += 1;
-            pause(attempt);
+            wait(attempt);
         }
     }
 
@@ -1769,14 +1779,18 @@ mod tests {
             assert!(why.starts_with(&start) && why.len() > start.len(), "{why}");
             drop(held);
 
-            let held = hold();
-            let released = std::thread::spawn(move || {
-                std::thread::sleep(std::time::Duration::from_millis(10));
-                drop(held);
+            // 在第一次重试之前放开：放开的时机由重试决定，不随机器的快慢变化
+            let mut held = Some(hold());
+            let mut waits = 0;
+            let cf = CipherFile::open_waiting(&path, &KEY, None, |attempt| {
+                waits += 1;
+                drop(held.take());
+                pause(attempt);
             });
-            let (cf, conn) = open(&path);
-            released.join().unwrap();
+            let cf = Arc::new(cf.unwrap());
+            assert!(waits >= 1, "the first attempt found it held");
             assert!(cf.guard.at_open.is_some());
+            let conn = open_connection(cf.clone()).unwrap();
             assert_eq!(rows(&conn), ["row"]);
         }
     }
