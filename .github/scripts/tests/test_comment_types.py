@@ -124,6 +124,15 @@ class CommentTypes(unittest.TestCase):
         self.assertEqual([p for p in files if not any(fnmatch.fnmatchcase(p, a) for a in on_prs)], [],
                          "这些文件不在 ci.yml 的 changes 作业的 case 里，PR 上没有人检查它们的注释")
 
+    def test_ci_runs_for_rust_code_and_makefiles_in_any_folder(self):
+        """新增的顶层目录不用列进 ci.yml：本测试只在改了脚本时运行，路径按目录列时漏掉的要到推送 main
+        才看得出（#1568）。"""
+        on_push, on_prs = push_paths("ci.yml"), case_arms("ci.yml")["code=true"]
+        for file in ("newdir/a.rs", "newdir/src/b.rs", "build.rs", "Makefile", "newdir/Makefile"):
+            with self.subTest(file=file):
+                self.assertTrue(starts_on_push(file, on_push), "推送到 main 时不运行 ci.yml")
+                self.assertTrue(any(fnmatch.fnmatchcase(file, a) for a in on_prs), "PR 上不运行 ci.yml 的作业")
+
 
 class DocsCheckPaths(unittest.TestCase):
     def test_pushes_and_prs_check_the_same_paths(self):
