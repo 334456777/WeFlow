@@ -14,6 +14,20 @@ pub fn same_wxid(a: &str, b: &str) -> bool {
     !a.is_empty() && a.eq_ignore_ascii_case(b)
 }
 
+/// 用在文件名里的账号 id `wxid`：ASCII 字母、数字、`_` 和 `-` 以外的字符换成 `_`。微信的 ID 只有这些字符，保持原样；
+/// 档案的 `wxid` 写成路径时（#1661）得到的也是一个文件名的一部分，不会指到别的文件夹。
+pub(crate) fn in_file_name(wxid: &str) -> String {
+    wxid.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '_' | '-') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
 /// 数据所属的账号：写出它的 id，判断一个 id 是不是它。没有配置账号时为空（[`Owner::default`]），哪个 id 都不是它。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Owner {
@@ -129,6 +143,23 @@ mod tests {
     /// 裸 wxid：微信分配的，或者自定义的，后者可以以 `_` 加 4 个字符结尾。
     fn bare_wxid() -> impl proptest::strategy::Strategy<Value = String> {
         "wxid_[a-z0-9]{2,4}|[a-c][a-c0-9_-]{0,3}(_[a-c0-9]{4})?"
+    }
+
+    #[test]
+    fn an_id_in_a_file_name_has_no_other_characters() {
+        for id in ["wxid_abc123", "lily-1998", "Lily_2000"] {
+            assert_eq!(in_file_name(id), id);
+        }
+        for (wxid, name) in [
+            ("..", "__"),
+            ("../../data", "______data"),
+            (r"C:\x\wxid_abc", "C__x_wxid_abc"),
+            ("/home/x/wxid_abc", "_home_x_wxid_abc"),
+            ("微信号", "___"),
+            ("", ""),
+        ] {
+            assert_eq!(in_file_name(wxid), name, "{wxid}");
+        }
     }
 
     proptest::proptest! {

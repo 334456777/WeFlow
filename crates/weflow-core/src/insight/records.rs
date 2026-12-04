@@ -12,6 +12,7 @@ use super::now_millis;
 use crate::error::{AppError, AppResult};
 use crate::locale::tr;
 use crate::model_api::ModelApiFormat;
+use crate::owner::in_file_name;
 
 /// 每个账号保留的记录数，超出时删掉最旧的。
 const MAX_RECORDS_PER_SCOPE: usize = 1000;
@@ -29,24 +30,15 @@ pub(crate) fn account_scope(wxid: &str) -> String {
 }
 
 /// 主文件夹 `home` 中账号 `scope` 的记录文件：`wxid:<wxid>` 为 `insights/<wxid>.json`，`db:<hash>` 为
-/// `insights/db-<hash>.json`，其他为 `insights/<scope>.json`。ASCII 字母、数字、`_` 和 `-` 以外的字符换成 `_`；
+/// `insights/db-<hash>.json`，其他为 `insights/<scope>.json`。文件名不能用的字符换成 `_`（[`in_file_name`]）；
 /// 每条记录带有所属账号，所以共用一个文件的两个账号仍只看到各自的记录。
 pub(crate) fn records_file(home: &Path, scope: &str) -> PathBuf {
     let name = match scope.strip_prefix("wxid:") {
         Some(wxid) => wxid.to_string(),
         None => scope.replacen(':', "-", 1),
     };
-    let name: String = name
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    home.join(RECORDS_DIR).join(format!("{name}.json"))
+    home.join(RECORDS_DIR)
+        .join(format!("{}.json", in_file_name(&name)))
 }
 
 /// `path` 处的记录文件无法解析时被 [`records_to_change`] 改名保留的文件：旁边的 `<file>.corrupt-<time>`，

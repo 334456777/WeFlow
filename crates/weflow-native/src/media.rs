@@ -9,7 +9,7 @@ use rusqlite::ToSql;
 use serde_json::{json, Value};
 
 use crate::anomaly::or_absent;
-use crate::db::Account;
+use crate::db::{is_plain_name, Account};
 use crate::msg_row::{self, range_sql, MsgRow, SortKey, UNSEQUENCED_SQL};
 
 /// 微信的媒体索引。
@@ -55,11 +55,6 @@ fn text(row: &Value, key: &str) -> String {
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_string()
-}
-
-/// 媒体索引中保存的一个文件夹名或文件名：不为空、不含路径分隔符、不是 `.` 或 `..`，拼出的路径才不会跑出账号目录。
-fn is_plain_name(name: &str) -> bool {
-    !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\', ':'])
 }
 
 fn sort_key(row: &Value) -> SortKey {
