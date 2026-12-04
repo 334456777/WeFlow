@@ -106,6 +106,11 @@ export interface ParsedMessage {
    * `red-packet`、`gift`、`finder`、`quote`、`announcement`、`solitaire` 或 `card`。
    */
   appMsgKind?: string;
+  /**
+   * 内容说明它是系统消息（包括拍一拍）、类型却不是系统消息的消息为 `true`，其他消息省略；
+   * 类型是系统消息的看 `localType`（低 32 位为 10000 或 10002）。
+   */
+  isSystem?: boolean;
   /** 描述（`<des>`，没有时为 `<description>`）。 */
   appMsgDesc?: string;
   /** 发出它的应用的名称（`<appname>`）。 */
@@ -764,6 +769,11 @@ export interface ChatMessage {
    * `red-packet`、`gift`、`finder`、`quote`、`announcement`、`solitaire` 或 `card`。
    */
   appMsgKind?: string;
+  /**
+   * 内容说明它是系统消息（包括拍一拍）、类型却不是系统消息的消息为 `true`，其他消息省略；
+   * 类型是系统消息的看 `localType`（低 32 位为 10000 或 10002）。
+   */
+  isSystem?: boolean;
   /** 描述（`<des>`，没有时为 `<description>`）。 */
   appMsgDesc?: string;
   /** 发出它的应用的名称（`<appname>`）。 */

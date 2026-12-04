@@ -1,6 +1,6 @@
 //! 表情：地址、MD5 和描述，以及地址的百分号解码。
 
-use super::xml::{extract_xml_value, xml_attr_or_text, MsgXml};
+use super::xml::{extract_xml_value, rx, xml_attr_or_text, MsgXml};
 
 /// 去掉首尾空白、转成小写的 32 位十六进制 MD5；不是时为 `None`。
 pub(super) fn normalize_md5(value: &str) -> Option<String> {
@@ -110,8 +110,9 @@ pub(crate) fn emoji_thumb_url(own: &str) -> Option<String> {
     emoji_field(own, "thumburl").map(|url| percent_decode(&url))
 }
 
-/// 表情消息的 MD5（小写）：`md5` 一项；它不是 32 位十六进制时按 `extract_loose_hex_md5` 在消息自己的 XML 中找，
-/// 仍找不到时为 `None`，这样的表情按地址下载，文件不用 MD5 命名。聊天窗口、导出、表情下载和双人报告都用它（#1587）。
+/// 表情消息的 MD5（小写）：`md5` 一项；它不是 32 位十六进制时取地址（`cdnurl`）的 `m=`，再按
+/// `extract_loose_hex_md5` 在消息自己的 XML 中找，写明是别的东西的不算（#1647）。仍找不到时为 `None`，
+/// 这样的表情按地址下载，文件不用 MD5 命名。聊天窗口、导出、表情下载和双人报告都用它（#1587）。
 pub fn extract_emoji_md5(content: &str) -> Option<String> {
     emoji_md5(MsgXml::new(content).own())
 }
@@ -120,7 +121,33 @@ pub fn extract_emoji_md5(content: &str) -> Option<String> {
 pub(crate) fn emoji_md5(own: &str) -> Option<String> {
     emoji_field(own, "md5")
         .and_then(|md5| normalize_md5(&md5))
-        .or_else(|| extract_loose_hex_md5(own))
+        .or_else(|| md5_in_address(&emoji_url(own)?))
+        .or_else(|| {
+            // 没有像 MD5 的就不用去掉别的东西
+            first_hex32(own)?;
+            extract_loose_hex_md5(&without_other_hashes(own))
+        })
+}
+
+/// 表情的地址 `url` 中的 MD5：微信在查询参数 `m` 里写着表情文件的 MD5。
+fn md5_in_address(url: &str) -> Option<String> {
+    let (_, query) = url.split_once('?')?;
+    query
+        .split('&')
+        .find_map(|parameter| normalize_md5(parameter.strip_prefix("m=")?))
+}
+
+/// 去掉写明是别的东西的十六进制后的 `own`：表情的密钥、缩略图、加密后和另一种格式的文件的地址和 MD5、表情包的编号，
+/// 以及地址中的文件标识。
+fn without_other_hashes(own: &str) -> std::borrow::Cow<'_, str> {
+    rx(
+        r#"(?isx)
+        \s (?:aeskey|encrypturl|externurl|externmd5|thumburl|tpurl|tpauthkey|productid) \s*=\s* (?:"[^"]*"|'[^']*')
+        | <(?:aeskey|encrypturl|externurl|externmd5|thumburl|tpurl|tpauthkey|productid)> .*?
+          </(?:aeskey|encrypturl|externurl|externmd5|thumburl|tpurl|tpauthkey|productid)>
+        | [?&;](?:filekey|storeid|authkey)=[0-9a-f]+"#,
+    )
+    .replace_all(own, " ")
 }
 
 /// 解码 `s` 中的 `%XX` 转义；解码结果不是 UTF-8 时原样返回 `s`。
@@ -260,6 +287,43 @@ mod tests {
         }
     }
 
+    /// 为空，或者是 `value`。
+    fn maybe(value: BoxedStrategy<String>) -> BoxedStrategy<String> {
+        proptest::prop_oneof![proptest::strategy::Just(String::new()), value].boxed()
+    }
+
+    /// 可能写着 MD5 的地址。
+    fn address_with_md5() -> BoxedStrategy<String> {
+        "http://x/[g-z]{1,4}\\?(y=1&)?m=[0-9a-fA-F]{32}(&filekey=[0-9a-f]{40})?".boxed()
+    }
+
+    proptest::proptest! {
+        #![proptest_config(crate::property_cases(512))]
+
+        /// 任意没有 `md5` 的表情：MD5 取自地址的 `m=`，没有时取别处像 MD5 的；写明是别的东西的从不取（#1647）。
+        #[test]
+        fn any_emoji_without_its_md5_takes_only_what_may_be_it(
+            (said, attrs) in samples::attributes(vec![
+                ("md5", maybe("[0-9a-f]{1,31}".boxed())),
+                ("cdnurl", maybe(address_with_md5())),
+                ("androidmd5", maybe(md5())),
+                ("aeskey", maybe(md5())),
+                ("externmd5", maybe(md5())),
+                ("externurl", maybe(address_with_md5())),
+                ("encrypturl", maybe(address_with_md5())),
+                ("thumburl", maybe(address_with_md5())),
+                ("tpurl", maybe(address_with_md5())),
+            ]),
+        ) {
+            let xml = format!("<msg><emoji{attrs}/></msg>");
+            let in_address = said["cdnurl"].split_once("m=").map(|(_, rest)| &rest[..32]);
+            let expected = in_address
+                .or(Some(said["androidmd5"].as_str()).filter(|md5| !md5.is_empty()))
+                .map(str::to_lowercase);
+            proptest::prop_assert_eq!(extract_emoji_md5(&xml), expected, "{}", xml);
+        }
+    }
+
     /// 任意 MD5，字母有大写也有小写。
     fn md5() -> BoxedStrategy<String> {
         "[0-9a-fA-F]{32}".boxed()
@@ -322,6 +386,47 @@ mod tests {
         ] {
             assert_eq!(extract_emoji_md5(xml), None, "{xml}");
         }
+    }
+
+    /// 没有 `md5` 时，地址的 `m=` 就是 MD5；写明是别的东西的不是：密钥、别的文件的地址和 MD5，
+    /// 以及地址里的文件标识（#1647）。
+    #[test]
+    fn an_emoji_without_its_md5_takes_the_one_in_its_address() {
+        let (own, other) = ("a1".repeat(16), "b2".repeat(16));
+        let of = |attrs: &str| extract_emoji_md5(&format!("<msg><emoji {attrs}></emoji></msg>"));
+        for attrs in [
+            format!(
+                r#"md5="" aeskey="{other}" cdnurl="http://e/stodownload?m={own}&amp;filekey=30{other}""#
+            ),
+            format!(r#"aeskey="{other}" cdnurl="http://e/stodownload?x=1&amp;m={own}""#),
+            format!(
+                r#"md5="x" externmd5="{other}" cdnurl="http%3a%2f%2fe%2fs%3fm%3d{own}%26bizid%3d1""#
+            ),
+            format!(r#"cdnurl="http://e/?m={}""#, own.to_uppercase()),
+            format!(r#"aeskey="{other}" encrypturl="http://e/?m={other}" androidmd5="{own}""#),
+            format!(
+                r#"aeskey = '{other}' thumburl="http://e/?m={other}" cdnurl="http://e/{own}/0""#
+            ),
+        ] {
+            assert_eq!(of(&attrs).as_deref(), Some(own.as_str()), "{attrs}");
+        }
+        for attrs in [
+            format!(r#"aeskey="{other}""#),
+            format!(r#"md5="" encrypturl="http://e/?m={other}" aeskey="{other}""#),
+            format!(
+                r#"externurl="http://e/?m={other}" externmd5="{other}" tpurl="http://e/{other}""#
+            ),
+            format!(r#"thumburl="http://e/?m={other}" productid="p.{other}""#),
+            format!(r#"cdnurl="http://e/?filekey=30{other}&amp;storeid={other}""#),
+        ] {
+            assert_eq!(of(&attrs), None, "{attrs}");
+        }
+        assert_eq!(
+            extract_emoji_md5(&format!(
+                "<msg><emoji><aeskey>{other}</aeskey><cdnurl>http://e/?m={own}</cdnurl></emoji></msg>"
+            )),
+            Some(own)
+        );
     }
 
     /// 属性为空时取同名元素的文字；都没有时没有地址，属性之后的空白和别的文字不是地址。

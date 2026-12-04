@@ -6,6 +6,7 @@
 use weflow_native::msg_row::MsgRow;
 
 pub(crate) mod appmsg;
+pub(crate) mod cdata;
 pub mod emoji;
 pub(crate) mod forward;
 pub(crate) mod kind;
@@ -187,7 +188,7 @@ fn decode_numeric_entities(text: &str) -> String {
 /// `<des>` 只有截断的预览，完整的正文在 `<recorditem>` 里：`datatype="1"` 的条目是一段文字，各有一个 `<datadesc>`；
 /// `datatype="2"` 的条目是图片。条目中没有文字时依次用标题和 `<des>`。
 fn note_text(x: &MsgXml<'_>, title: &str) -> String {
-    let normalized = without_quoted(x.once());
+    let normalized = without_quoted(x.markup());
     let normalized = normalized.as_ref();
     // `<recorditem>` 里的记录在 CDATA 里或原样放着，转义过的先解开这一层
     let record = extract_xml_value(normalized, "recorditem");
@@ -395,7 +396,7 @@ fn app_row_text_as(
             let song = xml_text(own, "songname");
             with_title(if song.is_empty() { &title } else { &song })
         }
-        "19" => format_forward_chat_record_content(x.once()),
+        "19" => format_forward_chat_record_content(x.markup()),
         "57" => match x.quoted_display().filter(|_| form == TextForm::Full) {
             Some(d) => build_quoted_reply_text(d),
             None if title.is_empty() => row.tag.into(),
@@ -629,7 +630,7 @@ fn export_msg(
                 msg.file_md5 = meta.file_md5;
             }
             if x.app_type_twice() == "19" {
-                msg.chat_record_list = parse_chat_history(x.once());
+                msg.chat_record_list = parse_chat_history(x.markup());
             }
         }
         if maybe_app {

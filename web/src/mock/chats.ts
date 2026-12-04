@@ -54,7 +54,7 @@ const place = (from: string, locationPoiname: string, locationLabel: string, gap
 const phone = (from: string, text: string, gap = 1): Draft => ({ from, gap, localType: 50, text });
 const notice = (text: string, gap = 1): Draft => ({ from: '', gap, localType: 10000, text });
 /** 拍一拍：子类型为 62 的 app 消息，服务端给出的种类是 card；聊天窗口把它画成一行系统消息（#1200）。 */
-const pat = (from: string, text: string, gap = 1): Draft => ({ from, gap, localType: app(62), text, extra: { appMsgKind: 'card' } });
+const pat = (from: string, text: string, gap = 1): Draft => ({ from, gap, localType: app(62), text, extra: { appMsgKind: 'card', isSystem: true } });
 
 /** 一个会话：每条消息在前一条之后 `gap` 分钟；列表里的数字重新设定当前的时间（通常第一项就是开始的时间）。 */
 function thread(session: string, items: (Draft | number)[]): Message[] {

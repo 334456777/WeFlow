@@ -33,6 +33,10 @@ pub struct Type49Info {
     /// `red-packet`、`gift`、`finder`、`quote`、`announcement`、`solitaire` 或 `card`。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub app_msg_kind: Option<String>,
+    /// 内容说明它是系统消息（包括拍一拍）、类型却不是系统消息的消息为 `true`，其他消息省略；
+    /// 类型是系统消息的看 `localType`（低 32 位为 10000 或 10002）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub is_system: Option<bool>,
     /// 描述（`<des>`，没有时为 `<description>`）。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub app_msg_desc: Option<String>,

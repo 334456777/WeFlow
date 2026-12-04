@@ -614,6 +614,31 @@ fn outer_element_at(
     }
 }
 
+/// `starts` 里第一个 `name` 元素的开始标签的偏移，自闭合的不算。`name` 必须是 ASCII，并以单词字符结尾。
+pub(crate) fn open_in(xml: &str, starts: std::ops::Range<usize>, name: &str) -> Option<usize> {
+    let h = &xml.as_bytes()[..starts.end];
+    let mut from = starts.start;
+    loop {
+        let p = find_open(h, from, name.as_bytes())?;
+        let after = p + 1 + name.len();
+        if !word_ends_at(xml, after) {
+            from = p + 1;
+            continue;
+        }
+        let gt = open_tag_end(xml, after)?;
+        if xml.as_bytes()[gt - 1] != b'/' {
+            return Some(p);
+        }
+        from = gt + 1;
+    }
+}
+
+/// 开始标签在 `open`（[`open_in`]）的 `name` 元素的末尾，即它的结束标签之后的偏移；元素的边界同 [`outer_elements`]。
+/// 没有结束标签时为 `None`。
+pub(crate) fn element_end(xml: &str, open: usize, name: &str) -> Option<usize> {
+    outer_element_at(xml, open, name.as_bytes()).map(|(.., close_end)| close_end)
+}
+
 /// 每个最外层 `name` 元素的属性文字和内容。与 [`elements`] 的区别是，含有同名元素的元素（聊天记录的 `<dataitem>`
 /// 里有嵌套记录的 `<dataitem>`，#1174）算一个元素，同名元素在它的内容里。`name` 必须是 ASCII，并以单词字符结尾。
 pub fn outer_elements<'a>(

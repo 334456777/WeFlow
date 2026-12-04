@@ -2,9 +2,10 @@
 
 use std::borrow::Cow;
 
+use super::cdata::cdata_as_text;
 use super::xml::{
-    decode_text_entities, own_xml, rx, sender_prefix_len, strip_sender_prefix, unescape_whole,
-    without_quoted, xml_text,
+    decode_text_entities, rx, sender_prefix_len, strip_sender_prefix, unescape_whole,
+    without_quoted, xml_text, MsgXml,
 };
 use crate::chat_msg::clean_utf16;
 use crate::owner::Owner;
@@ -56,31 +57,6 @@ fn has_element(own: &str, names: &[&str]) -> bool {
     }
     let markup = crate::xml::remove_blocks(own, "<![CDATA[", "]]>");
     names.iter().any(|name| crate::xml::has_open(&markup, name))
-}
-
-/// `xml` 中的 CDATA 换成转义过的文字：按名字找元素时只找得到 CDATA 之外的，元素的文字不变。
-fn cdata_as_text(xml: &str) -> Cow<'_, str> {
-    const OPEN: &str = "<![CDATA[";
-    if !xml.contains(OPEN) {
-        return Cow::Borrowed(xml);
-    }
-    let mut out = String::with_capacity(xml.len());
-    let mut rest = xml;
-    while let Some((before, after)) = rest.split_once(OPEN) {
-        let Some((text, after)) = after.split_once("]]>") else {
-            break;
-        };
-        out.push_str(before);
-        out.push_str(
-            &text
-                .replace('&', "&amp;")
-                .replace('<', "&lt;")
-                .replace('>', "&gt;"),
-        );
-        rest = after;
-    }
-    out.push_str(rest);
-    Cow::Owned(out)
 }
 
 /// 去掉发送者的系统消息 `own` 的 XML，供按名字读元素：提示的文字（CDATA 里的，或者整条纯文字的提示）中，
@@ -170,11 +146,14 @@ fn recall_text(own: &str) -> String {
     }
 }
 
-/// 规范化后的内容在发送者前缀之后是否是带自己的 `<sysmsg>` 的 XML；它引用的系统消息的不算（#1571），
+/// 内容在发送者前缀之后是否是带自己的 `<sysmsg>` 的 XML；它引用的系统消息的不算（#1571），
 /// CDATA 里写着的也不算（#1638）。
-pub(super) fn has_sysmsg(normalized: &str) -> bool {
-    let text = &normalized[sender_prefix_len(normalized)..];
-    crate::xml::has_open(text, "sysmsg") && has_element(&own_xml(text), &["sysmsg"])
+pub(super) fn has_sysmsg(x: &MsgXml<'_>) -> bool {
+    if !crate::xml::has_open(x.once(), "sysmsg") {
+        return false;
+    }
+    let own = x.own();
+    has_element(&own[sender_prefix_len(own)..], &["sysmsg"])
 }
 
 /// 系统消息的文字，聊天窗口、导出、查询命令和引用的预览都写它（#1638）：`<sysmsg>` 中的 `<plain>` 或 `<text>`
@@ -376,17 +355,25 @@ fn extract_readable_system_message_text(content: &str) -> String {
 }
 
 /// 通话消息（`local_type` 50）的文字 `[<通话种类>] <时长或状态>`：`room_type` 为 0 是视频通话，为 1 是语音通话；
-/// 接通的写时长，没接通的写状态。
+/// 接通的写时长，没接通的写状态。`content` 是保存的内容：转义过的先解开这一层，去掉控制字符；
+/// 聊天窗口、导出和引用的预览都由这里读，写出的相同（#1647）。
 pub fn parse_voip_message(content: &str) -> String {
     if content.is_empty() {
         return "[通话]".into();
     }
+    let own = &content[sender_prefix_len(content)..];
+    let xml = if own.trim_start().starts_with("&lt;") {
+        crate::xml::decode_entities(content)
+    } else {
+        Cow::Borrowed(content)
+    };
+    let content = clean_utf16(&xml);
     let msg = rx(r"(?i)<msg><!\[CDATA\[(.*?)\]\]></msg>")
-        .captures(content)
+        .captures(&content)
         .map(|c| c[1].trim().to_string())
         .unwrap_or_default();
     let room_type = rx(r"(?i)<room_type>(\d+)</room_type>")
-        .captures(content)
+        .captures(&content)
         .and_then(|c| c[1].parse::<i64>().ok())
         .unwrap_or(-1);
     let call_type = match room_type {
@@ -433,7 +420,6 @@ pub fn parse_voip_message(content: &str) -> String {
 mod tests {
     use super::*;
     use crate::message::xml::samples::{self, Form};
-    use crate::message::xml::MsgXml;
     use weflow_native::msg_row::MsgRow;
 
     #[test]
@@ -442,6 +428,70 @@ mod tests {
         assert_eq!(parse_voip_message(xml), "[语音通话] 01:23");
         let xml = "<voipmsg><VoIPBubbleMsg><msg><![CDATA[对方无应答]]></msg><room_type>0</room_type></VoIPBubbleMsg></voipmsg>";
         assert_eq!(parse_voip_message(xml), "[视频通话] 对方无应答");
+    }
+
+    /// 聊天窗口和导出中通话的文字。
+    fn call_texts(content: &str) -> [String; 2] {
+        let row = MsgRow {
+            local_type: 50,
+            content: content.into(),
+            sender: Some("wxid_bob".into()),
+            ..MsgRow::default()
+        };
+        let chat = crate::chat_msg::map_msg_rows(vec![row], "room@chatroom", &"wxid_me".into());
+        let export = crate::message::parse_message_content(content, 50, None, None, None);
+        [chat[0].parsed_content.clone(), export.unwrap_or_default()]
+    }
+
+    /// 整条转义过的通话先解开这一层，聊天窗口和导出相同；提示是 CDATA 里的原文（#1647）。
+    #[test]
+    fn a_call_escaped_as_a_whole_reads_the_same_in_the_chat_window_and_the_export() {
+        let call = |msg: &str| {
+            format!(
+                "<voipmsg type=\"VoIPBubbleMsg\"><VoIPBubbleMsg><msg><![CDATA[{msg}]]></msg>\
+                 <room_type>1</room_type></VoIPBubbleMsg></voipmsg>"
+            )
+        };
+        for (msg, said) in [
+            ("通话时长 01:23", "[语音通话] 01:23"),
+            ("已取消", "[语音通话] 已取消"),
+            ("A &amp; B", "[语音通话] A &amp; B"),
+        ] {
+            let xml = call(msg);
+            let escaped = Form::Named.write(&xml);
+            for content in [
+                xml.clone(),
+                format!("wxid_bob:\n{xml}"),
+                escaped.clone(),
+                format!("wxid_bob:\n{escaped}"),
+                // 没有结尾的
+                escaped[..escaped.len() - "&lt;/voipmsg&gt;".len() + 4].to_string(),
+                xml.replace("<msg>", "\u{1}<msg>"),
+            ] {
+                assert_eq!(call_texts(&content), [said, said], "{content}");
+            }
+        }
+    }
+
+    proptest::proptest! {
+        #![proptest_config(crate::property_cases(256))]
+
+        /// 任意通话的提示：聊天窗口和导出写的相同，与整条有没有转义、有没有发送者无关（#1647）。
+        #[test]
+        fn any_call_reads_the_same_everywhere(
+            msg in samples::text(),
+            room in proptest::sample::select(&["", "<room_type>0</room_type>", "<room_type>1</room_type>"][..]),
+            whole in proptest::bool::ANY,
+            sender in proptest::sample::select(&["", "wxid_bob:\n"][..]),
+        ) {
+            let xml = format!("<voipmsg><VoIPBubbleMsg><msg><![CDATA[{msg}]]></msg>{room}</VoIPBubbleMsg></voipmsg>");
+            let plain = parse_voip_message(&xml);
+            let content = if whole { Form::Named.write(&xml) } else { xml };
+            let content = format!("{sender}{content}");
+            let [chat, export] = call_texts(&content);
+            proptest::prop_assert_eq!(&chat, &plain, "{}", content);
+            proptest::prop_assert_eq!(&export, &plain, "{}", content);
+        }
     }
 
     /// 通话没接通时写状态（「其它设备」写成「其他设备」），接通了却读不出时长时写「已接听」，

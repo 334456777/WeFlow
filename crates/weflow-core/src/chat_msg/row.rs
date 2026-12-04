@@ -11,6 +11,7 @@ use super::{
 use crate::api::js_parse_int;
 use crate::message::appmsg::{app_message_kind_in, card_avatar, is_non_app_type};
 use crate::message::emoji::{emoji_md5, emoji_thumb_url, emoji_url};
+use crate::message::kind::{is_system_message_in, is_system_type};
 use crate::message::media::{
     coordinates, dat_name_in_packed_info, extract_image_dat_name, image_md5, location_names,
     video_md5, voice_seconds,
@@ -135,6 +136,9 @@ fn chat_message(
         fill_app_message(&mut m, &x);
     } else {
         fill_by_local_type(&mut m, &x, packed_info);
+    }
+    if !is_system_type(local_type) && is_system_message_in(local_type, &x) {
+        m.t49.get_or_insert_default().is_system = Some(true);
     }
     m.parsed_content = parsed_content(
         &content,

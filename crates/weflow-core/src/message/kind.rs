@@ -183,7 +183,7 @@ fn unlisted_app_in(local_type: i64, x: &MsgXml<'_>) -> Option<Unlisted> {
     if app_message_kind_in(x, local_type).is_some_and(|kind| kind != "card") && has_msg_xml(x) {
         return None;
     }
-    // 值取自消息自己的结构或 `local_type`，不取 `app_type_twice`：它只按名字找 `<type>`，会把 CDATA 里写的当作类型
+    // 值取自消息自己的结构或 `local_type`，不取 `app_type_twice`：它只按名字找 `<type>`，没有自己的时取别的元素里的
     let unknown = xml_shape(x.content())
         .and_then(|shape| shape.app_type)
         .filter(|t| !is_known_app_type(*t))

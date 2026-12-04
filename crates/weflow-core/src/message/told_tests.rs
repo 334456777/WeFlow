@@ -46,6 +46,11 @@ fn window(local_type: i64, content: &str) -> ChatMessage {
     .remove(0)
 }
 
+/// 聊天窗口的消息是否带着 `isSystem`。
+fn is_told_system(m: &ChatMessage) -> bool {
+    m.t49.as_ref().is_some_and(|t| t.is_system == Some(true))
+}
+
 /// 聊天窗口的一行。
 fn line(local_type: i64, content: &str) -> String {
     window(local_type, content).parsed_content
@@ -72,7 +77,11 @@ fn assert_system(local_type: i64, content: &str) {
         "{at}"
     );
     let m = window(local_type, content);
-    assert!(m.t49.is_none(), "{at}: {:?}", m.t49);
+    assert_eq!(
+        serde_json::to_value(m.t49.as_deref()).unwrap(),
+        serde_json::json!({ "isSystem": true }),
+        "{at}"
+    );
     assert_eq!(
         (&m.quoted_content, &m.quoted_sender),
         (&None, &None),
@@ -168,6 +177,31 @@ fn a_message_with_its_own_sysmsg_is_a_system_message_everywhere() {
             }
         }
     }
+}
+
+/// 类型是系统消息的、别的类型表中的消息没有 `isSystem`，内容里写着 `<sysmsg>` 也一样（#1647）。
+#[test]
+fn only_a_message_whose_content_tells_is_marked_as_a_system_message() {
+    let notice = "<sysmsg type=\"x\"><plain>p</plain></sysmsg>";
+    for local_type in [
+        10000,
+        10002,
+        (7 << 32) | 10002,
+        1,
+        3,
+        34,
+        42,
+        43,
+        47,
+        48,
+        50,
+    ] {
+        assert!(!is_told_system(&window(local_type, notice)), "{local_type}");
+    }
+    let pat = "<msg><appmsg><title>A 拍了拍 B</title><type>62</type></appmsg></msg>";
+    assert!(is_told_system(&window(PAT, pat)));
+    assert!(is_told_system(&window(49, pat)));
+    assert!(!is_told_system(&window(49, &pat.replace("62", "5"))));
 }
 
 /// 存为 `(<type> << 32) | 49`、没有 `<appmsg>` 的 app 消息，类型名、聊天窗口的一行和导出的文字都按存下的 `<type>`
@@ -323,5 +357,8 @@ proptest! {
         let kind = app_message_kind(&content, local_type);
         let shown = window(local_type, &content);
         prop_assert_eq!(shown.app_msg_kind(), kind, "{} as {}", content, local_type);
+        // 类型不是系统消息的，聊天窗口由 `isSystem` 知道它是（#1647）
+        let is_system = name(local_type, &content) == "系统消息";
+        prop_assert_eq!(is_told_system(&shown), is_system, "{} as {}", content, local_type);
     }
 }

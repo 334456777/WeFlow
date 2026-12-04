@@ -152,7 +152,7 @@ fn parsed_content(
         43 => return "[视频]".into(),
         // 导出的标签，不带聊天窗口不读的表情描述（#1263）
         47 => return crate::message::emoji::format_emoji_semantic_text(None),
-        50 => return parse_voip_message(&clean_utf16(&decode_entities(content))),
+        50 => return parse_voip_message(content),
         _ => {}
     }
     // app 消息的读法与导出相同，实体解码一次（#1263）

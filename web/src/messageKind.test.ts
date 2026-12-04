@@ -27,4 +27,12 @@ describe('kindOf', () => {
   it('draws a pat as a system line, not a card (#1200)', () => {
     expect(kindOf(app(62, 'card', { parsedContent: '"A" 拍了拍 "B"' }))).toBe('system');
   });
+
+  it('draws what the server tells is a system message as one, whatever its type (#1647)', () => {
+    const told = { isSystem: true } as const;
+    expect([49, 5 * 4_294_967_296 + 49, 12345].map(t => kindOf(message(t, told)))).toEqual(Array(3).fill('system'));
+    expect(kindOf(app(62, 'card', told))).toBe('system');
+    expect(kindOf(message(49, { appMsgKind: 'card', ...told }))).toBe('system');
+    expect([1, 49, 12345].map(t => kindOf(message(t)))).toEqual(Array(3).fill('text'));
+  });
 });
