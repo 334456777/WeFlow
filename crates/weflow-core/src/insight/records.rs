@@ -23,6 +23,11 @@ const RECORDS_DIR: &str = "insights";
 /// [`split_legacy_records`] 把其中的记录移到各账号的文件中。
 const LEGACY_RECORDS_FILE: &str = "weflow-insight-records.json";
 
+/// wxid 为 `wxid` 的账号在记录中的写法（`accountScope`），忽略首尾空白。
+pub(crate) fn account_scope(wxid: &str) -> String {
+    format!("wxid:{}", wxid.trim())
+}
+
 /// 主文件夹 `home` 中账号 `scope` 的记录文件：`wxid:<wxid>` 为 `insights/<wxid>.json`，`db:<hash>` 为
 /// `insights/db-<hash>.json`，其他为 `insights/<scope>.json`。ASCII 字母、数字、`_` 和 `-` 以外的字符换成 `_`；
 /// 每条记录带有所属账号，所以共用一个文件的两个账号仍只看到各自的记录。

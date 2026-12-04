@@ -159,7 +159,7 @@ impl ServiceHub {
         let wxid = profile.wxid.clone();
         let account_dir = match &wxid {
             Some(wxid) => self.profile_account_dir(&db_path, wxid),
-            None => PathBuf::from(db_path),
+            None => crate::config::expand_home(&db_path),
         };
         Ok((account_dir, key, wxid))
     }
@@ -167,13 +167,16 @@ impl ServiceHub {
     /// 档案中的 `db_path` 和 `wxid` 的账号目录（[`resolve_account_dir_opened_by`]），形似的目录由档案中的密钥分清，
     /// 没有密钥时不取。
     pub(super) fn profile_account_dir(&self, db_path: &str, wxid: &str) -> PathBuf {
+        resolve_account_dir_opened_by(db_path, wxid, |dir| self.key_opens(dir))
+    }
+
+    /// 档案中的密钥能不能打开账号目录 `dir` 的数据库；没有密钥时不能。
+    pub(super) fn key_opens(&self, dir: &Path) -> bool {
         let key = self.profile().ok().and_then(|p| p.decrypt_key.as_deref());
-        resolve_account_dir_opened_by(db_path, wxid, |dir| {
-            key.is_some_and(|key| {
-                weflow_native::wcdb::Wcdb::new()
-                    .test_connection(dir, key)
-                    .is_ok()
-            })
+        key.is_some_and(|key| {
+            weflow_native::wcdb::Wcdb::new()
+                .test_connection(dir, key)
+                .is_ok()
         })
     }
 
@@ -264,6 +267,32 @@ fn remember_fingerprint(path: &Path, fingerprint: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 档案的 `db_path` 写成 `~` 开头时是用户的主目录下的，档案里有没有 `wxid` 都一样（#1657）。
+    #[test]
+    fn the_account_folder_is_under_the_home_directory_with_or_without_a_wxid() {
+        let root = weflow_native::fixture::TestDir::new("weflow-home-db-path");
+        let dir = "~/weflow-test-no-such-folder";
+        for wxid in [None, Some(String::new())] {
+            let ctx = crate::config::AppContext {
+                home_dir: root.to_path_buf(),
+                config_path: root.join("config.json"),
+                version: "test".into(),
+            };
+            let mut config = crate::config::ConfigStore::default();
+            let profile = config.profiles.get_mut("default").unwrap();
+            profile.db_path = Some(dir.into());
+            profile.decrypt_key = Some("11".repeat(32));
+            profile.wxid.clone_from(&wxid);
+            let hub = ServiceHub::new(ctx, config);
+            assert_eq!(
+                hub.account_dir().unwrap(),
+                crate::config::expand_home(dir),
+                "{wxid:?}"
+            );
+        }
+        assert_ne!(crate::config::expand_home(dir), PathBuf::from(dir));
+    }
 
     #[test]
     fn finds_account_folders_and_strips_the_suffix() {

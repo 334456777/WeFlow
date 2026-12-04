@@ -1113,7 +1113,7 @@ fn clearing_account_data_removes_only_that_account() {
         p
     };
     let mine = [
-        put(base.join("Images/wxid_me/a.jpg")),
+        put(base.join("Images/wxid_me_ab12/a.jpg")),
         put(base.join("Voices/wxid_me_ab12/v.wav")),
         put(base.join("wxid_me-moments.json")),
     ];
@@ -1165,6 +1165,39 @@ fn clearing_account_data_keeps_the_voices_of_other_accounts_chats_with_it() {
     let shown = hub.account_data_paths(&[]).unwrap();
     for path in &theirs {
         assert!(!shown.contains(path), "{} in {shown:?}", path.display());
+    }
+    let cleared = hub.clear_current_account_data(&[]).unwrap();
+    assert!(!mine.exists(), "{cleared:?}");
+    for path in &theirs {
+        assert!(path.exists(), "{} is gone", path.display());
+    }
+}
+
+/// 解密的图片放在以会话命名的文件夹里：以账号的 ID 命名的可能是别的账号与它聊天的，清除账号时留下；
+/// 会话的 ID 不会带目录后缀，以账号目录名命名的照样删除（#1657）。
+#[test]
+fn clearing_account_data_keeps_the_images_of_other_accounts_chats_with_it() {
+    let (_root, hub) = common::mock_hub("n-clear-images");
+    let images = hub.image_cache_root();
+    let put = |path: std::path::PathBuf| {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, b"x").unwrap();
+        path
+    };
+    let mine = put(images.join("wxid_me_ab12/2026-01/a.jpg"));
+    let theirs = [
+        "wxid_me/2026-01/a.jpg",
+        "wxid_bob/2026-01/a.jpg",
+        "0123456789abcdef0123456789abcdef.jpg",
+    ]
+    .map(|name| put(images.join(name)));
+    let shown = hub.account_data_paths(&[]).unwrap();
+    for path in &theirs {
+        assert!(
+            !shown.iter().any(|shown| path.starts_with(shown)),
+            "{} in {shown:?}",
+            path.display()
+        );
     }
     let cleared = hub.clear_current_account_data(&[]).unwrap();
     assert!(!mine.exists(), "{cleared:?}");
