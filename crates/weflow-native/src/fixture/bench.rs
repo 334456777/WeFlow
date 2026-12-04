@@ -32,6 +32,7 @@ use super::{
     message_table_schema, ContactSpec, Fixture, FtsSpec, HardlinkSpec, RoomSpec, SessionSpec,
     SnsPostSpec, VoiceSpec, NAME2ID_SCHEMA,
 };
+use crate::media::{indexed_text, searchable};
 use crate::msg::table_name_for;
 use crate::sqlcipher::testutil::{encrypt_db, encrypt_wal, plain_connection, plain_image};
 
@@ -107,7 +108,7 @@ const ZSTD_ABOVE: usize = 150;
 
 /// 每个数据库中还留在 WAL 里的最新消息的条数。
 const WAL_MESSAGES: usize = 1500;
-/// 微信的搜索索引收录 WAL 之前的文字消息，分在这么多张表里。
+/// 微信的搜索索引收录 WAL 之前的文字消息和 app 消息，分在这么多张表里。
 const FTS_TABLES: usize = 5;
 const SNS_PER_FRIEND: f64 = 1.1;
 
@@ -261,6 +262,10 @@ pub fn build(root: &Path, spec: &BenchSpec) -> Result<Value> {
             } else {
                 made.content.clone()
             };
+            // 微信的索引收录文字消息和 app 消息，文字与搜索扫描时从消息推断出的相同
+            let indexed = searchable(local_type)
+                .then(|| indexed_text(local_type, &content, c.username.ends_with("@chatroom")))
+                .filter(|text| !text.is_empty());
             let compress = !matches!(local_type, 1 | 10000) || content.len() > ZSTD_ABOVE;
             let (content_bytes, compressed) = zstd_or_plain(content, compress)?;
             let at = made.mention.map(|m| world.user(m));
@@ -303,9 +308,9 @@ pub fn build(root: &Path, spec: &BenchSpec) -> Result<Value> {
                 wal_rows += 1;
             } else {
                 shard.insert(&world, &table, &row)?;
-                if let Some(text) = &made.indexed {
+                if let Some(text) = indexed {
                     fts[ci % FTS_TABLES].push(FtsSpec {
-                        text: text.clone(),
+                        text,
                         local_id,
                         sort_seq: sort_seq.unwrap_or(0),
                         local_type,
@@ -321,7 +326,10 @@ pub fn build(root: &Path, spec: &BenchSpec) -> Result<Value> {
                 sender: sender.unwrap_or(0),
                 local_type,
                 time,
-                plain: made.indexed.clone().unwrap_or_else(|| made.summary.clone()),
+                plain: made
+                    .quoted_text
+                    .clone()
+                    .unwrap_or_else(|| made.summary.clone()),
                 xml: match &made.quoted_as {
                     Some(xml) => xml.clone(),
                     None if local_type == 1 => String::new(),

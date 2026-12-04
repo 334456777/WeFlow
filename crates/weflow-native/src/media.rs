@@ -196,7 +196,7 @@ fn declared_columns(sql: &str) -> Vec<String> {
 
 /// 微信的索引为一条消息保存的文字（就消息本身能推断的而言）：文字消息的文字，去掉别人在群里发的消息开头的
 /// `sender:\n`；app 消息（链接、文件、引用等）的 `<title>`。
-fn indexed_text(local_type: i64, content: &str, group: bool) -> String {
+pub(crate) fn indexed_text(local_type: i64, content: &str, group: bool) -> String {
     if local_type != 1 {
         return crate::quote::title_text(content).unwrap_or_default();
     }
@@ -270,6 +270,12 @@ thread_local! {
 /// 文字消息和任意子类型的 app 消息（`(kind << 32) | 49`）：微信的索引收录的就是这些。每个比较各带一个 `+`，
 /// 让 SQLite 用 `sort_seq` 索引而不是类型索引。
 const SEARCHABLE_SQL: &str = "(+m.local_type = 1 or (+m.local_type & 4294967295) = 49)";
+
+/// 搜索是否读 `local_type` 的消息：与 [`SEARCHABLE_SQL`] 相同。
+#[cfg(any(test, feature = "test-fixtures"))]
+pub(crate) fn searchable(local_type: i64) -> bool {
+    local_type == 1 || local_type & 0xFFFF_FFFF == 49
+}
 
 impl Account {
     /// 这个账号的微信索引；没有，看不到在不在，无法读取，或者结构不是这里认识的样子时为 `None`：
