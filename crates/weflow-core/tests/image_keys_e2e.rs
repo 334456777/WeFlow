@@ -192,6 +192,64 @@ fn selected_account_is_deduplicated_and_siblings_are_excluded() {
     );
 }
 
+/// md5(code + `id`) 推导出的图片密钥，`id` 原样参与计算。
+fn keys_of(code: u32, id: &str) -> (u8, [u8; 16]) {
+    use md5::{Digest, Md5};
+    let hex: String = Md5::digest(format!("{code}{id}"))
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let aes = hex.as_bytes()[..16].try_into().unwrap();
+    (u8::try_from(code & 0xff).unwrap(), aes)
+}
+
+/// 自己取名的微信号（#1669）：账号 `id` 的缩略图用 md5(code + id) 推导的密钥加密时，档案里的 wxid 写成 id、
+/// 账号目录名、目录的路径或者不写，都推得出这对密钥。id 里有下划线、目录没有后缀时也一样。
+#[test]
+fn an_account_named_by_its_owner_derives_the_key_from_its_id() {
+    let root = common::temp_dir("image-key-named");
+    let dir = root.join("kvcomm");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("key_123_suffix"), []).unwrap();
+    for (id, folder) in [
+        ("lily", "lily_ab12"),
+        ("lily_1998", "lily_1998_ab12"),
+        ("a_b_c", "a_b_c_ab12"),
+        ("wxid_abc", "wxid_abc_ab12"),
+        ("lily", "lily"),
+    ] {
+        let account = root.join(folder);
+        let (xor, aes) = keys_of(123, id);
+        fs::create_dir_all(&account).unwrap();
+        fs::write(
+            account.join("a_t.dat"),
+            seal(V2_MAGIC, &aes, xor, &jpeg(), 64),
+        )
+        .unwrap();
+        for configured in [Some(id), Some(folder), account.to_str(), None] {
+            let keys = acquire_image_keys(std::slice::from_ref(&dir), &account, configured, 100);
+            let keys = keys.unwrap_or_else(|err| panic!("{folder} as {configured:?}: {err:?}"));
+            assert_eq!(
+                keys.image_aes_key.as_deref(),
+                std::str::from_utf8(&aes).ok(),
+                "{folder} as {configured:?}"
+            );
+            assert_eq!(keys.image_xor_key, Some(xor), "{folder} as {configured:?}");
+            assert!(keys.verified, "{folder} as {configured:?}");
+        }
+    }
+    // 试的是账号自己的写法：不把 `lily_1998` 当成带后缀的 `lily`，也不把路径当成 id
+    let account = root.join("lily_1998_ab12");
+    for configured in [Some("lily_1998"), account.to_str()] {
+        let identities = account_identities(&account, configured);
+        assert!(identities.contains("lily_1998"), "{identities:?}");
+        assert!(
+            !identities.contains("lily") && !identities.iter().any(|id| id.contains(['/', '\\'])),
+            "{identities:?}"
+        );
+    }
+}
+
 #[test]
 fn templates_select_newest_valid_after_scanning_and_report_truncation() {
     let root = common::temp_dir("image-template-budget");

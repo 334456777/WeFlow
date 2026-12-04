@@ -977,7 +977,7 @@ fn default_home_dir() -> AppResult<PathBuf> {
 }
 
 /// `name` 是微信分配的 id，或者它的账号目录名：以 `wxid_` 开头，不分大小写。自己取名的微信号不会这样开头。
-fn starts_as_assigned(name: &str) -> bool {
+pub(crate) fn starts_as_assigned(name: &str) -> bool {
     name.get(..5)
         .is_some_and(|head| head.eq_ignore_ascii_case("wxid_"))
 }
