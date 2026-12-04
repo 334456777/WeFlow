@@ -103,6 +103,13 @@ impl Default for BenchSpec {
     }
 }
 
+/// 微信的搜索索引为一条消息保存的文字；不收录的类型和空文字为 `None`。生成账号和测试共用这一条规则。
+pub fn search_index_text(local_type: i64, content: &str, group: bool) -> Option<String> {
+    searchable(local_type)
+        .then(|| indexed_text(local_type, content, group))
+        .filter(|text| !text.is_empty())
+}
+
 /// 比这更长的文字消息和系统消息压缩存储，与其他各类消息一样。
 const ZSTD_ABOVE: usize = 150;
 
@@ -263,9 +270,8 @@ pub fn build(root: &Path, spec: &BenchSpec) -> Result<Value> {
                 made.content.clone()
             };
             // 微信的索引收录文字消息和 app 消息，文字与搜索扫描时从消息推断出的相同
-            let indexed = searchable(local_type)
-                .then(|| indexed_text(local_type, &content, c.username.ends_with("@chatroom")))
-                .filter(|text| !text.is_empty());
+            let indexed =
+                search_index_text(local_type, &content, c.username.ends_with("@chatroom"));
             let compress = !matches!(local_type, 1 | 10000) || content.len() > ZSTD_ABOVE;
             let (content_bytes, compressed) = zstd_or_plain(content, compress)?;
             let at = made.mention.map(|m| world.user(m));

@@ -238,7 +238,8 @@ fn the_official_accounts_have_messages_and_wechat_pay_its_notices() {
 }
 
 /// 搜索索引收录每条写进主文件（不在 WAL 里）的文字消息和 app 消息，文字与搜索扫描时从消息推断出的相同：
-/// 文字消息是它的文字（别人在群里发的去掉开头的发送者），app 消息是它的标题（#1547）。
+/// 文字消息是它的文字（别人在群里发的去掉开头的发送者），app 消息是它的标题（#1547）。期望的文字由
+/// [`bench::search_index_text`] 算出，不在这里另写一份。
 #[test]
 fn the_search_index_holds_every_searchable_message_before_the_wal() {
     let root = common::temp_dir("bench-index");
@@ -269,36 +270,19 @@ fn the_search_index_holds_every_searchable_message_before_the_wal() {
             continue;
         }
         let session = c["username"].as_str().unwrap();
+        let group = session.ends_with("@chatroom");
         for row in hub
             .message_page_rows(session, 100_000, 0, None, None)
             .unwrap()
         {
-            let local_type = row.local_type;
-            let text = if local_type == 1 {
-                match row.content.split_once(":\n") {
-                    Some((sender, text))
-                        if c["kind"] == "group" && !sender.contains(char::is_whitespace) =>
-                    {
-                        text.to_string()
-                    }
-                    _ => row.content.clone(),
-                }
-            } else if local_type & 0xFFFF_FFFF == 49 {
-                element(&row.content, "title")
-                    .unwrap()
-                    .replace("&lt;", "<")
-                    .replace("&gt;", ">")
-                    .replace("&quot;", "\"")
-                    .replace("&amp;", "&")
-            } else {
+            let Some(text) = bench::search_index_text(row.local_type, &row.content, group) else {
                 continue;
             };
-            let sort_seq = row.sort_seq.unwrap_or(0);
             expected.push((
                 session.to_string(),
                 row.local_id,
-                sort_seq,
-                local_type,
+                row.sort_seq.unwrap_or(0),
+                row.local_type,
                 text,
             ));
         }
