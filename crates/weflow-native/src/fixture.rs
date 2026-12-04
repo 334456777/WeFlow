@@ -945,8 +945,8 @@ impl Fixture {
         self.message_db(&format!("message/message_{n}.db"), sessions, &[]);
     }
 
-    /// 同 [`message_shard`](Self::message_shard)，但每张消息表都没有 `missing` 中的列，
-    /// 如同微信改了表结构；只能去掉没有索引的列（`status`、`source`、`packed_info_data` 等）。
+    /// 同 [`message_shard`](Self::message_shard)，但没有 `missing` 中的：`Name2Id` 是这张表，其他的是每张消息表的列
+    /// （连同有它的索引），如同微信改了表结构。
     pub fn message_shard_lacking(
         &self,
         n: u32,
@@ -959,7 +959,18 @@ impl Fixture {
     /// 写入 `message/biz_message_<n>.db` 的 [`message_shard`](Self::message_shard)，
     /// 微信在这个数据库里保存公众号和服务通知的消息。
     pub fn biz_message_db(&self, n: u32, sessions: &[(&str, Vec<MsgSpec>)]) {
-        self.message_db(&format!("message/biz_message_{n}.db"), sessions, &[]);
+        self.biz_message_db_lacking(n, sessions, &[]);
+    }
+
+    /// 同 [`biz_message_db`](Self::biz_message_db)，但没有 `missing` 中的
+    /// （见 [`message_shard_lacking`](Self::message_shard_lacking)）。
+    pub fn biz_message_db_lacking(
+        &self,
+        n: u32,
+        sessions: &[(&str, Vec<MsgSpec>)],
+        missing: &[&str],
+    ) {
+        self.message_db(&format!("message/biz_message_{n}.db"), sessions, missing);
     }
 
     fn message_db(&self, rel: &str, sessions: &[(&str, Vec<MsgSpec>)], missing: &[&str]) {
@@ -1002,13 +1013,34 @@ impl Fixture {
                         )
                         .unwrap();
                     }
-                    for column in &missing {
-                        c.execute_batch(&format!("alter table \"{table}\" drop column {column}")).unwrap();
+                    for column in missing.iter().filter(|m| *m != "Name2Id") {
+                        drop_column(c, &table, column);
                     }
+                }
+                if missing.iter().any(|m| m == "Name2Id") {
+                    c.execute_batch("drop table Name2Id").unwrap();
                 }
             }),
         );
     }
+}
+
+/// 去掉表 `table` 的列 `column` 和有它的索引。
+fn drop_column(c: &Connection, table: &str, column: &str) {
+    let indexes: Vec<String> = c
+        .prepare(
+            "select l.name from pragma_index_list(?1) l, pragma_index_info(l.name) i where i.name = ?2",
+        )
+        .unwrap()
+        .query_map([table, column], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    for index in indexes {
+        c.execute_batch(&format!("drop index \"{index}\"")).unwrap();
+    }
+    c.execute_batch(&format!("alter table \"{table}\" drop column {column}"))
+        .unwrap();
 }
 
 /// [`Fixture::standard`] 的基准时间，2023-11-14 22:13:20 UTC。
