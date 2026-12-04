@@ -51,6 +51,7 @@ Linux、macOS、Windows 都可以开发。命令里的 `VAR=1 命令` 是 POSIX 
     - 消息的种类、文字、标签和引用的预览只在 `message/` 实现一份：子类型表是 `appmsg.rs` 的 `app_type`，种类由 `classify_app_message` 判定；聊天窗口（`chat_msg.rs`）、会话摘要、消息推送、群统计和网页都读它的结果，不另写规则（[#1263](https://github.com/334456777/WeFlow/issues/1263)，见 Wiki [消息导出#消息类型的判定](https://github.com/334456777/WeFlow/wiki/消息导出#消息类型的判定)）
     - HTML 导出的页面模板是 [`export_msg/`](crates/weflow-core/src/export_msg) 下的 `template.html`（聊天记录）、`list.html`（会话列表、联系人）和 `moments.html`（朋友圈），三者共用的配色在 `colours.css`
     - 嵌入程序的 `<模板>.{zh,en}.html` 由 `build.mjs` 生成，CI（[`html-template.yml`](.github/workflows/html-template.yml)）在推送后生成并提交到该分支
+  - `owner`：判断一个 id 是不是账号自己只用 `Owner::is`，两个 id 是不是同一个人用 `same_wxid`、`Owner::same_person`，不给别人的 id 去后缀（[#1589](https://github.com/334456777/WeFlow/issues/1589)）
   - `output_file`：写出用户要求的文件（`--out`）只在这里实现一份，写完才替换原有的文件（[#1605](https://github.com/334456777/WeFlow/issues/1605)）；缓存和从微信复制出来的媒体用 `fs_atomic`
   - `unrecognized`：读取和导出遇到不认识的消息类型、读不出的内容、缺少的表和列时的登记处，按形状去重计数（[#1532](https://github.com/334456777/WeFlow/issues/1532)）；`unrecognized/report` 由它生成贴到 GitHub issue 的报告（[#1533](https://github.com/334456777/WeFlow/issues/1533)），`weflow-cli` 的 `unrecognized.rs` 是命令结束时的提示。登记和报告只有形状（类型的值、标签名、表名和列名、次数），不含 wxid、会话名、消息文字和时间；新加的项也要守住这一条（见 Wiki [命令参考#检查不认识的内容](https://github.com/334456777/WeFlow/wiki/命令参考#检查不认识的内容)）
   - 另有消息推送（`push`）、见解的模型接口（`model_api`，OpenAI 与 Anthropic 两种格式）、配置（`config`，键的取值范围和默认值只在 `config/keys.rs`，[#1265](https://github.com/334456777/WeFlow/issues/1265)）、图片/视频/语音解密等
