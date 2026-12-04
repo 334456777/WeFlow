@@ -89,8 +89,8 @@ pub(super) struct Writer<'a> {
 /// 生成器生成的一条消息的各个部分。
 pub(super) struct Made {
     pub(super) content: String,
-    /// 微信的搜索索引为它保存的文字。
-    pub(super) indexed: Option<String>,
+    /// 引用它时作为被引用内容的原文；没有时用 [`summary`](Self::summary)。
+    pub(super) quoted_text: Option<String>,
     pub(super) summary: String,
     /// 群里的文字消息 @ 的成员。
     pub(super) mention: Option<usize>,
@@ -132,7 +132,7 @@ impl<'a> Writer<'a> {
         let to = &c.username;
         let made = |content: String, summary: &str| Made {
             content,
-            indexed: None,
+            quoted_text: None,
             summary: summary.to_string(),
             mention: None,
             quoted_as: None,
@@ -147,7 +147,7 @@ impl<'a> Writer<'a> {
                     mention = Some(who);
                 }
                 Made {
-                    indexed: Some(text.clone()),
+                    quoted_text: Some(text.clone()),
                     summary: text.clone(),
                     content: text,
                     mention,
@@ -286,14 +286,14 @@ impl<'a> Writer<'a> {
         let words = &world.words;
         let from = world.user(sender);
         let mut title = words.message(rng);
-        let mut indexed = None;
+        let mut quoted_text = None;
         let mut summary = String::new();
         let mut target = target;
         // 引用一条回复时用短的 XML：它的 `inner` 不带它自己引用的消息的 XML，也不带填充
         let mut quoted_inner = None;
         let inner = match sub {
             57 => {
-                indexed = Some(title.clone());
+                quoted_text = Some(title.clone());
                 summary.clone_from(&title);
                 let refer = refermsg(rng, world, &c.username, from, time, recent);
                 target = rng.spread(refer.sizes(self.profile.content_bytes(app(sub))));
@@ -460,7 +460,7 @@ impl<'a> Writer<'a> {
         let quoted_as = quoted_inner.map(|inner| xml(&inner, ""));
         Ok(Made {
             content,
-            indexed,
+            quoted_text,
             summary,
             mention: None,
             quoted_as,

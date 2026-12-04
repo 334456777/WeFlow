@@ -1,7 +1,7 @@
 //! 在小规模的基准账号（#488）上检查它的生成器：
 //!
 //! - 同一个种子生成相同的字节，另一个种子生成不同的；
-//! - 每条消息都能读回，包括还在 WAL 中的；
+//! - 每条消息都能读回，包括还在 WAL 中的；搜索索引收录 WAL 之前的每条文字消息和 app 消息；
 //! - 公众号有消息，「微信支付」有通知；
 //! - 回复引用的 XML 只转义一次，聊天记录的条目在 ChatLab 导出中一个不少；
 //! - 聊天窗口与 Arkme 导出给每条 app 消息的种类相同；
@@ -235,6 +235,118 @@ fn the_official_accounts_have_messages_and_wechat_pay_its_notices() {
     assert!(!pay.is_empty());
     assert!(pay.iter().any(|r| r.method.is_some() && r.status.is_some()));
     assert!(pay.iter().any(|r| r.method.is_none()));
+}
+
+/// 搜索索引收录每条写进主文件（不在 WAL 里）的文字消息和 app 消息，文字与搜索扫描时从消息推断出的相同：
+/// 文字消息是它的文字（别人在群里发的去掉开头的发送者），app 消息是它的标题（#1547）。
+#[test]
+fn the_search_index_holds_every_searchable_message_before_the_wal() {
+    let root = common::temp_dir("bench-index");
+    let data = root.join("data");
+    let spec = BenchSpec {
+        media: false,
+        ..small(3)
+    };
+    let made = bench::build(&data, &spec).unwrap();
+    let db = bench::account_dir(&data).join("db_storage");
+    // 删掉 WAL 之后读到的只有写进主文件的消息
+    for k in 0..spec.shards {
+        std::fs::remove_file(db.join(format!("message/message_{k}.db-wal"))).unwrap();
+    }
+    let hub = common::hub_for_account(
+        &root,
+        &bench::account_dir(&data),
+        &hex(&KEY),
+        bench::ACCOUNT_DIR,
+        |_| {},
+    );
+
+    // （会话，local_id，sort_seq，类型，文字）
+    let mut expected = Vec::new();
+    for c in made["conversations"].as_array().unwrap() {
+        // 公众号的消息在 `biz_message_0.db` 里，不进索引
+        if c["messages"].as_u64().unwrap() == 0 || c["kind"] == "official" {
+            continue;
+        }
+        let session = c["username"].as_str().unwrap();
+        for row in hub
+            .message_page_rows(session, 100_000, 0, None, None)
+            .unwrap()
+        {
+            let local_type = row.local_type;
+            let text = if local_type == 1 {
+                match row.content.split_once(":\n") {
+                    Some((sender, text))
+                        if c["kind"] == "group" && !sender.contains(char::is_whitespace) =>
+                    {
+                        text.to_string()
+                    }
+                    _ => row.content.clone(),
+                }
+            } else if local_type & 0xFFFF_FFFF == 49 {
+                element(&row.content, "title")
+                    .unwrap()
+                    .replace("&lt;", "<")
+                    .replace("&gt;", ">")
+                    .replace("&quot;", "\"")
+                    .replace("&amp;", "&")
+            } else {
+                continue;
+            };
+            let sort_seq = row.sort_seq.unwrap_or(0);
+            expected.push((
+                session.to_string(),
+                row.local_id,
+                sort_seq,
+                local_type,
+                text,
+            ));
+        }
+    }
+
+    let account = weflow_native::db::Account::new(db, &hex(&KEY)).unwrap();
+    let index = account.db_path("message/message_fts.db");
+    let tables = account
+        .query(
+            &index,
+            "select name from sqlite_master where sql like 'create virtual table message_fts_v4_%'",
+            &[],
+        )
+        .unwrap();
+    let mut held = Vec::new();
+    for table in &tables {
+        let sql = format!(
+            "select u.username as session, f.message_local_id as local_id, f.sort_seq as sort_seq, \
+             f.local_type as local_type, f.acontent as text \
+             from \"{}\" f join fts_username_v1 u on u.rowid = f.session_id",
+            table["name"].as_str().unwrap()
+        );
+        for r in account.query(&index, &sql, &[]).unwrap() {
+            held.push((
+                r["session"].as_str().unwrap().to_string(),
+                r["local_id"].as_i64().unwrap(),
+                r["sort_seq"].as_i64().unwrap(),
+                r["local_type"].as_i64().unwrap(),
+                r["text"].as_str().unwrap().to_string(),
+            ));
+        }
+    }
+
+    expected.sort();
+    held.sort();
+    let apps: HashSet<i64> = held
+        .iter()
+        .filter(|h| h.3 & 0xFFFF_FFFF == 49)
+        .map(|h| h.3 >> 32)
+        .collect();
+    assert!(
+        [5, 6, 57].iter().all(|sub| apps.contains(sub)),
+        "links, files and replies are all indexed: {apps:?}"
+    );
+    assert_eq!(held.len(), expected.len());
+    for (held, expected) in held.iter().zip(&expected) {
+        assert_eq!(held, expected);
+    }
 }
 
 /// `xml` 中第一个 `<{name}>` 与其后的 `</{name}>` 之间的文字。
