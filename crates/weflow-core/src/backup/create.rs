@@ -9,6 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use anyhow::{bail, Context, Result};
 use sha2::{Digest, Sha256};
 use walkdir::WalkDir;
+use weflow_native::cipher_vfs::lock_bytes::DatabaseBytes;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
@@ -27,6 +28,9 @@ const COPY_ATTEMPTS: usize = 3;
 /// WAL 文件头的长度（SQLite 的 `wal.c`）：魔数、格式版本、页大小、checkpoint 序号、两个 salt 和文件头的校验和。
 /// 让 WAL 从头开始的 checkpoint 会换用新的序号和 salt。
 const WAL_HEADER: usize = 32;
+
+/// 账号的数据库所在的文件夹，在备份中的名字相同。
+const DATABASE_FOLDER: &str = "db_storage";
 
 /// 要放进备份的一个文件。
 struct Collected {
@@ -63,7 +67,7 @@ impl Written {
 ///
 /// 数据库与它的 WAL 作为一组复制：复制期间微信写入数据库（checkpoint）或让 WAL 从头开始时，两者重新复制，
 /// 最多三次（`COPY_ATTEMPTS`；一直没有稳定下来的列在 `unsettled` 中）。WAL 整个读入内存。WAL 索引（`-shm`）不备份，
-/// SQLite 会按 WAL 重建它。
+/// SQLite 会按 WAL 重建它。数据库中 SQLite 的锁被独占、读不出来时的做法见 [`DatabaseBytes`]。
 ///
 /// 读取时已经不在的文件（微信在此期间会删掉一些）不写入备份。
 /// 读不了的文件是媒体或表情时列在 `skipped` 中，是数据库时备份失败。
@@ -146,8 +150,8 @@ fn write_backup(
 
     let mut databases = Vec::new();
     collect_dir(
-        &account_dir.join("db_storage"),
-        "db_storage",
+        &account_dir.join(DATABASE_FOLDER),
+        DATABASE_FOLDER,
         CompressionMethod::Deflated,
         excluded,
         &mut databases,
@@ -335,7 +339,12 @@ fn copy_file(
         .last_modified_time(local_zip_time(time));
     zip.start_file(item.name.as_str(), zip_options)
         .with_context(|| format!("zip start_file {}", item.name))?;
-    match copy_hashing(&mut source, zip).with_context(|| format!("zip write {}", item.name))? {
+    let copied = if is_database(&item.name) {
+        copy_hashing(&mut DatabaseBytes::new(source), zip)
+    } else {
+        copy_hashing(&mut source, zip)
+    };
+    match copied.with_context(|| format!("zip write {}", item.name))? {
         Copied::Whole { sha256, size } => Ok(Some(BackupEntry {
             path: item.name.clone(),
             sha256,
@@ -348,6 +357,11 @@ fn copy_file(
             Ok(None)
         }
     }
+}
+
+/// 备份中名为 `name` 的文件是不是数据库的主文件（不是 WAL、媒体或别的文件）。
+fn is_database(name: &str) -> bool {
+    name.starts_with(DATABASE_FOLDER) && name.ends_with(".db")
 }
 
 /// 文件的大小和最后修改时间，用来判断它是否被写入过。
@@ -953,6 +967,64 @@ mod tests {
             format!("{err:#}").contains("db_storage/session/session.db"),
             "{err:#}"
         );
+    }
+
+    /// 只有数据库的主文件里有 SQLite 的锁：媒体和别的文件读不出来时不把锁住的字节当作 0。
+    #[test]
+    fn only_the_main_files_of_databases_have_locks() {
+        assert!(is_database("db_storage/message/message_0.db"));
+        for name in [
+            "db_storage/message/message_0.db-wal",
+            "db_storage/key_info.dat",
+            "msg/file/2024-01/copy.db",
+            "msg/video/2024-01/abc.mp4",
+            "emojis/a.db",
+        ] {
+            assert!(!is_database(name), "{name}");
+        }
+    }
+
+    /// 大于 1 GiB 的数据库被独占着（如最后一个连接关闭时）：SQLite 的锁所在的字节在 Windows 上读不出来，
+    /// 备份照样写出，内容与解锁之后的文件相同（#1654）。
+    #[cfg(windows)]
+    #[test]
+    fn a_large_database_is_backed_up_while_its_lock_is_held() {
+        use std::io::{Seek, SeekFrom};
+        let account = temp_dir("weflow-backup-large");
+        let folder = account.join("db_storage/message");
+        fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("message_0.db");
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch("create table t(v); begin exclusive")
+            .unwrap();
+        // 没有写的部分不占磁盘
+        let _ = std::process::Command::new("fsutil")
+            .args(["sparse", "setflag"])
+            .arg(&path)
+            .output();
+        let mut file = fs::File::options()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
+        file.seek(SeekFrom::Start((1 << 30) + 4096)).unwrap();
+        file.write_all(&[7; 4096]).unwrap();
+        let out = temp_dir("weflow-backup-large-out");
+        let backup = |name: &str| {
+            let options = BackupOptions::default();
+            create_backup(&account, &options, None, "1", &out.join(name), &|_, _| {})
+        };
+        let manifest = backup("b.zip").unwrap();
+        conn.execute_batch("rollback").unwrap();
+        file.seek(SeekFrom::Start(0)).unwrap();
+        let Copied::Whole { sha256, size } = copy_hashing(&mut file, &mut io::sink()).unwrap()
+        else {
+            panic!("the unlocked file is read whole");
+        };
+        let [entry] = &manifest.entries[..] else {
+            panic!("{:?}", manifest.entries);
+        };
+        assert_eq!((&entry.sha256, entry.size), (&sha256, size));
     }
 
     /// 读不了的媒体不写入备份并列出来；读不了的数据库使备份失败，输出位置原有的备份保持不变（#817）。

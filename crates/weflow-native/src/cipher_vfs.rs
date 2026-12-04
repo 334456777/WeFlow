@@ -17,7 +17,6 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::SystemTime;
 
 use anyhow::{anyhow, Context, Result};
 use rusqlite::{ffi, Connection, OpenFlags};
@@ -28,11 +27,15 @@ use crate::sqlcipher::{self, PageCipher, PAGE_SIZE};
 
 mod failure;
 mod first_page;
+pub mod lock_bytes;
+mod stamp;
 mod wal;
 mod wal_index;
 
 pub(crate) use failure::Failing;
 use failure::ReadFailure;
+use lock_bytes::LOCK_PAGE;
+use stamp::{held, leads_to, main_stamp, MainStamp, Mark};
 use wal::{WalAtOpen, WalHead};
 use wal_index::ShmState;
 
@@ -41,6 +44,8 @@ const VFS_NAME: &CStr = c"weflow-cipher";
 const NAME_PREFIX: &str = "weflow-cipher:";
 /// 一次从主文件读取的页数（原始的、仍是加密的数据）；全表扫描时读盘和检查的次数减少到 1/16。
 const CHUNK_PAGES: u32 = 16;
+// 锁页是一个块的第一页（`CipherFile::chunk`）
+const _: () = assert!((LOCK_PAGE - 1).is_multiple_of(CHUNK_PAGES));
 /// 每个打开的文件保留的原始块数（`CHUNKS_KEPT * CHUNK_PAGES * 4 KiB` = 2 MiB）。
 const CHUNKS_KEPT: usize = 32;
 /// [`CipherFile::open`] 在文件一直变化时最多尝试的次数。
@@ -80,109 +85,6 @@ fn sibling(path: &Path, suffix: &str) -> PathBuf {
 
 // ───────────────────────────── 变化检查 ─────────────────────────────
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-struct MainStamp {
-    len: u64,
-    mtime: Option<SystemTime>,
-}
-
-fn main_stamp(file: &File) -> Option<MainStamp> {
-    held(file).map(|h| h.stamp)
-}
-
-/// 快照一直打开着的文件的 [`main_stamp`]，文件被删除后为 `None`（#1153）。SQLite 在最后一个连接关闭时删除 WAL 和
-/// wal-index，下一个连接打开时在同一路径新建，而句柄看到的仍是已删除的文件，它的大小和时间不会再变。
-fn held_stamp(file: &File) -> Option<MainStamp> {
-    held(file).filter(|h| !h.deleted).map(|h| h.stamp)
-}
-
-/// 从文件句柄查到的情况：大小和时间，以及文件是否已被删除。
-struct Held {
-    stamp: MainStamp,
-    /// 文件已经没有任何名字（链接数为 0），或者在 Windows 上等句柄全部关闭后就会被删除。
-    deleted: bool,
-}
-
-/// 从元数据得到 `file` 所打开的文件的 [`Held`]。
-#[cfg(not(windows))]
-fn held(file: &File) -> Option<Held> {
-    let m = file.metadata().ok()?;
-    #[cfg(unix)]
-    let deleted = std::os::unix::fs::MetadataExt::nlink(&m) == 0;
-    // WeFlow 只在 Unix 和 Windows 上运行，其他系统上只求能编译，不判断是否已删除
-    #[cfg(not(unix))]
-    let deleted = false;
-    Some(Held {
-        stamp: MainStamp {
-            len: m.len(),
-            mtime: m.modified().ok(),
-        },
-        deleted,
-    })
-}
-
-/// 用句柄的两次查询得到 `file` 所打开的文件的 [`Held`]：一次查时间，一次查大小和链接数。`File::metadata`
-/// 另外还查询卷的序列号，这个请求要交给文件系统处理；而数据库的大小和时间在每读一个块之后都要查询（#1105）。
-#[cfg(windows)]
-fn held(file: &File) -> Option<Held> {
-    use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::Storage::FileSystem::{
-        FileBasicInfo, FileStandardInfo, GetFileInformationByHandleEx, FILE_BASIC_INFO,
-        FILE_STANDARD_INFO,
-    };
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "structures of 40 and 24 bytes"
-    )]
-    let (basic_size, standard_size) = (
-        size_of::<FILE_BASIC_INFO>() as u32,
-        size_of::<FILE_STANDARD_INFO>() as u32,
-    );
-    let mut basic = FILE_BASIC_INFO::default();
-    let mut standard = FILE_STANDARD_INFO::default();
-    let handle = file.as_raw_handle();
-    // SAFETY: 借用 `file` 期间句柄一直打开；每个缓冲区都是可写的结构体，大小与传入的一致，
-    // 类型也正是对应的信息类别要填写的结构体
-    let ok = unsafe {
-        GetFileInformationByHandleEx(handle, FileBasicInfo, (&raw mut basic).cast(), basic_size)
-            != 0
-            && GetFileInformationByHandleEx(
-                handle,
-                FileStandardInfo,
-                (&raw mut standard).cast(),
-                standard_size,
-            ) != 0
-    };
-    if !ok {
-        return None;
-    }
-    Some(Held {
-        stamp: MainStamp {
-            len: u64::try_from(standard.EndOfFile).ok()?,
-            mtime: file_time(basic.LastWriteTime),
-        },
-        deleted: standard.DeletePending || standard.NumberOfLinks == 0,
-    })
-}
-
-/// 把 Windows 的文件时间（自 1601 年起的 100 纳秒间隔数）转换成 `SystemTime`；
-/// 值为 0 表示文件系统不记录这个时间，此时为 `None`。
-#[cfg(windows)]
-fn file_time(intervals: i64) -> Option<SystemTime> {
-    /// 1970-01-01 距 1601-01-01 的 100 纳秒间隔数。
-    const UNIX_EPOCH_INTERVALS: i64 = 116_444_736_000_000_000;
-    if intervals == 0 {
-        return None;
-    }
-    let since = intervals.checked_sub(UNIX_EPOCH_INTERVALS)?;
-    let span = std::time::Duration::from_nanos(since.unsigned_abs().checked_mul(100)?);
-    if since >= 0 {
-        SystemTime::UNIX_EPOCH.checked_add(span)
-    } else {
-        SystemTime::UNIX_EPOCH.checked_sub(span)
-    }
-}
-
 /// 判断从主文件读到的页是否仍属于快照。
 ///
 /// checkpoint 在写入任何页之前设置 `nBackfillAttempted`，写完之后设置 `nBackfill`；WAL 每换一代，盐也随之改变。
@@ -209,17 +111,11 @@ impl ChangeGuard {
         {
             *slot = File::open(&self.shm_path).ok();
         }
-        let file = slot.as_ref()?;
-        for _ in 0..3 {
-            let Ok(head) = wal_index::read_head(file) else {
-                *slot = None;
-                return None;
-            };
-            if let Some(s) = ShmState::parse(&head) {
-                return Some(s);
-            }
+        let read = wal_index::read(slot.as_ref()?);
+        if read.is_err() {
+            *slot = None;
         }
-        None
+        read.ok().flatten()
     }
 
     /// 精确的规则：wal-index 描述的是快照的 WAL，且没有 checkpoint 越过快照的帧。
@@ -261,6 +157,8 @@ pub struct CipherFile {
     cipher: Arc<PageCipher>,
     main_pages: u32,
     total_pages: u32,
+    /// 打开时的主文件，供 [`Self::unchanged`] 使用；那时已被删除或者查不到时为 `None`。
+    mark: Option<Mark>,
     /// 解密并修补过的第 1 页（见 [`sqlcipher::patch_header`]）。
     page1: Box<[u8]>,
     /// 每页在 WAL 中最新的已提交帧的加密副本（打开时复制）。
@@ -371,7 +269,7 @@ impl CipherFile {
     ///
     /// 主文件无法读取或不到一页、`raw_key` 解不开第 1 页、页数超出 SQLite 能编号的范围，
     /// 或者 5 次尝试中 WAL 一直读不出来、wal-index 一直被别的程序占着，或文件一直在变化（WAL 被写入或重置、
-    /// checkpoint 正在进行）时返回错误。第 1 页正在被改写的不算解不开（#1644）。
+    /// checkpoint 正在进行、主文件被换掉）时返回错误。第 1 页正在被改写的不算解不开（#1644）。
     pub fn open(path: &Path, raw_key: &[u8; 32], cipher: Option<Arc<PageCipher>>) -> Result<Self> {
         let mut cipher = cipher;
         let mut attempt = 0;
@@ -396,16 +294,17 @@ impl CipherFile {
     ) -> Result<ControlFlow<Self, anyhow::Error>> {
         let wal_path = sibling(path, "-wal");
         let shm_path = sibling(path, "-shm");
-        // 先取主文件的文件戳，此后的变化都能被发现（`ChangeGuard`、`unchanged`）。
+        // 先记下主文件的样子，此后的变化都能被发现（`ChangeGuard`、`unchanged`）。
         let file = File::open(path).with_context(|| format!("cannot read {}", path.display()))?;
-        let stamp_at_open = main_stamp(&file);
+        let main = held(&file);
+        let stamp_at_open = main.as_ref().map(|h| h.mark.stamp);
         let len = stamp_at_open.map(|s| s.len).unwrap_or(0);
         // 读不出来的 wal-index 或 WAL 可能稍后读得出来（如杀毒软件检查它时）
         let unreadable = |path: &Path, e: &std::io::Error| {
             ControlFlow::Continue(anyhow!(ReadFailure::unreadable(path, e).why))
         };
         // 顺序不能变：先读 wal-index，再读 WAL，这样 WAL 的副本含有索引统计到的每一帧。
-        // WAL 在读取之前先取文件戳，并保持打开，以便之后再取一次。
+        // WAL 在读取之前先记下它的样子，并保持打开，以便之后再看一次。
         let (shm, at_open) = match wal_index::open(&shm_path) {
             Ok(read) => read,
             Err(e) => return Ok(unreadable(&shm_path, &e)),
@@ -482,7 +381,8 @@ impl CipherFile {
             Some(s) => guard.describes_our_wal(s) || s.attempted == s.backfilled || attempt >= 3,
             None => true,
         };
-        if !wal_stable || !index_ok {
+        // 读 WAL 期间主文件被换掉的话，WAL 可能是新的主文件的；此后被换掉由 `unchanged` 发现。
+        if !wal_stable || !index_ok || !leads_to(path, &file) {
             return Ok(ControlFlow::Continue(anyhow!(
                 "{} kept changing while it was being opened",
                 path.display()
@@ -496,6 +396,7 @@ impl CipherFile {
                 format!("{} has more pages than SQLite can number", path.display())
             })?,
             total_pages,
+            mark: main.and_then(|h| h.present()),
             page1: page1.into_boxed_slice(),
             wal_pages,
             wal: wal_at_open,
@@ -507,12 +408,11 @@ impl CipherFile {
         }))
     }
 
-    /// 按大小和修改时间判断主文件和它的 WAL 是否与快照打开时相同：有变化说明微信此后写过，新的快照能看到这些写入。
-    /// 大小和时间通过快照持有的句柄查询，不打开任何文件（在 Windows 上，为查询大小打开一个文件要花几十微秒，
-    /// 而每次读取之前都要检查快照）；打开时不存在的 WAL 按名字查找。此后被删除的 WAL 算作有变化，
-    /// 因为它的路径上可能已经有了新的 WAL（#1153）。
+    /// 主文件和它的 WAL 是否仍是快照打开时的那两个文件，而且没有写过（见 `Mark::holds`）：不是的话，
+    /// 新的快照能看到微信此后的写入，或者换上来的文件。不打开任何文件；打开时不存在的 WAL 按名字查找。
     pub fn unchanged(&self) -> bool {
-        self.file.with(main_stamp) == self.guard.stamp_at_open && self.wal.unchanged()
+        let main = self.mark.is_some_and(|m| m.holds(&self.path, &self.file));
+        main && self.wal.unchanged()
     }
 
     /// 解密这个文件的页所用的密钥，供打开下一个快照时使用，不必重新派生。
@@ -577,11 +477,13 @@ impl CipherFile {
         }
         let count = CHUNK_PAGES.min(self.main_pages + 1 - first);
         let mut buf = vec![0u8; count as usize * PAGE_SIZE];
-        let at = (u64::from(first) - 1) * PAGE_SIZE as u64;
+        // 锁页不读，当作没有写过：它没有内容，锁住的字节在 Windows 上会让整次读取失败（#1654）
+        let skipped = if first == LOCK_PAGE { PAGE_SIZE } else { 0 };
+        let at = (u64::from(first) - 1) * PAGE_SIZE as u64 + skipped as u64;
         // 页一经读入就在内存中；只要到读完的那一刻还没有 checkpoint 越过快照，它们就属于快照。
-        let read = self
-            .file
-            .with(|file| read_at(file, &mut buf, at).map(|()| self.guard.consistent_read(file)));
+        let read = self.file.with(|file| {
+            read_at(file, &mut buf[skipped..], at).map(|()| self.guard.consistent_read(file))
+        });
         let consistent = match read {
             Ok(consistent) => consistent,
             Err(e) => return Err(self.fail(ReadFailure::unreadable(&self.path, &e))),
@@ -1937,29 +1839,6 @@ mod tests {
             ffi::SQLITE_OK
         );
         assert_eq!(out, last);
-    }
-
-    /// Windows 上经句柄查到的修改时间与标准库从元数据读到的相同，1970 年之前的时间也一样；
-    /// 文件系统不记录时间（值为 0）时没有时间。
-    #[cfg(windows)]
-    #[test]
-    fn modification_times_from_the_handle_are_those_of_the_metadata() {
-        use std::time::{Duration, SystemTime};
-        let dir = temp_dir("mtime");
-        let path = dir.join("a.db");
-        fs::write(&path, b"x").unwrap();
-        let file = File::options().write(true).open(&path).unwrap();
-        for at in [
-            SystemTime::UNIX_EPOCH + Duration::from_nanos(1_700_000_000_123_456_700),
-            SystemTime::UNIX_EPOCH,
-            SystemTime::UNIX_EPOCH - Duration::from_secs(5 * 365 * 86_400),
-        ] {
-            file.set_modified(at).unwrap();
-            let mtime = held(&file).unwrap().stamp.mtime;
-            assert_eq!(mtime, Some(at));
-            assert_eq!(mtime, file.metadata().unwrap().modified().ok());
-        }
-        assert_eq!(file_time(0), None);
     }
 
     /// 快照和它的密钥打印出来只有文件和页数，不含密钥和解密后的页。

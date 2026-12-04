@@ -5,7 +5,7 @@ use std::fs::{self, File};
 use std::io::{self, ErrorKind, Read};
 use std::path::{Path, PathBuf};
 
-use super::{held_stamp, MainStamp};
+use super::stamp::Mark;
 use crate::shared_file::SharedFile;
 
 /// WAL 头的字节数。
@@ -43,14 +43,19 @@ impl WalHead {
 
 /// 快照打开时它的 WAL 的状态。
 pub(super) enum WalAtOpen {
-    /// 已打开，带有打开时的大小和时间。
-    Held(SharedFile, Option<MainStamp>),
+    /// 已打开。
+    Held {
+        path: PathBuf,
+        file: SharedFile,
+        /// 打开时的样子，那时已被删除或者查不到时为 `None`。
+        mark: Option<Mark>,
+    },
     /// 这个路径上当时没有 WAL。
     Missing(PathBuf),
 }
 
 impl WalAtOpen {
-    /// 打开 `path` 处的 WAL，取文件戳，再读出它的全部内容；没有 WAL 时内容为 `None`。
+    /// 打开 `path` 处的 WAL，记下它的样子，再读出它的全部内容；没有 WAL 时内容为 `None`。
     ///
     /// # Errors
     ///
@@ -59,16 +64,21 @@ impl WalAtOpen {
         let Some(mut file) = open(path)? else {
             return Ok((Self::Missing(path.to_path_buf()), None));
         };
-        let stamp = held_stamp(&file);
+        let mark = Mark::of(&file);
         let mut bytes = Vec::new();
         file.read_to_end(&mut bytes)?;
-        Ok((Self::Held(SharedFile::new(file), stamp), Some(bytes)))
+        let held = Self::Held {
+            path: path.to_path_buf(),
+            file: SharedFile::new(file),
+            mark,
+        };
+        Ok((held, Some(bytes)))
     }
 
     /// WAL 仍是打开时的样子（见 [`CipherFile::unchanged`](super::CipherFile::unchanged)）。
     pub(super) fn unchanged(&self) -> bool {
         match self {
-            Self::Held(file, stamp) => stamp.is_some() && file.with(held_stamp) == *stamp,
+            Self::Held { path, file, mark } => mark.is_some_and(|mark| mark.holds(path, file)),
             Self::Missing(path) => {
                 fs::metadata(path).is_err_and(|e| e.kind() == ErrorKind::NotFound)
             }
