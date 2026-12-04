@@ -122,12 +122,12 @@ struct AccountFiles {
 impl ServiceHub {
     /// 清理的是哪个账号的文件；没有设置 wxid 时为 `None`。
     ///
-    /// 配置的 wxid 一般是一个名字（[`Self::owner_of_files`]）。它也可以写成账号目录的路径，读取照常，
-    /// 使用者看不出来（#1661）。这时按找到的账号目录的名称认文件，而且要是微信分配的 id：
+    /// 配置的 wxid 一般是一个名字（[`Self::owner_of_files`]）。它也可以写成账号目录的路径，这时账号是按目录名认的
+    /// （[`Self::owner`]，#1663），但只有微信分配的 id 才按名字认文件（#1661）：路径可以指到任意的文件夹，
     /// 别的名字（`data`、`lily_ab12`）可能与缓存和导出里不相干的东西同名，没有文件以它命名。
     ///
-    /// WeFlow 按这个 wxid 写的群提示和见解记录照样是它的。找不到账号目录时，去掉后缀的路径可能是另一个账号的，
-    /// 只算没有去过后缀的。
+    /// WeFlow 为这个账号写的群提示和见解记录总是它的，包括早期版本按路径写的（[`Self::legacy_path_id`]）。
+    /// 找不到账号目录时，去掉后缀的路径可能是另一个账号的，只算没有去过后缀的。
     fn account_files(&self) -> Option<AccountFiles> {
         let configured = self.configured_wxid().unwrap_or_default();
         let configured = configured.trim();
@@ -139,22 +139,21 @@ impl ServiceHub {
             let ids = vec![named.wxid().to_string()];
             return Some(AccountFiles { named, ids });
         }
-        let dir = self.found_account_dir();
-        let named = dir
-            .as_ref()
-            .and_then(|dir| dir.file_name())
-            .map(|name| Owner::configured(None, &name.to_string_lossy()))
-            .filter(|owner| is_assigned(owner.wxid()))
-            .unwrap_or_default();
-        let written = if dir.is_some() {
-            self.my_wxid_cleaned()
-        } else {
-            configured.to_string()
-        };
-        let mut ids = vec![written];
-        if !named.wxid().is_empty() {
-            ids.push(named.wxid().to_string());
+        let owner = self.owner();
+        if owner.name() == configured {
+            // 找不到账号目录
+            return Some(AccountFiles {
+                named: Owner::default(),
+                ids: vec![configured.to_string()],
+            });
         }
+        let mut ids = vec![owner.wxid().to_string()];
+        ids.extend(self.legacy_path_id());
+        let named = if is_assigned(owner.wxid()) {
+            owner
+        } else {
+            Owner::default()
+        };
         Some(AccountFiles { named, ids })
     }
 

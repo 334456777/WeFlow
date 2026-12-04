@@ -12,7 +12,8 @@ use crate::message::xml::rx;
 mod records;
 
 pub(crate) use records::{
-    account_scope, records_file, set_aside_records_files, split_legacy_records, start_of_today_ms,
+    account_scope, move_records, records_file, set_aside_records_files, split_legacy_records,
+    start_of_today_ms,
 };
 pub use records::{InsightRecord, InsightRecordLog, NewRecord, RecordFilters, RecordStore};
 

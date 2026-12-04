@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use weflow_native::db::names_account;
+use weflow_native::db::{is_plain_name, names_account};
 
 use crate::error::{AppError, AppResult};
 
@@ -830,6 +830,8 @@ fn account_folders(root: &Path) -> Vec<(String, PathBuf)> {
 /// `lily_1998_ab12` 只属于 `lily_1998`，`lily_ab12` 只属于 `lily`。名称是 `lily_1998` 时分不清 id 是
 /// `lily_1998` 还是 `lily`，两个都算账号自己。
 ///
+/// `wxid` 写成账号目录的路径（[`is_path`]）时，不比较名称，就是找到的目录的名称（#1663）：读的是它。
+///
 /// 业务层由 [`Owner`](crate::owner::Owner) 拿它判断。
 pub(crate) fn account_name(db_path: Option<&str>, wxid: &str) -> String {
     match db_path.filter(|path| !path.trim().is_empty()) {
@@ -841,18 +843,22 @@ pub(crate) fn account_name(db_path: Option<&str>, wxid: &str) -> String {
 /// 已找到账号目录 `account_dir` 时的 [`account_name`]。
 pub(crate) fn account_name_in(account_dir: &Path, wxid: &str) -> String {
     let configured = wxid.trim();
-    account_dir
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .filter(|name| names_account(name, configured))
-        .unwrap_or_else(|| configured.to_string())
+    let name = if is_path(configured) {
+        account_folder_name(account_dir).filter(|_| is_account_dir(account_dir))
+    } else {
+        account_dir
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .filter(|name| names_account(name, configured))
+    };
+    name.unwrap_or_else(|| configured.to_string())
 }
 
 /// 配置的账号的 id（裸 wxid）：账号目录名是 `wxid` 加上后缀（[`account_name`]）时，`wxid` 本身就是 id；
-/// 否则 id 是 `wxid` 去掉后缀的部分（[`clean_account_dir_name`]）。
+/// 否则 id 是 `wxid` 去掉后缀的部分（[`clean_account_dir_name`]）。`wxid` 写成路径时去掉的是账号目录名的后缀。
 pub(crate) fn account_wxid(db_path: Option<&str>, wxid: &str) -> String {
     let cleaned = clean_account_dir_name(wxid);
-    if cleaned == wxid.trim() {
+    if cleaned == wxid.trim() && !is_path(&cleaned) {
         return cleaned;
     }
     account_wxid_named(&account_name(db_path, wxid), wxid)
@@ -861,11 +867,25 @@ pub(crate) fn account_wxid(db_path: Option<&str>, wxid: &str) -> String {
 /// 已知账号的名称 `name` 时的 [`account_wxid`]。
 pub(crate) fn account_wxid_named(name: &str, wxid: &str) -> String {
     let configured = wxid.trim();
-    if name.len() > configured.len() {
+    if is_path(configured) {
+        clean_account_dir_name(name)
+    } else if name.len() > configured.len() {
         configured.to_string()
     } else {
         clean_account_dir_name(configured)
     }
+}
+
+/// 配置的 `wxid` 是否不是一个名字（[`is_plain_name`]），而是写成了路径，如账号目录的完整路径：
+/// 它拼在数据目录之后就是账号目录，读取照常。
+pub(crate) fn is_path(wxid: &str) -> bool {
+    !wxid.is_empty() && !is_plain_name(wxid)
+}
+
+/// 账号目录 `account_dir` 的名称；路径以 `..` 结尾、写不出名称时按系统解析后的路径求。
+pub(crate) fn account_folder_name(account_dir: &Path) -> Option<String> {
+    let name_of = |dir: &Path| Some(dir.file_name()?.to_string_lossy().into_owned());
+    name_of(account_dir).or_else(|| name_of(&fs::canonicalize(account_dir).ok()?))
 }
 
 /// 把 `path` 开头的 `~` 换成运行它的用户的主目录（在 `sudo` 下为调用者的主目录）。
@@ -2419,6 +2439,114 @@ mod tests {
         for db_path in [None, Some(""), Some("no-such-folder")] {
             assert_eq!(account_name(db_path, "lily_1998"), "lily_1998");
             assert_eq!(account_wxid(db_path, "lily_1998"), "lily");
+        }
+    }
+
+    /// `wxid` 写成账号目录的路径时，名称是账号目录的名称，id 是它去掉后缀的部分（#1663）；
+    /// 找不到账号目录时不猜，名称是这个路径。
+    #[test]
+    fn a_path_is_named_by_the_account_folder_it_leads_to() {
+        for (folder, id) in [
+            ("wxid_me_ab12", "wxid_me"),
+            ("wxid_me", "wxid_me"),
+            ("lily_1998_ab12", "lily_1998"),
+            ("lily_1998", "lily"),
+            ("lily", "lily"),
+        ] {
+            let dir = temp_dir("weflow-account-path");
+            let account = dir.join(folder);
+            fs::create_dir_all(account.join("db_storage")).unwrap();
+            fs::create_dir_all(dir.join("other_cd34/db_storage")).unwrap();
+            let full = account.to_str().unwrap();
+            let mut paths = vec![
+                full.to_string(),
+                format!("  {full}/ "),
+                format!("./{folder}"),
+                format!("{folder}/."),
+                format!("{folder}/db_storage/.."),
+                format!("other_cd34/../{folder}"),
+            ];
+            if cfg!(windows) {
+                paths.extend([
+                    format!("{full}\\"),
+                    format!(r"\\?\{full}"),
+                    format!(r"{folder}\..\{folder}\"),
+                ]);
+            }
+            for path in paths {
+                for db_path in [dir.path(), &account] {
+                    let db_path = db_path.to_str();
+                    let case = format!("{path:?} in {db_path:?}");
+                    assert_eq!(account_name(db_path, &path), folder, "{case}");
+                    assert_eq!(account_wxid(db_path, &path), id, "{case}");
+                }
+                for db_path in [None, Some("")] {
+                    assert_eq!(account_name(db_path, &path), path.trim());
+                }
+            }
+            let missing = format!("{}/lily_2000", dir.to_str().unwrap());
+            let stripped = missing.strip_suffix("_2000").unwrap();
+            if folder != "lily" {
+                assert_eq!(account_name(dir.to_str(), &missing), missing);
+                assert_eq!(account_wxid(dir.to_str(), &missing), stripped);
+            }
+            // `db_path` 就是账号目录，`wxid` 写成别处的路径：读的是 `db_path`
+            assert_eq!(account_name(Some(full), &missing), folder);
+        }
+    }
+
+    proptest::proptest! {
+        #![proptest_config(crate::property_cases(64))]
+
+        /// 任意单个名字作 `wxid`（不是路径），账号的名称和 id 只由名字之间的比较得出：
+        /// 找到的目录属于它时是目录名，否则是它自己；名称比它长时 id 是它，否则是它去掉后缀的部分。
+        #[test]
+        fn any_wxid_that_is_a_name_is_compared_with_the_folder_found(
+            named in "wxid_[a-c0-9]{2}(_[0-9a-f]{4})?|[a-b]{1,2}(_[a-b0-1]{4}){0,2}",
+            other in r"[^/\\:]{0,12}",
+            folders in proptest::collection::vec(
+                "wxid_[a-c0-9]{2}_[0-9a-f]{4}|[a-b]{1,2}(_[a-b0-1]{4}){0,2}", 0..4
+            ),
+            space in "[ \n]{0,2}",
+        ) {
+            let dir = temp_dir("weflow-any-name");
+            for folder in &folders {
+                fs::create_dir_all(dir.join(folder).join("db_storage")).unwrap();
+            }
+            let accounts = folders.iter().map(|folder| dir.join(folder));
+            let mut db_paths: Vec<Option<String>> = accounts
+                .chain([dir.to_path_buf(), PathBuf::new()])
+                .map(|path| Some(path.to_string_lossy().into_owned()))
+                .collect();
+            db_paths.push(None);
+            for wxid in [named, other] {
+                let configured = wxid.trim();
+                if is_path(configured) {
+                    continue;
+                }
+                let wxid = format!("{space}{configured}{space}");
+                for db_path in &db_paths {
+                    let db_path = db_path.as_deref();
+                    let found = db_path
+                        .filter(|path| !path.is_empty())
+                        .map(|path| resolve_account_dir(path, &wxid));
+                    let name = found
+                        .and_then(|dir| Some(dir.file_name()?.to_string_lossy().into_owned()))
+                        .filter(|name| names_account(name, configured))
+                        .unwrap_or_else(|| configured.to_string());
+                    let id = if name.len() > configured.len() {
+                        configured.to_string()
+                    } else {
+                        clean_account_dir_name(configured)
+                    };
+                    let case = format!("{wxid:?} in {db_path:?} of {folders:?}");
+                    proptest::prop_assert_eq!(&account_name(db_path, &wxid), &name, "{}", case);
+                    proptest::prop_assert_eq!(&account_wxid(db_path, &wxid), &id, "{}", case);
+                    let owner = crate::owner::Owner::configured(db_path, &wxid);
+                    proptest::prop_assert_eq!(owner.wxid(), id, "{}", case);
+                    proptest::prop_assert_eq!(owner.name(), name, "{}", case);
+                }
+            }
         }
     }
 }

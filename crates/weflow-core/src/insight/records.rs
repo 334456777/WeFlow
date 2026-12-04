@@ -199,13 +199,54 @@ pub(crate) fn split_legacy_records(home: &Path) {
     let _ = fs::remove_file(legacy);
 }
 
-/// 在持有锁时把 `moved` 加进 `path` 处文件的记录，跳过 id 已经在其中的。
+/// 把主文件夹 `home` 中账号 `from` 的记录改成账号 `to` 的，移到它的文件中（那里已有同一 id 的记录时保留那一条）；
+/// `from` 的文件里没有别的记录时删除这个文件。用于同一个账号的两种写法。
+///
+/// 先写好 `to` 的文件再从 `from` 的文件中去掉，中途停下也不会少记录；没能写完的，下一次调用时再移。
+pub(crate) fn move_records(home: &Path, from: &str, to: &str) {
+    split_legacy_records(home);
+    let source = records_file(home, from);
+    let Ok(Stored::Records(records)) = read_records(&source) else {
+        return;
+    };
+    let moved: Vec<InsightRecord> = records
+        .into_iter()
+        .filter(|r| r.account_scope == from)
+        .map(|r| InsightRecord {
+            account_scope: to.to_string(),
+            ..r
+        })
+        .collect();
+    if moved.is_empty() || from == to {
+        return;
+    }
+    let ids: HashSet<String> = moved.iter().map(|r| r.id.clone()).collect();
+    if merge_records(&records_file(home, to), moved).is_ok() {
+        // 这期间别的进程又写下的记录不在 `ids` 中，留着下一次移
+        let _ = remove_records(&source, |r| r.account_scope == from && ids.contains(&r.id));
+    }
+}
+
+/// 在持有锁时把 `moved` 加进 `path` 处文件的记录，跳过已经在其中的（账号和 id 都相同）。
 fn merge_records(path: &Path, moved: Vec<InsightRecord>) -> AppResult<()> {
     let _lock = lock_records(path)?;
     let mut kept = records_to_change(path)?;
-    let ids: HashSet<String> = kept.iter().map(|r| r.id.clone()).collect();
-    kept.extend(moved.into_iter().filter(|r| !ids.contains(&r.id)));
+    let key = |r: &InsightRecord| (r.account_scope.clone(), r.id.clone());
+    let there: HashSet<(String, String)> = kept.iter().map(key).collect();
+    kept.extend(moved.into_iter().filter(|r| !there.contains(&key(r))));
     write_records(path, &kept)
+}
+
+/// 在持有锁时从 `path` 处文件的记录中去掉 `goes` 的；不剩记录时删除这个文件。
+fn remove_records(path: &Path, goes: impl Fn(&InsightRecord) -> bool) -> AppResult<()> {
+    let _lock = lock_records(path)?;
+    let mut kept = records_to_change(path)?;
+    kept.retain(|r| !goes(r));
+    if !kept.is_empty() {
+        return write_records(path, &kept);
+    }
+    fs::remove_file(path)
+        .map_err(|e| AppError::runtime(format!("failed to remove {}: {e}", path.display())))
 }
 
 /// 为一条记录向 AI 模型提的问题，以及模型的回答。
@@ -614,6 +655,60 @@ mod tests {
             Stored::Missing => panic!("{} is missing", path.display()),
             Stored::NotRecords => panic!("{} does not read as records", path.display()),
         }
+    }
+
+    /// 一个账号的记录从一种写法移到另一种写法：只移它的，可以反复移；移到一半停下的再移一次就完整。
+    #[test]
+    fn the_records_of_one_account_move_to_its_other_name() {
+        let home = weflow_native::fixture::TestDir::new("weflow-move-records");
+        let (from, to) = ("wxid:/data/me", "wxid:me");
+        let source = records_file(&home, from);
+        let made = |id: &str, scope: &str| InsightRecord {
+            id: id.into(),
+            account_scope: scope.into(),
+            ..Default::default()
+        };
+        let in_file = |path: &Path| -> Vec<(String, String)> {
+            let records = on_disk(path).into_iter();
+            records.map(|r| (r.id, r.account_scope)).collect()
+        };
+        let of = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
+            let pairs = pairs.iter();
+            pairs
+                .map(|(id, s)| (id.to_string(), s.to_string()))
+                .collect()
+        };
+        // 没有文件时不建文件夹
+        move_records(&home, from, to);
+        assert!(!home.join(RECORDS_DIR).exists());
+
+        write_records(
+            &source,
+            &[made("1", from), made("2", "wxid:_data_me"), made("3", from)],
+        )
+        .unwrap();
+        // 1 已经移过，移到一半停下的
+        write_records(&records_file(&home, to), &[made("0", to), made("1", to)]).unwrap();
+        for _ in 0..2 {
+            move_records(&home, from, to);
+            let moved = of(&[("0", to), ("1", to), ("3", to)]);
+            assert_eq!(in_file(&records_file(&home, to)), moved);
+            assert_eq!(in_file(&source), of(&[("2", "wxid:_data_me")]));
+        }
+        // 只剩这个账号的记录时文件也删除
+        write_records(&source, &[made("4", from)]).unwrap();
+        move_records(&home, from, to);
+        assert!(!source.exists());
+        assert_eq!(in_file(&records_file(&home, to)).len(), 4);
+        // 两种写法用同一个文件
+        let same = "wxid:_data_me";
+        write_records(&source, &[made("5", from), made("6", same)]).unwrap();
+        move_records(&home, from, same);
+        assert_eq!(in_file(&source), of(&[("6", same), ("5", same)]));
+        // 读不出来的文件不动
+        fs::write(&source, b"not records").unwrap();
+        move_records(&home, from, to);
+        assert_eq!(fs::read(&source).unwrap(), b"not records");
     }
 
     /// 文件夹 `dir` 中的文件名，已排序。
