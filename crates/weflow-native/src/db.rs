@@ -62,6 +62,12 @@ pub fn names_account(name: &str, id: &str) -> bool {
         && (suffix.is_empty() || (suffix.len() == 5 && suffix[0] == b'_'))
 }
 
+/// `name` 是不是单个的文件名或文件夹名：不为空、不含路径分隔符和盘符的 `:`、不是 `.` 或 `..`。
+/// 取自数据库或配置的名字是它时，拼在文件夹后面才不会指到这个文件夹之外。
+pub fn is_plain_name(name: &str) -> bool {
+    !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\', ':'])
+}
+
 /// `path` 处有没有文件。
 ///
 /// # Errors

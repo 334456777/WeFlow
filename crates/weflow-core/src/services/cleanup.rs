@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use walkdir::WalkDir;
 
-use weflow_native::db::names_account;
+use weflow_native::db::{is_plain_name, names_account};
 
 use super::chat::HINT_FILE_PREFIX;
 use super::*;
@@ -74,7 +74,8 @@ fn contains_word(name: &str, id: &str) -> bool {
     })
 }
 
-/// 删除一个文件或文件夹；它存在并且已删掉时返回 true。
+/// 删除一个文件或文件夹；它存在并且已删掉时返回 true。是符号链接或目录联接、或者其中有的，只删链接本身：
+/// `remove_dir_all` 不跟随链接。
 fn remove_path(path: &Path, removed: &mut Vec<String>, warnings: &mut Vec<String>) -> bool {
     if !path.exists() {
         return false;
@@ -110,7 +111,60 @@ fn matched_entries(root: &Path, owner: &Owner) -> Vec<PathBuf> {
     paths
 }
 
+/// 清理的是哪个账号的文件。
+struct AccountFiles {
+    /// 按它的 id 和名称认文件的账号；为空时没有文件以它命名。
+    named: Owner,
+    /// 它的群提示和见解记录的文件所用的 id，不为空。
+    ids: Vec<String>,
+}
+
 impl ServiceHub {
+    /// 清理的是哪个账号的文件；没有设置 wxid 时为 `None`。
+    ///
+    /// 配置的 wxid 一般是一个名字（[`Self::owner_of_files`]）。它也可以写成账号目录的路径，读取照常，
+    /// 使用者看不出来（#1661）。这时按找到的账号目录的名称认文件，而且要是微信分配的 id：
+    /// 别的名字（`data`、`lily_ab12`）可能与缓存和导出里不相干的东西同名，没有文件以它命名。
+    ///
+    /// WeFlow 按这个 wxid 写的群提示和见解记录照样是它的。找不到账号目录时，去掉后缀的路径可能是另一个账号的，
+    /// 只算没有去过后缀的。
+    fn account_files(&self) -> Option<AccountFiles> {
+        let configured = self.configured_wxid().unwrap_or_default();
+        let configured = configured.trim();
+        if configured.is_empty() {
+            return None;
+        }
+        if is_plain_name(configured) {
+            let named = self.owner_of_files();
+            let ids = vec![named.wxid().to_string()];
+            return Some(AccountFiles { named, ids });
+        }
+        let dir = self.found_account_dir();
+        let named = dir
+            .as_ref()
+            .and_then(|dir| dir.file_name())
+            .map(|name| Owner::configured(None, &name.to_string_lossy()))
+            .filter(|owner| is_assigned(owner.wxid()))
+            .unwrap_or_default();
+        let written = if dir.is_some() {
+            self.my_wxid_cleaned()
+        } else {
+            configured.to_string()
+        };
+        let mut ids = vec![written];
+        if !named.wxid().is_empty() {
+            ids.push(named.wxid().to_string());
+        }
+        Some(AccountFiles { named, ids })
+    }
+
+    /// 档案的账号目录，其中有数据库时才有。
+    fn found_account_dir(&self) -> Option<PathBuf> {
+        self.account_dir_only()
+            .ok()
+            .filter(|dir| is_account_dir(dir))
+    }
+
     /// 清理时按它的 id 和名称认文件的账号：[`Self::owner`]，分不清配置的名字是 id 还是账号目录名时只有这个名字。
     ///
     /// 自己取名的 id 可以形似目录名。没有账号目录说明配置的 `lily_1998` 是哪一种时，账号可能就是 `lily_1998`，
@@ -131,15 +185,13 @@ impl ServiceHub {
     /// 是否有账号目录说明，配置的名字 `configured` 去掉后缀得到的 `id` 就是账号的 id：目录以 `configured` 命名；
     /// 或者以 `id` 命名，配置的密钥打得开它，是这个账号改过名的目录。
     fn is_id_of_folder_name(&self, id: &str, configured: &str) -> bool {
-        let Some(db_path) = self.configured_db_path().filter(|p| !p.trim().is_empty()) else {
+        let Some(dir) = self.found_account_dir() else {
             return false;
         };
-        let dir = self.profile_account_dir(&db_path, configured);
         let Some(name) = dir.file_name().map(|name| name.to_string_lossy()) else {
             return false;
         };
-        is_account_dir(&dir)
-            && (same_wxid(&name, configured) || (names_account(&name, id) && self.key_opens(&dir)))
+        same_wxid(&name, configured) || (names_account(&name, id) && self.key_opens(&dir))
     }
 
     /// 存放 `part` 的文件和文件夹，存在与否都列出；不用的程序、运行中的服务没有显示的 WebUI 版本只列出存在的。
@@ -256,7 +308,11 @@ impl ServiceHub {
     /// 包括 WeFlow 为当前账号保存的缓存（图片、语音、表情、朋友圈、统计、群提示、密钥指纹），
     /// 账号的见解记录（以及记录文件读不出时另存的副本），和 `export_dirs` 中以账号命名的条目。
     /// 缓存的语音文件和图片的文件夹以会话命名，分不清是哪个账号的，不在其中；分不清配置的名字是 id 还是账号目录名时，
-    /// 只有以这个名字命名的（`Self::owner_of_files`）。
+    /// 只有以这个名字命名的（`Self::owner_of_files`）；wxid 写成路径时见 `Self::account_files`。
+    ///
+    /// 每个路径都是缓存目录（或其中按账号分的文件夹）、主目录的 `cache/` 和 `insights/`、`export_dirs` 的直接下级：
+    /// 或者取自这些文件夹的条目，或者按换掉了文件名不能用的字符的 wxid 求出（`owner::in_file_name`），
+    /// 配置的 wxid 写成什么都不会指到它们之外（#1661）。微信的账号目录不在其中，即使它在这些文件夹里。
     ///
     /// WeFlow 7.0.0 及更早版本写的、含所有账号见解记录的文件先拆分成各账号的文件（不改动任何记录），
     /// 列出的就是这个账号自己的文件。
@@ -265,52 +321,65 @@ impl ServiceHub {
     ///
     /// 没有设置 wxid 时返回配置错误。
     pub fn account_data_paths(&self, export_dirs: &[PathBuf]) -> AppResult<Vec<PathBuf>> {
-        let owner = self.owner_of_files();
-        if owner.wxid().is_empty() {
-            return Err(AppError::config(
+        let AccountFiles { named, ids } = self.account_files().ok_or_else(|| {
+            AppError::config(
                 "no current account configured: wxid is not set, so there is nothing to clear",
-            ));
-        }
+            )
+        })?;
+        // 缓存目录或导出目录就是微信的数据目录时，账号目录也以账号命名
+        let account_dir = self
+            .found_account_dir()
+            .and_then(|dir| std::fs::canonicalize(dir).ok());
+        let has_wechats_data = |path: &Path| {
+            is_account_dir(path)
+                || account_dir.as_ref().is_some_and(|dir| {
+                    std::fs::canonicalize(path).is_ok_and(|path| dir.starts_with(path))
+                })
+        };
         let mut paths: Vec<PathBuf> = Vec::new();
         let mut add = |path: PathBuf| {
-            if path.exists() && !paths.contains(&path) {
+            if path.exists() && !paths.contains(&path) && !has_wechats_data(&path) {
                 paths.push(path);
             }
         };
         let base = self.cache_base();
         let (images, voices) = (self.image_cache_root(), self.voice_cache_dir());
         for root in [&base, &voices, &base.join("Emojis")] {
-            add(root.join(owner.wxid()));
-            matched_entries(root, &owner)
+            matched_entries(root, &named)
                 .into_iter()
                 // 缓存的语音文件以会话命名：以账号的 ID 开头的可能是别的账号与它聊天的（#1652）
                 .filter(|path| *root != voices || path.is_dir())
                 .for_each(&mut add);
         }
-        matched_entries(&images, &owner)
+        matched_entries(&images, &named)
             .into_iter()
             .filter(|path| {
                 path.file_name()
-                    .is_some_and(|name| !may_be_session_folder(&name.to_string_lossy(), &owner))
+                    .is_some_and(|name| !may_be_session_folder(&name.to_string_lossy(), &named))
             })
             .for_each(&mut add);
         // 统计和密钥指纹的文件不分账号，删掉不会丢别的账号的东西：前者没有代码读写，后者没有时只是再校验一次密钥
         add(base.join("analytics_cache.json"));
-        // `cache_path` 指向别的目录时，主目录的缓存里还有群提示（#1013）
-        if let Some(path) = self.legacy_hint_path(owner.wxid()) {
-            add(path);
+        for id in &ids {
+            add(self.hint_path(id));
+            // `cache_path` 指向别的目录时，主目录的缓存里还有群提示（#1013）
+            if let Some(path) = self.legacy_hint_path(id) {
+                add(path);
+            }
         }
         // 校验通过的密钥的指纹（档案里的密钥随账号设置一起清除）
         add(self.ctx.cache_dir().join("verified-keys"));
         let home = &self.ctx.home_dir;
         crate::insight::split_legacy_records(home);
-        let scope = crate::insight::account_scope(owner.wxid());
-        let records = crate::insight::records_file(home, &scope);
-        let set_aside = crate::insight::set_aside_records_files(&records);
-        add(records);
-        set_aside.into_iter().for_each(&mut add);
+        for id in &ids {
+            let scope = crate::insight::account_scope(id);
+            let records = crate::insight::records_file(home, &scope);
+            let set_aside = crate::insight::set_aside_records_files(&records);
+            add(records);
+            set_aside.into_iter().for_each(&mut add);
+        }
         for dir in export_dirs {
-            matched_entries(dir, &owner).into_iter().for_each(&mut add);
+            matched_entries(dir, &named).into_iter().for_each(&mut add);
         }
         Ok(paths)
     }
@@ -471,6 +540,100 @@ mod tests {
     /// 裸 wxid：微信分配的，或者自己取名的，后者可以以 `_` 加 4 个字符结尾、含有 `-`。
     fn bare_wxid() -> impl proptest::strategy::Strategy<Value = String> {
         "wxid_[a-c0-9]{1,3}|[a-c][a-c0-9_-]{0,3}(_[a-c0-9]{4})?"
+    }
+
+    /// 数据目录、缓存、导出和它们之外的各个文件夹里，都有名字可能是 `wxid` 的一段的文件夹。
+    struct Folders {
+        root: weflow_native::fixture::TestDir,
+    }
+
+    impl Folders {
+        const NAMES: [&'static str; 6] = ["a", "b", "data", "wxid_a", "wxid_a_ab12", "lily_ab12"];
+        /// 清除账号只能删其中的条目的文件夹。
+        const ROOTS: [&'static str; 7] = [
+            "home/cache",
+            "home/cache/Images",
+            "home/cache/Voices",
+            "home/cache/Emojis",
+            "home/insights",
+            "exports",
+            "exports/data",
+        ];
+
+        fn new() -> Self {
+            let root = weflow_native::fixture::TestDir::new("weflow-any-wxid");
+            for name in Self::NAMES {
+                let account = root.join("data").join(name);
+                std::fs::create_dir_all(account.join("db_storage")).unwrap();
+                for dir in Self::ROOTS.iter().chain(&["", "home"]) {
+                    std::fs::create_dir_all(root.join(dir).join(name)).unwrap();
+                }
+            }
+            Self { root }
+        }
+
+        /// 档案的 `wxid` 为 `wxid` 时，清除账号要删除的路径中不是 [`Self::ROOTS`] 的直接下级的。
+        fn listed_elsewhere(&self, wxid: &str) -> Vec<PathBuf> {
+            let ctx = AppContext {
+                home_dir: self.root.join("home"),
+                config_path: self.root.join("home/config.json"),
+                version: "test".into(),
+            };
+            let mut config = ConfigStore::default();
+            let profile = config.profiles.get_mut("default").unwrap();
+            profile.db_path = Some(self.root.join("data").to_string_lossy().into_owned());
+            profile.wxid = Some(wxid.to_string());
+            let exports = ["exports", "exports/data"].map(|dir| self.root.join(dir));
+            let roots = Self::ROOTS.map(|dir| self.root.join(dir));
+            let paths = ServiceHub::new(ctx, config).account_data_paths(&exports);
+            paths
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|path| {
+                    path.file_name().is_none()
+                        || !roots.iter().any(|root| path.parent() == Some(root))
+                })
+                .collect()
+        }
+    }
+
+    /// `wxid` 写成的各种路径：几段名字、`.`、`..`、盘符，中间是 `/` 或 `\`，可以接在测试自己的目录后面。
+    fn path_like() -> impl proptest::strategy::Strategy<Value = (bool, String)> {
+        use proptest::strategy::Strategy;
+        let part = "a|b|data|home|exports|wxid_a|wxid_a_ab12|lily_ab12|[.]|[.][.]|C:|NUL| |";
+        let parts = proptest::collection::vec((part, r"[/\\]{1,2}|"), 0..6);
+        let text = parts.prop_map(|parts| {
+            let parts = parts.into_iter().map(|(name, separator)| name + &separator);
+            parts.collect::<String>()
+        });
+        (proptest::bool::ANY, text)
+    }
+
+    proptest::proptest! {
+        #![proptest_config(crate::property_cases(64))]
+
+        /// 不论 `wxid` 写成什么，清除账号要删除的都是缓存、见解记录和导出的文件夹的直接下级（#1661）。
+        #[test]
+        fn any_wxid_lists_only_entries_of_the_folders(
+            paths in proptest::collection::vec(path_like(), 8),
+            other in ".{0,12}",
+        ) {
+            thread_local! {
+                static FOLDERS: Folders = Folders::new();
+            }
+            FOLDERS.with(|folders| {
+                let root = folders.root.to_string_lossy().into_owned();
+                let mut wxids = vec![other];
+                wxids.extend(paths.into_iter().map(|(under_root, path)| {
+                    if under_root { format!("{root}/{path}") } else { path }
+                }));
+                for wxid in wxids {
+                    let elsewhere = folders.listed_elsewhere(&wxid);
+                    proptest::prop_assert!(elsewhere.is_empty(), "{:?}: {:?}", wxid, elsewhere);
+                }
+                Ok(())
+            })?;
+        }
     }
 
     proptest::proptest! {

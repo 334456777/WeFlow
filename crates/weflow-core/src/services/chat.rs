@@ -20,7 +20,7 @@ use crate::contract::{
 use crate::error::{AppError, AppResult};
 use crate::message::appmsg::app_message_kind;
 use crate::message::{collect_rows, export_msg_of, CollectOptions, ExportMsg};
-use crate::owner::Owner;
+use crate::owner::{in_file_name, Owner};
 use weflow_native::media::SessionRow;
 use weflow_native::msg::{table_name_for, Order};
 use weflow_native::msg_row::{Columns, MsgRow};
@@ -115,10 +115,10 @@ pub struct ResourceQuery {
 /// 群提示文件名的开头，后面是账号的裸 wxid。
 pub(super) const HINT_FILE_PREFIX: &str = "group_my_message_counts_";
 
-/// 账号 `wxid` 的群提示文件的文件名；没有账号（为空）时为 `default` 的。
+/// 账号 `wxid` 的群提示文件的文件名（[`in_file_name`]）；没有账号（为空）时为 `default` 的。
 fn hint_file_name(wxid: &str) -> String {
     let who = if wxid.is_empty() { "default" } else { wxid };
-    format!("{HINT_FILE_PREFIX}{who}.json")
+    format!("{HINT_FILE_PREFIX}{}.json", in_file_name(who))
 }
 
 /// `chat resources --type` 接受的消息种类。
@@ -558,10 +558,9 @@ impl ServiceHub {
 
     // ── 群提示：自己在群里的消息数，保存在文件里 ──
 
-    /// 账号的群提示文件，在缓存目录中：设了 `cache_path` 时就在它下面（#1013）。
-    fn hint_path(&self) -> PathBuf {
-        self.cache_base()
-            .join(hint_file_name(&self.my_wxid_cleaned()))
+    /// 账号 `wxid` 的群提示文件，在缓存目录中：设了 `cache_path` 时就在它下面（#1013）。
+    pub(super) fn hint_path(&self, wxid: &str) -> PathBuf {
+        self.cache_base().join(hint_file_name(wxid))
     }
 
     /// 主目录的 `cache/` 下账号 `wxid` 的群提示文件：WeFlow 7.0.0 及更早版本不论 `cache_path` 怎样设置都放在这里；
@@ -578,11 +577,12 @@ impl ServiceHub {
         let read = |path: &Path| -> Option<Map<String, Value>> {
             serde_json::from_str(&fs::read_to_string(path).ok()?).ok()
         };
+        let my = self.my_wxid_cleaned();
         let mut hints = self
-            .legacy_hint_path(&self.my_wxid_cleaned())
+            .legacy_hint_path(&my)
             .and_then(|path| read(&path))
             .unwrap_or_default();
-        hints.extend(read(&self.hint_path()).unwrap_or_default());
+        hints.extend(read(&self.hint_path(&my)).unwrap_or_default());
         hints
     }
 
@@ -603,7 +603,8 @@ impl ServiceHub {
             chatroom_id.trim().to_string(),
             json!({ "messageCount": count.max(0), "updatedAt": now }),
         );
-        let path = self.hint_path();
+        let my = self.my_wxid_cleaned();
+        let path = self.hint_path(&my);
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).map_err(|e| {
                 AppError::runtime(format!("failed to create {}: {e}", parent.display()))
@@ -614,7 +615,7 @@ impl ServiceHub {
         crate::fs_atomic::write_atomically(&path, &bytes)
             .map_err(|e| AppError::runtime(format!("failed to write {}: {e}", path.display())))?;
         // 从主目录缓存读到的群提示已一并写进缓存目录的文件，旧文件可以删掉
-        if let Some(legacy) = self.legacy_hint_path(&self.my_wxid_cleaned()) {
+        if let Some(legacy) = self.legacy_hint_path(&my) {
             let _ = fs::remove_file(legacy);
         }
         Ok(GroupHint {
