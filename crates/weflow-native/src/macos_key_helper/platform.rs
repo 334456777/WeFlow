@@ -1,6 +1,7 @@
-//! 附加到微信、找到数据库密钥的 sink 并读出密钥。
+//! 附加到微信、找到数据库密钥的断点并读出密钥。
 //!
-//! 桌面版的辅助程序设置 Mach 异常端口来接收断点；这里用同样的扫描、断点和寄存器规则，但由 `ptrace` 报告断点：
+//! 桌面版的辅助程序设置 Mach 异常端口来接收断点；这里先按同样的规则扫描旧 sink，找不到时在
+//! `CCKeyDerivationPBKDF` 的桩上设断点并核对它的参数，由 `ptrace` 报告断点：
 //! 微信只在读取密钥的几条指令期间停下，然后继续运行。每一条退出路径都会恢复被改写的指令并解除附加。
 //!
 //! 只在 ARM64 上编译。x86_64 的 `key db` 不走这条路径：强化运行时会结束修改其他进程线程状态或代码的进程，
@@ -26,6 +27,7 @@ use super::attach;
 use super::bundle;
 use super::interrupt::interrupted;
 use super::locator;
+use super::macho;
 use super::module;
 use super::process;
 use super::task::{deallocate_task, mach_error, read_memory, task_port, this_task};
@@ -192,11 +194,12 @@ fn deallocate_threads(threads: &[thread_t]) {
     }
 }
 
-/// 命中断点时 `x1`、`x2` 传递的密钥指针和长度，以及写进调试日志的 `x0` 到 `x4`。
+/// 命中断点时 `x1`、`x2` 传递的密钥指针和长度，`x6` 的轮数，以及写进调试日志的 `x0` 到 `x4`。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct KeyArguments {
     pub pointer: u64,
     pub length: u64,
+    pub rounds: u64,
     pub registers: [u64; 5],
 }
 
@@ -204,6 +207,7 @@ fn key_arguments(state: &arm_thread_state64_t) -> KeyArguments {
     KeyArguments {
         pointer: state.__x[1],
         length: state.__x[2],
+        rounds: state.__x[6],
         registers: [
             state.__x[0],
             state.__x[1],
@@ -258,8 +262,29 @@ fn is_breakpoint_pc(pc: u64, target: u64) -> bool {
     pc & 0xffff_ffff_ffff == target || pc & 0xffff_ffff_ffff == target.wrapping_add(4)
 }
 
-fn key_pointer(arguments: &KeyArguments) -> Option<u64> {
-    (arguments.pointer != 0 && arguments.length == KEY_LENGTH).then_some(arguments.pointer)
+/// 断点处用哪套寄存器约定。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    /// 旧规则找到的 sink：调用方用 `x1`、`x2` 传密钥指针和长度。
+    Sink,
+    /// `CCKeyDerivationPBKDF` 的桩：标准参数，`x2` 是口令长度，`x6` 是轮数。
+    Pbkdf,
+}
+
+/// 断点的地址和它对应的寄存器约定。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Target {
+    address: u64,
+    kind: Kind,
+}
+
+fn key_pointer(arguments: &KeyArguments, kind: Kind) -> Option<u64> {
+    let rounds = match kind {
+        Kind::Sink => true,
+        Kind::Pbkdf => arguments.rounds == u64::from(crate::sqlcipher::KDF_ITER),
+    };
+    (arguments.pointer != 0 && arguments.length == KEY_LENGTH && rounds)
+        .then_some(arguments.pointer)
 }
 
 fn log_hit(arguments: &KeyArguments) {
@@ -288,6 +313,7 @@ pub struct Hook {
     pid: u32,
     task: task_t,
     target: u64,
+    kind: Kind,
     timeout: Duration,
     original: u32,
     patched: bool,
@@ -325,15 +351,20 @@ impl Hook {
                 return Err(attach::locate_error(error, attach::process_exists(pid)));
             }
         };
-        tracing::debug!("SearchForHookAddress OK: target=0x{target:x} msg=");
         tracing::debug!(
-            "CaptureKeyByBreakpoint start: target=0x{target:x} timeout={}",
+            "SearchForHookAddress OK: target=0x{:x} msg=",
+            target.address
+        );
+        tracing::debug!(
+            "CaptureKeyByBreakpoint start: target=0x{:x} timeout={}",
+            target.address,
             timeout.as_millis()
         );
         let mut hook = Self {
             pid,
             task,
-            target,
+            target: target.address,
+            kind: target.kind,
             timeout,
             original: 0,
             patched: false,
@@ -541,8 +572,8 @@ impl Hook {
         }
     }
 
-    /// 处理一次停止：是长度为 32 字节的调用时为 `Hit::Key`，命中断点但参数不符时为 `Hit::Skip`，
-    /// 与断点无关的陷阱为 `Hit::Unrelated`。
+    /// 处理一次停止：符合断点处寄存器约定的调用（旧 sink 看 `x1`、`x2`，PBKDF 桩还要看 `x6` 的轮数）
+    /// 为 `Hit::Key`，命中断点但参数不符时为 `Hit::Skip`，与断点无关的陷阱为 `Hit::Unrelated`。
     fn hit(&mut self) -> Result<Hit, String> {
         let threads = thread_states(self.task)?;
         let mut result = Hit::Unrelated;
@@ -558,11 +589,12 @@ impl Hook {
             log_hit(&arguments);
             set_instruction_pointer(&mut state, self.target);
             let _ = write_state(*thread, &state);
-            let Some(pointer) = key_pointer(&arguments) else {
+            let Some(pointer) = key_pointer(&arguments, self.kind) else {
                 tracing::debug!(
-                    "skip: x1=0x{:x} x2={}, not the 32-byte key call; continuing",
+                    "skip: x1=0x{:x} x2={} x6={}, not the key call; continuing",
                     arguments.pointer,
-                    arguments.length
+                    arguments.length,
+                    arguments.rounds
                 );
                 result = Hit::Skip;
                 break;
@@ -641,7 +673,7 @@ impl Drop for Hook {
     }
 }
 
-fn locate(pid: u32, task: task_t) -> Result<u64, String> {
+fn locate(pid: u32, task: task_t) -> Result<Target, String> {
     let executable = process::executable_path(pid)?;
     tracing::debug!("Scanner target main exec={executable}");
     let version = bundle::read_version(&executable);
@@ -689,7 +721,7 @@ fn mib(bytes: u64) -> f64 {
     bytes as f64 / (1024.0 * 1024.0)
 }
 
-fn scan_module(task: task_t, module: &module::Module, known_rva: u64) -> Result<u64, String> {
+fn scan_module(task: task_t, module: &module::Module, known_rva: u64) -> Result<Target, String> {
     tracing::debug!(
         "SemanticScan: module.base=0x{:x} module.size=0x{:x}",
         module.base,
@@ -777,10 +809,24 @@ fn scan_module(task: task_t, module: &module::Module, known_rva: u64) -> Result<
         }
     }
     tracing::debug!("semantic strict candidates={}", strict.len());
-    let picked = locator::pick(&strict, module.base, known_rva)
+    if let Some(picked) = locator::pick(&strict, module.base, known_rva) {
+        tracing::debug!("semantic strict picked=0x{picked:x}");
+        return Ok(Target {
+            address: picked,
+            kind: Kind::Sink,
+        });
+    }
+    // 新版微信里接收数据库密钥的 sink 未必还是旧版 `xkey_helper` 的形态。数据库密钥会作为口令传给
+    // `CCKeyDerivationPBKDF`（x86_64 上的 DTrace 也从这里读），所以在符号表里找它的桩；
+    // 命中时按标准参数核对 32 字节的口令和 KDF 轮数。
+    let mut read = |address: u64, length: usize| read_memory(task, address, length).ok();
+    let stub = macho::import_stub(&mut read, module.base, "CCKeyDerivationPBKDF")
         .ok_or_else(|| "scan:Sink pattern not found".to_string())?;
-    tracing::debug!("semantic strict picked=0x{picked:x}");
-    Ok(picked)
+    tracing::debug!("CCKeyDerivationPBKDF stub at 0x{stub:x}");
+    Ok(Target {
+        address: stub,
+        kind: Kind::Pbkdf,
+    })
 }
 
 fn list_modules(task: task_t) -> Result<Vec<module::Module>, String> {
@@ -891,25 +937,39 @@ mod tests {
     use std::ffi::CStr;
 
     #[test]
-    fn accepts_only_a_non_null_pointer_to_32_bytes() {
+    fn accepts_only_the_key_call_at_the_breakpoint() {
         let arguments = KeyArguments {
             pointer: 0x1234,
             length: 32,
+            rounds: u64::from(crate::sqlcipher::KDF_ITER),
             registers: [0; 5],
         };
-        assert_eq!(key_pointer(&arguments), Some(0x1234));
+        assert_eq!(key_pointer(&arguments, Kind::Sink), Some(0x1234));
+        assert_eq!(key_pointer(&arguments, Kind::Pbkdf), Some(0x1234));
+        let other_rounds = KeyArguments {
+            rounds: 2,
+            ..arguments
+        };
+        assert_eq!(key_pointer(&other_rounds, Kind::Sink), Some(0x1234));
+        assert_eq!(key_pointer(&other_rounds, Kind::Pbkdf), None);
         assert_eq!(
-            key_pointer(&KeyArguments {
-                pointer: 0,
-                ..arguments
-            }),
+            key_pointer(
+                &KeyArguments {
+                    pointer: 0,
+                    ..arguments
+                },
+                Kind::Sink
+            ),
             None
         );
         assert_eq!(
-            key_pointer(&KeyArguments {
-                length: 99,
-                ..arguments
-            }),
+            key_pointer(
+                &KeyArguments {
+                    length: 99,
+                    ..arguments
+                },
+                Kind::Pbkdf
+            ),
             None
         );
     }
