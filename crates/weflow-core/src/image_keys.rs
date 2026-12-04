@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 use serde_json::{json, Value};
 
+use crate::config::clean_account_dir_name;
 use crate::error::{AppError, AppResult};
 use crate::keys::{clean_wxid, derive_image_keys, scan_templates, verify_derived_aes_key};
 
@@ -131,15 +132,21 @@ pub fn collect_codes(directories: &[PathBuf]) -> CodeCollection {
     result
 }
 
-/// 选定账号自己的身份：配置的 wxid 和账号目录名，清洗后去重；不含兄弟账号的名称和 `unknown`。
+/// 选定账号自己的身份，去重：配置的 wxid 和账号目录名各经 [`clean_wxid`]，以及目录名去掉后缀的裸 wxid
+/// （[`clean_account_dir_name`]，与 [`Owner::wxid`](crate::owner::Owner::wxid) 的规则相同）。
+///
+/// 自己取名的微信号 `lily` 的目录 `lily_ab12` 由此有 `lily` 和 `lily_ab12` 两个候选（#1669）。
+/// 配置的 wxid 写成路径时不算一个身份，用的是账号目录名（#1663）。不含兄弟账号的名称和 `unknown`。
 pub fn account_identities(account: &Path, configured_wxid: Option<&str>) -> BTreeSet<String> {
+    let configured = configured_wxid.filter(|wxid| !crate::config::is_path(wxid.trim()));
     let folder = crate::config::account_folder_name(account);
-    configured_wxid
+    let bare = folder.as_deref().map(clean_account_dir_name);
+    configured
         .into_iter()
         .chain(folder.as_deref())
-        .map(str::trim)
-        .filter(|s| !s.is_empty() && *s != "unknown")
         .map(clean_wxid)
+        .chain(bare)
+        .filter(|s| !s.is_empty() && s != "unknown")
         .collect()
 }
 

@@ -5,16 +5,21 @@ use std::path::{Path, PathBuf};
 
 use aes::cipher::{Array, BlockCipherDecrypt, KeyInit};
 
+use crate::config::clean_account_dir_name;
 use crate::decrypt::V2_MAGIC;
 
-/// 推导图片密钥用的 wxid：第二个下划线之前的部分；没有第二个下划线时为整个 wxid。
+/// 推导图片密钥用的 wxid，去掉首尾空白：微信分配的 id 的账号目录名（`wxid_` 开头）去掉目录后缀，
+/// 规则同 [`clean_account_dir_name`]；其他名称原样。
+///
+/// 裸 wxid 都不变：自己取名的微信号可以带下划线（`a_b_c`），不按下划线截断（#1669）。
+/// 自己取名的微信号的目录名（`lily_ab12`）也原样，去掉后缀的 id 由
+/// [`account_identities`](crate::image_keys::account_identities) 另外列出。
 pub fn clean_wxid(wxid: &str) -> String {
-    let Some(first) = wxid.find('_') else {
-        return wxid.to_string();
-    };
-    match wxid[first + 1..].find('_') {
-        Some(rel) => wxid[..first + 1 + rel].to_string(),
-        None => wxid.to_string(),
+    let wxid = wxid.trim();
+    if crate::config::starts_as_assigned(wxid) {
+        clean_account_dir_name(wxid)
+    } else {
+        wxid.to_string()
     }
 }
 
@@ -181,16 +186,39 @@ mod tests {
     use super::*;
     use aes::cipher::BlockCipherEncrypt;
 
+    /// 只有微信分配的 id 的账号目录名去掉后缀；自己取名的 id 和它的目录名原样，带几个下划线都一样（#1669）。
     #[test]
-    fn wxid_is_cut_at_the_second_underscore() {
-        assert_eq!(clean_wxid("wxid_abc123_e50d"), "wxid_abc123");
-        assert_eq!(clean_wxid("wxid_abc123"), "wxid_abc123");
-        assert_eq!(clean_wxid("plain"), "plain");
-        assert_eq!(
-            clean_wxid("name_1234"),
-            "name_1234",
-            "only wxid-style names with two underscores are cut"
-        );
+    fn only_an_assigned_wxid_loses_its_folder_suffix() {
+        for (name, wxid) in [
+            ("wxid_abc123_e50d", "wxid_abc123"),
+            ("wxid_abc123", "wxid_abc123"),
+            (" wxid_abc123_e50d ", "wxid_abc123"),
+            ("plain", "plain"),
+            ("name_1234", "name_1234"),
+            ("a_b_c", "a_b_c"),
+            ("a_b_c_ab12", "a_b_c_ab12"),
+            ("lily_1998_ab12", "lily_1998_ab12"),
+        ] {
+            assert_eq!(clean_wxid(name), wxid, "{name}");
+        }
+    }
+
+    proptest::proptest! {
+        #![proptest_config(crate::property_cases(256))]
+
+        /// 推导用的 wxid 不改动任何裸 wxid，所以 [`derive_image_keys`] 对裸 wxid 就是 md5(code + wxid)；
+        /// 微信分配的 id 的账号目录名去掉后缀就是 id。
+        #[test]
+        fn any_bare_wxid_is_derived_from_as_it_is(
+            assigned in "wxid_[a-z0-9]{2,14}",
+            named in "[a-v][a-z0-9_-]{0,19}",
+            suffix in "[0-9a-z]{4}",
+        ) {
+            for id in [&assigned, &named] {
+                proptest::prop_assert_eq!(&clean_wxid(id), id);
+            }
+            proptest::prop_assert_eq!(clean_wxid(&format!("{assigned}_{suffix}")), assigned);
+        }
     }
 
     #[test]
