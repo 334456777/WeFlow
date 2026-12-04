@@ -87,6 +87,9 @@ description: 在 WeFlow 仓库建 issue、写 issue 与 PR 的正文和评论、
   }'
   ```
 
+  - Windows 上 `jq -r` 输出的每行末尾带 `\r`：从它的输出取条目 id 拼进 mutation 之前先 `tr -d '\r'`，否则报 `Expected string or block string, but it was malformed`。
+  - 某一批偶尔返回 HTML 的错误页（`invalid character '<'`），这一批里的条目可能已经部分归档：失败的批等 30 秒左右重试，对已归档的条目再归档不报错；中断后等一会儿重新分页列出，按还没归档的重新分批，不照原来的 id 列表往下接。
+
 - 恢复用 `unarchiveProjectV2Item`，参数相同。对已归档的 issue 或 PR 再 `item-add` 也会恢复它，条目 id 和 Status 不变：只想查条目 id 或是否已归档时不用 `item-add`，查 issue 或 PR 的 `projectItems`（默认包含已归档的条目）：
 
   ```sh
