@@ -272,7 +272,7 @@ impl ServiceHub {
     pub(super) fn insight_scope(&self) -> String {
         let my = self.my_wxid_cleaned();
         if !my.trim().is_empty() {
-            return format!("wxid:{}", my.trim());
+            return ins::account_scope(&my);
         }
         let db = self.configured_db_path().unwrap_or_default();
         if !db.trim().is_empty() {

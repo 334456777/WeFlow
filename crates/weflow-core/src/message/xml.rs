@@ -6,6 +6,7 @@ use std::rc::Rc;
 
 use regex::Regex;
 
+use super::cdata::cdata_as_text_outside;
 use super::quote::QuoteInfo;
 use super::quote::QuotedDisplay;
 use super::quote::{format_quoted_reference_preview, quote_info_of, refer_fields, refermsg_xml};
@@ -199,11 +200,13 @@ fn normalized_may_contain(content: &str, word: &str) -> bool {
 
 /// 一条消息的 XML：几个函数都要从内容求出的几项（规范化后的文字、消息自己的部分、`<appmsg>` 类型、是否为系统消息、
 /// 引用）在第一次被问到时求出，之后共用。消息自己的各项都从它自己的 XML（[`own`](Self::own)）中读，
-/// 引用从规范化的内容 [`once`](Self::once) 中读。
+/// 引用从 CDATA 换成文字的内容（`markup`）中读。
 pub struct MsgXml<'a> {
     content: &'a str,
     once: std::cell::OnceCell<std::borrow::Cow<'a, str>>,
-    /// 消息自己的 XML；与 `once` 相同时为 `None`。
+    /// CDATA 换成文字的内容；与 `once` 相同时为 `None`。
+    markup: std::cell::OnceCell<Option<String>>,
+    /// 消息自己的 XML；与 `markup` 相同时为 `None`。
     own: std::cell::OnceCell<Option<String>>,
     /// 是否带自己的 `<sysmsg>`（[`has_sysmsg`]）。
     sysmsg: std::cell::OnceCell<bool>,
@@ -229,6 +232,7 @@ impl<'a> MsgXml<'a> {
         Self {
             content,
             once: Default::default(),
+            markup: Default::default(),
             own: Default::default(),
             sysmsg: Default::default(),
             app_type: Default::default(),
@@ -261,16 +265,30 @@ impl<'a> MsgXml<'a> {
         self.once.get_or_init(|| unescape_whole(self.content))
     }
 
-    /// 消息自己的 XML（[`own_xml`]）：消息的各项都从这里读，不会取到它带着的别的消息的（#1627）。
-    pub(crate) fn own(&self) -> &str {
+    /// 规范化的内容，CDATA 换成文字（[`cdata_as_text_outside`]），标题等文字里写着的元素就不会被找到（#1647）；
+    /// 它带着的别的消息（[`OTHER_MESSAGES`]）原样留下。
+    pub(super) fn markup(&self) -> &str {
         let once = self.once();
+        self.markup
+            .get_or_init(|| match cdata_as_text_outside(once, &OTHER_MESSAGES) {
+                std::borrow::Cow::Borrowed(_) => None,
+                std::borrow::Cow::Owned(markup) => Some(markup),
+            })
+            .as_deref()
+            .unwrap_or(once)
+    }
+
+    /// 消息自己的 XML（[`own_xml`]）：消息的各项都从这里读，不会取到它带着的别的消息的（#1627），
+    /// 也不会取到 CDATA 里写着的。
+    pub(crate) fn own(&self) -> &str {
+        let markup = self.markup();
         self.own
-            .get_or_init(|| match own_xml(once) {
+            .get_or_init(|| match own_xml(markup) {
                 std::borrow::Cow::Borrowed(_) => None,
                 std::borrow::Cow::Owned(own) => Some(own),
             })
             .as_deref()
-            .unwrap_or(once)
+            .unwrap_or(markup)
     }
 
     /// 消息自己的 `<appmsg><type>`（[`app_type_in`]）。
@@ -283,7 +301,7 @@ impl<'a> MsgXml<'a> {
     pub fn readable_system_once(&self, local_type: i64) -> bool {
         super::kind::is_system_type(local_type)
             || (!super::kind::is_listed_type(local_type)
-                && *self.sysmsg.get_or_init(|| has_sysmsg(self.once())))
+                && *self.sysmsg.get_or_init(|| has_sysmsg(self)))
     }
 
     /// 消息自己的 `<refermsg>` 块，不是聊天记录的条目里的；原文中没有 `refermsg` 这个词就没有
@@ -292,7 +310,7 @@ impl<'a> MsgXml<'a> {
         self.refer
             .get_or_init(|| {
                 if normalized_may_contain(self.content, "refermsg") {
-                    refermsg_xml(&without_records(self.once()))
+                    refermsg_xml(&without_records(self.markup()))
                 } else {
                     None
                 }
@@ -303,7 +321,7 @@ impl<'a> MsgXml<'a> {
     /// 消息自己是否有 `<refermsg>`，不看它完不完整；聊天记录的条目里的不算。
     pub(super) fn has_refer(&self) -> bool {
         let has = |xml: &str| xml.contains("<refermsg>");
-        has(self.once()) && has(&without_records(self.once()))
+        has(self.once()) && has(&without_records(self.markup()))
     }
 
     /// 内容中的引用：被引用的是谁、说了什么。
@@ -866,7 +884,10 @@ mod tests {
 
     /// XML 扫描函数所替代的正则，留作参考实现，扫描函数的结果必须与它们一致。
     mod regex_reference {
-        use super::super::{last_hex_token, normalize_app_message_content, own_xml, rx};
+        use super::super::{
+            cdata_as_text_outside, last_hex_token, normalize_app_message_content, own_xml, rx,
+            OTHER_MESSAGES,
+        };
         use crate::message::emoji::{normalize_md5, percent_decode};
 
         pub fn strip_sender_prefix(content: &str) -> String {
@@ -885,6 +906,7 @@ mod tests {
         pub fn is_readable_system_message(content: &str) -> bool {
             let normalized = normalize_app_message_content(content);
             let own = strip_sender_prefix(&normalized);
+            let own = cdata_as_text_outside(&own, &OTHER_MESSAGES);
             let own = own_xml(&own);
             let markup = rx(r"(?is)<!\[CDATA\[.*?\]\]>").replace_all(&own, "");
             rx(r"^\s*<").is_match(&own) && rx(r"(?i)<sysmsg\b").is_match(&markup)

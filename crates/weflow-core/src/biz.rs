@@ -6,6 +6,7 @@ use serde_json::{json, Value};
 
 use crate::chat_msg::text_message_text;
 use crate::contract::{BizArticle, BizMessage, PayRecord};
+use crate::message::cdata::cdata_as_text;
 use crate::message::xml::{extract_xml_value, xml_text};
 use weflow_native::msg_row::MsgRow;
 use weflow_native::session::Session;
@@ -75,6 +76,8 @@ fn parse_pay_xml(xml_str: &str, local_id: i64, create_time: Option<i64>) -> Opti
     if xml_str.is_empty() {
         return None;
     }
+    let xml = cdata_as_text(xml_str);
+    let xml_str = xml.as_ref();
     let title = xml_text(xml_str, "title");
     let description = xml_text(xml_str, "des");
     if title.is_empty() && description.is_empty() {
@@ -170,8 +173,10 @@ pub fn parse_biz_messages(messages: &[MsgRow]) -> Vec<BizMessage> {
             });
             continue;
         }
+        // 标题等写成 CDATA 的文字里写着的元素不算（#1647）
+        let content = cdata_as_text(content);
         // 取头条文章自己的字段，而不是后面列出的其他文章中的第一篇
-        let lead = without_section(content, "content_list");
+        let lead = without_section(&content, "content_list");
         let title = xml_text(&lead, "title");
         let des = xml_text(&lead, "des");
         let url = extract_xml_value(&lead, "url");
@@ -180,7 +185,7 @@ pub fn parse_biz_messages(messages: &[MsgRow]) -> Vec<BizMessage> {
         });
         // 取原文：各篇文章的字段要看到自己的 CDATA 标记
         let content_list =
-            parse_biz_content_list(crate::xml::tag_inner(content, "content_list").unwrap_or(""));
+            parse_biz_content_list(crate::xml::tag_inner(&content, "content_list").unwrap_or(""));
 
         result.push(BizMessage {
             local_id: msg.local_id,
@@ -427,6 +432,29 @@ mod tests {
             ("A & B", "C & D")
         );
         assert_eq!(record.method.as_deref(), Some("E & F"));
+        // CDATA 里写着的元素是文字（#1647）
+        let news = [row(
+            8,
+            1_700_000_001,
+            49,
+            "<msg><appmsg><title><![CDATA[怎样写 <url> 和 </title> <cover>c</cover>]]></title><des>d</des><content_list>\
+             <item><title><![CDATA[<item><summary>s</summary></item>]]></title><url><![CDATA[http://a/?b=1&c=2]]></url>\
+             </item></content_list></appmsg></msg>",
+        )];
+        let push = parse_biz_messages(&news).remove(0);
+        assert_eq!(push.title, "怎样写 <url> 和 </title> <cover>c</cover>");
+        assert_eq!((push.url.as_str(), push.cover.as_str()), ("", ""));
+        let article = &push.content_list[0];
+        assert_eq!(push.content_list.len(), 1, "{:?}", push.content_list);
+        assert_eq!(article.title, "<item><summary>s</summary></item>");
+        assert_eq!(
+            (article.summary.as_str(), article.url.as_str()),
+            ("", "http://a/?b=1&c=2")
+        );
+        let paid =
+            "<msg><title><![CDATA[<display_name>N</display_name>]]></title><des>d</des></msg>";
+        let record = parse_pay_xml(paid, 0, None).unwrap();
+        assert_ne!(record.merchant_name, "N");
         let cdata = "<msg><des><![CDATA[A &amp; B]]></des></msg>";
         assert_eq!(
             parse_pay_xml(cdata, 0, None).unwrap().description,

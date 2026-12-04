@@ -6,10 +6,14 @@ use std::path::{Path, PathBuf};
 
 use walkdir::WalkDir;
 
+use weflow_native::db::names_account;
+
 use super::chat::HINT_FILE_PREFIX;
 use super::*;
+use crate::config::is_account_dir;
 use crate::contract::CachePart;
-use crate::owner::Owner;
+use crate::image::session_folder;
+use crate::owner::{same_wxid, Owner};
 
 /// `path` 下文件的总字节数和个数（`path` 是文件时就是它自己）；不存在时为 0。
 pub fn disk_usage(path: &Path) -> (u64, u64) {
@@ -23,8 +27,8 @@ pub fn disk_usage(path: &Path) -> (u64, u64) {
 }
 
 /// 名为 `name` 的文件或文件夹是不是以账号 `owner` 命名的，不区分大小写。会按它删除文件，所以宁可认不出自己的，
-/// 也不把别的账号的认成自己的（#1589）。微信 ID 由 ASCII 字母、数字、`_` 和 `-` 组成，`_` 和 `-` 是不是 ID
-/// 的一部分要看是哪种 ID：
+/// 也不把别的账号的认成自己的（#1589）：自己取名的 ID 只与 `owner` 的裸 wxid 和名称比较，不像 [`Owner::is`]
+/// 那样再从名称去掉后缀。微信 ID 由 ASCII 字母、数字、`_` 和 `-` 组成，`_` 和 `-` 是不是 ID 的一部分要看是哪种 ID：
 ///
 /// - 微信分配的 ID（[`is_assigned`]）中没有别的 `_` 和 `-`，别人自定义的微信号里也不会有它，所以它们是 ID 的边界：
 ///   `wxid_abc`、`wxid_abc_1a2b`、`wxid_abc-moments.json` 和 `group_my_message_counts_wxid_abc.json` 是账号
@@ -38,7 +42,14 @@ fn is_named_after(name: &str, owner: &Owner) -> bool {
         return contains_word(&name, &owner.wxid().to_lowercase());
     }
     name.split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-')))
-        .any(|word| owner.is(word.strip_prefix(HINT_FILE_PREFIX).unwrap_or(word)))
+        .map(|word| word.strip_prefix(HINT_FILE_PREFIX).unwrap_or(word))
+        .any(|word| same_wxid(word, owner.wxid()) || same_wxid(word, owner.name()))
+}
+
+/// `Images/` 下名为 `name` 的文件夹是否可能以会话命名（[`session_folder`]）：会话的 ID 是裸 wxid，或者带 `@`
+/// （群、企业微信的联系人），不会是账号目录名。以账号的裸 wxid 命名的，可能是别的账号与它聊天的图片（#1657）。
+fn may_be_session_folder(name: &str, owner: &Owner) -> bool {
+    name.contains('@') || same_wxid(name, &session_folder(Some(owner.wxid())))
 }
 
 /// `wxid` 是否是微信分配的 ID：`wxid_` 后面只有字母和数字。
@@ -100,6 +111,37 @@ fn matched_entries(root: &Path, owner: &Owner) -> Vec<PathBuf> {
 }
 
 impl ServiceHub {
+    /// 清理时按它的 id 和名称认文件的账号：[`Self::owner`]，分不清配置的名字是 id 还是账号目录名时只有这个名字。
+    ///
+    /// 自己取名的 id 可以形似目录名。没有账号目录说明配置的 `lily_1998` 是哪一种时，账号可能就是 `lily_1998`，
+    /// `lily` 是另一个账号，它的见解记录删掉后不能重新生成（#1657）。
+    fn owner_of_files(&self) -> Owner {
+        let owner = self.owner();
+        let configured = self.configured_wxid().unwrap_or_default();
+        let sure = same_wxid(owner.wxid(), &configured)
+            || is_assigned(owner.wxid())
+            || self.is_id_of_folder_name(owner.wxid(), &configured);
+        if sure {
+            owner
+        } else {
+            Owner::from(configured.as_str())
+        }
+    }
+
+    /// 是否有账号目录说明，配置的名字 `configured` 去掉后缀得到的 `id` 就是账号的 id：目录以 `configured` 命名；
+    /// 或者以 `id` 命名，配置的密钥打得开它，是这个账号改过名的目录。
+    fn is_id_of_folder_name(&self, id: &str, configured: &str) -> bool {
+        let Some(db_path) = self.configured_db_path().filter(|p| !p.trim().is_empty()) else {
+            return false;
+        };
+        let dir = self.profile_account_dir(&db_path, configured);
+        let Some(name) = dir.file_name().map(|name| name.to_string_lossy()) else {
+            return false;
+        };
+        is_account_dir(&dir)
+            && (same_wxid(&name, configured) || (names_account(&name, id) && self.key_opens(&dir)))
+    }
+
     /// 存放 `part` 的文件和文件夹，存在与否都列出；不用的程序、运行中的服务没有显示的 WebUI 版本只列出存在的。
     pub fn cache_part_paths(&self, part: CachePart) -> Vec<PathBuf> {
         let base = self.cache_base();
@@ -213,7 +255,8 @@ impl ServiceHub {
     ///
     /// 包括 WeFlow 为当前账号保存的缓存（图片、语音、表情、朋友圈、统计、群提示、密钥指纹），
     /// 账号的见解记录（以及记录文件读不出时另存的副本），和 `export_dirs` 中以账号命名的条目。
-    /// 缓存的语音文件以会话命名，分不清是哪个账号的，不在其中。
+    /// 缓存的语音文件和图片的文件夹以会话命名，分不清是哪个账号的，不在其中；分不清配置的名字是 id 还是账号目录名时，
+    /// 只有以这个名字命名的（`Self::owner_of_files`）。
     ///
     /// WeFlow 7.0.0 及更早版本写的、含所有账号见解记录的文件先拆分成各账号的文件（不改动任何记录），
     /// 列出的就是这个账号自己的文件。
@@ -222,7 +265,7 @@ impl ServiceHub {
     ///
     /// 没有设置 wxid 时返回配置错误。
     pub fn account_data_paths(&self, export_dirs: &[PathBuf]) -> AppResult<Vec<PathBuf>> {
-        let owner = self.owner();
+        let owner = self.owner_of_files();
         if owner.wxid().is_empty() {
             return Err(AppError::config(
                 "no current account configured: wxid is not set, so there is nothing to clear",
@@ -235,34 +278,34 @@ impl ServiceHub {
             }
         };
         let base = self.cache_base();
-        let roots = [
-            base.clone(),
-            base.join("Images"),
-            base.join("Voices"),
-            base.join("Emojis"),
-        ];
-        for root in &roots {
+        let (images, voices) = (self.image_cache_root(), self.voice_cache_dir());
+        for root in [&base, &voices, &base.join("Emojis")] {
             add(root.join(owner.wxid()));
-        }
-        let voices = self.voice_cache_dir();
-        for root in &roots {
             matched_entries(root, &owner)
                 .into_iter()
                 // 缓存的语音文件以会话命名：以账号的 ID 开头的可能是别的账号与它聊天的（#1652）
                 .filter(|path| *root != voices || path.is_dir())
                 .for_each(&mut add);
         }
+        matched_entries(&images, &owner)
+            .into_iter()
+            .filter(|path| {
+                path.file_name()
+                    .is_some_and(|name| !may_be_session_folder(&name.to_string_lossy(), &owner))
+            })
+            .for_each(&mut add);
         // 统计和密钥指纹的文件不分账号，删掉不会丢别的账号的东西：前者没有代码读写，后者没有时只是再校验一次密钥
         add(base.join("analytics_cache.json"));
         // `cache_path` 指向别的目录时，主目录的缓存里还有群提示（#1013）
-        if let Some(path) = self.legacy_hint_path() {
+        if let Some(path) = self.legacy_hint_path(owner.wxid()) {
             add(path);
         }
         // 校验通过的密钥的指纹（档案里的密钥随账号设置一起清除）
         add(self.ctx.cache_dir().join("verified-keys"));
         let home = &self.ctx.home_dir;
         crate::insight::split_legacy_records(home);
-        let records = crate::insight::records_file(home, &self.insight_scope());
+        let scope = crate::insight::account_scope(owner.wxid());
+        let records = crate::insight::records_file(home, &scope);
         let set_aside = crate::insight::set_aside_records_files(&records);
         add(records);
         set_aside.into_iter().for_each(&mut add);
@@ -393,6 +436,36 @@ mod tests {
         }
         assert!(!is_named_after("wxid_abc", &Owner::default()));
         assert!(!is_named_after("", &Owner::default()));
+        // 分不清是 id 还是目录名的名字：去掉后缀的可能是另一个账号的（#1657）
+        for (unsure, stripped) in [("lily_1998", "lily"), ("lily_a-b1", "lily")] {
+            let owner = Owner::from(unsure);
+            assert!(is_named_after(&format!("{unsure}.json"), &owner));
+            for name in [stripped, "lily.json", "group_my_message_counts_lily.json"] {
+                assert!(!is_named_after(name, &owner), "{name} of {unsure}");
+            }
+        }
+    }
+
+    /// `Images/` 的文件夹以会话命名，会话的 ID 是裸 wxid 或者带 `@`；账号目录名不会是会话的（#1657）。
+    #[test]
+    fn a_folder_of_images_named_after_the_account_s_id_may_be_a_conversation_s() {
+        let may_be = |name: &str, folder: &str| may_be_session_folder(name, &owner(folder));
+        for (name, folder) in [
+            ("wxid_abc", "wxid_abc_1a2b"),
+            ("WXID_ABC", "wxid_abc_1a2b"),
+            ("lily", "lily_ab12"),
+            ("lily@openim", "lily_ab12"),
+            ("123@chatroom", "lily_ab12"),
+        ] {
+            assert!(may_be(name, folder), "{name} of {folder}");
+        }
+        for (name, folder) in [
+            ("wxid_abc_1a2b", "wxid_abc_1a2b"),
+            ("lily_ab12", "lily_ab12"),
+            ("图片 lily", "lily_ab12"),
+        ] {
+            assert!(!may_be(name, folder), "{name} of {folder}");
+        }
     }
 
     /// 裸 wxid：微信分配的，或者自己取名的，后者可以以 `_` 加 4 个字符结尾、含有 `-`。
@@ -428,6 +501,17 @@ mod tests {
             ];
             for name in names_of(&own, &own_folder) {
                 proptest::prop_assert!(is_named_after(&name, &me), "{} of {}", name, own_folder);
+            }
+            // 分不清是 id 还是目录名时只有这个名字，去掉后缀的 id 是另一个账号的
+            let unsure = Owner::from(own.as_str());
+            proptest::prop_assert!(is_named_after(&own, &unsure), "{}", own);
+            let stripped = own.rsplit_once('_').map_or("", |(head, _)| head);
+            if !stripped.is_empty() && stripped != "wxid" {
+                for name in names_of(stripped, &format!("{stripped}_{like}")) {
+                    if !name.eq_ignore_ascii_case(&own) && name != format!("{own}.zip") {
+                        proptest::prop_assert!(!is_named_after(&name, &unsure), "{} of {}", name, own);
+                    }
+                }
             }
             // 一个账号的目录名恰好是另一个账号的 ID 或目录名时，只看名字分不清
             let mut others = vec![(other, other_folder)];

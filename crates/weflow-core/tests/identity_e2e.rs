@@ -506,7 +506,7 @@ fn clearing_an_account_keeps_the_files_of_ids_like_it() {
             let files_of = |id: &str| {
                 let folder = format!("{id}_ab12");
                 vec![
-                    cache.join(format!("Images/{id}/a.jpg")),
+                    cache.join(format!("Images/{folder}/a.jpg")),
                     cache.join(format!("Voices/{folder}/v.wav")),
                     cache.join(format!("Emojis/{}/e.gif", id.to_uppercase())),
                     cache.join(format!("{id}.json")),
@@ -527,8 +527,11 @@ fn clearing_an_account_keeps_the_files_of_ids_like_it() {
                 ]
             };
             let mine = files_of(account.own);
-            let mut others: Vec<PathBuf> = Vec::new();
+            // 图片的文件夹以会话命名：以账号的 id 命名的可能是别的账号与它聊天的（#1657）
+            let session = |id: &str| cache.join(format!("Images/{id}/2026-01/a.jpg"));
+            let mut others: Vec<PathBuf> = vec![session(account.own)];
             for id in account.friends {
+                others.push(session(id));
                 others.extend(files_of(id));
                 others.extend(also_of(id));
             }
@@ -547,5 +550,115 @@ fn clearing_an_account_keeps_the_files_of_ids_like_it() {
                 assert!(path.exists(), "{case}: {} is gone", path.display());
             }
         });
+    }
+}
+
+/// 配置的名字是自己取名的 id 还是账号目录名，没有账号目录能说明时分不清，清除账号时只删以这个名字命名的：
+/// 去掉后缀的名字可能是另一个账号的，它的见解记录不能重新生成（#1657）。
+/// 账号目录以配置的名字命名，或者配置的密钥打得开去掉后缀的 id 的目录时，去掉后缀的就是账号的 id，照样删除。
+#[test]
+fn clearing_an_account_takes_its_stripped_name_only_when_a_folder_tells_it_is_its_id() {
+    const CONFIGURED: &str = "lily_1998";
+    const STRIPPED: &str = "lily";
+    // （数据目录里的账号目录，`db_path` 是不是它自己，配置的密钥打不打得开它，去掉后缀的是不是账号的 id）
+    let cases = [
+        (None, false, true, false),
+        (Some("lily_ab12"), false, false, false),
+        (Some("lily_ab12"), false, true, true),
+        (Some("lily"), false, false, false),
+        (Some("lily"), false, true, true),
+        (Some("lily_1998"), false, true, true),
+        (Some("LILY_1998"), false, false, true),
+        (Some("lily_1998_ab12"), false, true, false),
+        (Some("renamed"), true, true, false),
+        (Some("lily_1998"), true, true, true),
+        (Some("lily_2000"), false, true, true),
+        (Some("lily_1998_ab12"), true, true, false),
+    ];
+    for (folder, is_db_path, opens, both) in cases {
+        let case = format!("{folder:?}, db_path itself: {is_db_path}, opened: {opens}");
+        let root = common::temp_dir("identity-unsure");
+        let data = root.join("data");
+        let account = folder.map(|folder| {
+            let f = Fixture::new(&data, folder);
+            f.session_db(&[]);
+            f
+        });
+        let cache = root.join("cache");
+        let key = match &account {
+            Some(f) if opens => f.key_hex(),
+            _ => "11".repeat(32),
+        };
+        let hub = common::hub_for_account(&root, &data, &key, CONFIGURED, |profile| {
+            profile.cache_path = Some(cache.to_string_lossy().into_owned());
+            if let Some(f) = account.as_ref().filter(|_| is_db_path) {
+                profile.db_path = Some(f.account_dir.to_string_lossy().into_owned());
+            }
+        });
+        let exports = root.join("exports");
+        let home = hub.context().home_dir.clone();
+        // 按名字认的，以及名字只会是账号的 id 的
+        let named_after = |name: &str| {
+            [
+                cache.join(format!("{name}.json")),
+                cache.join(format!("Voices/{name}/v.wav")),
+                cache.join(format!("Emojis/{name}/e.gif")),
+                cache.join(format!("group_my_message_counts_{name}.json")),
+                exports.join(format!("{name}.html")),
+                exports.join(format!("聊天记录 {name}/index.html")),
+            ]
+        };
+        let of_id = |id: &str| {
+            [
+                home.join(format!("cache/group_my_message_counts_{id}.json")),
+                home.join(format!("insights/{id}.json")),
+                home.join(format!("insights/{id}.json.corrupt-20260101-000000-000")),
+            ]
+        };
+        let (id, other_id) = if both {
+            (STRIPPED, CONFIGURED)
+        } else {
+            (CONFIGURED, STRIPPED)
+        };
+        let mut mine: Vec<PathBuf> = named_after(id).into_iter().chain(of_id(id)).collect();
+        let mut others: Vec<PathBuf> = of_id(other_id).into();
+        if both {
+            mine.extend(named_after(CONFIGURED));
+        } else {
+            others.extend(named_after(STRIPPED));
+        }
+        for id in ["lily_2000", "lily_1998_2000", "lilyan"] {
+            others.extend(named_after(id));
+            others.extend(of_id(id));
+        }
+        // 图片的文件夹以会话命名
+        for id in [CONFIGURED, STRIPPED] {
+            let session = format!("Images/{id}/2026-01/a.jpg");
+            let is_folder_name = both && id == CONFIGURED;
+            let of_account = if is_folder_name {
+                &mut mine
+            } else {
+                &mut others
+            };
+            of_account.push(cache.join(session));
+        }
+        for path in mine.iter().chain(&others) {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "x").unwrap();
+        }
+        let shown = hub
+            .account_data_paths(std::slice::from_ref(&exports))
+            .unwrap();
+        let cleared = hub
+            .clear_current_account_data(std::slice::from_ref(&exports))
+            .unwrap();
+        assert_eq!(cleared.removed_paths.len(), shown.len(), "{case}");
+        assert!(cleared.warnings.is_empty(), "{case}: {cleared:?}");
+        for path in &mine {
+            assert!(!path.exists(), "{case}: {} stays", path.display());
+        }
+        for path in &others {
+            assert!(path.exists(), "{case}: {} is gone", path.display());
+        }
     }
 }

@@ -163,7 +163,7 @@ fn suffix_search_order(primary: &str, prefer_hd: bool) -> Vec<&str> {
 }
 
 /// 会话在缓存中的文件夹名（见 [`sanitize_file_name`]）；没有会话或名称什么都不剩时为 `unknown`。
-fn session_folder(session_id: Option<&str>) -> String {
+pub(crate) fn session_folder(session_id: Option<&str>) -> String {
     const UNKNOWN: &str = "unknown";
     sanitize_file_name(session_id.unwrap_or(UNKNOWN), UNKNOWN)
 }

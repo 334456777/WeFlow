@@ -532,8 +532,175 @@ fn quoted() -> impl Strategy<Value = String> {
         })
 }
 
+/// 给人读的文字所在的元素：里面写着什么都只是文字。
+const TEXT_TAGS: &[&str] = &[
+    "title",
+    "des",
+    "appname",
+    "sourcename",
+    "songname",
+    "filename",
+    "feedesc",
+    "pay_memo",
+    "wishmessage",
+    "textannouncement",
+];
+
+/// 文字里写着的像 XML 的片段，没有 `&`：各处读的元素、别的消息、决定种类的元素，以及各处的开始和结束标签。
+fn markup_in_text() -> impl Strategy<Value = String> {
+    let mut pieces: Vec<String> = TAGS.iter().map(|tag| element(tag, "other")).collect();
+    pieces.extend(
+        [
+            "<type>2000</type>",
+            "<type>62</type>",
+            "<finderFeed><nickname>other</nickname><desc>other-feed</desc></finderFeed>",
+            "<location x=\"8.8\" y=\"9.9\" label=\"other-place\" poiname=\"other-poi\"/>",
+            "<appmsg appid=\"\">",
+            "</appmsg>",
+            "</msg>",
+            "</title>",
+            "</des>",
+            "<title>",
+            "<refermsg>",
+            "</refermsg>",
+            "<recorditem>",
+            "</recorditem>",
+            "<patmsg>",
+            "<sysmsg type=\"x\">",
+            "<img md5=\"2a\"/>",
+            "<emoji cdnurl=\"https://other.example/e\"/>",
+            "怎样写 ",
+            "a < b",
+            "]]",
+        ]
+        .map(String::from),
+    );
+    pieces.push(refer("other"));
+    pieces.push(record_item(Kept::Raw, true));
+    prop::collection::vec(prop::sample::select(pieces), 1..4).prop_map(|p| p.concat())
+}
+
+/// 标题和描述的 CDATA 里写着的元素都是文字，消息自己没有的项不从那里取（#1647）。
+#[test]
+fn a_message_takes_nothing_from_what_its_cdata_says() {
+    let message = |ty: &str, title: &str| {
+        format!(
+            "<msg><appmsg appid=\"\"><title><![CDATA[{title}]]></title><type>{ty}</type>\
+             </appmsg></msg>"
+        )
+    };
+    let said = "怎样写 <url>http://x.example/a</url>";
+    let link = fields(49, &message("5", said));
+    assert_eq!(link["chat.linkTitle"], format!("{said:?}"));
+    assert!(!link.contains_key("chat.linkUrl"), "{link:#?}");
+    assert!(!link.contains_key("meta.linkUrl"), "{link:#?}");
+    assert_eq!(link["card"], "");
+    for (ty, said, kind) in [
+        ("999", "<finderFeed>", "card"),
+        ("5", "<label>西湖</label>", "link"),
+        ("5", "<sourcename>N</sourcename>", "link"),
+        ("999", "<musicurl>http://m.example</musicurl>", "card"),
+        ("5", "<refermsg><content>x</content></refermsg>", "link"),
+        ("", "<type>2000</type>", "card"),
+    ] {
+        let ty_xml = message(ty, said).replace("<type></type>", "");
+        let got = fields(49, &ty_xml);
+        assert_eq!(got["kind"], format!("Some({kind:?})"), "{ty_xml}");
+        assert_eq!(got["chat.appMsgKind"], format!("{kind:?}"), "{ty_xml}");
+    }
+    // 写着别的消息的标签时，后面真正的别的消息和各项照读
+    let said = "<sysmsg><refermsg><recorditem>";
+    let reply = format!(
+        "<msg><appmsg appid=\"\"><title><![CDATA[{said}]]></title><type>57</type>{}</appmsg></msg>",
+        refer("hi")
+    );
+    for local_type in [49, QUOTE] {
+        let got = fields(local_type, &reply);
+        assert_eq!(got["kind"], "Some(\"quote\")", "{local_type}");
+        assert_eq!(got["type"], "引用消息 25", "{local_type}");
+        assert_eq!(
+            got["text"],
+            format!("{said}[引用 B：[图片]]"),
+            "{local_type}"
+        );
+        assert_eq!(got["reply"], said, "{local_type}");
+        assert_eq!(got["chat.quotedContent"], "\"[图片]\"", "{local_type}");
+    }
+    let record = format!(
+        "<msg><appmsg appid=\"\"><title><![CDATA[<nickname>N</nickname>{said}]]></title><type>19</type>{}\
+         </appmsg></msg>",
+        record_item(Kept::Cdata, false)
+    );
+    let text = parse_message_content(&record, 49, None, None, None).unwrap();
+    assert_eq!(
+        text,
+        format!("[转发的聊天记录]<nickname>N</nickname>{said}\nhi")
+    );
+    // 被引用者的名字里写着的也是文字
+    let named = "<msg><appmsg><title>好</title><type>57</type><refermsg><type>3</type><displayname>\
+                 <![CDATA[<svrid>8</svrid><content>x</content>]]></displayname><svrid>7</svrid></refermsg></appmsg></msg>";
+    let got = fields(49, named);
+    assert_eq!(got["meta.quotedSvrid"], "\"7\"", "{got:#?}");
+    assert_eq!(
+        got["chat.quotedSender"],
+        "\"<svrid>8</svrid><content>x</content>\""
+    );
+    // 元素自己写成 CDATA 的内容照取
+    let own ="<msg><appmsg appid=\"\"><title><![CDATA[A & <b>]]></title><type><![CDATA[5]]></type>\
+               <url><![CDATA[http://own.example/?a=1&b=2]]></url><appname><![CDATA[App <1>]]></appname></appmsg></msg>";
+    let own = fields(49, own);
+    assert_eq!(own["chat.linkTitle"], "\"A & <b>\"");
+    assert_eq!(own["chat.linkUrl"], "\"http://own.example/?a=1&b=2\"");
+    assert_eq!(own["chat.appMsgAppName"], "\"App <1>\"");
+    assert_eq!(own["kind"], "Some(\"link\")");
+}
+
 proptest! {
     #![proptest_config(crate::property_cases(192))]
+
+    /// 任意一条 app 消息，它的文字里写着什么元素都只是文字：写成 CDATA 与写成实体时，读出的各字段相同（#1647）。
+    #[test]
+    fn any_app_message_reads_its_cdata_as_text(
+        (ty, elements) in app_parts(),
+        texts in prop::collection::vec((prop::sample::select(TEXT_TAGS), markup_in_text()), 1..3),
+        own_refer in prop::bool::ANY,
+        stored in prop::sample::select(&[49_i64, 0, QUOTE][..]),
+        first in prop::bool::ANY,
+    ) {
+        let local_type = match (stored, ty) {
+            (0, Some(ty)) => (ty << 32) | 49,
+            (0, None) => 49,
+            (kept, _) => kept,
+        };
+        // 拍一拍先解码整条内容的实体
+        prop_assume!(local_type != PAT);
+        let ty = ty.map_or(String::new(), |ty| format!("<type>{ty}</type>"));
+        let message = |form: Form| {
+            let texts: String = texts
+                .iter()
+                .map(|(tag, said)| format!("<{tag}>{}</{tag}>", form.write(said)))
+                .collect();
+            let refer = if own_refer { refer("hi") } else { String::new() };
+            let parts = elements.concat();
+            let parts = if first {
+                format!("{texts}{ty}{parts}{refer}")
+            } else {
+                format!("{refer}{ty}{parts}{texts}")
+            };
+            format!("<msg><appmsg appid=\"\" sdkver=\"0\">{parts}</appmsg></msg>")
+        };
+        let mut want = fields(local_type, &message(Form::Named));
+        let mut got = fields(local_type, &message(Form::Cdata));
+        if local_type == QUOTE {
+            // 聊天窗口的这一项由数据库层按 `</title>` 截取，没有区分 CDATA
+            for name in ["chat.parsedContent", "summary", "native reply"] {
+                want.remove(name);
+                got.remove(name);
+            }
+        }
+        let differences = differences(&want, &got);
+        prop_assert!(differences.is_empty(), "{:#?}\n{}", differences, message(Form::Cdata));
+    }
 
     /// 任意一条 app 消息，不论怎样存、整条有没有转义，引用任意一条消息之后，它自己的各字段都不变；
     /// `<refermsg>` 写在哪里都一样（#1627）。

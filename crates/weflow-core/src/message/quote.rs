@@ -2,6 +2,7 @@
 
 use std::borrow::Cow;
 
+use super::cdata::cdata_as_text_outside;
 use super::kind::{is_listed_type, is_system_type};
 use super::system::{parse_voip_message, system_message_text};
 use super::xml::{
@@ -34,7 +35,7 @@ impl QuoteInfo {
 }
 
 /// 从规范化后的内容中取出引用的 `<refermsg>` 块，其中的值是原文：被引用的内容（`<content>`）和 `<msgsource>`
-/// 转义过的仍是转义的。
+/// 转义过的仍是转义的。其余的项（如被引用者的名字）写成 CDATA 时换成转义过的文字，里面写着的元素不算（#1647）。
 pub(crate) fn refermsg_xml(normalized: &str) -> Option<String> {
     let start = memchr::memmem::find(normalized.as_bytes(), b"<refermsg>")?;
     // 被引用的消息本身也带引用时（如带引用的图片），没有转义的内容里还有一个 <refermsg>：
@@ -43,7 +44,8 @@ pub(crate) fn refermsg_xml(normalized: &str) -> Option<String> {
     if end < start {
         return None;
     }
-    Some(normalized[start..end + "</refermsg>".len()].to_string())
+    let refer = &normalized[start..end + "</refermsg>".len()];
+    Some(cdata_as_text_outside(refer, &["content", "msgsource"]).into_owned())
 }
 
 /// `<refermsg>` 块除了被引用的内容（`<content>`）的部分：内容没有转义时是被引用消息的 XML，它也可能是回复，
