@@ -151,6 +151,13 @@ pub(crate) fn is_one_of(path: &Path, files: &[PathBuf]) -> bool {
 /// 用 `fs::rename` 替换已有的文件。在 Windows 上，其他进程（读取的一方、杀毒扫描）打开着旧文件或刚写好的新文件时，
 /// 替换会短暂地失败，所以在那里短时间内重试。
 fn rename_replacing(from: &Path, to: &Path) -> std::io::Result<()> {
+    rename_waiting(from, to, || {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    })
+}
+
+/// [`rename_replacing`]，每次重试之前由 `wait` 等待。
+fn rename_waiting(from: &Path, to: &Path, mut wait: impl FnMut()) -> std::io::Result<()> {
     /// `ERROR_SHARING_VIOLATION`：新文件正被别人打开着；旧文件被打开着时是拒绝访问。
     const SHARING_VIOLATION: i32 = 32;
     let in_use = |err: &std::io::Error| {
@@ -163,7 +170,7 @@ fn rename_replacing(from: &Path, to: &Path) -> std::io::Result<()> {
             Ok(()) => return Ok(()),
             Err(err) if cfg!(windows) && in_use(&err) && attempts < 20 => {
                 attempts += 1;
-                std::thread::sleep(std::time::Duration::from_millis(10));
+                wait();
             }
             Err(err) => return Err(err),
         }
@@ -380,12 +387,16 @@ mod tests {
             .share_mode(1)
             .open(&from)
             .unwrap();
-        let closing = std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(50));
-            drop(held);
-        });
-        super::rename_replacing(&from, &to).unwrap();
-        closing.join().unwrap();
+        // 在第一次重试之前关掉：关掉的时机由重试决定，不随机器的快慢变化
+        let mut held = Some(held);
+        let mut waits = 0;
+        super::rename_waiting(&from, &to, || {
+            waits += 1;
+            drop(held.take());
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        })
+        .unwrap();
+        assert!(waits >= 1, "the first attempt found it open");
         assert_eq!(std::fs::read(&to).unwrap(), b"newer");
     }
 }
