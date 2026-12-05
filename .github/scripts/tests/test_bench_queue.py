@@ -328,14 +328,14 @@ class Backfill(History):
             **extra,
         }}}}
 
-    def test_a_new_environment_after_another_shares_its_anchor_and_measures_what_came_after_it(self):
+    def test_a_new_environment_after_another_measures_what_came_after_it(self):
         index = self.previous()
         with answering(self.routes):
             items = bench_queue.backfill_requests(index, "new", queued={9})
         before = self.repo.sha(f"{self.merged[5]}^")
         self.assertEqual(items, [
-            # 上一个环境的锚点排在最前；v2.0.1 在它最后测量的 v2.0.0 之后
-            {"commits": "v1.1.0,v1.0.0,v2.0.0,v2.0.1,v2.1.0"},
+            # 最新的正式版排在最前，成为新环境的锚点，不沿用上一个环境的 v1.1.0；v2.0.1 在它最后测量的 v2.0.0 之后
+            {"commits": "v2.1.0,v1.0.0,v1.1.0,v2.0.0,v2.0.1"},
             {"commits": "v1.0.0,v1.1.0", "release_tag": "v1.1.0"},
             {"commits": "v2.0.0,v2.0.1", "release_tag": "v2.0.1"},
             {"commits": "v2.0.1,v2.1.0", "release_tag": "v2.1.0"},
@@ -344,13 +344,6 @@ class Backfill(History):
             # v2.0.0 之后合并的 PR：#8 与 #7 同一个合并提交，#9 已在队列里，#10 不在默认分支上
             *self.prs(7, 12),
         ])
-
-    def test_an_anchor_that_is_no_release_leaves_the_newest_release_first(self):
-        index = self.previous()
-        index["envs"]["old"]["anchor"] = self.merged[5]
-        with answering(self.routes):
-            items = bench_queue.backfill_requests(index, "new")
-        self.assertEqual(items[0], {"commits": "v2.1.0,v1.0.0,v1.1.0,v2.0.0,v2.0.1"})
 
     def test_only_the_five_newest_prs_held_by_the_previous_environment_are_measured_again(self):
         held = {f"{n:040x}": kept("2026-06-01T00:00:00Z", f"#{n}前") for n in range(40, 46)}
