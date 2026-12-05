@@ -279,7 +279,8 @@ impl<'a> MsgXml<'a> {
                     )
                 });
                 Some(QuotedDisplay {
-                    reply_text: strip_sender_prefix(&xml_text(self.own(), "title")),
+                    // 标题在消息的 XML 里，不是群消息开头的发送者行：第一行即使像 `PS:` 也保留（#656）
+                    reply_text: xml_text(self.own(), "title"),
                     quoted_sender: info.sender.clone(),
                     quoted_preview,
                 })

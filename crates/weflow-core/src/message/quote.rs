@@ -484,6 +484,20 @@ mod tests {
         }
     }
 
+    /// 回复自己的标题是消息的文字，第一行像发送者行（如 `PS:`）时也保留（#656）。
+    #[test]
+    fn a_reply_title_keeps_its_first_line() {
+        let xml = "<msg><appmsg><title>PS:\nsee you</title><type>57</type><refermsg><type>1</type>\
+                   <displayname>Bob</displayname><content>hi there</content><svrid>123</svrid></refermsg></appmsg></msg>";
+        let d = MsgXml::new(xml).quoted_display().cloned().unwrap();
+        assert_eq!(d.reply_text, "PS:\nsee you");
+        assert_eq!(
+            parse_message_content(xml, 244_813_135_921, None, None, None),
+            Some("PS:\nsee you[引用 Bob：hi there]".into())
+        );
+        assert_eq!(weflow_native::quote::reply_text(xml), "PS:\nsee you");
+    }
+
     #[test]
     fn quoted_reply_text() {
         let xml = "<msg><appmsg><title>ok</title><type>57</type><refermsg><type>1</type><displayname>Bob</displayname><content>hi there</content><svrid>123</svrid></refermsg></appmsg></msg>";

@@ -264,11 +264,16 @@ pub(crate) fn pat_text(content: &str) -> String {
     if let Some(sentence) = pat_sentence(&own) {
         return sentence;
     }
-    cleaned_pat(&clean_utf16(&element_text(&own)))
+    // 没有标题也没有「拍了拍」那一句的 XML 不当作文字写出
+    let body = &own[sender_prefix_len(&own)..];
+    if is_xml(body) {
+        return "拍一拍".into();
+    }
+    cleaned_pat(&clean_utf16(&element_text(body)))
 }
 
-/// 既没有标题也没有「拍了拍」那一句的拍一拍：去掉 wxid、微信附在后面的字符和长数字后的文字 `said`；
-/// 剩下的不到两个字，或者是带 XML 声明的 XML 时为「拍一拍」。
+/// 既没有标题也没有「拍了拍」那一句的拍一拍文字：去掉 wxid、微信附在后面的字符和长数字后的文字 `said`；
+/// 剩下的不到两个字时为「拍一拍」。
 fn cleaned_pat(said: &str) -> String {
     let mut cleaned = rx(r"wxid_[a-zA-Z0-9_-]+").replace_all(said, "").to_string();
     // 微信附在后面的那串字符以老挝文字符开头，夹着 i、h、t（如 `ງ໐໐໓ ຖiງht`）：
@@ -279,7 +284,7 @@ fn cleaned_pat(said: &str) -> String {
     cleaned = rx(r"\d{6,}").replace_all(&cleaned, "").to_string();
     cleaned = rx(r"\s+").replace_all(&cleaned, " ").trim().to_string();
     cleaned = clean_utf16(&cleaned);
-    if cleaned.chars().count() > 1 && !cleaned.contains("xml") {
+    if cleaned.chars().count() > 1 {
         return cleaned;
     }
     "拍一拍".into()
@@ -798,6 +803,15 @@ mod tests {
             ("我拍了拍 &quot;Bob&quot;ງ໐໓ຖ", "我拍了拍 \"Bob\""),
             ("wxid_a1b2c3 1700000000", "拍一拍"),
             ("<?xml version=\"1.0\"?><msg/>", "拍一拍"),
+            // 没有标题和「拍了拍」那一句的 XML 不当作文字写出
+            (
+                "<msg><patMsg><fromusername>wxid_a1b2c3</fromusername></patMsg></msg>",
+                "拍一拍",
+            ),
+            (
+                "wxid_a1b2c3:\n<msg><patMsg><fromusername>wxid_a1b2c3</fromusername></patMsg></msg>",
+                "拍一拍",
+            ),
         ] {
             assert_eq!(pat(content), said, "{content:?}");
         }
