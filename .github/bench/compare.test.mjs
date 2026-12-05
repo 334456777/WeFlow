@@ -228,6 +228,32 @@ describe('reportBlocks', () => {
     ]);
   });
 
+  test('routes and checks an older weflow does not support', () => {
+    const b = base(), h = head();
+    const refused = { median: 0.3, note: 'unsupported; status {400: 5}' };
+    b.serve_bench = {
+      exit_code: 0,
+      results: {
+        unsupported: ['search in the conversation: not supported by this weflow: unknown parameter `session`'],
+        results: { '[api] chat/search': refused, '[sub] image': { median: 0.4, note: 'unsupported; 0/20 ok' } },
+      },
+    };
+    h.serve_bench = serveBench({ '[api] chat/search': { median: 30 }, '[sub] image': { median: 120, note: '20/20 ok' } });
+    // 锚点比工具旧：不支持的路由只量到报错的时间，不论机器快慢都差不多
+    b.anchor.serve_bench = serveBench({ '[api] chat/sessions': { median: 40 }, '[api] a': refused, '[api] b': refused });
+    h.anchor.serve_bench = serveBench({ '[api] chat/sessions': { median: 48 }, '[api] a': refused, '[api] b': refused });
+    const blocks = reportBlocks(b, h);
+    const at = heading => blocks.slice(blocks.findIndex(x => x.text === heading));
+    expect(at('serve_bench').find(x => x.table).rows).toEqual([
+      ['`[api] chat/search`', '0.3（不支持）', '30', '-'],
+      ['`[sub] image`', '0.4（不支持）', '120', '-'],
+    ]);
+    expect(at('serve_bench')[1].p).toContain('不计为未通过：base 1 项，head 0 项。');
+    // 漂移只看锚点正常回答的路由
+    expect(at('两次测量的环境').find(x => x.table).rows).toContainEqual(['serve_bench：1 个路由漂移的中位数', '-', '-', '1.200× ⚠']);
+    expect(highlights(b, h)).toContain('serve_bench：没有两侧均可计时的路由，详见报告');
+  });
+
   test('a load that failed on one side', () => {
     const h = head();
     h.load = undefined;

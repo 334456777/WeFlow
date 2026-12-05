@@ -13,7 +13,7 @@ use weflow_native::fixture::{Fixture, MsgSpec, T0};
 
 use super::account::{image_dat, session_specs, text};
 use super::args::{leak, Args};
-use super::server::{encode, field, number, request, rows, Reply};
+use super::server::{encode, field, number, request, rows, Reply, Unsupported};
 use super::{
     ABSENT, AT_ONCE, IMAGE_EVERY, MEMBERS, OWNER, PAGE, PRIVATE_MESSAGES, PUSHED_AT, ROOM, SHARDS,
     STEP, TOKEN, XOR_KEY,
@@ -26,6 +26,8 @@ pub(crate) struct Checks<'a> {
     addr: &'a str,
     pub(crate) passed: usize,
     pub(crate) failed: Vec<String>,
+    /// 被测的 weflow 不认识所用路由或参数的检查（[`Unsupported`]），不算失败。
+    pub(crate) unsupported: Vec<String>,
     /// 一条新消息过了多久才送到 `/api/push/messages` 的订阅者。
     pub(crate) pushed_ms: Option<f64>,
 }
@@ -196,9 +198,25 @@ pub(crate) fn cpu_ms(pid: u32) -> Option<f64> {
 }
 
 impl Checks<'_> {
+    /// 汇总的一行：通过了几项，以及被测的 weflow 不支持几项。
+    pub(crate) fn summary(&self) -> String {
+        let all = self.passed + self.failed.len() + self.unsupported.len();
+        let mut line = format!("{} of {all} checks passed", self.passed);
+        if !self.unsupported.is_empty() {
+            line.push_str(&format!(
+                ", {} not supported by this weflow",
+                self.unsupported.len()
+            ));
+        }
+        line
+    }
+
     fn check(&mut self, name: &str, outcome: Result<()>) {
         match outcome {
             Ok(()) => self.passed += 1,
+            Err(err) if err.downcast_ref::<Unsupported>().is_some() => {
+                self.unsupported.push(format!("{name}: {err:#}"));
+            }
             Err(err) => self.failed.push(format!("{name}: {err:#}")),
         }
     }
@@ -207,6 +225,9 @@ impl Checks<'_> {
     fn both(&self, target: &str, volatile: &[&str]) -> Result<Value> {
         let sub = request(self.addr, "GET", target, "")?;
         let api = request(self.addr, "GET", &format!("/api{target}"), "")?;
+        if let Some(why) = sub.refusal().or_else(|| api.refusal()) {
+            return Err(Unsupported(why).into());
+        }
         ensure!(
             sub.status == 200 && api.status == 200,
             "status {}, and {} through /api/",
@@ -267,6 +288,7 @@ pub(crate) fn check_answers<'a>(addr: &'a str, data: &Path, args: &Args) -> Chec
         addr,
         passed: 0,
         failed: Vec::new(),
+        unsupported: Vec::new(),
         pushed_ms: None,
     };
 
@@ -523,6 +545,9 @@ pub(crate) fn check_answers<'a>(addr: &'a str, data: &Path, args: &Args) -> Chec
             let img = json!({ "session-id": ROOM, "local-id": i.to_string(), "create-time": T0 + i * STEP });
             let plain: Vec<u8> = image_dat(81_920, i).iter().map(|b| b ^ XOR_KEY).collect();
             let child = image_request(addr, "sub", &img, false)?;
+            if let Some(why) = child.refusal() {
+                return Err(Unsupported(why).into());
+            }
             ensure!(child.status == 200, "image {i}: status {}", child.status);
             ensure!(
                 child.body.windows(plain.len()).any(|w| w == plain),
@@ -530,6 +555,9 @@ pub(crate) fn check_answers<'a>(addr: &'a str, data: &Path, args: &Args) -> Chec
             );
             // `/api/` 路由回答的就是文件本身
             let own = image_request(addr, "api", &img, false)?;
+            if let Some(why) = own.refusal() {
+                return Err(Unsupported(why).into());
+            }
             ensure!(
                 own.status == 200 && own.body == plain,
                 "image {i}: /api/ answers {} with {} bytes",

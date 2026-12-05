@@ -19,7 +19,9 @@
 //! 每项读取都经两种路由（子进程路由 `/chat/...` 和进程内路由 `/api/chat/...`）请求并检查回答：
 //! 两种路由的回答相同，并且与账号里的会话、计数、分页、搜索结果、群成员和图片的字节一致。
 //! 最后在订阅 `/api/push/messages` 时给一个私聊加一条消息：它必须恰好送到一次（打印所用的时间），
-//! 服务停止后再删掉。任何一项检查失败，这次运行就失败。
+//! 服务停止后再删掉。任何一项检查失败，这次运行就失败；服务以没有这个路由或不认识这个参数拒绝的检查
+//! 记为不支持，不算失败：被测的 weflow 比这个工具旧（如基准的锚点），还没有它用到的路由或参数名。
+//! 计时的各行同样在备注里写 `unsupported`。
 //!
 //! 真实账号是 `--home` 的那个，原样使用：让它指向真实账号配置的副本。
 //! 按消息数选会话（最新的 60 个会话中消息最多的一个，以及消息最多的群聊和私聊），
@@ -120,7 +122,8 @@ fn main() -> Result<()> {
     let (server, _) = start(&weflow, &synthetic, &args.serve)?;
     let data = args.work.join("data");
     let checks = check_answers(&server.addr, &data, &args);
-    let (passed, failed, pushed_ms) = (checks.passed, checks.failed, checks.pushed_ms);
+    let summary = checks.summary();
+    let (failed, unsupported, pushed_ms) = (checks.failed, checks.unsupported, checks.pushed_ms);
     // 在规模已知的账号上测量选定进程内路由时依据的那组读取
     let mut synthetic_candidates = Bench {
         addr: &server.addr,
@@ -134,10 +137,7 @@ fn main() -> Result<()> {
     if pushed_shard(&data).exists() && std::fs::remove_file(pushed_shard(&data)).is_ok() {
         Fixture::open(&data, OWNER).session_db(&session_specs(&args, None));
     }
-    eprintln!(
-        "synthetic account: {passed} of {} checks passed",
-        passed + failed.len()
-    );
+    eprintln!("synthetic account: {summary}");
 
     let (server, start_ms) = start(&weflow, &args.home, &args.serve)?;
     let addr = server.addr.clone();
@@ -324,14 +324,16 @@ fn main() -> Result<()> {
         std::thread::available_parallelism().map_or(0, |n| n.get()),
     );
     println!(
-        "answers on the synthetic account ({} group messages, {} conversations, {} contacts): {passed} of {} checks passed",
+        "answers on the synthetic account ({} group messages, {} conversations, {} contacts): {summary}",
         args.messages,
         args.sessions + 1,
         args.contacts.max(args.sessions),
-        passed + failed.len()
     );
     for f in &failed {
         println!("  FAILED {f}");
+    }
+    for u in &unsupported {
+        println!("  UNSUPPORTED {u}");
     }
     if let Some(ms) = pushed_ms {
         println!("  a new message reached the listener after {ms:.0} ms");
@@ -439,6 +441,8 @@ fn main() -> Result<()> {
             "account": "real",
             "runs": args.runs,
             "resources": resources.to_json(),
+            // 被测的 weflow 不支持的检查（它比这个工具旧），不算失败
+            "unsupported": unsupported,
             "results": results,
         });
         std::fs::write(path, serde_json::to_vec_pretty(&doc)?)?;

@@ -67,8 +67,39 @@ pub(crate) struct Reply {
     pub(crate) content_range_total: Option<usize>,
 }
 
+/// 服务不认识请求的路由或参数：被测的 weflow 比这个工具旧，还没有它用到的路由或参数名。
+/// 检查遇到它时记为不支持，不算失败。
+#[derive(Debug)]
+pub(crate) struct Unsupported(pub(crate) String);
+
+impl std::fmt::Display for Unsupported {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "not supported by this weflow: {}", self.0)
+    }
+}
+
+impl std::error::Error for Unsupported {}
+
 impl Reply {
+    /// 服务按自己的路由表拒绝了请求时，它给出的原因：没有这个路由（`404`，错误码 `not_found`），
+    /// 或者不认识其中的参数（`400`，错误码 `invalid_arguments`，消息以 `unknown parameter` 开头）。
+    /// 命令运行后的失败（如找不到消息）的错误码是 `runtime_error`，不算在内。
+    pub(crate) fn refusal(&self) -> Option<String> {
+        let doc: Value = serde_json::from_slice(&self.body).ok()?;
+        let error = &doc["error"];
+        let message = error["message"].as_str().unwrap_or_default();
+        let refused = match (self.status, error["code"].as_str()) {
+            (404, Some("not_found")) => true,
+            (400, Some("invalid_arguments")) => message.starts_with("unknown parameter"),
+            _ => false,
+        };
+        refused.then(|| message.to_string())
+    }
+
     pub(crate) fn data(&self) -> Result<Value> {
+        if let Some(why) = self.refusal() {
+            return Err(Unsupported(why).into());
+        }
         ensure!(self.status == 200, "status {}", self.status);
         let doc: Value = serde_json::from_slice(&self.body)?;
         Ok(doc["data"].clone())

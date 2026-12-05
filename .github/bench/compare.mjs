@@ -115,7 +115,9 @@ function driftRows(base, head) {
   }
   const sa = base.anchor?.serve_bench?.results?.results, sb = head.anchor?.serve_bench?.results?.results;
   if (sa && sb) {
-    const each = Object.keys(sa).filter(k => k in sb).map(k => ratio(sb[k].median, sa[k].median)).filter(isNum);
+    // 锚点没有正常回答的路由（比工具旧，不支持或不是每次都回答 200）只量到报错的时间，不反映机器的漂移
+    const each = Object.keys(sa).filter(k => k in sb && !untimed(sa[k]) && !untimed(sb[k]))
+      .map(k => ratio(sb[k].median, sa[k].median)).filter(isNum);
     if (each.length) rows.push({ label: `serve_bench：${each.length} 个路由漂移的中位数`, a: null, b: null, drift: median(each), noise: 0 });
   }
   return rows;
@@ -300,6 +302,15 @@ function status(row) {
   return part ? part.replace(/^status /, '') : null;
 }
 
+/** serve_bench 在 note 开头写 `unsupported`：被测的 weflow 比工具旧，以没有这个路由或不认识这个参数拒绝了全部请求。 */
+const unsupported = row => (row?.note ?? '').split(';').some(s => s.trim() === 'unsupported');
+
+/** 没有正常计时的一行：被拒绝为不支持，或者不是每次都回答 200。 */
+const untimed = row => unsupported(row) || status(row) !== null;
+
+/** 一侧在合成账号上不支持的检查的项数。 */
+const unsupportedChecks = s => s?.results?.unsupported?.length ?? 0;
+
 function serveBenchBlocks(base, head) {
   const sb = base.serve_bench, sh = head.serve_bench;
   if (!sb && !sh) return [];
@@ -309,16 +320,19 @@ function serveBenchBlocks(base, head) {
     {
       p: '各路由响应时间的中位数（ms），由 `serve_bench` 在同一基准账号上测得。路由名称沿用 `serve_bench` 的命名：`[api]` 为进程内的 `/api/` 路由，`[sub]` 为启动子进程的路由。'
         + `退出码：base ${code(sb)}，head ${code(sh)}`
-        + (sb?.exit_code === 0 && sh?.exit_code === 0 ? '。' : '。非 0 表示其在自身合成账号上的部分检查未通过（旧版本缺少某个路由时即会如此），计时数据照常保留。')
-        + '若某一侧并非每次均返回 200（例如旧版本尚无该 `/api/` 路由），单元格内注明返回状态，且不计算比值。',
+        + (sb?.exit_code === 0 && sh?.exit_code === 0 ? '。' : '。非 0 表示其在自身合成账号上的部分检查未通过，计时数据照常保留。')
+        + (unsupportedChecks(sb) || unsupportedChecks(sh)
+          ? `该版本不认识所用路由或参数的检查记为不支持，不计为未通过：base ${unsupportedChecks(sb)} 项，head ${unsupportedChecks(sh)} 项。`
+          : '')
+        + '若某一侧不支持该路由或参数（版本较旧），单元格内注明「不支持」；并非每次均返回 200 时注明返回状态；两种情况均不计算比值。',
     },
   ];
   const rb = sb?.results?.results ?? {}, rh = sh?.results?.results ?? {};
   const rows = [...new Set([...Object.keys(rb), ...Object.keys(rh)])].sort().map(route => {
     const b = rb[route]?.median ?? null, h = rh[route]?.median ?? null;
-    const xb = status(rb[route]), xh = status(rh[route]);
-    return [`\`${route}\``, fmt(b) + (xb ? `（状态 ${xb}）` : ''), fmt(h) + (xh ? `（状态 ${xh}）` : ''),
-      xb || xh ? '-' : fmtRatio(ratio(h, b), diff(h, b), NOISE_MS)];
+    const why = row => (unsupported(row) ? '（不支持）' : status(row) ? `（状态 ${status(row)}）` : '');
+    return [`\`${route}\``, fmt(b) + why(rb[route]), fmt(h) + why(rh[route]),
+      untimed(rb[route]) || untimed(rh[route]) ? '-' : fmtRatio(ratio(h, b), diff(h, b), NOISE_MS)];
   });
   if (rows.length) out.push({ table: ['路由', 'base', 'head', RATIO], rows });
   return out;
@@ -376,9 +390,8 @@ export function highlights(base, head) {
     const rb = base.serve_bench.results?.results ?? {}, rh = head.serve_bench.results?.results ?? {};
     let ups = 0, downs = 0, compared = 0;
     for (const route of Object.keys(rb).filter(k => k in rh)) {
-      const notes = (rb[route].note ?? '') + (rh[route].note ?? '');
       const mb = rb[route].median, mh = rh[route].median;
-      if (notes.includes('status {') || !isNum(mb) || !isNum(mh)) continue;
+      if (untimed(rb[route]) || untimed(rh[route]) || !isNum(mb) || !isNum(mh)) continue;
       compared += 1;
       const m = mark(ratio(mh, mb), mh - mb, NOISE_MS);
       ups += m === '▲'; downs += m === '▼';

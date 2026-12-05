@@ -11,6 +11,18 @@ use super::checks::{cpu_ms, image_request, EventStream};
 use super::server::{encode, field, number, request, request_with, rows};
 use super::{AT_ONCE, PAGE, PUSH_WINDOW, SCREEN_OF_IMAGES, VIDEOS, VIDEO_PART};
 
+/// 服务以没有这个路由或不认识这个参数拒绝了一行的全部请求时，备注开头的标记（被测的 weflow 比这个工具旧）。
+const UNSUPPORTED: &str = "unsupported";
+
+/// 一行的全部 `all` 个请求都被服务以不支持拒绝时，在备注 `note` 前加上 [`UNSUPPORTED`]。
+fn refused_note(refused: usize, all: usize, note: String) -> String {
+    if all > 0 && refused == all {
+        format!("{UNSUPPORTED}; {note}")
+    } else {
+        note
+    }
+}
+
 pub(crate) struct Row {
     pub(crate) op: String,
     pub(crate) route: &'static str,
@@ -218,18 +230,21 @@ impl Bench<'_> {
         let mut ms = Vec::with_capacity(runs);
         let mut bytes = 0;
         let mut statuses = BTreeMap::<u16, usize>::new();
+        let mut refused = 0;
         for _ in 0..runs {
             let r = request_with(self.addr, "GET", &path, "", headers)?;
             ms.push(r.ms);
             bytes = r.body.len();
             *statuses.entry(r.status).or_default() += 1;
+            refused += usize::from(r.refusal().is_some());
         }
         let spread = Spread::of(ms);
-        let mut note = if statuses.keys().eq([200].iter()) {
+        let status = if statuses.keys().eq([200].iter()) {
             String::new()
         } else {
             format!("status {statuses:?}")
         };
+        let mut note = refused_note(refused, runs, status);
         if runs == 1 {
             note = [note.as_str(), "once"].join(if note.is_empty() { "" } else { "; " });
         }
@@ -472,6 +487,7 @@ impl Bench<'_> {
         let each = |op: &str, thumb: bool, this: &mut Self| -> Result<()> {
             let mut ms = Vec::new();
             let mut ok = 0;
+            let mut refused = 0;
             let mut bytes = 0;
             for img in images {
                 let r = image_request(this.addr, route, img, thumb)?;
@@ -480,6 +496,7 @@ impl Bench<'_> {
                     ok += 1;
                     bytes += r.body.len();
                 }
+                refused += usize::from(r.refusal().is_some());
             }
             // 一张的平均大小
             let bytes = bytes / ok.max(1);
@@ -489,7 +506,7 @@ impl Bench<'_> {
                 route,
                 spread,
                 bytes: Some(bytes),
-                note: format!("{ok}/{} ok", images.len()),
+                note: refused_note(refused, images.len(), format!("{ok}/{} ok", images.len())),
             });
             Ok(())
         };
@@ -498,22 +515,29 @@ impl Bench<'_> {
         each("thumbnail of the image (each)", true, self)?;
         let mut walls = Vec::new();
         let mut ok = 0;
+        let mut refused = 0;
         let addr = self.addr;
         for _ in 0..self.runs {
             let begin = Instant::now();
-            let statuses: Vec<u16> = std::thread::scope(|s| {
+            // 每张图片的状态码，以及服务是否以不支持拒绝了它
+            let replies: Vec<(u16, bool)> = std::thread::scope(|s| {
                 let handles: Vec<_> = images
                     .iter()
                     .map(|img| {
                         s.spawn(move || {
-                            image_request(addr, route, img, false).map_or(0, |r| r.status)
+                            image_request(addr, route, img, false)
+                                .map_or((0, false), |r| (r.status, r.refusal().is_some()))
                         })
                     })
                     .collect();
-                handles.into_iter().map(|h| h.join().unwrap_or(0)).collect()
+                handles
+                    .into_iter()
+                    .map(|h| h.join().unwrap_or((0, false)))
+                    .collect()
             });
             walls.push(begin.elapsed().as_secs_f64() * 1000.0);
-            ok += statuses.iter().filter(|s| **s == 200).count();
+            ok += replies.iter().filter(|r| r.0 == 200).count();
+            refused += replies.iter().filter(|r| r.1).count();
         }
         let spread = Spread::of(walls);
         self.push(Row {
@@ -521,7 +545,11 @@ impl Bench<'_> {
             route,
             spread,
             bytes: None,
-            note: format!("{ok}/{} ok", self.runs * images.len()),
+            note: refused_note(
+                refused,
+                self.runs * images.len(),
+                format!("{ok}/{} ok", self.runs * images.len()),
+            ),
         });
         Ok(())
     }
