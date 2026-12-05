@@ -745,17 +745,8 @@ mod tests {
             "the snapshot is kept while the file is as it was"
         );
         // 之后微信在原文件上写入数据库：在文件系统时钟的同一个刻度内两次大小相同的写入，
-        // 无论按路径还是按句柄看都一样，所以把时间设到第一次写入之后
+        // 无论按路径还是按句柄看都一样，所以合成账号的写入把时间设到第一次写入之后
         f.session_db(&[session("wxid_bob"), session("wxid_carol")]);
-        let db = acct.db_path("session/session.db");
-        let later =
-            std::fs::metadata(&db).unwrap().modified().unwrap() + std::time::Duration::from_secs(2);
-        std::fs::File::options()
-            .write(true)
-            .open(&db)
-            .unwrap()
-            .set_modified(later)
-            .unwrap();
         assert_eq!(count(), 2);
     }
 

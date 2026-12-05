@@ -597,9 +597,19 @@ impl Fixture {
     /// 把 `rel` 处数据库文件的内容改成 `bytes`，修改时间一定与之前不同：已经打开它的账号按大小和修改时间判断它变没变，
     /// 文件系统的时间却可能几毫秒才走一格。
     pub fn overwrite(&self, rel: &str, bytes: &[u8]) {
+        self.replace(rel, bytes);
+    }
+
+    /// 把 `rel` 处文件的内容改成 `bytes`，文件已经存在时修改时间一定与之前不同。
+    fn replace(&self, rel: &str, bytes: &[u8]) {
         let path = self.db_storage().join(rel);
-        let before = std::fs::metadata(&path).unwrap().modified().unwrap();
+        let before = std::fs::metadata(&path)
+            .ok()
+            .and_then(|m| m.modified().ok());
         std::fs::write(&path, bytes).unwrap();
+        let Some(before) = before else {
+            return;
+        };
         let file = std::fs::File::options().write(true).open(&path).unwrap();
         file.set_modified(before + std::time::Duration::from_secs(1))
             .unwrap();
@@ -607,7 +617,7 @@ impl Fixture {
 
     fn write(&self, rel: &str, plain: Vec<u8>) {
         let encrypted = self.with_cipher(rel, |cipher| encrypt_db(&plain, cipher));
-        std::fs::write(self.db_storage().join(rel), encrypted).unwrap();
+        self.replace(rel, &encrypted);
     }
 
     /// 写入含这些动态的 `sns/sns.db`。
@@ -1259,5 +1269,30 @@ impl Fixture {
             ],
         );
         f
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 改写已有的数据库时，修改时间一定比之前晚，即使文件系统的时间还没有走一格（#1678）。
+    #[test]
+    fn a_rewritten_database_is_newer_than_before() {
+        let dir = TestDir::new("weflow-fixture-rewrite-newer");
+        let f = Fixture::new(&dir, "wxid_me_ab12");
+        f.session_db(&[]);
+        let path = f.db_storage().join("session/session.db");
+        // 比现在还晚的时间：直接写入会把它改成现在，只有主动推后才会更晚
+        let before = std::time::SystemTime::now() + std::time::Duration::from_secs(3600);
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(before)
+            .unwrap();
+        f.session_db(&[]);
+        let after = std::fs::metadata(&path).unwrap().modified().unwrap();
+        assert!(after > before, "{after:?} is not later than {before:?}");
     }
 }
