@@ -237,11 +237,11 @@ fn the_official_accounts_have_messages_and_wechat_pay_its_notices() {
     assert!(pay.iter().any(|r| r.method.is_none()));
 }
 
-/// 搜索索引收录每条写进主文件（不在 WAL 里）的文字消息和 app 消息，文字与搜索扫描时从消息推断出的相同：
+/// 搜索索引收录每条文字消息和 app 消息，包括还在 WAL 里的，文字与搜索扫描时从消息推断出的相同：
 /// 文字消息是它的文字（别人在群里发的去掉开头的发送者），app 消息是它的标题（#1547）。期望的文字由
 /// [`bench::search_index_text`] 算出，不在这里另写一份。
 #[test]
-fn the_search_index_holds_every_searchable_message_before_the_wal() {
+fn the_search_index_holds_every_searchable_message() {
     let root = common::temp_dir("bench-index");
     let data = root.join("data");
     let spec = BenchSpec {
@@ -250,10 +250,6 @@ fn the_search_index_holds_every_searchable_message_before_the_wal() {
     };
     let made = bench::build(&data, &spec).unwrap();
     let db = bench::account_dir(&data).join("db_storage");
-    // 删掉 WAL 之后读到的只有写进主文件的消息
-    for k in 0..spec.shards {
-        std::fs::remove_file(db.join(format!("message/message_{k}.db-wal"))).unwrap();
-    }
     let hub = common::hub_for_account(
         &root,
         &bench::account_dir(&data),
