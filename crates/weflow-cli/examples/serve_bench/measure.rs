@@ -23,6 +23,25 @@ fn refused_note(refused: usize, all: usize, note: String) -> String {
     }
 }
 
+/// 不是每次都回答 200 时，备注里记下各个状态码的次数（`status {404: 5}`）；`compare.mjs` 按它不算这一行的比值。
+fn status_note(statuses: &BTreeMap<u16, usize>) -> String {
+    if statuses.keys().eq([200].iter()) {
+        String::new()
+    } else {
+        format!("status {statuses:?}")
+    }
+}
+
+/// 用 `; ` 连起备注里不为空的几段。
+fn join_notes(parts: &[&str]) -> String {
+    parts
+        .iter()
+        .filter(|p| !p.is_empty())
+        .copied()
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
 pub(crate) struct Row {
     pub(crate) op: String,
     pub(crate) route: &'static str,
@@ -239,14 +258,9 @@ impl Bench<'_> {
             refused += usize::from(r.refusal().is_some());
         }
         let spread = Spread::of(ms);
-        let status = if statuses.keys().eq([200].iter()) {
-            String::new()
-        } else {
-            format!("status {statuses:?}")
-        };
-        let mut note = refused_note(refused, runs, status);
+        let mut note = refused_note(refused, runs, status_note(&statuses));
         if runs == 1 {
-            note = [note.as_str(), "once"].join(if note.is_empty() { "" } else { "; " });
+            note = join_notes(&[&note, "once"]);
         }
         self.push(Row {
             op: op.into(),
@@ -369,7 +383,7 @@ impl Bench<'_> {
     pub(crate) fn pages_at_once(&mut self, route: &'static str, big: &str) -> Result<()> {
         let prefix = if route == "api" { "/api" } else { "" };
         let mut walls = Vec::with_capacity(self.runs);
-        let mut failed = 0;
+        let mut counted = BTreeMap::<u16, usize>::new();
         let addr = self.addr;
         for _ in 0..self.runs {
             let begin = Instant::now();
@@ -387,19 +401,18 @@ impl Bench<'_> {
                 handles.into_iter().map(|h| h.join().unwrap_or(0)).collect()
             });
             walls.push(begin.elapsed().as_secs_f64() * 1000.0);
-            failed += statuses.iter().filter(|s| **s != 200).count();
+            for s in statuses {
+                *counted.entry(s).or_default() += 1;
+            }
         }
         let spread = Spread::of(walls);
+        // CPU 比页数少的机器上，子进程路由超出 `--max-reads` 的页立即回答 `429`：记下状态，不算这一行的比值
         self.push(Row {
             op: format!("{AT_ONCE} pages at once (all of them)"),
             route,
             spread,
             bytes: None,
-            note: if failed > 0 {
-                format!("{failed} of {} not 200", self.runs * AT_ONCE as usize)
-            } else {
-                String::new()
-            },
+            note: status_note(&counted),
         });
         Ok(())
     }
@@ -482,13 +495,18 @@ impl Bench<'_> {
         Ok(())
     }
 
-    /// 经一种路由读一屏的图片：先逐张读（第一次、再读一次、缩略图），再同时读全部。
+    /// 经一种路由读一屏的图片：先逐张读（第一次、再读一次、缩略图），再经 `/api/` 同时读全部。
+    ///
+    /// 子进程路由的 `chat image-data` 是 `POST`，与其他任务共用 `--max-tasks` 个空位（默认 1 个）：
+    /// 同时发出的请求只有一个能运行，其余立即回答 `429`，量到的不是同时读一屏的耗时，
+    /// 所以只经 `/api/` 同时读（#1688）。
     pub(crate) fn images(&mut self, route: &'static str, images: &[Value]) -> Result<()> {
         let each = |op: &str, thumb: bool, this: &mut Self| -> Result<()> {
             let mut ms = Vec::new();
             let mut ok = 0;
             let mut refused = 0;
             let mut bytes = 0;
+            let mut statuses = BTreeMap::<u16, usize>::new();
             for img in images {
                 let r = image_request(this.addr, route, img, thumb)?;
                 ms.push(r.ms);
@@ -496,6 +514,7 @@ impl Bench<'_> {
                     ok += 1;
                     bytes += r.body.len();
                 }
+                *statuses.entry(r.status).or_default() += 1;
                 refused += usize::from(r.refusal().is_some());
             }
             // 一张的平均大小
@@ -506,16 +525,27 @@ impl Bench<'_> {
                 route,
                 spread,
                 bytes: Some(bytes),
-                note: refused_note(refused, images.len(), format!("{ok}/{} ok", images.len())),
+                note: refused_note(
+                    refused,
+                    images.len(),
+                    join_notes(&[
+                        &format!("{ok}/{} ok", images.len()),
+                        &status_note(&statuses),
+                    ]),
+                ),
             });
             Ok(())
         };
         each("image, first time (each)", false, self)?;
         each("image, again (each)", false, self)?;
         each("thumbnail of the image (each)", true, self)?;
+        if route != "api" {
+            return Ok(());
+        }
         let mut walls = Vec::new();
         let mut ok = 0;
         let mut refused = 0;
+        let mut statuses = BTreeMap::<u16, usize>::new();
         let addr = self.addr;
         for _ in 0..self.runs {
             let begin = Instant::now();
@@ -538,6 +568,9 @@ impl Bench<'_> {
             walls.push(begin.elapsed().as_secs_f64() * 1000.0);
             ok += replies.iter().filter(|r| r.0 == 200).count();
             refused += replies.iter().filter(|r| r.1).count();
+            for r in &replies {
+                *statuses.entry(r.0).or_default() += 1;
+            }
         }
         let spread = Spread::of(walls);
         self.push(Row {
@@ -548,7 +581,10 @@ impl Bench<'_> {
             note: refused_note(
                 refused,
                 self.runs * images.len(),
-                format!("{ok}/{} ok", self.runs * images.len()),
+                join_notes(&[
+                    &format!("{ok}/{} ok", self.runs * images.len()),
+                    &status_note(&statuses),
+                ]),
             ),
         });
         Ok(())
