@@ -217,8 +217,9 @@ def backfill_requests(index, key, queued=()):
     """新环境 `key` 先测量的内容（#1254），让它立即有可以比较的结果，也能与上一个测量过的环境（[`previous_env`]）
     对照：`[{commits, release_tag, pr}]`，按以下顺序：
       - 正式版：每个主版本中版本号最高的正式版，以及上一个环境最后测量的提交之后（不在它的历史里）、
-        上一个环境没有的正式版，各带上它的前一个正式版，作为它发布说明的对比对象。上一个环境的锚点排在最前，
-        两个环境因此共用同一个锚点；没有这个锚点时最新的正式版排在最前，因为第一个测量的提交就是锚点。
+        上一个环境没有的正式版，各带上它的前一个正式版，作为它发布说明的对比对象。最新的正式版排在最前：
+        第一个测量的提交就是锚点。锚点越新，测量工具（由工作流的提交编译的 `serve_bench`）
+        用到的路由和参数它认识的越多；不沿用上一个环境的锚点，两个环境的结果本来就不互相比较。
         其余的按版本号从低到高排列。
       - 这些正式版的发布说明（只作为另一个版本的前一个正式版而测量的除外）：各自与前一个正式版对比
         （`release_tag`），改写它的发布说明中「性能基准」一节
@@ -242,8 +243,7 @@ def backfill_requests(index, key, queued=()):
     noted = [t for t in tags if t in noted]
     bases = {t: tags[tags.index(t) - 1] for t in noted if tags.index(t) > 0}
     measured = [t for t in tags if t in noted or t in bases.values()]
-    anchor = next((t for t in measured if before and resolve(t) == before.get("anchor")), measured[-1])
-    items = [{"commits": ",".join([anchor] + [t for t in measured if t != anchor])}]
+    items = [{"commits": ",".join([measured[-1]] + measured[:-1])}]
     items += [{"commits": f"{bases[t]},{t}", "release_tag": t} for t in noted if t in bases]
     if not before:
         return items + [{"commits": pr_commits(n, sha), "pr": n} for n, sha in last_merges(AGAIN)]
