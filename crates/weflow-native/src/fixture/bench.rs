@@ -115,7 +115,7 @@ const ZSTD_ABOVE: usize = 150;
 
 /// 每个数据库中还留在 WAL 里的最新消息的条数。
 const WAL_MESSAGES: usize = 1500;
-/// 微信的搜索索引收录 WAL 之前的文字消息和 app 消息，分在这么多张表里。
+/// 微信的搜索索引收录文字消息和 app 消息，包括还在 WAL 里的，分在这么多张表里。
 const FTS_TABLES: usize = 5;
 const SNS_PER_FRIEND: f64 = 1.1;
 
@@ -309,21 +309,22 @@ pub fn build(root: &Path, spec: &BenchSpec) -> Result<Value> {
                 compressed,
             };
             let late = (time, ci) >= shard.wal_from;
+            // 索引与消息一起写入，还在 WAL 里的消息也已经收录
+            if let Some(text) = indexed {
+                fts[ci % FTS_TABLES].push(FtsSpec {
+                    text,
+                    local_id,
+                    sort_seq: sort_seq.unwrap_or(0),
+                    local_type,
+                    session: &c.username,
+                    create_time: time,
+                });
+            }
             if late {
                 shard.late.push((table.clone(), row));
                 wal_rows += 1;
             } else {
                 shard.insert(&world, &table, &row)?;
-                if let Some(text) = indexed {
-                    fts[ci % FTS_TABLES].push(FtsSpec {
-                        text,
-                        local_id,
-                        sort_seq: sort_seq.unwrap_or(0),
-                        local_type,
-                        session: &c.username,
-                        create_time: time,
-                    });
-                }
             }
             per_shard[k] += 1;
             *by_type.entry(local_type).or_default() += 1;

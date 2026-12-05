@@ -321,7 +321,8 @@ impl Account {
     }
 
     /// 在 `ix` 中查找 `sessions` 里的结果（给出 `below` 时只取 `sort_seq` 不大于它且不为 0 的），以
-    /// `{sort_seq, create_time, local_id, _session}` 加入 `hits`；返回索引为它认识的每个会话保存的最新 `sort_seq`。
+    /// `{sort_seq, create_time, local_id, _session}` 加入 `hits`；返回索引为它认识的每个会话保存的最新 `sort_seq`
+    /// （文字消息的索引收录到哪里）。
     fn search_index(
         &self,
         ix: &FtsIndex,
@@ -412,6 +413,7 @@ impl Account {
     ///
     /// 匹配的文字与微信自己的搜索相同：索引（`message_fts.db`）收录了的消息从索引读取；
     /// 索引还没收录的消息（没有索引时是全部消息）按从消息推断出的同样的文字匹配（`indexed_text`）。
+    /// 文字消息的索引收录完整；app 消息不一定，索引上限以下的 app 消息也会扫描（#1676）。
     ///
     /// # Errors
     ///
@@ -560,7 +562,8 @@ impl Account {
     /// 扫描到的结果给出所在的表（`_table`）。
     ///
     /// 只搜一个会话时，先从最新的消息开始读，与没有索引时的搜索一样；有索引时只读到 [`Budget`] 限定的行数为止，
-    /// 常见的词不读索引就能凑满一页。更早的消息从索引读取，索引还没收录的消息靠扫描。
+    /// 常见的词不读索引就能凑满一页。更早的文字消息从索引读取；app 消息的索引不一定完整，
+    /// 它在索引上限以下的部分也扫描（#1676）。
     #[expect(clippy::too_many_arguments, reason = "一次搜索的各项参数，原样往下传")]
     fn search_ranked(
         &self,
@@ -623,10 +626,11 @@ impl Account {
             }
         }
         for (at, (sid, t)) in tables.iter().enumerate() {
-            // 索引已收录的、上面已经读过的部分不再读
-            let mut cond = covered
-                .get(sid)
-                .map_or(String::new(), |top| format!(" and m.sort_seq > {top}"));
+            // 索引已收录的、上面已经读过的部分不再读。文字消息的索引收录完整；app 消息不一定，
+            // 没有收录的可能在索引上限以下，也在扫描的范围里（#1676）
+            let mut cond = covered.get(sid).map_or(String::new(), |top| {
+                format!(" and (m.sort_seq > {top} or (+m.local_type & 4294967295) = 49)")
+            });
             if let Some(l) = line {
                 cond.push_str(&format!(" and m.sort_seq <= {l}"));
             }
@@ -1317,6 +1321,64 @@ mod tests {
         let first = &a.search_messages("pie", None, 1, 0, 0, 0).unwrap()[0].row;
         assert!(first.content.ends_with("Apple pie"));
         assert_eq!(first.sender.as_deref(), Some("wxid_bob"));
+    }
+
+    /// 索引没有收录的 app 消息在会话的 `sort_seq` 上限以下时也搜得到：文字消息索引收录完整，
+    /// app 消息不一定（#1676）。
+    #[test]
+    fn an_app_message_the_index_does_not_hold_below_its_max_is_found() {
+        use crate::fixture::{Fixture, FtsSpec, MsgSpec, SessionSpec};
+        let root = TestDir::new("weflow-search-app-gap");
+        let f = Fixture::new(&root, "wxid_me_ab12");
+        let room = "room9@chatroom";
+        f.session_db(&["room9@chatroom", "wxid_bob"].map(|username| SessionSpec {
+            username,
+            summary: "",
+            last_timestamp: T0,
+            unread: 0,
+            last_msg_type: 1,
+            ..Default::default()
+        }));
+        let app = MsgSpec::text(
+            1,
+            "wxid_alice",
+            T0 + 1,
+            "wxid_alice:\n<msg><appmsg><title>hidden-file.pdf</title><type>6</type></appmsg></msg>",
+        )
+        .with_sort_seq(1500)
+        .of_type((6 << 32) | 49);
+        let indexed = [
+            MsgSpec::text(2, "wxid_alice", T0 + 2, "wxid_alice:\nmiddle apple").with_sort_seq(2500),
+            MsgSpec::text(3, "wxid_alice", T0 + 3, "wxid_alice:\nnewest apple").with_sort_seq(4000),
+        ];
+        f.message_shard(
+            0,
+            &[(room, vec![app, indexed[0].clone(), indexed[1].clone()])],
+        );
+        // 索引收录了两条文字消息，没有收 1500 处的文件消息
+        f.message_fts_db(&[vec![
+            FtsSpec {
+                text: "middle apple".into(),
+                local_id: 2,
+                sort_seq: 2500,
+                local_type: 1,
+                session: room,
+                create_time: T0 + 2,
+            },
+            FtsSpec {
+                text: "newest apple".into(),
+                local_id: 3,
+                sort_seq: 4000,
+                local_type: 1,
+                session: room,
+                create_time: T0 + 3,
+            },
+        ]]);
+        let a = Account::new(f.db_storage(), &f.key_hex()).unwrap();
+        // 同时搜几个会话时不先从最新的消息读：索引上限以下、索引里没有的 app 消息也要扫描到
+        let rows = a.search_messages("hidden", None, 10, 0, 0, 0).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].row.local_id, 1);
     }
 
     #[test]
