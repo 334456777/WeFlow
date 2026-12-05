@@ -12,7 +12,7 @@ use rusqlite::Row;
 
 use crate::cell::{int_of, text_of};
 use crate::db::{names_account, Account};
-use crate::entities::decode_entities;
+use crate::entities::{decode_text_entities, element_text};
 
 #[expect(clippy::expect_used, reason = "调用方只传入固定的正则")]
 fn re(p: &str) -> Regex {
@@ -34,14 +34,9 @@ static R_LIKE_ITEM: LazyLock<Regex> = LazyLock::new(|| {
 static R_LIVE: LazyLock<Regex> = LazyLock::new(|| re(r"(?s)<livePhoto>(.*?)</livePhoto>"));
 static R_ENC_KEY: LazyLock<Regex> = LazyLock::new(|| re(r#"(?i)<enc\s+key="(\d+)""#));
 
-/// 解码微信用的 XML 实体（并去掉 CDATA 的包裹）。
-fn decode(s: &str) -> String {
-    let s = s.trim();
-    let s = s
-        .strip_prefix("<![CDATA[")
-        .and_then(|t| t.strip_suffix("]]>"))
-        .unwrap_or(s);
-    decode_entities(s).trim().to_string()
+/// 属性的值解码微信用的 XML 实体：属性里没有 CDATA，数字实体也解码，每个实体只解一次（#1572）。
+fn decode_attribute(s: &str) -> String {
+    decode_text_entities(s).trim().to_string()
 }
 
 /// 每个开始标签 `<name>` 或 `<name ...>`：（属性的起点，属性的终点，标签之后的位置）。
@@ -70,7 +65,7 @@ fn tag_text(xml: &str, name: &str) -> Option<String> {
     let close = format!("</{name}>");
     open_tags(xml, name)
         .find_map(|(_, _, inner)| xml[inner..].find(&close).map(|n| &xml[inner..inner + n]))
-        .map(decode)
+        .map(|text| element_text(text).into_owned())
 }
 
 /// 第一个开始标签 `<name ...>` 的属性字符串。
@@ -108,7 +103,7 @@ fn attr(attrs: &str, name: &str) -> Option<String> {
             let rest = rest.strip_prefix('=')?.trim_start();
             let value = rest.strip_prefix('"')?;
             let end = value.find('"')?;
-            Some(decode(&value[..end]))
+            Some(decode_attribute(&value[..end]))
         })
         .filter(|v| !v.is_empty())
 }
@@ -627,10 +622,12 @@ mod tests {
 
     #[test]
     fn text_and_nicknames_decode_each_entity_once() {
+        // 与消息的文字相同：数字实体解码，CDATA 里的原样（#1572）
         assert_eq!(
-            decode(" <![CDATA[it&#39;s &amp;lt; &AMP;]]> "),
-            "it's &lt; &"
+            element_text(" <![CDATA[it&#39;s &amp;lt; &AMP;]]> "),
+            "it&#39;s &amp;lt; &AMP;"
         );
+        assert_eq!(element_text("Caf&#233; &lt;b&gt;"), "Café <b>");
         let p = parse_post(
             1,
             "wxid_bob",
@@ -679,7 +676,7 @@ mod tests {
             for s in samples {
                 assert_eq!(
                     tag_text(s, name),
-                    text.captures(s).map(|c| decode(&c[1])),
+                    text.captures(s).map(|c| element_text(&c[1]).into_owned()),
                     "{name} in {s:?}"
                 );
                 assert_eq!(
@@ -697,7 +694,7 @@ mod tests {
             for s in attr_samples {
                 let want = re
                     .captures(s)
-                    .map(|c| decode(&c[1]))
+                    .map(|c| decode_attribute(&c[1]))
                     .filter(|v| !v.is_empty());
                 assert_eq!(attr(s, name), want, "{name} in {s:?}");
             }

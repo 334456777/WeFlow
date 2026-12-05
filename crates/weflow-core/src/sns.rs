@@ -10,7 +10,7 @@ use serde_json::Value;
 use crate::api::js_parse_int;
 use crate::contract::{SnsComment, SnsEmoji, SnsLivePhoto, SnsLocation, SnsMedia, SnsPost};
 use crate::image::ImageFormat;
-use crate::message::xml::rx;
+use crate::message::xml::{element_text, rx};
 
 // ───────────────────────── 与 JavaScript 行为一致的小函数 ─────────────────────────
 
@@ -45,13 +45,9 @@ fn json_number(f: f64) -> Option<serde_json::Number> {
     }
 }
 
-/// 去掉 CDATA 标记并解开 XML 实体，每个实体只解一次。
+/// 去掉 CDATA 标记，CDATA 之外的实体解码一次（包括数字实体）；CDATA 里的原样（#1572）。
 fn decode_xml_text(text: &str) -> String {
-    if text.is_empty() {
-        return String::new();
-    }
-    let t = rx(r"(?s)<!\[CDATA\[(.*?)\]\]>").replace_all(text, "$1");
-    crate::xml::decode_entities(&t).into_owned()
+    element_text(text).into_owned()
 }
 
 /// 元素的文字经 [`decode_xml_text`] 解码后去掉首尾空白。
@@ -1011,7 +1007,12 @@ mod tests {
     fn decodes_each_entity_once() {
         assert_eq!(decode_xml_text("&amp;lt;b&amp;gt;"), "&lt;b&gt;");
         assert_eq!(decode_xml_text("&lt;b&gt;"), "<b>");
-        assert_eq!(decode_xml_text("<![CDATA[a &amp; b]]>"), "a & b");
+        // 与消息的文字相同：数字实体解码，CDATA 里的原样（#1572）
+        assert_eq!(decode_xml_text("Caf&#233; &lt;b&gt;"), "Café <b>");
+        assert_eq!(
+            decode_xml_text("<![CDATA[a &amp; b &#233;]]>"),
+            "a &amp; b &#233;"
+        );
         let loc = parse_location_from_xml(r#"<location poiName="&amp;lt;A&amp;gt;"/>"#).unwrap();
         assert_eq!(loc.poi_name.as_deref(), Some("&lt;A&gt;"));
     }
