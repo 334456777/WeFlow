@@ -2,6 +2,7 @@ import react from '@vitejs/plugin-react';
 import { defineConfig, loadEnv, type ProxyOptions } from 'vite';
 import { iconNames } from './plugins/iconNames.ts';
 import { iconWeights } from './plugins/iconWeights.ts';
+import { jsxFactory } from './plugins/jsxFactory.ts';
 import { plainImport } from './plugins/plainImport.ts';
 import { viteReactAlias } from './plugins/reactAlias.ts';
 import { BUDGET, sizeBudget } from './plugins/sizeBudget.ts';
@@ -35,9 +36,9 @@ export default defineConfig(({ mode }) => {
     define: { __WEFLOW_WEB__: JSON.stringify(WEB_META) },
     resolve: { alias: viteReactAlias() },
     optimizeDeps: { exclude: ['react', 'react-dom'] },
-    // jsxImportSource 让网页的 JSX 交给 Preact；别名覆盖对 `react`、`react-dom` 的导入，包括调用 React 的
-    // createElement 的图标包
-    plugins: [react({ jsxImportSource: 'preact' }), iconWeights(), iconNames(), plainImport(), webMeta(), sizeBudget()],
+    // 经典运行时加上 jsxFactory，网页的 JSX 交给 Preact 的 createElement；别名覆盖对 `react`、`react-dom` 的导入，
+    // 包括调用 React 的 createElement 的图标包
+    plugins: [react({ jsxRuntime: 'classic' }), jsxFactory(), iconWeights(), iconNames(), plainImport(), webMeta(), sizeBudget()],
     build: {
       // Vite 自己的警告与体积上限取同一个大小（#159）
       chunkSizeWarningLimit: BUDGET.js / 1000,
