@@ -36,7 +36,5 @@ cp crates/weflow-native/src/windows_db_key/LICENSE "$OUT/wx_key.txt"
 # linux_key_helper/LICENSE 与它是同一份文件
 cp crates/weflow-native/src/macos_key_helper/LICENSE "$OUT/weflow-desktop.txt"
 copy zstd-sys 'zstd/LICENSE' zstd.txt
-copy bzip2-sys 'bzip2-*/LICENSE' bzip2.txt
-copy lzma-sys 'xz-*/COPYING' xz.txt
 copy libmimalloc-sys 'c_src/mimalloc/v2/LICENSE' mimalloc.txt
 ls -l "$OUT"

@@ -10,7 +10,8 @@ name: Docs check
 # 改动 `.github/scripts`、`.github/bench`、skill 里的脚本或它们的测试时，另外运行这些脚本的测试（#1403）：
 # `.github/scripts/tests` 和各个 skill 的 `scripts/test_*.py` 用 Python 的 unittest，`.github/bench` 的用 bun test。
 # 其中一项比较注释的文件类型在 list_comments.py、docs_consistency 和本工作流里是否相同，
-# docs_consistency 的那两个文件因此也在 `on.push` 的路径里。
+# docs_consistency 的那两个文件因此也在 `on.push` 的路径里；另一项核对发布包的许可页面（`.github/about`）
+# 列出的 crate 都还是依赖，`Cargo.lock` 因此也在其中。
 #
 # 改动工作流、shell 脚本或检查它们的配置时，用 actionlint、zizmor 和 shellcheck 检查（#1404）：
 # 由 `.github/scripts/workflow-lint.sh` 下载固定的版本并运行，本地也用它。这些文件都在上面 `on.push` 的路径里。
@@ -51,6 +52,9 @@ on:
       # 脚本的测试读的注释的文件类型和跳过的文件（`.github/scripts/tests/test_comment_types.py`）
       - "crates/weflow-native/tests/docs_consistency/comments.rs"
       - "crates/weflow-native/tests/docs_consistency/comments/syntax.rs"
+      # 脚本的测试核对的许可页面和依赖（`.github/scripts/tests/test_third_party_licenses.py`）
+      - ".github/about/**"
+      - "Cargo.lock"
   workflow_dispatch:
 
 permissions:
@@ -103,7 +107,7 @@ jobs:
             case "$path" in
               .github/scripts/* | .github/bench/* | .agents/skills/*/scripts/* | .github/workflows/docs-check.yml | \
                 .github/workflows/ci.yml | crates/weflow-native/tests/docs_consistency/comments.rs | \
-                crates/weflow-native/tests/docs_consistency/comments/syntax.rs) scripts=true ;;
+                crates/weflow-native/tests/docs_consistency/comments/syntax.rs | .github/about/* | Cargo.lock) scripts=true ;;
             esac
             case "$path" in
               .github/workflows/* | *.sh | .github/actionlint.yaml | .github/zizmor.yml) workflows=true ;;
