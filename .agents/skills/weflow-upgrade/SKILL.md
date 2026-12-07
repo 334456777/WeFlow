@@ -1,6 +1,6 @@
 ---
 name: weflow-upgrade
-description: 升级 WeFlow 用到的工具和依赖（Rust 工具链、crate、Bun 与 npm 包、GitHub Action 等）：只用发布满 3 天的版本、查发布时间的方法、PR 里要写的内容，以及用 [patch.crates-io] 固定在 fork 上的依赖何时、如何换回 crates.io。升级或新增依赖、处理 dependabot 的 PR、检查 fork 的上游是否已经发版时使用。
+description: 升级 WeFlow 用到的工具和依赖（Rust 工具链、crate、Bun 与 npm 包、GitHub Action 等）：只用发布满 3 天的版本、查发布时间的方法、PR 里要写的内容，以及用 [patch.crates-io] 固定在 fork 上的依赖何时、如何换回 crates.io。升级或新增依赖、检查 fork 的上游是否已经发版时使用。
 ---
 
 # 升级工具和依赖

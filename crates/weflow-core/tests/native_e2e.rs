@@ -365,10 +365,10 @@ fn group_export_uses_group_nicknames_and_strips_sender_prefixes() {
     let doc: Value = serde_json::from_slice(&std::fs::read(&out).unwrap()).unwrap();
     let msgs = doc["messages"].as_array().unwrap();
     assert_eq!(msgs.len(), 3);
-    // 微信把群里的文字存成 `<wxid>:\n<text>`；导出与桌面版一样去掉 `<wxid>:`（其后的换行保留，所以比较前要 trim）
+    // 微信把群里的文字存成 `<wxid>:\n<text>`；导出去掉 `<wxid>:` 和其后的换行
     let welcome = msgs
         .iter()
-        .find(|m| m["content"].as_str().map(str::trim) == Some("welcome"))
+        .find(|m| m["content"] == "welcome")
         .expect("the sender prefix is stripped from group text");
     assert_eq!(welcome["senderUsername"], "wxid_bob");
     assert_eq!(welcome["senderDisplayName"], "Bob in room");
