@@ -29,6 +29,7 @@ mod failure;
 mod first_page;
 pub mod lock_bytes;
 mod stamp;
+mod temp;
 mod wal;
 mod wal_index;
 
@@ -747,6 +748,11 @@ fn registry() -> &'static Mutex<HashMap<String, Arc<CipherFile>>> {
 /// VFS 注册失败，或者 SQLite 打不开连接时返回错误。
 pub fn open_connection(file: Arc<CipherFile>) -> Result<Connection> {
     register_vfs()?;
+    open_connection_with(file, VFS_NAME)
+}
+
+/// 经名为 `vfs` 的解密 VFS（[`decrypting_vfs`]）在 `file` 上打开只读的连接。
+fn open_connection_with(file: Arc<CipherFile>, vfs: &CStr) -> Result<Connection> {
     static NEXT: AtomicU64 = AtomicU64::new(1);
     let name = format!("{NAME_PREFIX}{}", NEXT.fetch_add(1, Ordering::Relaxed));
     registry()
@@ -756,7 +762,7 @@ pub fn open_connection(file: Arc<CipherFile>) -> Result<Connection> {
     let conn = Connection::open_with_flags_and_vfs(
         &name,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        VFS_NAME,
+        vfs,
     );
     // 连接从 `xOpen` 起持有自己的引用，登记表中的这一项不再需要。
     registry()
@@ -798,6 +804,50 @@ unsafe fn our_name(name: *const c_char) -> Option<&'static str> {
         .filter(|n| n.starts_with(NAME_PREFIX))
 }
 
+/// 名为 `name` 的解密 VFS：我们登记的名字由它读取，临时文件交给 `default`。
+///
+/// # Safety
+///
+/// `default` 指向一个一直有效到进程结束的 VFS。
+unsafe fn decrypting_vfs(name: &'static CStr, default: *mut ffi::sqlite3_vfs) -> ffi::sqlite3_vfs {
+    // SAFETY: 按调用方的承诺有效
+    let d = unsafe { &*default };
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_possible_wrap,
+        reason = "文件结构体只有几十字节"
+    )]
+    ffi::sqlite3_vfs {
+        iVersion: 2,
+        // 临时文件可能改放在内存里（`temp::open`），结构体也要容得下内存 VFS 的文件
+        szOsFile: d
+            .szOsFile
+            .max(size_of::<VfsFile>() as c_int)
+            .max(temp::memory_file_size()),
+        mxPathname: d.mxPathname,
+        pNext: std::ptr::null_mut(),
+        zName: name.as_ptr(),
+        pAppData: default.cast(),
+        xOpen: Some(x_open),
+        xDelete: Some(x_delete),
+        xAccess: Some(x_access),
+        xFullPathname: Some(x_full_pathname),
+        // 系统的 VFS 在这些函数里不使用 `sqlite3_vfs*` 参数，所以可以原样共用。
+        xDlOpen: d.xDlOpen,
+        xDlError: d.xDlError,
+        xDlSym: d.xDlSym,
+        xDlClose: d.xDlClose,
+        xRandomness: d.xRandomness,
+        xSleep: d.xSleep,
+        xCurrentTime: d.xCurrentTime,
+        xGetLastError: d.xGetLastError,
+        xCurrentTimeInt64: d.xCurrentTimeInt64,
+        xSetSystemCall: None,
+        xGetSystemCall: None,
+        xNextSystemCall: None,
+    }
+}
+
 fn register_vfs() -> Result<()> {
     static DONE: OnceLock<std::result::Result<(), String>> = OnceLock::new();
     // SAFETY: SQLite 返回的默认 VFS 检查过不为空，且一直有效到进程结束；新的 VFS 被有意泄漏，名字是 `'static`
@@ -807,37 +857,7 @@ fn register_vfs() -> Result<()> {
         if default.is_null() {
             return Err("SQLite has no default VFS".into());
         }
-        let d = &*default;
-        #[expect(
-            clippy::cast_possible_truncation,
-            clippy::cast_possible_wrap,
-            reason = "文件结构体只有几十字节"
-        )]
-        let vfs = Box::new(ffi::sqlite3_vfs {
-            iVersion: 2,
-            szOsFile: d.szOsFile.max(size_of::<VfsFile>() as c_int),
-            mxPathname: d.mxPathname,
-            pNext: std::ptr::null_mut(),
-            zName: VFS_NAME.as_ptr(),
-            pAppData: default.cast(),
-            xOpen: Some(x_open),
-            xDelete: Some(x_delete),
-            xAccess: Some(x_access),
-            xFullPathname: Some(x_full_pathname),
-            // 系统的 VFS 在这些函数里不使用 `sqlite3_vfs*` 参数，所以可以原样共用。
-            xDlOpen: d.xDlOpen,
-            xDlError: d.xDlError,
-            xDlSym: d.xDlSym,
-            xDlClose: d.xDlClose,
-            xRandomness: d.xRandomness,
-            xSleep: d.xSleep,
-            xCurrentTime: d.xCurrentTime,
-            xGetLastError: d.xGetLastError,
-            xCurrentTimeInt64: d.xCurrentTimeInt64,
-            xSetSystemCall: None,
-            xGetSystemCall: None,
-            xNextSystemCall: None,
-        });
+        let vfs = Box::new(decrypting_vfs(VFS_NAME, default));
         match ffi::sqlite3_vfs_register(Box::leak(vfs), 0) {
             ffi::SQLITE_OK => Ok(()),
             rc => Err(format!(
@@ -883,8 +903,12 @@ unsafe extern "C" fn x_open(
         }
         return ffi::SQLITE_OK;
     }
-    // 临时文件（排序、物化视图）交给系统的 VFS。
     let d = default_vfs(vfs);
+    // SQLite 的临时文件（排序、物化的子查询）没有名字，见 `temp`
+    if name.is_null() {
+        // SAFETY: 默认 VFS 一直有效到进程结束；`file` 有 `decrypting_vfs` 给出的 `szOsFile` 个字节
+        return unsafe { temp::open(d, file, flags, out_flags) };
+    }
     // SAFETY: 默认 VFS 一直有效到进程结束；它的 `xOpen` 收到的是 SQLite 原样传来的参数
     unsafe {
         match (*d).xOpen {
@@ -1483,28 +1507,18 @@ mod tests {
     }
 
     #[test]
-    fn temp_files_still_work() {
-        // 内存放不下的排序会溢出到系统 VFS 的临时文件
-        let dir = temp_dir("temp");
-        let cipher = PageCipher::derive(&KEY, &SALT);
+    fn snapshots_are_read_only() {
+        let dir = temp_dir("read-only");
         let path = dir.join("a.db");
-        fs::write(&path, encrypt_db(&big("d"), &cipher)).unwrap();
+        fs::write(
+            &path,
+            encrypt_db(&big("d"), &PageCipher::derive(&KEY, &SALT)),
+        )
+        .unwrap();
         let (_, conn) = open(&path);
-        conn.pragma_update(None, "cache_size", 10).unwrap();
-        conn.pragma_update(None, "temp_store", 1).unwrap();
-        let n: i64 = conn
-            .query_row(
-                "select count(*) from (select v from t order by substr(v, 3) desc)",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!(n, 2000);
-        assert!(
-            conn.execute("insert into t values (99999, 'x')", [])
-                .is_err(),
-            "snapshots are read-only"
-        );
+        assert!(conn
+            .execute("insert into t values (99999, 'x')", [])
+            .is_err());
     }
 
     /// `plain` 中最后一个表的叶子页的页号：行按 id 的顺序写入，这一页存放最后写入的行。

@@ -111,11 +111,11 @@ export interface ParsedMessage {
    * 类型是系统消息的看 `localType`（低 32 位为 10000 或 10002）。
    */
   isSystem?: boolean;
-  /** 描述（`<des>`，没有时为 `<description>`）。 */
+  /** 描述（`<des>`）；视频号没有时为视频号内容的描述。 */
   appMsgDesc?: string;
   /** 发出它的应用的名称（`<appname>`）。 */
   appMsgAppName?: string;
-  /** 来源账号的名称（`<sourcename>`），如公众号的名称。 */
+  /** 来源的名称（`<sourcename>`，没有时为 `<sourcedisplayname>`），如公众号、小程序的名称。 */
   appMsgSourceName?: string;
   /** 来源账号的用户名（`<sourceusername>`）。 */
   appMsgSourceUsername?: string;
@@ -774,11 +774,11 @@ export interface ChatMessage {
    * 类型是系统消息的看 `localType`（低 32 位为 10000 或 10002）。
    */
   isSystem?: boolean;
-  /** 描述（`<des>`，没有时为 `<description>`）。 */
+  /** 描述（`<des>`）；视频号没有时为视频号内容的描述。 */
   appMsgDesc?: string;
   /** 发出它的应用的名称（`<appname>`）。 */
   appMsgAppName?: string;
-  /** 来源账号的名称（`<sourcename>`），如公众号的名称。 */
+  /** 来源的名称（`<sourcename>`，没有时为 `<sourcedisplayname>`），如公众号、小程序的名称。 */
   appMsgSourceName?: string;
   /** 来源账号的用户名（`<sourceusername>`）。 */
   appMsgSourceUsername?: string;

@@ -534,7 +534,7 @@ impl Exporter<'_, '_> {
             }
             Kind::Channels => {
                 m.ti = meta_str(&meta, "finderTitle").or(title);
-                m.f = meta_str(&meta, "finderNickname").or_else(|| tag("nickname"));
+                m.f = meta_str(&meta, "finderNickname");
             }
             Kind::Announcement => {
                 m.x = tag("textannouncement").or_else(|| meta_str(&meta, "appMsgDesc"));
