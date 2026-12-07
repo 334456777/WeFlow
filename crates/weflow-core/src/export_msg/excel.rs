@@ -9,7 +9,7 @@ use crate::message::link::extract_html_link_card;
 use crate::message::time::format_timestamp;
 use crate::message::xml::{strip_sender_prefix, MsgXml};
 use crate::message::*;
-use crate::output_file::WholeFile;
+use crate::output_file::{create_folder_of, folder_of, WholeFile};
 
 use super::{chrome, Exporter, Unplaced, Written};
 
@@ -70,6 +70,9 @@ impl Exporter<'_, '_> {
         let compact = self.settings.excel_compact;
         let include_group_col = !compact && is_group;
         let mut workbook = Workbook::new();
+        if big {
+            set_sheet_tempdir(&mut workbook, &std::env::temp_dir(), out)?;
+        }
         let link_fmt = Format::new()
             .set_font_color(Color::RGB(0x0563C1))
             .set_underline(rust_xlsxwriter::FormatUnderline::Single);
@@ -277,6 +280,25 @@ impl SheetTop {
     }
 }
 
+/// 常量内存的工作表先写进临时文件，放在系统的临时目录 `system` 里。那里写不进时（如以低完整性运行的
+/// Windows 进程，#1692）改放在输出文件 `out` 所在的文件夹，需要时先创建它，与分段导出的暂存文件相同。
+fn set_sheet_tempdir(
+    workbook: &mut rust_xlsxwriter::Workbook,
+    system: &Path,
+    out: &Path,
+) -> Result<()> {
+    // `set_tempdir` 先在目录里建一个临时文件，建不出来时返回错误
+    if workbook.set_tempdir(system).is_ok() {
+        return Ok(());
+    }
+    create_folder_of(out)?;
+    let folder = folder_of(out);
+    workbook
+        .set_tempdir(folder)
+        .with_context(|| format!("failed to write temporary files in {}", folder.display()))?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::HEAD_ROWS;
@@ -284,6 +306,42 @@ mod tests {
     use std::fs;
     use std::io::Read;
     use weflow_native::fixture::TestDir;
+
+    #[test]
+    fn big_sheets_use_the_system_temp_dir_when_it_can_be_written() {
+        let dir = TestDir::new("weflow-xlsx-temp");
+        let out = dir.join("out").join("chat.xlsx");
+        let mut workbook = rust_xlsxwriter::Workbook::new();
+        super::set_sheet_tempdir(&mut workbook, &dir, &out).unwrap();
+        assert!(
+            !dir.join("out").exists(),
+            "the output folder is left to the export"
+        );
+    }
+
+    #[test]
+    fn big_sheets_go_beside_the_output_when_the_system_temp_dir_cannot_be_written() {
+        // 以低完整性运行的 Windows 进程写不进系统的临时目录（#1692），这里以不存在的文件夹代替
+        let dir = TestDir::new("weflow-xlsx-temp");
+        let missing = dir.join("missing");
+        let out = dir.join("out").join("chat.xlsx");
+        let mut workbook = rust_xlsxwriter::Workbook::new();
+        super::set_sheet_tempdir(&mut workbook, &missing, &out).unwrap();
+        assert!(dir.join("out").is_dir());
+        workbook
+            .add_worksheet_with_constant_memory()
+            .unwrap()
+            .write_string(0, 0, "x")
+            .unwrap();
+        assert_eq!(&workbook.save_to_buffer().unwrap()[..2], b"PK");
+        // 输出的文件夹也建不出来时报错，写出它
+        let blocked = dir.join("a file");
+        fs::write(&blocked, b"").unwrap();
+        let mut workbook = rust_xlsxwriter::Workbook::new();
+        let err = super::set_sheet_tempdir(&mut workbook, &missing, &blocked.join("chat.xlsx"))
+            .unwrap_err();
+        assert!(format!("{err:#}").contains("a file"), "{err:#}");
+    }
 
     #[test]
     fn excel_writes_file() {
