@@ -224,6 +224,9 @@ class Environments(unittest.TestCase):
         self.assertIs(bench_queue.previous_env(index, "new"), index["envs"]["newer"])
         self.assertIsNone(bench_queue.previous_env({"envs": {"new": index["envs"]["new"]}}, "new"))
         self.assertIsNone(bench_queue.previous_env({}, "new"))
+        # 补测没测完就被取代的环境不算
+        self.assertIs(bench_queue.previous_env(index, "new", unfinished={"newer"}), index["envs"]["older"])
+        self.assertIsNone(bench_queue.previous_env(index, "new", unfinished={"newer", "older"}))
 
 
 HISTORY = {}
@@ -344,6 +347,18 @@ class Backfill(History):
             # v2.0.0 之后合并的 PR：#8 与 #7 同一个合并提交，#9 已在队列里，#10 不在默认分支上
             *self.prs(7, 12),
         ])
+
+    def test_an_environment_whose_backfill_was_left_unfinished_is_skipped(self):
+        index = self.previous()
+        with answering(self.routes):
+            expected = bench_queue.backfill_requests(index, "new", queued={9})
+        # 之后又换了一个环境，它只测完了第一个补测请求就被取代：没有以 PR 名称保存的结果，最后测量的是 v2.1.0
+        index["envs"]["half"] = {"anchor": self.tagged("v2.1.0"), "results": {
+            self.tagged(t): kept(f"2026-07-0{i}T00:00:00Z", t) for i, t in enumerate(["v2.1.0", "v1.0.0"], 1)}}
+        with answering(self.routes):
+            items = bench_queue.backfill_requests(index, "new", queued={9}, unfinished={"half"})
+        # 清单与只有上一个完整环境时相同
+        self.assertEqual(items, expected)
 
     def test_only_the_five_newest_prs_held_by_the_previous_environment_are_measured_again(self):
         held = {f"{n:040x}": kept("2026-06-01T00:00:00Z", f"#{n}前") for n in range(40, 46)}
@@ -574,6 +589,13 @@ class Done(TempDir):
         waiting = request("c" * 40, id="waiting")
         queue = self.done({"format": 1, "requests": [waiting]})
         self.assertEqual(queue["requests"], [{**backfill, "commits": "b" * 40, "force": False}, waiting])
+
+    def test_results_published_on_their_own_leave_the_queue_as_it_is(self):
+        # bench-commits.py 单独发布的、之前没发布的结果，不代表队列里的任何请求
+        waiting = request("a" * 40, id="waiting")
+        self.ran({**request("a" * 40, id="pending-k0"), "pending": True})
+        queue = self.done({"format": 1, "requests": [waiting], "labeled": [1]})
+        self.assertEqual(queue, {"format": 1, "requests": [waiting], "labeled": [1]})
 
     def test_a_finished_backfill_takes_the_same_request_out_of_the_queue(self):
         self.ran({**request("a" * 40, id="backfill-k-2", pr=7), "backfill": True})

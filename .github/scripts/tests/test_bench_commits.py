@@ -373,6 +373,51 @@ class Measure(TempDir):
         self.request(run, second, i=1)
         self.assertFalse((notes / "backfill-k1.json").exists())
 
+    def test_an_environment_left_with_its_backfill_unfinished_is_skipped(self):
+        notes = self.bench_dir / "backfill"
+        # k0 的补测还没测完就换成了 k1；更早的 kold 也一样
+        write_json(notes / "backfill-k0.json", [{**ask("v1.1.0", id="backfill-k0-3"), "backfill": True}])
+        (notes / "unfinished.txt").write_text("kold\n", encoding="utf-8")
+        index = {"envs": {"k0": {"anchor": self.v2, "results": {self.v2: {"refs": ["v1.1.0"], "only": None}}}}}
+        asked = []
+
+        def listed(index, key, queued=(), unfinished=()):
+            asked.append((index, key, set(queued), set(unfinished)))
+            return [{"commits": "v1.0.0"}]
+
+        with mock.patch.object(bench_commits, "backfill_requests", listed):
+            first = self.runner(index).backfill({9})
+            # 下一晚接着测 k1 自己的清单，不再列出
+            again = self.runner(index).backfill(set())
+        # k0 已有的结果照常保留在 gh-pages 上，只是列出清单时不以它为上一个环境
+        self.assertEqual(asked, [(index, "k1", {9}, {"k0", "kold"})])
+        self.assertEqual([(r["id"], r["commits"], r["backfill"]) for r in first], [("backfill-k1-1", f"v1.0.0={self.v1}", True)])
+        self.assertEqual(again, first)
+        self.assertEqual(sorted(p.name for p in notes.iterdir()), ["backfill-k1.json", "unfinished.txt"])
+        self.assertEqual((notes / "unfinished.txt").read_text(encoding="utf-8").split(), ["k0", "kold"])
+
+    def test_unpublished_results_of_an_environment_without_a_request_are_published_on_their_own(self):
+        old, own = "e" * 40, "f" * 40
+        # 换环境之前没能发布的 k0 的结果，以及 k1 自己没发布的结果
+        write_json(self.bench_dir / "pending" / "k0" / old / "result.json",
+                   result(old, env={**ENV, "key": "k0"}, ref="v0.9.0"))
+        write_json(self.bench_dir / "pending" / "k1" / own / "result.json", result(own))
+        run = self.runner()
+        first = self.request(run, ask("v1.0.0"))
+        self.assertEqual(self.measured[-1]["--anchor-commit"], own)
+        self.assertEqual([c["sha"] for c in first["commits"] if c.get("reused")], [own])
+        self.assertEqual(run.publish_pending(str(self.out), 1), 1)
+        alone = read_json(self.out / "1" / "run.json")
+        self.assertEqual((alone["request"], alone["env"]["key"], alone["anchor"], alone["next"]),
+                         ({"id": "pending-k0", "pending": True}, "k0", old, None))
+        self.assertEqual(alone["commits"], [{"ref": "v0.9.0", "sha": old, "measured": True, "reused": True}])
+        self.assertEqual(read_json(self.out / "1" / old / "result.json")["commit"], old)
+        self.assertEqual((self.out / "1" / "summary.md").read_text(encoding="utf-8").splitlines()[0],
+                         "### 之前没发布的结果：环境 `k0`")
+        # 已经带上的不再写第二次
+        self.assertEqual(run.publish_pending(str(self.out), 2), 0)
+        self.assertFalse((self.out / "2").exists())
+
 
 if __name__ == "__main__":
     unittest.main()
