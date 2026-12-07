@@ -24,12 +24,12 @@
 （`<out>/<i>/` 接在请求之后，`request` 带 `pending`）。同一次运行中之后的请求也从这里取用。
 编译不过或测量中断的提交被略过并给出警告（旧提交可能无法用现在的工具编译），其余的继续；只有锚点失败才会停止运行。
 
-带 `--backfill` 时（23:30 的那次运行），默认选项的新环境（还没有任何结果：#605 的校准得出了新的 profile，
+带 `--backfill` 时（23:30 的那次运行），默认选项的环境还没补测过时（#605 的校准得出了新的 profile，
 或者换了机器、测法或生成器的布局）先测量正式版、它们的发布说明和 PR（bench_queue.py 的 `backfill_requests`，
 用 GITHUB_TOKEN 通过 API 列出），让它立即有可以比较的结果。这些请求只列一次，保存在 `<bench dir>/backfill/` 里，
 直到各自测完；在此之前每晚都排在队列前面：之后才出现的正式版和 PR 由队列测量，在发布之前中断的运行（机器关了）
-也不会丢掉清单里的任何一项。清单还没测完就又换了环境时，旧环境记进 `<bench dir>/backfill/unfinished.txt`，
-新环境的清单跳过它，以更早的、补测测完的环境为上一个环境。
+也不会丢掉清单里的任何一项。清单测完的环境记在 `<bench dir>/backfill/finished.txt` 里；
+新环境的清单以其中最后测量的环境为上一个环境，清单还没测完就又换了环境的不算。
 
 带 `--night` 时（夜间接手队列），只在 bench_queue.py 的 NIGHT 时段内编译和测量提交：时段结束后不再开始新的提交
 （正在测的会测完）。请求里剩下的提交被推迟：它的 run.json 写明下一次要请求的内容（`next`），队列把它留到下一晚，
@@ -272,41 +272,33 @@ class Run:
         return account, bench.environment_of(account, int(req["load_seconds"]), self.args.load_workers)
 
     def backfill(self, queued):
-        """默认选项的新环境先测量的请求（bench_queue.backfill_requests，其中不含 `queued` 里要测的 PR），
+        """默认选项的环境还没补测时先测量的请求（bench_queue.backfill_requests，其中不含 `queued` 里要测的 PR），
         不需要时为 []。#605 的校准得出新的 profile 时就是新环境，换了机器、测法或生成器的布局也是。
-        只在这个环境在这里和 pending/ 里都还没有结果时列一次，保存在 `backfill/backfill-<key>.json` 里，
-        直到某次运行把每个请求都测完（`request`）：在此之前每晚接着测清单里剩下的，在发布之前中断、
-        没能把剩下的放回队列的运行之后也一样；之后才出现的正式版和带 `bench` 标签的 PR 归队列测量。
-        还留着清单的另一个环境，补测没测完就被取代了：删掉它的清单，把它记进 `backfill/unfinished.txt`，
-        之后列出清单时不以它为上一个环境（#1700）。它已有的结果照常保留。"""
+        补测测完的环境记在 `backfill/finished.txt` 里（[`finished`]）。不在其中、也还没有清单的环境列一次清单，
+        不论它已有什么结果：清单没能列出的那一晚测过队列，或者补测之前有过立即测量，都还要补测（#1702）。
+        清单保存在 `backfill/backfill-<key>.json` 里，直到某次运行把每个请求都测完（`request`）：
+        在此之前每晚接着测清单里剩下的，在发布之前中断、没能把剩下的放回队列的运行之后也一样；
+        之后才出现的正式版和带 `bench` 标签的 PR 归队列测量。还留着清单的另一个环境，补测没测完就被取代了：
+        删掉它的清单。它不在 finished.txt 里，列出清单时也就不作为上一个环境（#1700），已有的结果照常保留。"""
         req = {**OPTIONS, "force": False, "release_tag": ""}
         key = self.account(req)[1]["key"]
         notes = os.path.join(self.bench_dir, "backfill")
         note = os.path.join(notes, f"backfill-{key}.json")
-        noted = os.path.join(notes, "unfinished.txt")
-        unfinished = set()
-        if os.path.exists(noted):
-            with open(noted, encoding="utf-8") as f:
-                unfinished = set(f.read().split())
-        left = [name for name in (os.listdir(notes) if os.path.isdir(notes) else [])
-                if name.startswith("backfill-") and name != os.path.basename(note)]
-        if left:
-            unfinished |= {name.removeprefix("backfill-").removesuffix(".json") for name in left}
-            with open(noted, "w", encoding="utf-8") as f:
-                f.write("".join(f"{k}\n" for k in sorted(unfinished)))
-            for name in left:
+        finished = self.finished()
+        for name in os.listdir(notes) if os.path.isdir(notes) else []:
+            if name.startswith("backfill-") and name != os.path.basename(note):
                 os.remove(os.path.join(notes, name))
         if os.path.exists(note):
             with open(note, encoding="utf-8") as f:
                 return json.load(f)
-        if self.index.get("envs", {}).get(key, {}).get("results") or self.pending.get(key):
+        if key in finished:
             return []
-        # 连不上 API 只影响补测，不影响整晚：照常测量队列，下一次队列运行再找补测（bench-runner.sh 不更新
+        # 连不上 API 只影响补测，不影响整晚：照常测量队列，下一次队列运行再列出清单（bench-runner.sh 不更新
         # profile-seen）
         try:
-            items = backfill_requests(self.index, key, queued, unfinished)
+            items = backfill_requests(self.index, key, finished, queued)
         except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as e:
-            print(f"::warning::environment {key} holds no result yet, but its backfill could not be listed: {e}",
+            print(f"::warning::environment {key} is not backfilled yet, but its backfill could not be listed: {e}",
                   flush=True)
             with open(os.path.join(self.args.out, "backfill-unlisted"), "w", encoding="utf-8") as f:
                 f.write(f"{e}\n")
@@ -314,15 +306,36 @@ class Run:
         first = [{**new_request(f"backfill-{key}-{i}", resolve_commits(item["commits"]), dict(OPTIONS),
                                 release_tag=item.get("release_tag", ""), pr=item.get("pr")), "backfill": True}
                  for i, item in enumerate(items, 1)]
-        print(f"environment {key} holds no result yet: measured first on "
+        print(f"environment {key} is not backfilled yet: measured first on "
               + "; ".join(r["commits"] for r in first), flush=True)
         os.makedirs(notes, exist_ok=True)
         with open(note, "w", encoding="utf-8") as f:
             json.dump(first, f, ensure_ascii=False, indent=1)
         return first
 
+    def finished(self):
+        """补测测完的环境的键，记在 `backfill/finished.txt` 里。runner 上还没有这个文件时，
+        index.json 里已有结果、这里也没有清单的环境都算测完，先写进文件。"""
+        notes = os.path.join(self.bench_dir, "backfill")
+        file = os.path.join(notes, "finished.txt")
+        if os.path.exists(file):
+            with open(file, encoding="utf-8") as f:
+                return set(f.read().split())
+        listing = {name.removeprefix("backfill-").removesuffix(".json")
+                   for name in (os.listdir(notes) if os.path.isdir(notes) else []) if name.startswith("backfill-")}
+        done = {k for k, e in self.index.get("envs", {}).items() if e.get("results")} - listing
+        self.note_finished(done)
+        return done
+
+    def note_finished(self, keys):
+        """把补测测完的环境写进 `backfill/finished.txt`，替换原有的内容。"""
+        notes = os.path.join(self.bench_dir, "backfill")
+        os.makedirs(notes, exist_ok=True)
+        with open(os.path.join(notes, "finished.txt"), "w", encoding="utf-8") as f:
+            f.write("".join(f"{k}\n" for k in sorted(keys)))
+
     def let_go(self, key, req):
-        """把测完的补测请求从它所在环境的清单里去掉，清单空了就删掉清单。"""
+        """把测完的补测请求从它所在环境的清单里去掉；清单空了就删掉清单，这个环境的补测就测完了。"""
         note = os.path.join(self.bench_dir, "backfill", f"backfill-{key}.json")
         if not os.path.exists(note):
             return
@@ -333,6 +346,7 @@ class Run:
                 json.dump(left, f, ensure_ascii=False, indent=1)
         else:
             os.remove(note)
+            self.note_finished(self.finished() | {key})
 
     def publish_pending(self, out, first):
         """`pending/` 里这次没有随请求带上的结果，每个环境写成一个只发布它们的请求（`pending`），依次放在

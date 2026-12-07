@@ -214,19 +214,20 @@ class Environments(unittest.TestCase):
         env = {"results": {"a" * 40: kept("2026-11-03T15:00:00Z"), "b" * 40: kept("2026-11-03T14:59:59+00:00")}}
         self.assertEqual(bench_queue.last_measured(env), "a" * 40)
 
-    def test_the_previous_environment_is_the_one_measured_last(self):
+    def test_the_previous_environment_is_the_finished_one_measured_last(self):
         index = {"envs": {
             "older": {"results": {"a" * 40: kept("2026-10-01T00:00:00Z")}},
             "newer": {"results": {"b" * 40: kept("2026-09-01T00:00:00Z"), "c" * 40: kept("2026-11-01T00:00:00Z")}},
             "empty": {"results": {}},
             "new": {"results": {"d" * 40: kept("2026-12-01T00:00:00Z")}},
         }}
-        self.assertIs(bench_queue.previous_env(index, "new"), index["envs"]["newer"])
-        self.assertIsNone(bench_queue.previous_env({"envs": {"new": index["envs"]["new"]}}, "new"))
-        self.assertIsNone(bench_queue.previous_env({}, "new"))
-        # 补测没测完就被取代的环境不算
-        self.assertIs(bench_queue.previous_env(index, "new", unfinished={"newer"}), index["envs"]["older"])
-        self.assertIsNone(bench_queue.previous_env(index, "new", unfinished={"newer", "older"}))
+        everything = set(index["envs"])
+        self.assertIs(bench_queue.previous_env(index, "new", everything), index["envs"]["newer"])
+        self.assertIsNone(bench_queue.previous_env({"envs": {"new": index["envs"]["new"]}}, "new", everything))
+        self.assertIsNone(bench_queue.previous_env({}, "new", everything))
+        # 补测没测完的环境不算：没测完就被取代的，或者只有队列测过的提交的
+        self.assertIs(bench_queue.previous_env(index, "new", {"older", "new"}), index["envs"]["older"])
+        self.assertIsNone(bench_queue.previous_env(index, "new", {"new"}))
 
 
 HISTORY = {}
@@ -310,7 +311,7 @@ class History(unittest.TestCase):
 class Backfill(History):
     def test_a_first_environment_measures_the_newest_release_of_each_major_version_and_the_last_merges(self):
         with answering(self.routes):
-            items = bench_queue.backfill_requests({}, "new")
+            items = bench_queue.backfill_requests({}, "new", set())
         self.assertEqual(items, [
             # 第一个测量的提交就是锚点：最新的正式版排在最前，其余的按版本号从低到高
             {"commits": "v2.1.0,v1.0.0,v1.1.0,v2.0.1"},
@@ -334,7 +335,7 @@ class Backfill(History):
     def test_a_new_environment_after_another_measures_what_came_after_it(self):
         index = self.previous()
         with answering(self.routes):
-            items = bench_queue.backfill_requests(index, "new", queued={9})
+            items = bench_queue.backfill_requests(index, "new", {"old"}, queued={9})
         before = self.repo.sha(f"{self.merged[5]}^")
         self.assertEqual(items, [
             # 最新的正式版排在最前，成为新环境的锚点，不沿用上一个环境的 v1.1.0；v2.0.1 在它最后测量的 v2.0.0 之后
@@ -348,23 +349,23 @@ class Backfill(History):
             *self.prs(7, 12),
         ])
 
-    def test_an_environment_whose_backfill_was_left_unfinished_is_skipped(self):
+    def test_an_environment_whose_backfill_is_not_finished_is_skipped(self):
         index = self.previous()
         with answering(self.routes):
-            expected = bench_queue.backfill_requests(index, "new", queued={9})
+            expected = bench_queue.backfill_requests(index, "new", {"old"}, queued={9})
         # 之后又换了一个环境，它只测完了第一个补测请求就被取代：没有以 PR 名称保存的结果，最后测量的是 v2.1.0
         index["envs"]["half"] = {"anchor": self.tagged("v2.1.0"), "results": {
             self.tagged(t): kept(f"2026-07-0{i}T00:00:00Z", t) for i, t in enumerate(["v2.1.0", "v1.0.0"], 1)}}
         with answering(self.routes):
-            items = bench_queue.backfill_requests(index, "new", queued={9}, unfinished={"half"})
-        # 清单与只有上一个完整环境时相同
+            items = bench_queue.backfill_requests(index, "new", {"old"}, queued={9})
+        # 清单与只有上一个补测测完的环境时相同
         self.assertEqual(items, expected)
 
     def test_only_the_five_newest_prs_held_by_the_previous_environment_are_measured_again(self):
         held = {f"{n:040x}": kept("2026-06-01T00:00:00Z", f"#{n}前") for n in range(40, 46)}
         held |= {f"{n:040x}"[::-1]: kept("2026-06-01T00:00:00Z", f"#{n}后") for n in range(40, 46)}
         with answering(self.routes):
-            items = bench_queue.backfill_requests(self.previous(**held), "new", queued={9})
+            items = bench_queue.backfill_requests(self.previous(**held), "new", {"old"}, queued={9})
         again = [item["pr"] for item in items if item.get("pr") and item["pr"] >= 40]
         self.assertEqual(again, [41, 42, 43, 44, 45])
         # #5 不在最新的五个里，也就不重测
