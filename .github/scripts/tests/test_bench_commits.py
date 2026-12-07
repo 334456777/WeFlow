@@ -370,31 +370,86 @@ class Measure(TempDir):
         run = self.runner()
         self.request(run, first)
         self.assertEqual([r["id"] for r in read_json(notes / "backfill-k1.json")], ["backfill-k1-2"])
+        self.assertFalse((notes / "finished.txt").exists())
         self.request(run, second, i=1)
         self.assertFalse((notes / "backfill-k1.json").exists())
+        # 清单测完，k1 的补测就测完了
+        self.assertEqual(self.finished(), ["k1"])
 
-    def test_an_environment_left_with_its_backfill_unfinished_is_skipped(self):
+    def finished(self):
+        return (self.bench_dir / "backfill" / "finished.txt").read_text(encoding="utf-8").split()
+
+    def lists(self, *outcomes):
+        """`backfill_requests` 的替身：依次返回 `outcomes` 里的清单或抛出其中的异常，记下每次的参数。"""
+        asked, left = [], list(outcomes)
+
+        def listed(index, key, finished, queued=()):
+            asked.append((key, set(finished), set(queued)))
+            got = left.pop(0)
+            if isinstance(got, Exception):
+                raise got
+            return got
+
+        self.enterContext(mock.patch.object(bench_commits, "backfill_requests", listed))
+        return asked
+
+    def test_an_environment_left_with_its_backfill_unfinished_is_not_the_previous_one(self):
         notes = self.bench_dir / "backfill"
-        # k0 的补测还没测完就换成了 k1；更早的 kold 也一样
+        # k0 的补测还没测完就换成了 k1
         write_json(notes / "backfill-k0.json", [{**ask("v1.1.0", id="backfill-k0-3"), "backfill": True}])
-        (notes / "unfinished.txt").write_text("kold\n", encoding="utf-8")
+        (notes / "finished.txt").write_text("kold\n", encoding="utf-8")
         index = {"envs": {"k0": {"anchor": self.v2, "results": {self.v2: {"refs": ["v1.1.0"], "only": None}}}}}
-        asked = []
-
-        def listed(index, key, queued=(), unfinished=()):
-            asked.append((index, key, set(queued), set(unfinished)))
-            return [{"commits": "v1.0.0"}]
-
-        with mock.patch.object(bench_commits, "backfill_requests", listed):
-            first = self.runner(index).backfill({9})
-            # 下一晚接着测 k1 自己的清单，不再列出
-            again = self.runner(index).backfill(set())
-        # k0 已有的结果照常保留在 gh-pages 上，只是列出清单时不以它为上一个环境
-        self.assertEqual(asked, [(index, "k1", {9}, {"k0", "kold"})])
-        self.assertEqual([(r["id"], r["commits"], r["backfill"]) for r in first], [("backfill-k1-1", f"v1.0.0={self.v1}", True)])
+        asked = self.lists([{"commits": "v1.0.0"}])
+        first = self.runner(index).backfill({9})
+        # 下一晚接着测 k1 自己的清单，不再列出
+        again = self.runner(index).backfill(set())
+        # k0 已有的结果照常保留在 gh-pages 上，只是它的补测没测完，列出清单时不以它为上一个环境
+        self.assertEqual(asked, [("k1", {"kold"}, {9})])
+        self.assertEqual([(r["id"], r["commits"], r["backfill"]) for r in first],
+                         [("backfill-k1-1", f"v1.0.0={self.v1}", True)])
         self.assertEqual(again, first)
-        self.assertEqual(sorted(p.name for p in notes.iterdir()), ["backfill-k1.json", "unfinished.txt"])
-        self.assertEqual((notes / "unfinished.txt").read_text(encoding="utf-8").split(), ["k0", "kold"])
+        self.assertEqual(sorted(p.name for p in notes.iterdir()), ["backfill-k1.json", "finished.txt"])
+        self.assertEqual(self.finished(), ["kold"])
+
+    def test_an_environment_holding_results_is_backfilled_until_its_list_is_measured(self):
+        (self.bench_dir / "backfill").mkdir(parents=True)
+        (self.bench_dir / "backfill" / "finished.txt").write_text("k0\n", encoding="utf-8")
+        # k1 已有结果，但还没有补测过：补测之前有过一次立即测量
+        index = self.held({self.v2: None}, anchor=self.v2)
+        asked = self.lists([{"commits": "v1.0.0"}])
+        run = self.runner(index)
+        first = run.backfill(set())
+        self.assertEqual(asked, [("k1", {"k0"}, set())])
+        self.request(run, first[0])
+        self.assertEqual(self.finished(), ["k0", "k1"])
+        # 补测测完以后不再列出
+        self.assertEqual(self.runner(index).backfill(set()), [])
+        self.assertEqual(len(asked), 1)
+
+    def test_a_backfill_that_could_not_be_listed_is_listed_on_a_later_night(self):
+        (self.bench_dir / "backfill").mkdir(parents=True)
+        (self.bench_dir / "backfill" / "finished.txt").write_text("k0\n", encoding="utf-8")
+        self.out.mkdir()
+        asked = self.lists(OSError("API 连不上"), [{"commits": "v1.0.0"}])
+        self.assertEqual(self.runner().backfill(set()), [])
+        self.assertTrue((self.out / "backfill-unlisted").exists())
+        # 当晚队列里的请求照常在 k1 里测完；下一次仍然列出 k1 的清单
+        first = self.runner(self.held({self.v2: None}, anchor=self.v2)).backfill(set())
+        self.assertEqual([r["id"] for r in first], ["backfill-k1-1"])
+        self.assertEqual(asked, [("k1", {"k0"}, set())] * 2)
+        self.assertEqual(self.finished(), ["k0"])
+
+    def test_without_a_record_the_environments_on_gh_pages_count_as_finished(self):
+        notes = self.bench_dir / "backfill"
+        write_json(notes / "backfill-k0.json", [{**ask("v1.1.0", id="backfill-k0-3"), "backfill": True}])
+        index = {"envs": {"ka": {"results": {self.v1: {"refs": ["v1.0.0"], "only": None}}},
+                          "k0": {"results": {self.v2: {"refs": ["v1.1.0"], "only": None}}},
+                          "kz": {"results": {}}}}
+        asked = self.lists([{"commits": "v1.0.0"}])
+        self.runner(index).backfill(set())
+        # 有结果的 ka 算测完；k0 还留着清单，kz 没有结果
+        self.assertEqual(asked, [("k1", {"ka"}, set())])
+        self.assertEqual(self.finished(), ["ka"])
 
     def test_unpublished_results_of_an_environment_without_a_request_are_published_on_their_own(self):
         old, own = "e" * 40, "f" * 40
