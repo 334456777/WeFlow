@@ -365,6 +365,21 @@ impl<'a> Writer<'a> {
                     esc(&words.message(rng))
                 )
             }
+            // 视频号直播：判断它是视频号的 `<finderUsername>`、`<finderObjectID>` 都在 `<finderLive>` 里
+            63 => {
+                summary = format!("[视频号] {title}");
+                format!(
+                    "\t\t<finderLive>\n\t\t\t<finderObjectID>{}</finderObjectID>\n\t\t\t<finderUsername>v2_{}@finder</finderUsername>\n\
+                     \t\t\t<nickname>{}</nickname>\n\t\t\t<headUrl>https://example.com/h/{}</headUrl>\n\t\t\t<desc>{}</desc>\n\
+                     \t\t\t<media>\n\t\t\t\t<coverUrl>https://example.com/l/{}</coverUrl>\n\t\t\t</media>\n\t\t</finderLive>\n",
+                    rng.between(1, i64::MAX),
+                    rng.hex(32),
+                    esc(&words.person_name(rng)),
+                    rng.hex(12),
+                    esc(&words.message(rng)),
+                    rng.hex(12)
+                )
+            }
             62 => {
                 let patted = c.members[rng.below(c.members.len())];
                 title = format!(
@@ -421,7 +436,8 @@ impl<'a> Writer<'a> {
                     time + DAY
                 )
             }
-            3 | 76 => {
+            // 92 是「听一听」的音乐分享
+            3 | 76 | 92 => {
                 summary = format!("[音乐] {title}");
                 format!(
                     "\t\t<url>https://example.com/m/{}</url>\n\t\t<songname>{}</songname>\n\t\t<singername>{}</singername>\n\t\t<musicurl>https://example.com/m/{}.mp3</musicurl>\n",
@@ -431,7 +447,8 @@ impl<'a> Writer<'a> {
                     rng.hex(12)
                 )
             }
-            33 | 36 => {
+            // 44 是小程序卡片
+            33 | 36 | 44 => {
                 summary = format!("[小程序] {title}");
                 format!(
                     "\t\t<sourcedisplayname>{}</sourcedisplayname>\n\t\t<weappinfo>\n\t\t\t<username>gh_{}@app</username>\n\t\t\t<appid>wx{}</appid>\n\
@@ -440,6 +457,11 @@ impl<'a> Writer<'a> {
                     rng.hex(12),
                     rng.hex(16)
                 )
+            }
+            // 应用分享的一段文字，标题就是全文
+            1 => {
+                summary.clone_from(&title);
+                String::new()
             }
             _ => {
                 summary = format!("[链接] {title}");

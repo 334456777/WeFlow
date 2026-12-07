@@ -29,7 +29,7 @@ const USAGE: &str =
     "usage: bench_account <work dir> --weflow <weflow binary> [--seed N] [--group-messages N] \
                      [--conversations N] [--shards N] [--no-media] [--profile <profile.json>]";
 /// `bench::build` 生成的内容有任何变化时加 1，之前生成的账号就会重新生成。
-const LAYOUT: u32 = 7;
+const LAYOUT: u32 = 8;
 
 fn number(args: &mut impl Iterator<Item = String>, name: &str) -> Result<u64> {
     args.next()

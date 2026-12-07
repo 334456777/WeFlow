@@ -5,6 +5,7 @@
 //! - 公众号有消息，「微信支付」有通知；
 //! - 回复引用的 XML 只转义一次，聊天记录的条目在 ChatLab 导出中一个不少；
 //! - 聊天窗口与 Arkme 导出给每条 app 消息的种类相同；
+//! - profile 列出的每种消息都认得出来，`db check` 没有列出不认识的内容；
 //! - 图片都能解密，WXGF 图片能解码；
 //! - profile（#605）写进文件再读回与原来相同，生成器用不了的 profile 被拒绝。
 #![expect(clippy::unwrap_used, reason = "测试代码用 panic 让测试失败")]
@@ -466,6 +467,37 @@ fn replies_quote_xml_escaped_once_and_records_keep_every_item() {
     counts.sort_unstable();
     exported.sort_unstable();
     assert_eq!(counts, exported);
+}
+
+/// 默认的 profile 里有的类型很少见（如视频号直播，十万条里两条），小账号里一条也没有：这里每种类型的比例都相同。
+/// 生成的每种消息都要像真实账号里的那样带着判断它的种类所需的字段，否则读取时会被登记成不认识的内容（#1698）。
+#[test]
+fn every_type_the_profile_lists_is_recognized() {
+    let root = common::temp_dir("bench-types");
+    let data = root.join("data");
+    let mut profile = Profile::default();
+    for (_, share) in &mut profile.messages.types {
+        *share = 1.0;
+    }
+    bench::build(
+        &data,
+        &BenchSpec {
+            media: false,
+            profile,
+            ..small(11)
+        },
+    )
+    .unwrap();
+    let hub = common::hub_for_account(
+        &root,
+        &bench::account_dir(&data),
+        &hex(&KEY),
+        bench::ACCOUNT_DIR,
+        |_| {},
+    );
+    let check = hub.db_check().unwrap();
+    assert!(check.messages > 0);
+    assert!(check.items.is_empty(), "{:?}", check.items);
 }
 
 fn request(session: &str, format: &str) -> MessageExportRequest {
