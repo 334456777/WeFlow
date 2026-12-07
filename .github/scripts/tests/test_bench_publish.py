@@ -55,6 +55,20 @@ class Publish(TempDir):
                            {"ref": "feature@bbbbbbbbbb", "sha": B, "measured": True}]}
         return self.publish(run, {A: result(A), B: result(B)})
 
+    def test_results_published_on_their_own_join_their_environment(self):
+        self.first()
+        # bench-commits.py 单独发布的另一个环境之前没发布的结果
+        k0 = {**ENV, "key": "k0"}
+        run = {"request": {"id": "pending-k0", "pending": True}, "env": k0, "anchor": C, "next": None,
+               "commits": [{"ref": "v0.9.0", "sha": C, "measured": True, "reused": True}]}
+        done, out, said = self.publish(run, {C: result(C, env=k0)})
+        self.assertEqual((done.returncode, done.stdout, out), (0, "k0\n", {}), done.stderr)
+        self.assertEqual(read_json(self.pages / "bench" / "data" / "k0" / f"{C}.json"), result(C, env=k0))
+        index = self.index()
+        self.assertEqual((sorted(index["envs"]), index["envs"]["k0"]["anchor"]), (["k0", "k1"], C))
+        self.assertEqual(index["envs"]["k0"]["results"][C]["refs"], ["v0.9.0"])
+        self.assertEqual(sorted(index["envs"]["k1"]["results"]), [A, B])
+
     def test_the_first_results_of_an_environment(self):
         done, out, said = self.first()
         self.assertEqual(done.returncode, 0, done.stderr)

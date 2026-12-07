@@ -19,9 +19,10 @@
 还没有锚点的环境以第一个测量的提交为锚点。用两个名称请求两次的提交只测一次，两个名称都保留。
 
 每份结果一测完就同时保存在 `<bench dir>/pending/<env key>/<sha>/`，直到 gh-pages 上有了它：
-结果没能推到 gh-pages 的运行（上传或发布失败）不会丢失任何东西，同一环境的下一次运行把它们与自己的结果一起发布，
-不再重测；同一次运行中之后的请求也从这里取用。编译不过或测量中断的提交被略过并给出警告
-（旧提交可能无法用现在的工具编译），其余的继续；只有锚点失败才会停止运行。
+结果没能推到 gh-pages 的运行（上传或发布失败）不会丢失任何东西，下一次运行把它们与同一环境的第一个请求一起发布，
+不再重测；这次没有那个环境的请求时（换了环境，或者别的大小的账号），每个环境单独写成一个只发布它们的请求
+（`<out>/<i>/` 接在请求之后，`request` 带 `pending`）。同一次运行中之后的请求也从这里取用。
+编译不过或测量中断的提交被略过并给出警告（旧提交可能无法用现在的工具编译），其余的继续；只有锚点失败才会停止运行。
 
 带 `--backfill` 时（23:30 的那次运行），默认选项的新环境（还没有任何结果：#605 的校准得出了新的 profile，
 或者换了机器、测法或生成器的布局）先测量正式版、它们的发布说明和 PR（bench_queue.py 的 `backfill_requests`，
@@ -171,10 +172,15 @@ def request_summary(run, out, elapsed):
     # 补测请求测的是什么：正式版、某个版本的发布说明，或者一个 PR
     part = (f"{request['release_tag']} 的发布说明" if request.get("release_tag")
             else f"#{request['pr']}" if request.get("pr") else "正式版")
+    if request.get("pending"):
+        heading = f"### 之前没发布的结果：环境 `{env['key']}`"
+    elif request.get("backfill"):
+        heading = (f"### 补测：新环境 `{env['key']}`，{part}"
+                   + ("（接着之前已有的结果）" if run.get("continued") else "（第一批结果）"))
+    else:
+        heading = f"### 请求：{request['run']}" if request.get("run") else "### 请求"
     lines = [
-        (f"### 补测：新环境 `{env['key']}`，{part}" + ("（接着之前已有的结果）" if run.get("continued") else "（第一批结果）"))
-        if request.get("backfill")
-        else f"### 请求：{request['run']}" if request.get("run") else "### 请求",
+        heading,
         "",
         f"- 环境 `{env['key']}`：{m['cpu']}，{m['cpus']} 个逻辑 CPU，{m['memory_gib']} GiB 内存；测法版本 {env['method']}",
         f"- 基准账号：种子 {acc['seed']}，{acc['messages']:,} 条消息，{acc['conversations']} 个会话，"
@@ -327,6 +333,33 @@ class Run:
                 json.dump(left, f, ensure_ascii=False, indent=1)
         else:
             os.remove(note)
+
+    def publish_pending(self, out, first):
+        """`pending/` 里这次没有随请求带上的结果，每个环境写成一个只发布它们的请求（`pending`），依次放在
+        `<out>/<first>/`、`<out>/<first + 1>/`……，返回写了几个。这些是这次没有请求的环境的结果：
+        补测没测完就换了环境，别的大小的账号，或者夜间时段已过、请求没有开始。"""
+        n = 0
+        for key, waiting in sorted(self.pending.items()):
+            left = [(sha, kept) for sha, kept in waiting.items() if (key, sha) not in self.carried]
+            if not left:
+                continue
+            folder = os.path.join(out, str(first + n))
+            commits = []
+            for sha, (kept, r) in left:
+                os.makedirs(os.path.join(folder, sha), exist_ok=True)
+                shutil.copyfile(os.path.join(kept, "result.json"), os.path.join(folder, sha, "result.json"))
+                commits.append({"ref": r.get("ref") or sha[:10], "sha": sha, "measured": True, "reused": True})
+                self.carried.add((key, sha))
+            r = left[0][1][1]
+            anchor = r["anchor"]["commit"]
+            self.anchors.add(anchor)
+            run = {"request": {"id": f"pending-{key}", "pending": True}, "env": r["env"], "anchor": anchor,
+                   "new_anchor": False, "continued": True, "commits": commits, "next": None}
+            with open(os.path.join(folder, "run.json"), "w", encoding="utf-8") as f:
+                json.dump(run, f, ensure_ascii=False, indent=1)
+            request_summary(run, folder, None)
+            n += 1
+        return n
 
     def night_over(self):
         if self.args.night and not self.late and not at_night():
@@ -500,6 +533,7 @@ def main():
             break
         run.request(req, os.path.join(out, str(i)))
         begun += 1
+    alone = run.publish_pending(out, len(requests))
     run.anchors |= {e.get("anchor") for e in index.get("envs", {}).values()}
     clean_up(run.bench_dir, run.anchors, run.accounts)
     text = ("## 运行情况\n\n"
@@ -507,6 +541,7 @@ def main():
                if ahead else "")
             + f"- {len(requests)} 个请求，开始了 {begun} 个"
             + (f"；夜间时段已过，其余 {len(requests) - begun} 个留在队列里" if begun < len(requests) else "")
+            + (f"\n- 另有 {alone} 个环境之前没发布的结果，这次没有它们的请求，单独发布" if alone else "")
             + "\n- 「还没有」是这个版本还没有的命令（命令行不认识它的子命令、选项或取值）；「失败的运行」是各命令运行失败的次数之和；"
             "持续负载「还没有」是这个版本的 `weflow serve` 还不认识测量用的参数，「没跑成」是服务没有启动或中途出错。\n\n")
     with open(os.path.join(out, "summary.md"), "w", encoding="utf-8") as f:

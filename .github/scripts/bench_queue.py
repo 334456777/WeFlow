@@ -36,7 +36,7 @@
 夜间结束时没测完的留下，换成 bench-commits.py 说的下一次要请求的内容（`next`）；没轮到的保持原样。
 夜间结束时没测完、本来不在任何队列里的补测排到队列最前面。在队列之外测完的请求（立即测量的，或者补测）
 会把队列里请求同样内容的请求（[`asks_alike`]）移出：带 PR 号手动测过的 PR、已经写过发布说明的版本不再测量，
-PR 也加进队列的 `labeled`，夜间运行同样不会再排它。
+PR 也加进队列的 `labeled`，夜间运行同样不会再排它。单独发布之前没发布的结果的请求（`pending`）不改动队列。
 """
 
 import argparse
@@ -428,6 +428,9 @@ def done(args):
             continue
         with open(file, encoding="utf-8") as f:
             run = json.load(f)
+        # 单独发布的、之前没发布的结果（bench-commits.py 的 `publish_pending`）不代表队列里的任何请求
+        if run["request"].get("pending"):
+            continue
         request = by_id.get(run["request"]["id"])
         # 立即测量的运行和补测都不在队列里，别的运行也可能已经把请求移出。夜间结束时没测完的补测排到队列最前面，
         # 下一晚先接着测它；测完的补测与立即测量的请求一样，把队列里请求同样内容的请求移出。

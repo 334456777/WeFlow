@@ -396,6 +396,28 @@ class Measure(TempDir):
         self.assertEqual(sorted(p.name for p in notes.iterdir()), ["backfill-k1.json", "unfinished.txt"])
         self.assertEqual((notes / "unfinished.txt").read_text(encoding="utf-8").split(), ["k0", "kold"])
 
+    def test_unpublished_results_of_an_environment_without_a_request_are_published_on_their_own(self):
+        old, own = "e" * 40, "f" * 40
+        # 换环境之前没能发布的 k0 的结果，以及 k1 自己没发布的结果
+        write_json(self.bench_dir / "pending" / "k0" / old / "result.json",
+                   result(old, env={**ENV, "key": "k0"}, ref="v0.9.0"))
+        write_json(self.bench_dir / "pending" / "k1" / own / "result.json", result(own))
+        run = self.runner()
+        first = self.request(run, ask("v1.0.0"))
+        self.assertEqual(self.measured[-1]["--anchor-commit"], own)
+        self.assertEqual([c["sha"] for c in first["commits"] if c.get("reused")], [own])
+        self.assertEqual(run.publish_pending(str(self.out), 1), 1)
+        alone = read_json(self.out / "1" / "run.json")
+        self.assertEqual((alone["request"], alone["env"]["key"], alone["anchor"], alone["next"]),
+                         ({"id": "pending-k0", "pending": True}, "k0", old, None))
+        self.assertEqual(alone["commits"], [{"ref": "v0.9.0", "sha": old, "measured": True, "reused": True}])
+        self.assertEqual(read_json(self.out / "1" / old / "result.json")["commit"], old)
+        self.assertEqual((self.out / "1" / "summary.md").read_text(encoding="utf-8").splitlines()[0],
+                         "### 之前没发布的结果：环境 `k0`")
+        # 已经带上的不再写第二次
+        self.assertEqual(run.publish_pending(str(self.out), 2), 0)
+        self.assertFalse((self.out / "2").exists())
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -590,6 +590,13 @@ class Done(TempDir):
         queue = self.done({"format": 1, "requests": [waiting]})
         self.assertEqual(queue["requests"], [{**backfill, "commits": "b" * 40, "force": False}, waiting])
 
+    def test_results_published_on_their_own_leave_the_queue_as_it_is(self):
+        # bench-commits.py 单独发布的、之前没发布的结果，不代表队列里的任何请求
+        waiting = request("a" * 40, id="waiting")
+        self.ran({**request("a" * 40, id="pending-k0"), "pending": True})
+        queue = self.done({"format": 1, "requests": [waiting], "labeled": [1]})
+        self.assertEqual(queue, {"format": 1, "requests": [waiting], "labeled": [1]})
+
     def test_a_finished_backfill_takes_the_same_request_out_of_the_queue(self):
         self.ran({**request("a" * 40, id="backfill-k-2", pr=7), "backfill": True})
         queue = self.done({"format": 1, "requests": [request("f" * 40, id="pr-7", pr=7)]})
