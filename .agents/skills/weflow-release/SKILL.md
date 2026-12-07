@@ -27,6 +27,7 @@ description: 发布 weflow 和 WebUI 的新版本（维护者）：定版本号�
 - 改根 `Cargo.toml` 的 `[workspace.package] version`，运行 `cargo update -w` 刷新 `Cargo.lock`；有网页改动时改 `web/package.json` 的 `version`。
   - `fuzz/` 是单独的工作区，它的 `Cargo.lock` 也记着这几个 crate 的版本，`cargo update -w` 不改它：运行 `cargo update --manifest-path fuzz/Cargo.toml -p weflow-core -p weflow-native -p weflow-silk`，否则 CI 的「Check the fuzz targets」因 `--locked` 失败。
 - 新网页依赖这一版 weflow 才有的功能或 API 时，把 `weflow.minBackendVersion` 提到这一版。在发版 PR 里改，不提前改：`main` 上编出的 weflow 报告的版本是 `X.Y.Z-N-g<提交>`，按 SemVer 比上一版 `X.Y.Z` 还小，提前改会让开发页和 `--ui-dir` 判定为不兼容。
+- 开出 PR 后加 `Release` 标签，做法见 [weflow-issues](../weflow-issues/SKILL.md#标签)。历次的发版 PR 都带这个标签，查找时用 `gh pr list --state all --label Release`。
 - 这个 PR 自己的 CI 全部通过后再合并，只改版本号的 PR 也一样：版本号会改变 `serve_api` 测试的行为（[#381](https://github.com/334456777/WeFlow/pull/381)）。
 
 ## 发布
