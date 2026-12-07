@@ -190,9 +190,10 @@ def last_measured(env):
     return max(env["results"], key=lambda sha: when(env["results"][sha]["measured_at"]))
 
 
-def previous_env(index, key):
-    """`key` 之前最后测量过的环境（它最新的结果是各环境中最新的），没有时为 None。"""
-    envs = [e for k, e in index.get("envs", {}).items() if k != key and e.get("results")]
+def previous_env(index, key, unfinished=()):
+    """`key` 之前最后测量过的环境（它最新的结果是各环境中最新的），没有时为 None。补测没测完就被取代的环境
+    （`unfinished`）不算：它缺少补测要测的正式版和 PR，按它列出的清单会重测更早的环境早已测过的内容（#1700）。"""
+    envs = [e for k, e in index.get("envs", {}).items() if k != key and k not in unfinished and e.get("results")]
     return max(envs, key=lambda e: when(e["results"][last_measured(e)]["measured_at"]), default=None)
 
 
@@ -213,9 +214,9 @@ def prs_held(env):
     return {n: (s["前"], s["后"]) for n, s in sides.items() if len(s) == 2}
 
 
-def backfill_requests(index, key, queued=()):
-    """新环境 `key` 先测量的内容（#1254），让它立即有可以比较的结果，也能与上一个测量过的环境（[`previous_env`]）
-    对照：`[{commits, release_tag, pr}]`，按以下顺序：
+def backfill_requests(index, key, queued=(), unfinished=()):
+    """新环境 `key` 先测量的内容（#1254），让它立即有可以比较的结果，也能与上一个测量过的环境（[`previous_env`]，
+    补测没测完就被取代的环境 `unfinished` 不算）对照：`[{commits, release_tag, pr}]`，按以下顺序：
       - 正式版：每个主版本中版本号最高的正式版，以及上一个环境最后测量的提交之后（不在它的历史里）、
         上一个环境没有的正式版，各带上它的前一个正式版，作为它发布说明的对比对象。最新的正式版排在最前：
         第一个测量的提交就是锚点。锚点越新，测量工具（由工作流的提交编译的 `serve_bench`）
@@ -232,7 +233,7 @@ def backfill_requests(index, key, queued=()):
     PR 合并提交（[`last_merges`]）。在默认分支的检出（带 tag）中运行。"""
     releases = stable_releases()
     tags = [t for t, _ in releases]
-    before = previous_env(index, key)
+    before = previous_env(index, key, unfinished)
     newest = {}
     for t in tags:
         newest[STABLE.fullmatch(t)[1]] = t

@@ -373,6 +373,29 @@ class Measure(TempDir):
         self.request(run, second, i=1)
         self.assertFalse((notes / "backfill-k1.json").exists())
 
+    def test_an_environment_left_with_its_backfill_unfinished_is_skipped(self):
+        notes = self.bench_dir / "backfill"
+        # k0 的补测还没测完就换成了 k1；更早的 kold 也一样
+        write_json(notes / "backfill-k0.json", [{**ask("v1.1.0", id="backfill-k0-3"), "backfill": True}])
+        (notes / "unfinished.txt").write_text("kold\n", encoding="utf-8")
+        index = {"envs": {"k0": {"anchor": self.v2, "results": {self.v2: {"refs": ["v1.1.0"], "only": None}}}}}
+        asked = []
+
+        def listed(index, key, queued=(), unfinished=()):
+            asked.append((index, key, set(queued), set(unfinished)))
+            return [{"commits": "v1.0.0"}]
+
+        with mock.patch.object(bench_commits, "backfill_requests", listed):
+            first = self.runner(index).backfill({9})
+            # 下一晚接着测 k1 自己的清单，不再列出
+            again = self.runner(index).backfill(set())
+        # k0 已有的结果照常保留在 gh-pages 上，只是列出清单时不以它为上一个环境
+        self.assertEqual(asked, [(index, "k1", {9}, {"k0", "kold"})])
+        self.assertEqual([(r["id"], r["commits"], r["backfill"]) for r in first], [("backfill-k1-1", f"v1.0.0={self.v1}", True)])
+        self.assertEqual(again, first)
+        self.assertEqual(sorted(p.name for p in notes.iterdir()), ["backfill-k1.json", "unfinished.txt"])
+        self.assertEqual((notes / "unfinished.txt").read_text(encoding="utf-8").split(), ["k0", "kold"])
+
 
 if __name__ == "__main__":
     unittest.main()
