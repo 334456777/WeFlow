@@ -2375,6 +2375,81 @@
       "max_pct": 17.5,
       "busy_share": 0.43
      }
+    },
+    "952055bc99e71743ffdbe3a5f40db2f68a67c13d": {
+     "refs": [
+      "#1595前"
+     ],
+     "version": "weflow 8.0.0 (952055b 2026-12-07 14:34Z)",
+     "measured_at": "2026-12-07T15:09:44+00:00",
+     "only": null,
+     "quiet": {
+      "samples": 564,
+      "p50_pct": 5.7,
+      "p95_pct": 11.2,
+      "max_pct": 17.1,
+      "busy_share": 0.113
+     }
+    },
+    "83e56b4acc847be73d7c7b3022e7093aa9ee9cd7": {
+     "refs": [
+      "#1595后"
+     ],
+     "version": "weflow 8.0.0 (83e56b4 2026-12-07 15:09Z)",
+     "measured_at": "2026-12-07T15:44:15+00:00",
+     "only": null,
+     "quiet": {
+      "samples": 552,
+      "p50_pct": 5.2,
+      "p95_pct": 11.3,
+      "max_pct": 16.1,
+      "busy_share": 0.105
+     }
+    },
+    "19eb62451a5c8a4428b05107dd37df600f43bbc3": {
+     "refs": [
+      "#1685前"
+     ],
+     "version": "weflow 8.0.0 (19eb624 2026-12-07 15:44Z)",
+     "measured_at": "2026-12-07T16:18:45+00:00",
+     "only": null,
+     "quiet": {
+      "samples": 550,
+      "p50_pct": 5.1,
+      "p95_pct": 10.3,
+      "max_pct": 13.9,
+      "busy_share": 0.056
+     }
+    },
+    "8fe4858366cc282539f9e57eee81660beb85893e": {
+     "refs": [
+      "#1685后"
+     ],
+     "version": "weflow 8.0.0 (8fe4858 2026-12-07 16:18Z)",
+     "measured_at": "2026-12-07T16:53:34+00:00",
+     "only": null,
+     "quiet": {
+      "samples": 553,
+      "p50_pct": 5.1,
+      "p95_pct": 9.9,
+      "max_pct": 13.8,
+      "busy_share": 0.045
+     }
+    },
+    "cb5e96a463b3c36c80c1c29be22110b6a0f604c8": {
+     "refs": [
+      "v8.1.0"
+     ],
+     "version": "weflow 8.1.0 (cb5e96a 2026-12-07 16:53Z)",
+     "measured_at": "2026-12-07T17:29:08+00:00",
+     "only": null,
+     "quiet": {
+      "samples": 550,
+      "p50_pct": 5.2,
+      "p95_pct": 9.3,
+      "max_pct": 13.4,
+      "busy_share": 0.042
+     }
     }
    },
    "anchor": "6115746c5f6e5124ed7aaf4febc300d5969cead3"
