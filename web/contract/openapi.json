@@ -4745,7 +4745,7 @@
           },
           "appMsgDesc": {
             "type": "string",
-            "description": "描述（`<des>`，没有时为 `<description>`）。"
+            "description": "描述（`<des>`）；视频号没有时为视频号内容的描述。"
           },
           "appMsgAppName": {
             "type": "string",
@@ -4753,7 +4753,7 @@
           },
           "appMsgSourceName": {
             "type": "string",
-            "description": "来源账号的名称（`<sourcename>`），如公众号的名称。"
+            "description": "来源的名称（`<sourcename>`，没有时为 `<sourcedisplayname>`），如公众号、小程序的名称。"
           },
           "appMsgSourceUsername": {
             "type": "string",
@@ -6313,7 +6313,7 @@
           },
           "appMsgDesc": {
             "type": "string",
-            "description": "描述（`<des>`，没有时为 `<description>`）。"
+            "description": "描述（`<des>`）；视频号没有时为视频号内容的描述。"
           },
           "appMsgAppName": {
             "type": "string",
@@ -6321,7 +6321,7 @@
           },
           "appMsgSourceName": {
             "type": "string",
-            "description": "来源账号的名称（`<sourcename>`），如公众号的名称。"
+            "description": "来源的名称（`<sourcename>`，没有时为 `<sourcedisplayname>`），如公众号、小程序的名称。"
           },
           "appMsgSourceUsername": {
             "type": "string",

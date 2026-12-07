@@ -2,6 +2,7 @@
 
 use super::{opt, quote_of};
 use crate::api::js_parse_int;
+use crate::message::app_fields;
 use crate::message::appmsg::{kind_by_keywords, kind_of_app_type, location_label};
 use crate::message::media::{coordinates, file_md5};
 use crate::message::xml::{rx, xml_attr_text, xml_text, MsgXml};
@@ -37,13 +38,13 @@ pub struct Type49Info {
     /// 类型是系统消息的看 `localType`（低 32 位为 10000 或 10002）。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub is_system: Option<bool>,
-    /// 描述（`<des>`，没有时为 `<description>`）。
+    /// 描述（`<des>`）；视频号没有时为视频号内容的描述。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub app_msg_desc: Option<String>,
     /// 发出它的应用的名称（`<appname>`）。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub app_msg_app_name: Option<String>,
-    /// 来源账号的名称（`<sourcename>`），如公众号的名称。
+    /// 来源的名称（`<sourcename>`，没有时为 `<sourcedisplayname>`），如公众号、小程序的名称。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub app_msg_source_name: Option<String>,
     /// 来源账号的用户名（`<sourceusername>`）。
@@ -188,36 +189,33 @@ impl AppXml<'_> {
     }
 }
 
-/// 各种类都有的字段。
+/// 各种类都有的字段，与导出的读法相同（[`app_fields`]）。
 fn common_fields(x: &AppXml<'_>) -> Type49Info {
-    let thumb_url = x.first(&["thumburl", "cdnthumburl", "cover", "coverurl", "thumb_url"]);
+    let own = x.0;
+    let thumb_url = opt(app_fields::thumb(own));
     Type49Info {
         link_title: x.text("title"),
         link_url: x.text("url"),
         link_thumb: thumb_url.clone(),
-        app_msg_desc: x.first(&["des", "description"]),
+        app_msg_desc: opt(app_fields::desc(own)),
         app_msg_app_name: x.text("appname"),
-        app_msg_source_name: x.text("sourcename"),
+        app_msg_source_name: opt(app_fields::source_name(own)),
         app_msg_source_username: x.text("sourceusername"),
         app_msg_thumb_url: thumb_url,
-        // 只取歌曲本身的地址：`<songalbumurl>` 是封面，放在 `musicAlbumUrl`（#1170）
-        app_msg_music_url: x.first(&["musicurl", "playurl"]),
-        app_msg_data_url: x.first(&["dataurl", "lowurl"]),
-        app_msg_location_label: opt(location_label(x.0)),
-        finder_username: x.first(&["finderusername", "finder_username", "finderuser"]),
-        finder_nickname: x.first(&["findernickname", "finder_nickname"]),
+        app_msg_music_url: opt(app_fields::music_url(own)),
+        app_msg_data_url: opt(app_fields::data_url(own)),
+        app_msg_location_label: opt(location_label(own)),
+        finder_username: opt(app_fields::finder_username(own)),
+        finder_nickname: opt(app_fields::finder_nickname(own)),
         ..Type49Info::default()
     }
 }
 
 /// 视频号视频的封面、头像和时长。
 fn fill_finder(r: &mut Type49Info, x: &AppXml<'_>) {
-    r.finder_cover_url = x.first(&["thumbUrl", "coverUrl", "thumburl", "coverurl"]);
-    r.finder_avatar = x.text("avatar");
-    r.finder_duration = x
-        .first(&["videoPlayDuration", "duration"])
-        .and_then(|d| js_parse_int(&d))
-        .filter(|n| *n > 0);
+    r.finder_cover_url = opt(app_fields::finder_cover(x.0));
+    r.finder_avatar = opt(app_fields::finder_avatar(x.0));
+    r.finder_duration = app_fields::finder_duration(x.0);
 }
 
 /// 歌曲的封面和播放地址。
@@ -263,4 +261,137 @@ fn fill_transfer(r: &mut Type49Info, x: &AppXml<'_>) {
     r.link_title = Some(x.first(&["pay_memo", "feedesc"]).unwrap_or(title));
     r.transfer_payer_username = x.text("payer_username");
     r.transfer_receiver_username = x.text("receiver_username");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::message::appmsg::{app_message_kind_in, extract_arkme_app_message_meta_in};
+    use serde_json::{json, Value};
+
+    /// 微信 4.x 的 app 消息里与消息本身无关的几块样板，其中的元素是占位：文字为 `null`、`-1` 或空。
+    const BOILERPLATE: [&str; 5] = [
+        "<emotionpageshared><designername>null</designername><title>null</title><desc>null</desc>\
+         <iconUrl>null</iconUrl></emotionpageshared>",
+        "<finderLiveProductShare><finderObjectID><![CDATA[]]></finderObjectID>\
+         <finderUsername><![CDATA[]]></finderUsername><coverUrl><![CDATA[]]></coverUrl></finderLiveProductShare>",
+        "<finderShopWindowShare><finderUsername><![CDATA[]]></finderUsername><avatar><![CDATA[]]></avatar>\
+         <nickname><![CDATA[]]></nickname><description><![CDATA[]]></description></finderShopWindowShare>",
+        "<findernamecard><username /><avatar><![CDATA[]]></avatar><nickname /></findernamecard>",
+        "<gameshare><duration>-1</duration></gameshare>",
+    ];
+
+    /// 聊天窗口和导出读到的同一组字段，按导出的键名；没有的为 `None`。
+    fn both(xml: &str, keys: &[&str]) -> (Vec<Option<Value>>, Vec<Option<Value>>) {
+        let x = MsgXml::new(xml);
+        let kind = app_message_kind_in(&x, 49).unwrap_or("card");
+        let window = serde_json::to_value(parse_type49_message(&x, kind)).unwrap();
+        let export = extract_arkme_app_message_meta_in(&x, 49).unwrap_or_default();
+        let read = |from: &dyn Fn(&str) -> Option<Value>| keys.iter().map(|k| from(k)).collect();
+        (
+            read(&|k| window.get(k).cloned()),
+            read(&|k| export.get(k).cloned()),
+        )
+    }
+
+    /// 回复、链接、视频号和视频号直播按微信保存的顺序带着样板时，聊天窗口和导出读到的是这条消息自己的描述、
+    /// 来源、缩略图和视频号的各项，不是样板里同名元素的占位（#1693），两边相同（#1263）。
+    #[test]
+    fn app_fields_skip_the_boilerplate_and_agree_with_the_export() {
+        let [emotion, live_product, shop_window, namecard, game] = BOILERPLATE;
+        let finder_feed = "<finderFeed><objectId>14</objectId><username>v2_x@finder</username>\
+            <nickname>频道</nickname><avatar>https://a.example/h</avatar><desc>视频的描述</desc>\
+            <mediaList><media><thumbUrl>https://a.example/t</thumbUrl><coverUrl>https://a.example/c</coverUrl>\
+            <videoPlayDuration>1200</videoPlayDuration></media></mediaList><megaVideo><objectId /></megaVideo>\
+            </finderFeed>";
+        let finder_live = "<finderLive><finderObjectID>15</finderObjectID><finderUsername>v2_y@finder\
+            </finderUsername><nickname>主播</nickname><headUrl>https://a.example/l</headUrl><desc>直播的描述</desc>\
+            <media><coverUrl>https://a.example/lc</coverUrl></media></finderLive>";
+        let keys = [
+            "appMsgDesc",
+            "appMsgSourceName",
+            "appMsgThumbUrl",
+            "finderUsername",
+            "finderNickname",
+            "finderAvatar",
+            "finderCoverUrl",
+            "finderDuration",
+        ];
+        let cases = [
+            (
+                format!(
+                    "<msg><appmsg><title>好</title><des /><type>57</type><url /><appattach><totallen>0</totallen>\
+                     </appattach>{emotion}{live_product}{shop_window}{namecard}{game}<refermsg><type>49</type>\
+                     <svrid>7</svrid><content>&lt;msg&gt;&lt;appmsg&gt;&lt;des&gt;被引用的&lt;/des&gt;\
+                     &lt;/appmsg&gt;&lt;/msg&gt;</content></refermsg></appmsg></msg>"
+                ),
+                [None, None, None, None, None, None, None, None],
+            ),
+            (
+                format!(
+                    "<msg><appmsg><title>文章</title><des>摘要</des><type>5</type><url>https://a.example/p</url>\
+                     <sourcedisplayname>公众号</sourcedisplayname><appattach><cdnthumburl>3057</cdnthumburl>\
+                     </appattach><thumburl /> {emotion}{live_product}{shop_window}{namecard}{game}</appmsg></msg>"
+                ),
+                [
+                    Some(json!("摘要")),
+                    Some(json!("公众号")),
+                    Some(json!("3057")),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                ],
+            ),
+            (
+                format!(
+                    "<msg><appmsg><title>视频</title><des /><type>51</type><url>https://a.example/f</url>\
+                     <appattach /><thumburl /> {emotion}{finder_feed}{live_product}{shop_window}{namecard}{game}\
+                     </appmsg></msg>"
+                ),
+                [
+                    Some(json!("视频的描述")),
+                    None,
+                    Some(json!("https://a.example/t")),
+                    Some(json!("v2_x@finder")),
+                    Some(json!("频道")),
+                    Some(json!("https://a.example/h")),
+                    Some(json!("https://a.example/t")),
+                    Some(json!(1200)),
+                ],
+            ),
+            (
+                format!(
+                    "<msg><appmsg><title>直播</title><type>63</type><url>https://a.example/l</url><appattach />\
+                     {finder_live}{live_product}{game}</appmsg></msg>"
+                ),
+                [
+                    Some(json!("直播的描述")),
+                    None,
+                    Some(json!("https://a.example/lc")),
+                    Some(json!("v2_y@finder")),
+                    Some(json!("主播")),
+                    Some(json!("https://a.example/l")),
+                    Some(json!("https://a.example/lc")),
+                    None,
+                ],
+            ),
+        ];
+        for (xml, want) in cases {
+            let (window, export) = both(&xml, &keys);
+            for (i, key) in keys.iter().enumerate() {
+                assert_eq!(window[i], want[i], "聊天窗口的 {key}：{xml}");
+                assert_eq!(export[i], want[i], "导出的 {key}：{xml}");
+            }
+        }
+        // 视频号的描述和内容的 id 只有导出有
+        let (_, export) = both(
+            &format!(
+                "<msg><appmsg><title>视频</title><des /><type>51</type>{emotion}{finder_feed}</appmsg></msg>"
+            ),
+            &["finderDesc", "finderObjectId"],
+        );
+        assert_eq!(export, [Some(json!("视频的描述")), Some(json!("14"))]);
+    }
 }
