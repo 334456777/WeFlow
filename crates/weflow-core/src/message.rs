@@ -5,6 +5,7 @@
 
 use weflow_native::msg_row::MsgRow;
 
+pub(crate) mod app_fields;
 pub(crate) mod appmsg;
 pub(crate) mod cdata;
 #[cfg(test)]

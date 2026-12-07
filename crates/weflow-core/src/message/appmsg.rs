@@ -2,29 +2,14 @@
 
 use serde_json::{json, Map, Value};
 
+use super::app_fields::{self, first_non_empty};
 use super::kind::is_listed_type;
 use super::link::{link_card_in, normalize_http_link_url};
 use super::parse_duration_seconds;
 use super::xml::{
-    extract_xml_value, normalize_app_message_content, rx, xml_attr_or_text, xml_attr_text,
-    xml_text, MsgXml,
+    extract_xml_value, normalize_app_message_content, xml_attr_or_text, xml_attr_text, xml_text,
+    MsgXml,
 };
-
-/// `<finderFeed>` 之后第一个 `<desc>` 的文字，即视频号的描述；没有时为空字符串。
-fn extract_finder_feed_desc(content: &str) -> String {
-    rx(r"(?is)<finderFeed.*?<desc>.*?</desc>")
-        .find(content)
-        .map(|m| xml_text(m.as_str(), "desc"))
-        .unwrap_or_default()
-}
-
-/// `own` 中 `tags` 里第一个有文字的元素的文字，解码成给人读的形式（[`xml_text`]，#1199）。
-fn first_non_empty(own: &str, tags: &[&str]) -> String {
-    tags.iter()
-        .map(|t| xml_text(own, t))
-        .find(|v| !v.is_empty())
-        .unwrap_or_default()
-}
 
 /// [`extract_arkme_app_message_meta_in`] 在读取各字段之前求出的判定。
 struct AppMessageClass {
@@ -369,24 +354,14 @@ fn app_message_fields(
     if let Some(k) = kind {
         put(&mut meta, "appMsgKind", k.into());
     }
-    let desc = first_non_empty(own, &["des", "desc"]);
+    let desc = app_fields::desc(own);
     let app_name = xml_text(own, "appname");
-    let source_name = first_non_empty(own, &["sourcename", "sourcedisplayname"]);
+    let source_name = app_fields::source_name(own);
     let source_user = xml_text(own, "sourceusername");
-    let thumb = first_non_empty(
-        own,
-        &[
-            "thumburl",
-            "cdnthumburl",
-            "cover",
-            "coverurl",
-            "thumbUrl",
-            "coverUrl",
-        ],
-    );
-    put(&mut meta, "appMsgDesc", desc);
+    let thumb = app_fields::thumb(own);
+    put(&mut meta, "appMsgDesc", desc.clone());
     put(&mut meta, "appMsgAppName", app_name.clone());
-    put(&mut meta, "appMsgSourceName", source_name);
+    put(&mut meta, "appMsgSourceName", source_name.clone());
     put(&mut meta, "appMsgSourceUsername", source_user);
     put(&mut meta, "appMsgThumbUrl", thumb.clone());
 
@@ -417,23 +392,10 @@ fn app_message_fields(
             "musicTitle",
             first_non_empty(own, &["songname", "title"]),
         );
-        put(
-            &mut meta,
-            "musicUrl",
-            // 不取 `<songalbumurl>`：它是封面，写在 `musicAlbumUrl`（#1170）
-            first_non_empty(own, &["musicurl", "playurl"]),
-        );
-        put(
-            &mut meta,
-            "musicDataUrl",
-            first_non_empty(own, &["dataurl", "lowurl"]),
-        );
+        put(&mut meta, "musicUrl", app_fields::music_url(own));
+        put(&mut meta, "musicDataUrl", app_fields::data_url(own));
         put(&mut meta, "musicAlbumUrl", xml_text(own, "songalbumurl"));
-        put(
-            &mut meta,
-            "musicCoverUrl",
-            first_non_empty(own, &["thumburl", "cdnthumburl", "coverurl", "cover"]),
-        );
+        put(&mut meta, "musicCoverUrl", app_fields::thumb(own));
         put(
             &mut meta,
             "musicSinger",
@@ -444,7 +406,7 @@ fn app_message_fields(
             ),
         );
         put(&mut meta, "musicAppName", app_name);
-        put(&mut meta, "musicSourceName", xml_text(own, "sourcename"));
+        put(&mut meta, "musicSourceName", source_name);
         let dur = first_non_empty(own, &["playlength", "play_length", "duration"]);
         if let Some(d) = parse_duration_seconds(&dur) {
             meta.insert("musicDuration".into(), json!(d));
@@ -454,45 +416,32 @@ fn app_message_fields(
         return if meta.is_empty() { None } else { Some(meta) };
     }
     let raw_title = xml_text(own, "title");
-    let feed_desc = extract_finder_feed_desc(own);
     let finder_title = if raw_title.is_empty() || raw_title.contains("不支持") {
-        feed_desc
+        app_fields::finder_desc(own)
     } else {
         raw_title
     };
     put(&mut meta, "finderTitle", finder_title);
-    put(
-        &mut meta,
-        "finderDesc",
-        first_non_empty(own, &["des", "desc"]),
-    );
+    put(&mut meta, "finderDesc", desc);
     put(
         &mut meta,
         "finderUsername",
-        first_non_empty(own, &["finderusername", "finder_username", "finderuser"]),
+        app_fields::finder_username(own),
     );
     put(
         &mut meta,
         "finderNickname",
-        first_non_empty(own, &["findernickname", "finder_nickname"]),
+        app_fields::finder_nickname(own),
     );
-    put(
-        &mut meta,
-        "finderCoverUrl",
-        first_non_empty(own, &["thumbUrl", "coverUrl", "thumburl", "coverurl"]),
-    );
-    put(&mut meta, "finderAvatar", xml_text(own, "avatar"));
-    let dur = first_non_empty(own, &["videoPlayDuration", "duration"]);
-    if let Some(d) = parse_duration_seconds(&dur) {
+    put(&mut meta, "finderCoverUrl", app_fields::finder_cover(own));
+    put(&mut meta, "finderAvatar", app_fields::finder_avatar(own));
+    if let Some(d) = app_fields::finder_duration(own) {
         meta.insert("finderDuration".into(), json!(d));
     }
     put(
         &mut meta,
         "finderObjectId",
-        first_non_empty(
-            own,
-            &["finderobjectid", "finder_objectid", "objectid", "object_id"],
-        ),
+        app_fields::finder_object_id(own),
     );
     put(
         &mut meta,
