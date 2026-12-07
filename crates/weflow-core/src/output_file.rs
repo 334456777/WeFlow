@@ -216,7 +216,7 @@ fn check_writable(path: &Path) -> io::Result<()> {
 }
 
 /// `path` 所在的文件夹。
-fn folder_of(path: &Path) -> &Path {
+pub(crate) fn folder_of(path: &Path) -> &Path {
     match path.parent() {
         Some(parent) if !parent.as_os_str().is_empty() => parent,
         _ => Path::new("."),
