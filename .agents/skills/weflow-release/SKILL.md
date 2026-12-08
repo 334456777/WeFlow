@@ -1,6 +1,6 @@
 ---
 name: weflow-release
-description: 发布 weflow 和 WebUI 的新版本（维护者）：定版本号并问要不要跑 bench、发版前在真实账号上对比上一版与这一版的 --json 输出、发版 PR、推送 web-v tag、运行 release.yml、发布后检查 PGO 训练的警告、给 Wiki 打 tag，以及维护 PGO 训练清单、补发旧版本和修改发版工作流时的坑。要发版、打 tag、发布 rc 或补发旧版本，或删改 CLI 参数和 API 必填参数时使用。
+description: 发布 weflow 和 WebUI 的新版本（维护者）：定版本号并问要不要跑 bench、发版前在真实账号上对比上一版与这一版的 --json 输出、发版 PR、写发布说明（notes）并先给维护者确认、推送 web-v tag、运行 release.yml、发布后检查 PGO 训练的警告、给 Wiki 打 tag，以及维护 PGO 训练清单、补发旧版本和修改发版工作流时的坑。要发版、打 tag、发布 rc 或补发旧版本，或删改 CLI 参数和 API 必填参数时使用。
 ---
 
 # 发版
@@ -30,6 +30,13 @@ description: 发布 weflow 和 WebUI 的新版本（维护者）：定版本号�
 - 开出 PR 后加 `Release` 标签，做法见 [weflow-issues](../weflow-issues/SKILL.md#标签)。历次的发版 PR 都带这个标签，查找时用 `gh pr list --state all --label Release`。
 - 这个 PR 自己的 CI 全部通过后再合并，只改版本号的 PR 也一样：版本号会改变 `serve_api` 测试的行为（[#381](https://github.com/334456777/WeFlow/pull/381)）。
 
+## 发布说明（notes）
+
+`release.yml` 的 `notes` 放在更新日志的最前面，写什么见 Wiki [发布与 CI#发布说明](https://github.com/334456777/WeFlow/wiki/发布与-CI#发布说明)，措辞参照上一版（`gh release view <上一个 tag> --json body -q .body`）。
+
+- 发版之前写好 `notes`，请维护者同意合并发版 PR 时把全文给维护者看。维护者确认或改过之后，运行 `release.yml` 时填的就是确认过的那一份。
+- 不是指人的 `@` 写在反引号里（见 [weflow-issues](../weflow-issues/SKILL.md#写正文和评论)），否则同名的账号会被列进发布页的 Contributors。发布后手动修改发布说明时也一样。
+
 ## 发布
 
 1. 在发版 PR 的合并提交上打附注 tag 并推送，`git cat-file -t` 应输出 `tag`；等 `web-release.yml` 完成。网页必须先于 weflow 发布。
@@ -39,13 +46,11 @@ description: 发布 weflow 和 WebUI 的新版本（维护者）：定版本号�
    git push origin web-vX.Y.Z
    ```
 
-2. 运行 `release.yml`，tag 由 github-actions[bot] 建在 `main` 的最新提交上。要跑 bench 时加 `-f bench=true`，`bench_base` 留空即与上一版比较。
+2. 运行 `release.yml`，tag 由 github-actions[bot] 建在 `main` 的最新提交上。`notes` 填维护者确认过的那一份（见上面的[发布说明](#发布说明notes)）。要跑 bench 时加 `-f bench=true`，`bench_base` 留空即与上一版比较。
 
    ```sh
    gh workflow run release.yml --ref main -f tag=vX.Y.Z -f notes="…"
    ```
-
-   `notes` 和手动修改的发布说明里，不是指人的 `@` 写在反引号里（见 [weflow-issues](../weflow-issues/SKILL.md#写正文和评论)），否则同名的账号会被列进发布页的 Contributors。
 
 3. 发布完成后，在各平台 `build` job 的日志里查 `PGO training run failed` 和 `PGO serve training` 两种警告：单条训练失败、`serve` 的某条读取路由没有被调用或每次回答都是空的，都只给警告，发布照常完成，那部分代码按冷代码优化。有就修训练清单。
 4. 在 Wiki 仓库的最新提交上打与版本同名的附注 tag 并推送。
