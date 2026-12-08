@@ -14,7 +14,7 @@ clippy 的 `-D warnings` 已经报出私有项和 `pub(crate)` 项里的死代�
 ### 库 crate 的公开项
 
 1. 在一份副本里把这个 crate 的 `pub` 全改成 `pub(crate)`（批量的机械替换，可以用脚本），运行 `cargo check -p <crate> --lib`，报为未使用的就是 crate 自己用不到的公开项。
-2. 在另一份副本里给这些项加 `#[deprecated(note = "ID<n>")]`（每项一个编号），运行 `cargo check --workspace --all-targets`。弃用警告按编译器的解析给出每一项在生产代码、测试和示例里的使用位置，同名的项不会混在一起，比按名字搜准确。
+2. 在另一份副本里给这些项加 `#[deprecated(note = "ID<n>")]`（每项一个编号），运行 `cargo check --workspace --all-targets`。弃用警告按编译器的解析给出每一项在生产代码、测试和示例里的使用位置，同名的项不会混在一起，比按名字搜准确。只在其他平台编译的代码里的使用位置，本机的编译器看不到：对其他平台的目标也各运行一次（Windows 上检查 macOS 的两个目标、在 WSL 里检查 Linux，见 [weflow-cross-platform](../weflow-cross-platform/SKILL.md)），Linux 和 Windows 的 arm64 按[下一节](#只在部分平台或架构编译的项)查调用方。
 3. 按使用位置处理：
    - 哪里都没用到的删掉。
    - 只在本 crate 的单元测试里用到的收紧可见性，或者放进 `#[cfg(test)]`。

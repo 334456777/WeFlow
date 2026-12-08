@@ -30,8 +30,9 @@ description: 升级 WeFlow 用到的工具和依赖（Rust 工具链、crate、B
 
 上游合并了补丁、发布了新版本，并且新版本满 3 天之后：
 
-1. 对照 Wiki 的表格看 fork 上有没有不向上游提交的改动（标着「只在 fork 上」的，如 `heic-rs` 的 [#1103](https://github.com/334456777/WeFlow/issues/1103)）。上游的新版本不含这些改动，直接换回 crates.io 会丢掉它们：先问维护者，是把改动提交到上游，还是把 fork rebase 到新版本后继续用 fork。继续用 fork 时跳过第 2 步，把根 `Cargo.toml` 和 `fuzz/Cargo.toml` 两处 `[patch.crates-io]` 里的 `rev` 一起换成 rebase 后的提交，再做第 3 步的检查。
-2. 删掉根 `Cargo.toml` 的 `[patch.crates-io]` 里的这一项，升级依赖（`cargo update -p <名>`）。补丁只作用于它所在的工作区，`fuzz/` 是单独的工作区，它的 `Cargo.toml` 里有同样的一项：一起删掉，运行 `cargo update --manifest-path fuzz/Cargo.toml -p <名>`，再用 [CLAUDE.md](../../../CLAUDE.md#测试) 的「测试」一节写的 `RUSTFLAGS="--cfg fuzzing" cargo check --locked --manifest-path fuzz/Cargo.toml --all-targets` 检查。
-3. 确认补丁带来的东西仍然在：
-   - `heic-rs`：`crates/weflow-core/src/hevc.rs` 的 `every_layout_and_bit_depth_decodes_to_ffmpegs_samples` 仍然通过；再在真实账号上用 `wxgf_coverage_probe` 输出的 `decoded_jpegs_sha256` 比对前后，见 [weflow-real-account](../weflow-real-account/SKILL.md)。fork 上有提速的改动，换版本前后各测一次解码 WXGF 的 CPU 时间，差别写进 PR，测法见 [weflow-perf](../weflow-perf/SKILL.md#新旧二进制) 的「新旧二进制」。
+1. 对照 Wiki 的表格看 fork 上有没有不向上游提交的改动（标着「只在 fork 上」的，如 `heic-rs` 的 [#1103](https://github.com/334456777/WeFlow/issues/1103)）。上游的新版本不含这些改动，直接换回 crates.io 会丢掉它们：先问维护者，是把改动提交到上游，还是把 fork rebase 到新版本后继续用 fork。继续用 fork 时跳过第 2 步，把根 `Cargo.toml` 和 `fuzz/Cargo.toml` 两处 `[patch.crates-io]` 里的 `rev` 一起换成 rebase 后的提交，再做第 3、4 步。
+2. 删掉根 `Cargo.toml` 的 `[patch.crates-io]` 里的这一项，升级依赖（`cargo update -p <名>`）；`fuzz/Cargo.toml` 里同样的一项一起删掉。
+3. 同步 `fuzz/` 的锁文件：补丁只作用于它所在的工作区，`fuzz/` 是单独的工作区，有自己的 `Cargo.lock`。不论换回 crates.io 还是只换 `rev`，都运行 `cargo update --manifest-path fuzz/Cargo.toml -p <名>`，再用 [CLAUDE.md](../../../CLAUDE.md#测试) 的「测试」一节写的 `RUSTFLAGS="--cfg fuzzing" cargo check --locked --manifest-path fuzz/Cargo.toml --all-targets` 检查。CI 同样以 `--locked` 编译 `fuzz/`，锁文件没有同步时失败。
+4. 确认补丁带来的东西仍然在：
+   - `heic-rs`：`crates/weflow-core/src/hevc.rs` 的 `every_layout_and_bit_depth_decodes_to_ffmpegs_samples` 仍然通过；再在真实账号上用 `wxgf_coverage_probe` 输出的 `decoded_jpegs_sha256` 比对前后，见 [weflow-real-account](../weflow-real-account/SKILL.md)。fork 上有提速的改动，换版本前后各测一次解码 WXGF 的 CPU 时间，差别写进 PR：基准账号的图片里有完整的 WXGF 图片，导出时转换成 JPEG，用 `bench.py measure --only "export media images"` 交替测量新旧二进制，比较用户态 CPU 时间，做法见 [weflow-perf](../weflow-perf/SKILL.md#新旧二进制) 的「新旧二进制」。
    - `sha2`：weflow-native 的测试通过；再用 Linux perf 交替测量 analytics，确认收益仍在，见 [weflow-perf](../weflow-perf/SKILL.md#linux-perf-交替测量)。
