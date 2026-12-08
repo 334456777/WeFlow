@@ -16,6 +16,7 @@ use serde_json::{json, Map, Value};
 
 use crate::cipher_vfs::{self, CipherFile, Failing};
 use crate::sqlcipher;
+use crate::zstd_frame::{inflate, ZSTD_MAGIC};
 
 /// 每个连接的 SQLite 页缓存（KiB）：保留查询运行期间会再次读取的页，如 B 树的内部页。无论缓存多大，
 /// 遍历整张表的读取每页都只解密一次。
@@ -154,10 +155,11 @@ pub fn hex(bytes: &[u8]) -> String {
     out
 }
 
-/// 还原 WCDB 压缩存储的 BLOB：zstd 帧解压，其他内容（或解压失败的帧）原样返回。
+/// 还原 WCDB 压缩存储的 BLOB：zstd 帧经 [`inflate`] 解压（与消息的内容列相同），
+/// 其他内容（或解压失败的帧）原样返回。
 pub(crate) fn inflate_blob(b: &[u8]) -> Cow<'_, [u8]> {
-    if b.starts_with(&[0x28, 0xb5, 0x2f, 0xfd]) {
-        if let Ok(v) = zstd::stream::decode_all(b) {
+    if b.starts_with(&ZSTD_MAGIC) {
+        if let Some(v) = inflate(b) {
             return Cow::Owned(v);
         }
     }
@@ -655,6 +657,24 @@ impl Account {
 
 #[cfg(test)]
 mod tests {
+    use std::borrow::Cow;
+
+    #[test]
+    fn a_blob_is_inflated_only_when_it_holds_whole_zstd_frames() {
+        let text = "<msg>引用</msg>".repeat(20);
+        let frame = zstd::bulk::compress(text.as_bytes(), 3).unwrap();
+        assert_eq!(super::inflate_blob(&frame), text.as_bytes());
+        let two_frames = [frame.clone(), frame.clone()].concat();
+        assert_eq!(super::inflate_blob(&two_frames), text.repeat(2).as_bytes());
+        // 不是 zstd 帧、或者帧坏了的 BLOB 原样返回，不复制
+        let broken = [&frame[..frame.len() / 2], b"junk"].concat();
+        for kept in [text.as_bytes(), &broken[..], b""] {
+            assert!(matches!(super::inflate_blob(kept), Cow::Borrowed(b) if b == kept));
+        }
+        assert_eq!(super::blob_to_string(&frame), text);
+        assert_eq!(super::blob_to_string(&broken), super::hex(&broken));
+    }
+
     proptest::proptest! {
         #![proptest_config(crate::property_cases(512))]
 
