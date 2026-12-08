@@ -1,7 +1,7 @@
 //! 消息搜索、媒体扫描、语音数据（`media_*.db`）、微信的媒体索引中图片和视频的位置（`hardlink.db`），
 //! 以及表情的查找（`emoticon.db`）。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
@@ -170,6 +170,41 @@ struct FtsIndex {
     users: String,
 }
 
+/// 各张消息表里索引没有收录的 app 消息（#1676）：先列出全部 app 消息的 `(local_id, sort_seq)`，
+/// 读索引时去掉索引里有的。索引上限以下只扫描剩下的这些，不把每条 app 消息都解压一遍（#1705）。
+struct Unindexed {
+    /// 按表在 `tables` 中的位置
+    keys: Vec<HashSet<(i64, i64)>>,
+    /// 每个会话的各张表在 `tables` 中的位置
+    tables_of: HashMap<String, Vec<usize>>,
+}
+
+impl Unindexed {
+    /// 会话 `session` 的各张表的位置。
+    fn tables_of(&self, session: &str) -> Vec<usize> {
+        self.tables_of.get(session).cloned().unwrap_or_default()
+    }
+
+    /// 索引收录了 `(local_id, sort_seq)` 这条消息，它在 `tables`（一个会话的各张表）中的某一张里。
+    /// 消息存在哪个库里索引不知道，所以从每张表里去掉。
+    fn held(&mut self, tables: &[usize], key: (i64, i64)) {
+        for &at in tables {
+            self.keys[at].remove(&key);
+        }
+    }
+
+    /// 第 `at` 张表里索引没有收录的 app 消息的 `local_id`，用逗号隔开；没有时为 `None`。
+    fn local_ids(&self, at: usize) -> Option<String> {
+        let keys = self.keys.get(at).filter(|k| !k.is_empty())?;
+        Some(
+            keys.iter()
+                .map(|(id, _)| id.to_string())
+                .collect::<Vec<_>>()
+                .join(","),
+        )
+    }
+}
+
 /// `create table` 语句中的列名，或者 `using fts5(…)` 参数中的列名，按顺序。
 /// `tokenize = '…'` 这样的选项和表的约束不算。
 fn declared_columns(sql: &str) -> Vec<String> {
@@ -271,6 +306,17 @@ thread_local! {
 /// 让 SQLite 用 `sort_seq` 索引而不是类型索引。
 const SEARCHABLE_SQL: &str = "(+m.local_type = 1 or (+m.local_type & 4294967295) = 49)";
 
+/// 列出一张消息表里全部 app 消息的 `local_id` 和 `sort_seq`。用到的列都在 `(local_type, sort_seq)` 索引里
+/// （`local_id` 是行号），所以 SQLite 只读这个索引，不读消息本身。app 消息的类型是 `49`，或者 `kind` 不为 0、
+/// 大于 2³² 的 `(kind << 32) | 49`：两段各按范围查找，不读文字、图片等小于 2³² 的类型的那部分索引。
+fn app_keys_sql(table: &str) -> String {
+    format!(
+        "select local_id, sort_seq from \"{table}\" where local_type = 49 union all \
+         select local_id, sort_seq from \"{table}\" where local_type > 4294967295 \
+         and (local_type & 4294967295) = 49"
+    )
+}
+
 /// 搜索是否读 `local_type` 的消息：与 [`SEARCHABLE_SQL`] 相同。
 #[cfg(any(test, feature = "test-fixtures"))]
 pub(crate) fn searchable(local_type: i64) -> bool {
@@ -289,8 +335,7 @@ impl Account {
                 &[],
             )
             .ok()?;
-        let names: std::collections::HashSet<String> =
-            master.iter().map(|r| text(r, "name")).collect();
+        let names: HashSet<String> = master.iter().map(|r| text(r, "name")).collect();
         let (mut tables, mut users) = (Vec::new(), Vec::new());
         for r in &master {
             let (name, sql) = (text(r, "name"), text(r, "sql"));
@@ -321,8 +366,12 @@ impl Account {
     }
 
     /// 在 `ix` 中查找 `sessions` 里的结果（给出 `below` 时只取 `sort_seq` 不大于它且不为 0 的），以
-    /// `{sort_seq, create_time, local_id, _session}` 加入 `hits`；返回索引为它认识的每个会话保存的最新 `sort_seq`
-    /// （文字消息的索引收录到哪里）。
+    /// `{sort_seq, create_time, local_id, _session}` 加入 `hits`，并从 `unindexed` 中去掉索引里有的消息；
+    /// 返回索引为它认识的每个会话保存的最新 `sort_seq`（文字消息的索引收录到哪里）。
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "一次搜索的各项参数，以及读索引时要填的两样结果"
+    )]
     fn search_index(
         &self,
         ix: &FtsIndex,
@@ -331,8 +380,9 @@ impl Account {
         (begin, end): (i64, i64),
         below: Option<i64>,
         hits: &mut Newest,
+        unindexed: &mut Unindexed,
     ) -> Result<HashMap<String, i64>> {
-        let wanted: std::collections::HashSet<&str> = sessions.iter().map(String::as_str).collect();
+        let wanted: HashSet<&str> = sessions.iter().map(String::as_str).collect();
         let mut ids = HashMap::new();
         for r in self.query(
             &ix.path,
@@ -349,13 +399,18 @@ impl Account {
             return Ok(newest);
         }
         let list = ids.keys().map(i64::to_string).collect::<Vec<_>>().join(",");
+        // 索引里的每个会话编号对应的消息表
+        let tables_of: HashMap<i64, Vec<usize>> = ids
+            .iter()
+            .map(|(s, name)| (*s, unindexed.tables_of(name)))
+            .collect();
         let mut tops = HashMap::<i64, i64>::new();
         for (table, [t, id, seq, s, time]) in &ix.tables {
             let mut range = range_sql(time, begin, end);
             if let Some(below) = below {
                 range.push_str(&format!(" and {seq} <= {below} and {seq} <> 0"));
             }
-            // 把这些会话的行读一遍，既得出每个会话最新的 sort_seq（索引收录到哪里），也找出结果。
+            // 把这些会话的行读一遍，得出每个会话最新的 sort_seq（索引收录到哪里）和索引收录了哪些消息，也找出结果。
             // `like` 里是转成小写的关键词，LIKE 只忽略 ASCII 字母的大小写：它能匹配的，扫描时转成小写的比较也能匹配。
             // 行大致按从新到旧的顺序出来（微信加入它们的顺序），所以保存满一页之后，大部分结果不必构造成行就跳过。
             let sql = format!(
@@ -374,6 +429,9 @@ impl Account {
                         .map(|i| r.get::<_, Option<i64>>(i).ok().flatten().unwrap_or(0));
                     let top = table_tops.entry(s).or_insert(seq);
                     *top = (*top).max(seq);
+                    if let Some(at) = tables_of.get(&s) {
+                        unindexed.held(at, (local_id, seq));
+                    }
                     if hit == 0 {
                         continue;
                     }
@@ -413,7 +471,7 @@ impl Account {
     ///
     /// 匹配的文字与微信自己的搜索相同：索引（`message_fts.db`）收录了的消息从索引读取；
     /// 索引还没收录的消息（没有索引时是全部消息）按从消息推断出的同样的文字匹配（`indexed_text`）。
-    /// 文字消息的索引收录完整；app 消息不一定，索引上限以下的 app 消息也会扫描（#1676）。
+    /// 文字消息的索引收录完整；app 消息不一定，索引上限以下、索引没有收录的 app 消息也会扫描（#1676）。
     ///
     /// # Errors
     ///
@@ -526,12 +584,12 @@ impl Account {
         &self,
         ranked: &[Value],
         tables: &[(String, crate::msg::MsgTable)],
-    ) -> Result<std::collections::HashSet<String>> {
+    ) -> Result<HashSet<String>> {
         let mut wanted: std::collections::BTreeMap<usize, Vec<String>> = Default::default();
-        let mut gone = std::collections::HashSet::new();
+        let mut gone = HashSet::new();
         let (indexed, scanned): (Vec<&Value>, Vec<&Value>) =
             ranked.iter().partition(|r| r.get("_session").is_some());
-        let scanned: std::collections::HashSet<String> = scanned.into_iter().map(place).collect();
+        let scanned: HashSet<String> = scanned.into_iter().map(place).collect();
         for r in indexed {
             gone.insert(place(r));
             for at in tables_of(r, tables) {
@@ -562,8 +620,8 @@ impl Account {
     /// 扫描到的结果给出所在的表（`_table`）。
     ///
     /// 只搜一个会话时，先从最新的消息开始读，与没有索引时的搜索一样；有索引时只读到 [`Budget`] 限定的行数为止，
-    /// 常见的词不读索引就能凑满一页。更早的文字消息从索引读取；app 消息的索引不一定完整，
-    /// 它在索引上限以下的部分也扫描（#1676）。
+    /// 常见的词不读索引就能凑满一页。更早的消息从索引读取；app 消息的索引不一定完整，
+    /// 索引上限以下、索引没有收录的 app 消息也扫描（#1676），收录了的只按索引里的文字匹配（#1705）。
     #[expect(clippy::too_many_arguments, reason = "一次搜索的各项参数，原样往下传")]
     fn search_ranked(
         &self,
@@ -616,39 +674,79 @@ impl Account {
         }
         // 索引读不了时不用索引，改为扫描全部消息
         let mut covered = HashMap::new();
+        let mut unindexed = None;
         if let Some(ix) = index {
+            let mut apps = self.app_messages(tables)?;
             let mut found = Newest::new(want);
-            if let Ok(newest) =
-                self.search_index(ix, sessions, like, (begin, end), line, &mut found)
-            {
+            if let Ok(newest) = self.search_index(
+                ix,
+                sessions,
+                like,
+                (begin, end),
+                line,
+                &mut found,
+                &mut apps,
+            ) {
                 covered = newest;
+                unindexed = Some(apps);
                 hits.absorb(found);
             }
         }
+        let below = line.map_or(String::new(), |l| format!(" and m.sort_seq <= {l}"));
         for (at, (sid, t)) in tables.iter().enumerate() {
-            // 索引已收录的、上面已经读过的部分不再读。文字消息的索引收录完整；app 消息不一定，
-            // 没有收录的可能在索引上限以下，也在扫描的范围里（#1676）
-            let mut cond = covered.get(sid).map_or(String::new(), |top| {
-                format!(" and (m.sort_seq > {top} or (+m.local_type & 4294967295) = 49)")
-            });
-            if let Some(l) = line {
-                cond.push_str(&format!(" and m.sort_seq <= {l}"));
+            let top = covered.get(sid);
+            // 索引已收录的、上面已经读过的部分不再读
+            let newer = top.map_or(String::new(), |top| format!(" and m.sort_seq > {top}"));
+            let mut conds = vec![format!("{newer}{below}")];
+            // 文字消息的索引收录完整；app 消息不一定，索引上限以下、索引没有收录的也要扫描（#1676）。
+            // `is not 1` 是上一条的反面（`sort_seq` 为空的行也算），两次读到的行不重复
+            if let (Some(top), Some(ids)) = (top, unindexed.as_ref().and_then(|u| u.local_ids(at)))
+            {
+                conds.push(format!(
+                    " and m.local_id in ({ids}) and (m.sort_seq > {top}) is not 1{below}"
+                ));
             }
-            let (found, _) = self.scan_table(
-                at,
-                sid,
-                t,
-                needle,
-                like,
-                (begin, end),
-                &cond,
-                want,
-                Budget::NONE,
-                line.is_none(),
-            )?;
-            hits.absorb(found);
+            for cond in conds {
+                let (found, _) = self.scan_table(
+                    at,
+                    sid,
+                    t,
+                    needle,
+                    like,
+                    (begin, end),
+                    &cond,
+                    want,
+                    Budget::NONE,
+                    line.is_none(),
+                )?;
+                hits.absorb(found);
+            }
         }
         Ok(hits.into_rows())
+    }
+
+    /// 每张表里全部 app 消息的 `(local_id, sort_seq)`，[`search_index`](Self::search_index) 再去掉索引里有的。
+    fn app_messages(&self, tables: &[(String, crate::msg::MsgTable)]) -> Result<Unindexed> {
+        let mut tables_of = HashMap::<String, Vec<usize>>::new();
+        let mut keys = Vec::with_capacity(tables.len());
+        for (at, (sid, t)) in tables.iter().enumerate() {
+            tables_of.entry(sid.clone()).or_default().push(at);
+            let sql = app_keys_sql(&t.table);
+            let mut apps = HashSet::new();
+            self.with_db(&t.db, |conn| {
+                apps.clear();
+                let mut stmt = conn.prepare(&sql)?;
+                let mut rows = stmt.query([])?;
+                while let Some(r) = rows.next()? {
+                    let [local_id, seq] =
+                        [0, 1].map(|i| r.get::<_, Option<i64>>(i).ok().flatten().unwrap_or(0));
+                    apps.insert((local_id, seq));
+                }
+                Ok(())
+            })?;
+            keys.push(apps);
+        }
+        Ok(Unindexed { keys, tables_of })
     }
 
     /// 一张消息表在 `cond` 条件下按 [`indexed_text`] 匹配到的结果：先读有 `sort_seq` 的行，最新的在前，
@@ -1379,6 +1477,103 @@ mod tests {
         let rows = a.search_messages("hidden", None, 10, 0, 0, 0).unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].row.local_id, 1);
+    }
+
+    /// 索引收录了的 app 消息只按索引里的文字匹配，不再从消息表扫描一次（#1705）；索引里的 `sort_seq` 与消息表的不同、
+    /// 对不上的 app 消息照样扫描。
+    #[test]
+    fn an_app_message_the_index_holds_is_matched_by_the_index_only() {
+        use crate::fixture::{Fixture, FtsSpec, MsgSpec, SessionSpec};
+        let root = TestDir::new("weflow-search-app-held");
+        let f = Fixture::new(&root, "wxid_me_ab12");
+        let room = "room9@chatroom";
+        f.session_db(&[room, "wxid_bob"].map(|username| SessionSpec {
+            username,
+            summary: "",
+            last_timestamp: T0,
+            unread: 0,
+            last_msg_type: 1,
+            ..Default::default()
+        }));
+        let file = (6 << 32) | 49;
+        let app = |local_id: i64, sort_seq: i64, title: &str| {
+            MsgSpec::text(
+                local_id,
+                "wxid_alice",
+                T0 + local_id,
+                &format!(
+                    "wxid_alice:\n<msg><appmsg><title>{title}</title><type>6</type></appmsg></msg>"
+                ),
+            )
+            .with_sort_seq(sort_seq)
+            .of_type(file)
+        };
+        let newest = MsgSpec::text(3, "wxid_alice", T0 + 3, "wxid_alice:\nnewest apple")
+            .with_sort_seq(4000)
+            .compressed();
+        f.message_shard(
+            0,
+            &[(
+                room,
+                vec![
+                    app(1, 1500, "held-file.pdf"),
+                    app(2, 2500, "moved-file.pdf"),
+                    newest,
+                ],
+            )],
+        );
+        let fts = |text: &str, local_id: i64, sort_seq: i64, local_type: i64| FtsSpec {
+            text: text.into(),
+            local_id,
+            sort_seq,
+            local_type,
+            session: room,
+            create_time: T0 + local_id,
+        };
+        // 索引里 1500 处的文件消息记着与标题不同的文字，只用来分辨结果来自哪一边；
+        // 2500 处的文件消息在索引里的 sort_seq 是 2400，对不上
+        f.message_fts_db(&[vec![
+            fts("indexed-name.pdf", 1, 1500, file),
+            fts("moved-file.pdf", 2, 2400, file),
+            fts("newest apple", 3, 4000, 1),
+        ]]);
+        let a = Account::new(f.db_storage(), &f.key_hex()).unwrap();
+        let found = |keyword: &str, session: Option<&str>| -> Vec<i64> {
+            a.search_messages(keyword, session, 10, 0, 0, 0)
+                .unwrap()
+                .iter()
+                .map(|h| h.row.local_id)
+                .collect()
+        };
+        // 只搜一个会话时，预算为 0 让读取停在最新的一条（压缩的，SQL 筛不掉）上，
+        // 更早的从索引读，再扫描索引没收录的部分
+        TEST_NEWEST_FIRST_ROWS.with(|b| b.set(0));
+        for session in [None, Some(room)] {
+            assert_eq!(found("indexed-name", session), [1], "in {session:?}");
+            assert!(found("held-file", session).is_empty(), "in {session:?}");
+            assert_eq!(found("moved-file", session), [2], "in {session:?}");
+        }
+        // 列出 app 消息时只按范围读 `(local_type, sort_seq)` 索引，不读消息本身，也不读其他类型的那部分索引
+        let t = &a.message_tables_of(&[room.to_string()]).unwrap()[0][0];
+        let plan = a
+            .with_db(&t.db, |conn| {
+                let mut stmt =
+                    conn.prepare(&format!("explain query plan {}", app_keys_sql(&t.table)))?;
+                let details = stmt.query_map([], |r| r.get::<_, String>(3))?;
+                Ok(details.collect::<rusqlite::Result<Vec<_>>>()?)
+            })
+            .unwrap();
+        let reads: Vec<&String> = plan
+            .iter()
+            .filter(|p| p.starts_with("SCAN") || p.starts_with("SEARCH"))
+            .collect();
+        assert_eq!(reads.len(), 2, "{plan:?}");
+        assert!(
+            reads
+                .iter()
+                .all(|p| p.starts_with("SEARCH") && p.contains("COVERING INDEX")),
+            "{plan:?}"
+        );
     }
 
     #[test]
