@@ -2,7 +2,7 @@
 
 **English** | [简体中文](README.zh-CN.md)
 
-The web interface of `weflow serve` (#130): React + TypeScript, rendered by Preact in the Vite build, into static files that `weflow serve` hosts under `/ui/` (#146) and that are published apart from the `weflow` binary (#148).
+The web interface of `weflow serve` ([#130](https://github.com/334456777/WeFlow/issues/130)): React + TypeScript, rendered by Preact in the Vite build, into static files that `weflow serve` hosts under `/ui/` ([#146](https://github.com/334456777/WeFlow/issues/146)) and that are published apart from the `weflow` binary ([#148](https://github.com/334456777/WeFlow/issues/148)).
 
 This file covers development only. The rest is in the wiki, in Chinese:
 
@@ -21,13 +21,13 @@ bun install --frozen-lockfile
 bun run dev                               # http://localhost:5173/ui/
 ```
 
-`bun run dev` (`scripts/dev.mjs`, #333) starts Vite alone, which serves these sources as they are, the same page `bun run build` makes. No server is behind it, so the page shows the sample records (`src/mock`, #879), as it does wherever no `weflow serve` answers: settings, jobs and insights change and run in the page's memory, and a reload brings the sample back.
+`bun run dev` (`scripts/dev.mjs`, [#333](https://github.com/334456777/WeFlow/issues/333)) starts Vite alone, which serves these sources as they are, the same page `bun run build` makes. No server is behind it, so the page shows the sample records (`src/mock`, [#879](https://github.com/334456777/WeFlow/issues/879)), as it does wherever no `weflow serve` answers: settings, jobs and insights change and run in the page's memory, and a reload brings the sample back.
 
 With `WEFLOW_DEV_ACCOUNT` (in the shell or `web/.env.local`) it also starts a server of a synthetic account, and stopping it stops them all:
 
 - **the server**: a `weflow serve` (debug build, `cargo build` first) on a free port of 127.0.0.1 with a random token, which the proxy adds. Nothing of a real WeChat account is read.
   - `WEFLOW_DEV_ACCOUNT=dev`: the account made by `crates/weflow-cli/examples/dev_account.rs` in `target/dev-account/` (about 20 s the first time); its 「图片测试」 chat has one picture per case of the files WeChat keeps of a picture.
-  - `WEFLOW_DEV_ACCOUNT=bench`: the benchmark account (`crates/weflow-cli/examples/bench_account.rs`, #488), a group of 200,000 messages and 300 other conversations. The first build takes a minute or two and about 2.5 GB.
+  - `WEFLOW_DEV_ACCOUNT=bench`: the benchmark account (`crates/weflow-cli/examples/bench_account.rs`, [#488](https://github.com/334456777/WeFlow/issues/488)), a group of 200,000 messages and 300 other conversations. The first build takes a minute or two and about 2.5 GB.
 - **a fake model API**: `crates/weflow-fake-model`, which answers as OpenAI's and Anthropic's API documents describe, on a free port of 127.0.0.1. Unless the synthetic account's AI settings name another service, they point at it (model `fake-chat`), so the settings' test and model list and the manual insight of the inbox work as they are; a model such as `fake-rate-limit` or `fake-refusal` shows the errors, and the settings list them all (Settings → AI insights → list the models).
 
 To work against another `weflow serve`, a real account for instance, set these in the shell or `web/.env.local` (not committed); then only Vite starts, and its proxy hands everything outside `/ui/` to that server:
@@ -41,7 +41,7 @@ To open the dev server from another computer or a phone, run `bun run dev --host
 
 After `bun run build`, `weflow serve --ui-dir web/dist` opens the built page.
 
-`bun run smoke` (#789) tries that build in headless Chrome, the page as it is released (rendered by Preact, while `bun test` runs React): it builds and starts a `weflow serve` of the synthetic account as `bun run dev` does with `WEFLOW_DEV_ACCOUNT=dev`, and each check opens the page in a new tab, works it, and checks the text and the number of elements shown and that the console has no error. It needs Chrome (`CHROME` names its executable when it is not where it is usually installed); a check that fails leaves a screenshot in `target/web-smoke/`.
+`bun run smoke` ([#789](https://github.com/334456777/WeFlow/issues/789)) tries that build in headless Chrome, the page as it is released (rendered by Preact, while `bun test` runs React): it builds and starts a `weflow serve` of the synthetic account as `bun run dev` does with `WEFLOW_DEV_ACCOUNT=dev`, and each check opens the page in a new tab, works it, and checks the text and the number of elements shown and that the console has no error. It needs Chrome (`CHROME` names its executable when it is not where it is usually installed); a check that fails leaves a screenshot in `target/web-smoke/`.
 
 ## Scripts
 
