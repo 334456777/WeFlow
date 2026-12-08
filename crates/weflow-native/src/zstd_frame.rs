@@ -1,4 +1,5 @@
-//! 以 zstd 帧压缩存放的单元格的解压（消息的内容列等）。
+//! 以 zstd 帧压缩存放的单元格的解压：读消息的内容列（[`msg_row`](crate::msg_row)）和还原查询结果中的 BLOB
+//! （[`db`](crate::db) 的 `inflate_blob`）都经 [`inflate`]，每个线程复用一个解压上下文（#1707）。
 
 /// zstd 帧开头的字节（小端的 `0xFD2FB528`）。
 pub(crate) const ZSTD_MAGIC: [u8; 4] = [0x28, 0xb5, 0x2f, 0xfd];
@@ -7,7 +8,7 @@ pub(crate) const ZSTD_MAGIC: [u8; 4] = [0x28, 0xb5, 0x2f, 0xfd];
 const INFLATE_RESERVE_MAX: u64 = 16 << 20;
 
 thread_local! {
-    /// 留给下一条消息复用的解压上下文，不像 `zstd::stream::decode_all` 那样每条消息新建、释放一个上下文和读缓冲区。
+    /// 留给下一个单元格复用的解压上下文，不像 `zstd::stream::decode_all` 那样每次新建、释放一个上下文和读缓冲区。
     static DCTX: std::cell::RefCell<Option<zstd::zstd_safe::DCtx<'static>>> =
         const { std::cell::RefCell::new(None) };
 }
@@ -60,7 +61,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_kept_context_inflates_whole_frames_only() {
+    fn inflating_with_the_kept_context_gives_what_decode_all_gives() {
         let text = "<msg><appmsg>引用</appmsg></msg>".repeat(50);
         let declared = zstd::bulk::compress(text.as_bytes(), 3).unwrap();
         let undeclared = {
@@ -81,5 +82,16 @@ mod tests {
         for broken in [&corrupt, &truncated, &trailing] {
             assert!(inflate_with(&mut dctx, broken).is_none());
         }
+        for bytes in [
+            &declared,
+            &undeclared,
+            &two_frames,
+            &corrupt,
+            &truncated,
+            &trailing,
+        ] {
+            assert_eq!(inflate(bytes), zstd::stream::decode_all(&bytes[..]).ok());
+        }
+        assert_eq!(inflate(&two_frames).unwrap(), text.repeat(2).as_bytes());
     }
 }

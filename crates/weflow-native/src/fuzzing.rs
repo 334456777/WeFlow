@@ -15,12 +15,14 @@ pub fn content_text(bytes: &[u8]) -> String {
     crate::msg_row::bytes_to_text(bytes, || {})
 }
 
-/// [`content_text`] 解压 zstd 帧时用的解压（复用每个线程的解压上下文）；不是有效的 zstd 数据时为 `None`。
+/// [`content_text`] 和 [`inflate_blob`] 共用的 zstd 帧解压（复用每个线程的解压上下文）；
+/// 不是有效的 zstd 数据时为 `None`。
 pub fn inflate(bytes: &[u8]) -> Option<Vec<u8>> {
     crate::zstd_frame::inflate(bytes)
 }
 
-/// 查询结果中的 BLOB 还原成的字节（[`crate::db`] 的 `inflate_blob`）：zstd 帧解压，其他内容原样返回。
+/// 查询结果中的 BLOB 还原成的字节（[`crate::db`] 的 `inflate_blob`）：zstd 帧经 [`inflate`] 解压，
+/// 其他内容（或解压失败的帧）原样返回。
 pub fn inflate_blob(bytes: &[u8]) -> Vec<u8> {
     crate::db::inflate_blob(bytes).into_owned()
 }
