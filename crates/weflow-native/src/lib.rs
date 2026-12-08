@@ -42,6 +42,7 @@ pub mod wechat_version;
 #[cfg(any(test, all(windows, target_arch = "x86_64")))]
 pub mod windows_db_key;
 pub mod wxkey;
+mod zstd_frame;
 
 /// 性质测试（#502）的配置：跑 `cases` 个用例，设了 `PROPTEST_CASES` 时按它的数目跑（用来跑得比 CI 多）。
 /// 失败时打印最小的输入，不保存到源码目录里。
