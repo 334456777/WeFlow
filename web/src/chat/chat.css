@@ -97,6 +97,8 @@
 .voice-bubble { display: inline-flex; align-items: center; gap: var(--space-2); min-width: 72px; color: var(--fg); font-size: var(--text-sm); text-align: left; }
 
 .voice-bubble.error { color: var(--fg-muted); }
+/* 语音转出的文字：语音下面另一个气泡，字小一号 */
+.voice-transcript { margin-top: var(--space-1); font-size: var(--text-sm); line-height: var(--leading-sm); }
 
 /* 卡片：链接、视频号、文件、聊天记录、名片、位置、红包和转账。 */
 .card-bubble { display: flex; flex-direction: column; gap: var(--space-1); width: min(280px, 100%); color: inherit; text-decoration: none; font-size: var(--text-sm); }

@@ -128,7 +128,7 @@ function resources(): Resource[] {
       all.push({
         localId: m.localId, serverId: m.serverId, createTime: m.createTime, localType: m.localType, isSend: m.isSend,
         senderUsername: m.senderUsername ?? '', content: '', text: m.parsedContent, imageMd5: m.imageMd5, appMsgKind: m.appMsgKind,
-        voiceDurationSeconds: m.voiceDurationSeconds,
+        voiceDurationSeconds: m.voiceDurationSeconds, voiceTranscript: m.voiceTranscript,
         fileName: m.fileName, fileExt: m.fileExt, fileSize: m.fileSize,
         _cursor: session + ':' + m.localId, sessionDisplayName: sessionName(session), sessionId: session, resourceType: kind,
       });

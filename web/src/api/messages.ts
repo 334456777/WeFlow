@@ -8,7 +8,7 @@ import { onLive } from './live';
 const MESSAGE_KEYS = [
   '_cursor', 'localId', 'serverId', 'localType', 'createTime', 'isSend', 'senderUsername', 'parsedContent', 'appMsgKind',
   'isSystem', 'quotedContent', 'quotedSender', 'linkTitle', 'linkUrl', 'linkThumb', 'appMsgDesc', 'appMsgAppName', 'appMsgSourceName',
-  'appMsgThumbUrl', 'fileName', 'fileSize', 'fileExt', 'voiceDurationSeconds', 'emojiCdnUrl', 'imageMd5', 'videoMd5',
+  'appMsgThumbUrl', 'fileName', 'fileSize', 'fileExt', 'voiceDurationSeconds', 'voiceTranscript', 'emojiCdnUrl', 'imageMd5', 'videoMd5',
   'cardNickname', 'cardUsername', 'cardAvatarUrl', 'locationPoiname', 'locationLabel', 'finderNickname', 'finderCoverUrl',
   'finderDuration', 'chatRecordTitle',
 ] as const satisfies readonly (keyof Contract.ParsedMessage)[];
