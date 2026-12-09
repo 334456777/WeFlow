@@ -53,6 +53,8 @@ pub(crate) fn app_type(xml_type: &str) -> Option<AppType> {
         "4" | "5" | "49" => row(Some("link"), "[链接]", "链接消息", 7),
         "6" => row(Some("file"), "[文件]", "文件消息", 4),
         "8" => row(None, "[表情]", "动画表情", 7),
+        // 实时位置共享，标题是一句提示，没有坐标（#1712）
+        "17" => row(Some("location-share"), "[位置共享]", "位置共享", 8),
         "19" => row(Some("chat-record"), "[聊天记录]", "聊天记录", 7),
         "24" => row(None, "[笔记]", "笔记", 7),
         "33" | "36" | "44" => row(Some("miniapp"), "[小程序]", "小程序消息", 24),
@@ -112,6 +114,7 @@ pub(crate) fn type_of_kind(kind: &str) -> Option<&'static str> {
         "music" => "3",
         "link" | "official-link" => "5",
         "file" => "6",
+        "location-share" => "17",
         "chat-record" => "19",
         "miniapp" => "33",
         "finder" => "51",

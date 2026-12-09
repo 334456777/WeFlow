@@ -980,8 +980,8 @@ mod tests {
             "抢 hongbao 的 <dataurl></dataurl> 文字",
         ];
         for ty in [
-            "51", "2001", "3", "76", "92", "33", "36", "44", "1", "6", "19", "2000", "87", "57",
-            "53", "4", "5", "49",
+            "51", "2001", "3", "76", "92", "33", "36", "44", "1", "6", "17", "19", "2000", "87",
+            "57", "53", "4", "5", "49",
         ] {
             let by_type = kind_of_app_type(ty).unwrap();
             for q in quoted {
@@ -1194,8 +1194,8 @@ mod tests {
     fn the_chat_window_words_app_messages_as_the_exports_do() {
         let export = |xml: &str| crate::message::parse_message_content(xml, 49, None, None, None);
         for ty in [
-            "3", "76", "4", "5", "49", "6", "8", "33", "36", "51", "53", "62", "87", "2001", "115",
-            "999",
+            "3", "76", "4", "5", "49", "6", "8", "17", "33", "36", "51", "53", "62", "87", "2001",
+            "115", "999",
         ] {
             let xml = format!(
                 "<msg><appmsg><title>T</title><type>{ty}</type><url>https://a</url></appmsg></msg>"

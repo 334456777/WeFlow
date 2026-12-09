@@ -307,8 +307,8 @@ fn differences(want: &BTreeMap<String, String>, got: &BTreeMap<String, String>) 
 fn a_bare_message_takes_nothing_from_the_message_it_quotes() {
     let mut found = Vec::new();
     let app_types = [
-        "", "1", "3", "4", "5", "6", "8", "19", "24", "33", "51", "53", "57", "62", "76", "87",
-        "115", "2000", "2001", "999",
+        "", "1", "3", "4", "5", "6", "8", "17", "19", "24", "33", "51", "53", "57", "62", "76",
+        "87", "115", "2000", "2001", "999",
     ];
     let app = app_types.map(|ty| {
         let ty_xml = if ty.is_empty() {
