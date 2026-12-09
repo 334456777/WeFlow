@@ -17,6 +17,7 @@ pub(crate) mod link;
 pub(crate) mod media;
 #[cfg(test)]
 mod own_tests;
+pub(crate) mod packed_info;
 pub(crate) mod quote;
 pub(crate) mod row;
 pub(crate) mod shape;
@@ -113,6 +114,8 @@ pub struct ExportMsg {
     pub emoji_caption: Option<String>,
     /// 视频的 MD5，视频文件以它命名。
     pub video_md5: Option<String>,
+    /// 语音在微信里「转文字」转出的文字，取自行的 `packed_info_data`（#1714）；没有转过文字时为 `None`。
+    pub voice_transcript: Option<String>,
     /// app 消息的 `<appmsg><type>`，读取时求出，各格式的导出器经 `MsgXml::of_export` 沿用。
     pub xml_type: Option<String>,
     /// 文件名；没有 `<filename>` 时为 `<title>`。
@@ -143,7 +146,7 @@ pub struct ExportMsg {
 
 // 导出的一页中每条消息各占一个：断言它的大小，使大小只在有意修改时改变（#505）
 #[cfg(target_pointer_width = "64")]
-const _: () = assert!(size_of::<ExportMsg>() == 536);
+const _: () = assert!(size_of::<ExportMsg>() == 560);
 
 impl ExportMsg {
     /// 十进制、不带前导零的服务器 ID；没有时为 `None`。
@@ -603,6 +606,11 @@ fn export_msg(
         }
         if local_type == 43 {
             msg.video_md5 = video_md5(x.own());
+        }
+        if local_type == 34 {
+            msg.voice_transcript = packed_info
+                .as_deref()
+                .and_then(packed_info::voice_transcript);
         }
         // 文字、图片等不是 app 消息，它们的内容里写着的 `<appmsg>` 不算（#1549）
         let maybe_app = !kind::is_listed_type(local_type);

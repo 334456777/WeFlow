@@ -230,6 +230,10 @@ impl MsgSpec {
         self.packed_info = Some(packed_info.to_vec());
         self
     }
+    /// 语音在微信里「转文字」转出了 `text`：`packed_info_data` 写成 [`voice_packed_info`] 的形状。
+    pub fn with_voice_transcript(self, text: &str) -> Self {
+        self.with_packed_info(&voice_packed_info(text))
+    }
     /// 改用这个 `source`。
     pub fn with_source(mut self, source: &str) -> Self {
         self.source = source.to_string();
@@ -245,6 +249,42 @@ impl MsgSpec {
         self.compressed = true;
         self
     }
+}
+
+/// 转过文字的语音行的 `packed_info_data`，与微信写的形状相同（#1714）：protobuf 的顶层有字段 1、2、11
+/// 三个整数和嵌套的字段 5，转出的文字 `text` 在字段 5 的字段 2。
+pub fn voice_packed_info(text: &str) -> Vec<u8> {
+    let mut transcript = Vec::new();
+    proto_varint_field(&mut transcript, 1, 1);
+    proto_bytes_field(&mut transcript, 2, text.as_bytes());
+    let mut out = Vec::new();
+    proto_varint_field(&mut out, 1, 1);
+    proto_varint_field(&mut out, 2, 2);
+    proto_bytes_field(&mut out, 5, &transcript);
+    proto_varint_field(&mut out, 11, 1);
+    out
+}
+
+/// 追加 protobuf 的 varint。
+fn proto_varint(out: &mut Vec<u8>, mut value: u64) {
+    while value >= 0x80 {
+        out.push(u8::try_from(value & 0x7f).unwrap() | 0x80);
+        value >>= 7;
+    }
+    out.push(u8::try_from(value).unwrap());
+}
+
+/// 追加 protobuf 中整数类型（varint）的字段。
+fn proto_varint_field(out: &mut Vec<u8>, number: u64, value: u64) {
+    proto_varint(out, number << 3);
+    proto_varint(out, value);
+}
+
+/// 追加 protobuf 中长度前缀类型的字段。
+fn proto_bytes_field(out: &mut Vec<u8>, number: u64, bytes: &[u8]) {
+    proto_varint(out, (number << 3) | 2);
+    proto_varint(out, u64::try_from(bytes.len()).unwrap());
+    out.extend_from_slice(bytes);
 }
 
 /// [`Fixture::message_fts_db`] 用的微信全文索引中的一行。
