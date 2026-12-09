@@ -104,8 +104,8 @@ export interface ParsedMessage {
   /** 缩略图的地址。 */
   linkThumb?: string;
   /**
-   * 种类：`link`、`official-link`、`file`、`music`、`location`、`miniapp`、`chat-record`、`transfer`、
-   * `red-packet`、`gift`、`finder`、`quote`、`announcement`、`solitaire` 或 `card`。
+   * 种类：`link`、`official-link`、`file`、`music`、`location`、`location-share`、`miniapp`、`chat-record`、
+   * `transfer`、`red-packet`、`gift`、`finder`、`quote`、`announcement`、`solitaire` 或 `card`。
    */
   appMsgKind?: string;
   /**
@@ -773,8 +773,8 @@ export interface ChatMessage {
   /** 缩略图的地址。 */
   linkThumb?: string;
   /**
-   * 种类：`link`、`official-link`、`file`、`music`、`location`、`miniapp`、`chat-record`、`transfer`、
-   * `red-packet`、`gift`、`finder`、`quote`、`announcement`、`solitaire` 或 `card`。
+   * 种类：`link`、`official-link`、`file`、`music`、`location`、`location-share`、`miniapp`、`chat-record`、
+   * `transfer`、`red-packet`、`gift`、`finder`、`quote`、`announcement`、`solitaire` 或 `card`。
    */
   appMsgKind?: string;
   /**

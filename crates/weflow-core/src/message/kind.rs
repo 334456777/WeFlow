@@ -268,6 +268,28 @@ mod tests {
         }
     }
 
+    /// `<type>` 17 是实时位置共享（#1712）：不论存为 49 还是 `(17 << 32) | 49`，
+    /// 种类、类型名、类型码和文字都按表中的这一行，不登记为未识别项；只有 `local_type` 的也按这一行命名。
+    #[test]
+    fn a_location_share_is_read_by_its_own_row() {
+        let xml = "<msg><appmsg><title>我发起了位置共享</title><type>17</type></appmsg>\
+                   <fromusername>wxid_bob</fromusername></msg>";
+        let kept = (17 << 32) | 49;
+        for local_type in [49, kept] {
+            let x = MsgXml::new(xml);
+            assert_eq!(app_message_kind_in(&x, local_type), Some("location-share"));
+            assert_eq!(read(local_type, xml), ("位置共享", 8), "{local_type}");
+            assert_eq!(
+                crate::message::parse_message_content(xml, local_type, None, None, None).as_deref(),
+                Some("[位置共享] 我发起了位置共享"),
+                "{local_type}"
+            );
+            assert_eq!(unlisted_in(local_type, &x), None, "{local_type}");
+        }
+        assert_eq!(read(kept, ""), ("位置共享", 8));
+        assert_eq!(unlisted_in(kept, &MsgXml::new("")), None);
+    }
+
     /// 表中没有的 `<type>` 按 XML 判出的种类命名，与聊天窗口和 `json` 导出一致（#1263）；
     /// 种类在表中没有对应行的（`card`）仍算链接。
     #[test]

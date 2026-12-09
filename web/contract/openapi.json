@@ -4741,7 +4741,7 @@
           },
           "appMsgKind": {
             "type": "string",
-            "description": "种类：`link`、`official-link`、`file`、`music`、`location`、`miniapp`、`chat-record`、`transfer`、\n`red-packet`、`gift`、`finder`、`quote`、`announcement`、`solitaire` 或 `card`。"
+            "description": "种类：`link`、`official-link`、`file`、`music`、`location`、`location-share`、`miniapp`、`chat-record`、\n`transfer`、`red-packet`、`gift`、`finder`、`quote`、`announcement`、`solitaire` 或 `card`。"
           },
           "isSystem": {
             "type": "boolean",
@@ -6321,7 +6321,7 @@
           },
           "appMsgKind": {
             "type": "string",
-            "description": "种类：`link`、`official-link`、`file`、`music`、`location`、`miniapp`、`chat-record`、`transfer`、\n`red-packet`、`gift`、`finder`、`quote`、`announcement`、`solitaire` 或 `card`。"
+            "description": "种类：`link`、`official-link`、`file`、`music`、`location`、`location-share`、`miniapp`、`chat-record`、\n`transfer`、`red-packet`、`gift`、`finder`、`quote`、`announcement`、`solitaire` 或 `card`。"
           },
           "isSystem": {
             "type": "boolean",

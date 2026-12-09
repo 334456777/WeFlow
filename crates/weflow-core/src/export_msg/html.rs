@@ -485,7 +485,8 @@ impl Exporter<'_, '_> {
             ("finder", _) => Kind::Channels,
             ("announcement", _) => Kind::Announcement,
             ("link" | "official-link", _) => Kind::Link,
-            ("text", _) => Kind::Text,
+            // 实时位置共享没有链接和坐标，与网页一样写一行文字
+            ("text" | "location-share", _) => Kind::Text,
             _ => Kind::App,
         };
         m.k = kind as u8;
@@ -795,6 +796,30 @@ mod tests {
             if local_type == 1 {
                 assert_eq!(drawn.x.as_deref(), Some(content));
             }
+        }
+    }
+
+    /// 实时位置共享（`<type>` 17）没有链接和坐标，页面上与网页一样画成一行文字（#1712）。
+    #[test]
+    fn a_location_share_is_drawn_as_text() {
+        let share = "<msg><appmsg><title>我发起了位置共享</title><type>17</type></appmsg>\
+                     <fromusername>wxid_bob</fromusername></msg>";
+        for local_type in [49, (17 << 32) | 49] {
+            let msg = ExportMsg {
+                local_type,
+                content: share.into(),
+                sender_username: "wxid_bob".into(),
+                ..ExportMsg::default()
+            };
+            let drawn = with_exporter(false, |ex, _| {
+                ex.page_msg(&mut PageState::default(), &msg, 0)
+            });
+            assert_eq!(drawn.k, Kind::Text as u8, "{local_type}");
+            assert_eq!(
+                drawn.x.as_deref(),
+                Some("[位置共享] 我发起了位置共享"),
+                "{local_type}"
+            );
         }
     }
 

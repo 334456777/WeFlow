@@ -30,8 +30,8 @@ pub struct Type49Info {
     /// 缩略图的地址。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub link_thumb: Option<String>,
-    /// 种类：`link`、`official-link`、`file`、`music`、`location`、`miniapp`、`chat-record`、`transfer`、
-    /// `red-packet`、`gift`、`finder`、`quote`、`announcement`、`solitaire` 或 `card`。
+    /// 种类：`link`、`official-link`、`file`、`music`、`location`、`location-share`、`miniapp`、`chat-record`、
+    /// `transfer`、`red-packet`、`gift`、`finder`、`quote`、`announcement`、`solitaire` 或 `card`。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub app_msg_kind: Option<String>,
     /// 内容说明它是系统消息（包括拍一拍）、类型却不是系统消息的消息为 `true`，其他消息省略；
