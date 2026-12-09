@@ -86,7 +86,7 @@ function messagePage(params: Params): Message[] {
   return chosen.slice().reverse();
 }
 
-const searchable = (m: Message) => [m.parsedContent, m.fileName, m.linkTitle, m.appMsgDesc, m.quotedContent].filter(Boolean).join('\n').toLocaleLowerCase();
+const searchable = (m: Message) => [m.parsedContent, m.fileName, m.linkTitle, m.appMsgDesc, m.quotedContent, m.voiceTranscript].filter(Boolean).join('\n').toLocaleLowerCase();
 
 function search(params: Params) {
   const keyword = text(params, 'keyword').trim().toLocaleLowerCase();

@@ -53,7 +53,7 @@ export interface SearchQuery {
 /** 搜索每页的结果数。 */
 export const SEARCH_PAGE = 20;
 
-/** `chat search --parsed`：按微信自己的搜索方式匹配的结果，最新的在前；用 `offset` 翻页。 */
+/** `chat search --parsed`：按微信自己的搜索方式匹配的结果，另外匹配语音转出的文字，最新的在前；用 `offset` 翻页。 */
 export function searchMessages(query: SearchQuery, offset: number, signal?: AbortSignal): Promise<SearchHit[]> {
   return get<SearchHit[]>('api/chat/search', {
     keyword: query.keyword, session: query.sessionId ?? undefined, limit: SEARCH_PAGE, offset,
