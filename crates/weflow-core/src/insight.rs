@@ -182,9 +182,15 @@ fn format_message_timestamp(create_time: i64) -> String {
 }
 
 /// 一条消息在提示词中的文字：有引用时写回复和被引用的内容（发送者像 wxid 时省略发送者），否则用解析出的文字，
-/// 再否则用不像 XML 的原始内容，都没有时为「其他消息」的标签。
+/// 再否则用不像 XML 的原始内容，都没有时为「其他消息」的标签。在微信里转过文字的语音，解析出的文字后接转出的文字。
 fn format_message_content(m: &ChatMessage) -> String {
     let parsed = normalize_insight_text(&m.parsed_content);
+    let transcript = normalize_insight_text(m.voice_transcript.as_deref().unwrap_or(""));
+    let parsed = match (parsed.is_empty(), transcript.is_empty()) {
+        (_, true) => parsed,
+        (true, false) => transcript,
+        (false, false) => format!("{parsed} {transcript}"),
+    };
     let quoted = normalize_insight_text(m.quoted_content.as_deref().unwrap_or(""));
     let quoted_sender = normalize_insight_text(m.quoted_sender.as_deref().unwrap_or(""));
     if !quoted.is_empty() {
@@ -422,6 +428,23 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(format_message_content(&raw), "just text");
+    }
+
+    /// 在微信里转过文字的语音，提示词中写转出的文字，让模型读懂这段对话（#1716）；只有空白的不写。
+    #[test]
+    fn a_transcribed_voice_is_given_by_its_text() {
+        let voice = |transcript: Option<&str>| ChatMessage {
+            local_type: 34,
+            parsed_content: "[语音消息]".into(),
+            voice_transcript: transcript.map(String::from),
+            ..Default::default()
+        };
+        assert_eq!(
+            format_message_content(&voice(Some(" 明天见\r\n"))),
+            "[语音消息] 明天见"
+        );
+        assert_eq!(format_message_content(&voice(Some(" "))), "[语音消息]");
+        assert_eq!(format_message_content(&voice(None)), "[语音消息]");
     }
 
     #[test]

@@ -70,6 +70,8 @@ export interface ParsedMessage {
   videoMd5?: string;
   /** 语音的时长，四舍五入到秒。 */
   voiceDurationSeconds?: number;
+  /** 语音在微信里「转文字」转出的文字，取自行的 `packed_info_data`；只有在微信里转过文字的语音才有（#1714）。 */
+  voiceTranscript?: string;
   /** 图片在微信服务器上的 AES 密钥（`<img aeskey>`）。 */
   aesKey?: string;
   /** 图片的加密版本（`<img encryver>`）。 */
@@ -286,6 +288,8 @@ export interface MessageView {
   videoMd5?: string;
   /** 语音的时长，四舍五入到秒，与解析过的消息的 `voiceDurationSeconds` 相同；没有写明时长的和不是语音的省略。 */
   voiceDurationSeconds?: number;
+  /** 语音在微信里「转文字」转出的文字，与解析过的消息的 `voiceTranscript` 相同；没有转过文字的和不是语音的省略。 */
+  voiceTranscript?: string;
   /** 表情的 MD5。 */
   emojiMd5?: string;
   /** 表情在微信服务器上的地址。 */
@@ -385,6 +389,8 @@ export interface Resource {
   videoMd5?: string;
   /** 语音的时长，四舍五入到秒，与解析过的消息的 `voiceDurationSeconds` 相同；没有写明时长的和不是语音的省略。 */
   voiceDurationSeconds?: number;
+  /** 语音在微信里「转文字」转出的文字，与解析过的消息的 `voiceTranscript` 相同；没有转过文字的和不是语音的省略。 */
+  voiceTranscript?: string;
   /** 表情的 MD5。 */
   emojiMd5?: string;
   /** 表情在微信服务器上的地址。 */
@@ -733,6 +739,8 @@ export interface ChatMessage {
   videoMd5?: string;
   /** 语音的时长，四舍五入到秒。 */
   voiceDurationSeconds?: number;
+  /** 语音在微信里「转文字」转出的文字，取自行的 `packed_info_data`；只有在微信里转过文字的语音才有（#1714）。 */
+  voiceTranscript?: string;
   /** 图片在微信服务器上的 AES 密钥（`<img aeskey>`）。 */
   aesKey?: string;
   /** 图片的加密版本（`<img encryver>`）。 */
@@ -2214,6 +2222,8 @@ export interface MediaStreamItem {
   videoMd5?: string;
   /** 语音的时长，四舍五入到秒，与解析过的消息的 `voiceDurationSeconds` 相同；没有写明时长的和不是语音的省略。 */
   voiceDurationSeconds?: number;
+  /** 语音在微信里「转文字」转出的文字，与解析过的消息的 `voiceTranscript` 相同；没有转过文字的和不是语音的省略。 */
+  voiceTranscript?: string;
   /** 表情的 MD5。 */
   emojiMd5?: string;
   /** 表情在微信服务器上的地址。 */

@@ -16,6 +16,7 @@ use crate::message::media::{
     coordinates, dat_name_in_packed_info, extract_image_dat_name, image_md5, location_names,
     video_md5, voice_seconds,
 };
+use crate::message::packed_info::voice_transcript;
 use crate::message::xml::{extract_xml_attribute, xml_attr_or_text, xml_attr_text, MsgXml};
 use crate::owner::Owner;
 
@@ -183,7 +184,12 @@ fn fill_by_local_type(m: &mut ChatMessage, x: &MsgXml<'_>, packed_info: Option<&
         47 if has_content => fill_emoji(m, x.own()),
         3 if has_content => fill_image(m, x.own(), packed_info),
         43 => m.video_md5 = video_file_token(x.own(), packed_info),
-        34 if has_content => m.voice_duration_seconds = voice_seconds(x.own()),
+        34 => {
+            if has_content {
+                m.voice_duration_seconds = voice_seconds(x.own());
+            }
+            m.voice_transcript = packed_info.and_then(voice_transcript);
+        }
         42 if has_content => fill_card(m, x.once()),
         48 if has_content => fill_location_message(m, x.own()),
         QUOTE if !x.readable_system_once(QUOTE) => fill_quote(m, x),

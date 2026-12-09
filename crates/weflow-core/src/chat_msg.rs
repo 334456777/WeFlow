@@ -305,6 +305,9 @@ pub struct ChatMessage {
     /// 语音的时长，四舍五入到秒。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub voice_duration_seconds: Option<i64>,
+    /// 语音在微信里「转文字」转出的文字，取自行的 `packed_info_data`；只有在微信里转过文字的语音才有（#1714）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub voice_transcript: Option<String>,
     /// 图片在微信服务器上的 AES 密钥（`<img aeskey>`）。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub aes_key: Option<String>,
@@ -344,7 +347,7 @@ pub struct ChatMessage {
 
 // 一页解析过的消息或搜索结果中每条消息各占一个：断言它的大小，使大小只在有意修改时改变（#505）
 #[cfg(target_pointer_width = "64")]
-const _: () = assert!(size_of::<ChatMessage>() == 576);
+const _: () = assert!(size_of::<ChatMessage>() == 600);
 
 impl ChatMessage {
     /// 消息的 [`Type49Info::link_title`]；没有时为 `None`。

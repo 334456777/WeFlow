@@ -886,6 +886,63 @@ fn a_video_is_named_by_the_token_in_its_packed_info() {
     );
 }
 
+/// 语音在微信里「转文字」转出的文字（行的 `packed_info_data`）由聊天窗口和 `chat voice-messages` 给出（#1716）；
+/// 没有转过文字的语音，以及带着同样字节的其他消息，没有这个字段。
+#[test]
+fn a_transcribed_voice_gives_its_text_in_the_window_and_the_voice_list() {
+    let voice = |local_id: i64| {
+        MsgSpec::text(
+            local_id,
+            "wxid_bob",
+            T0 + local_id,
+            "<msg><voicemsg voicelength=\"3000\"/></msg>",
+        )
+        .of_type(34)
+    };
+    let (_root, hub, _f) = common::custom_hub("voice-transcript", |f| {
+        f.session_db(&[session("wxid_bob")]);
+        f.message_shard(
+            0,
+            &[(
+                "wxid_bob",
+                vec![
+                    voice(1).with_voice_transcript("明天见"),
+                    voice(2),
+                    MsgSpec::text(3, "wxid_bob", T0 + 3, "hello").with_voice_transcript("不是语音"),
+                ],
+            )],
+        );
+    });
+    let page = parsed_page(&hub, "wxid_bob", 10);
+    let said: Vec<(i64, Option<&str>)> = page
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| {
+            (
+                m["localId"].as_i64().unwrap(),
+                m["voiceTranscript"].as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(said, [(3, None), (2, None), (1, Some("明天见"))]);
+    assert_eq!(page[2]["parsedContent"], "[语音消息]");
+
+    let voices = serde_json::json!(hub.chat_all_voices("wxid_bob").unwrap());
+    let listed: Vec<(i64, Option<&str>)> = voices["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| {
+            (
+                m["localId"].as_i64().unwrap(),
+                m["voiceTranscript"].as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(listed, [(2, None), (1, Some("明天见"))]);
+}
+
 /// 行的 `create_time` 为 0 时（微信有时不填），发送时间取 `sort_seq`：聊天窗口和导出给出同一个时间，
 /// 消息也按它排在会话中。
 #[test]
