@@ -138,6 +138,8 @@ function Tile({ item, onPreview, onOpen }: { item: Resource; onPreview(item: Res
   const when = day(item.createTime) + ' ' + formatClock(item.createTime);
   const caption = <span className="resource-caption">
     <span className="clamp-1">{nameOf(item)}</span><small className="num">{when}</small>
+    {/* 语音在微信里「转文字」转出的文字，只写一行，全文在消息里看（#1717） */}
+    {item.voiceTranscript && <small className="clamp-1 resource-transcript" title={item.voiceTranscript}>{item.voiceTranscript}</small>}
     {/* 语音从这里打开它所在的消息；图片和视频从预览里打开，文件点格子本身打开 */}
     {item.resourceType === 'voice' && <button type="button" className="icon-button resource-locate" tabIndex={-1} aria-label={t('在会话中定位')} title={t('在会话中定位')} onClick={() => onOpen(item)}><ArrowSquareOut size={14} /></button>}
   </span>;

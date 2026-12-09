@@ -4676,6 +4676,10 @@
             "format": "int64",
             "description": "语音的时长，四舍五入到秒。"
           },
+          "voiceTranscript": {
+            "type": "string",
+            "description": "语音在微信里「转文字」转出的文字，取自行的 `packed_info_data`；只有在微信里转过文字的语音才有（#1714）。"
+          },
           "aesKey": {
             "type": "string",
             "description": "图片在微信服务器上的 AES 密钥（`<img aeskey>`）。"
@@ -5101,6 +5105,10 @@
             "format": "int64",
             "description": "语音的时长，四舍五入到秒，与解析过的消息的 `voiceDurationSeconds` 相同；没有写明时长的和不是语音的省略。"
           },
+          "voiceTranscript": {
+            "type": "string",
+            "description": "语音在微信里「转文字」转出的文字，与解析过的消息的 `voiceTranscript` 相同；没有转过文字的和不是语音的省略。"
+          },
           "emojiMd5": {
             "type": "string",
             "description": "表情的 MD5。"
@@ -5331,6 +5339,10 @@
             "type": "integer",
             "format": "int64",
             "description": "语音的时长，四舍五入到秒，与解析过的消息的 `voiceDurationSeconds` 相同；没有写明时长的和不是语音的省略。"
+          },
+          "voiceTranscript": {
+            "type": "string",
+            "description": "语音在微信里「转文字」转出的文字，与解析过的消息的 `voiceTranscript` 相同；没有转过文字的和不是语音的省略。"
           },
           "emojiMd5": {
             "type": "string",
@@ -6243,6 +6255,10 @@
             "type": "integer",
             "format": "int64",
             "description": "语音的时长，四舍五入到秒。"
+          },
+          "voiceTranscript": {
+            "type": "string",
+            "description": "语音在微信里「转文字」转出的文字，取自行的 `packed_info_data`；只有在微信里转过文字的语音才有（#1714）。"
           },
           "aesKey": {
             "type": "string",
@@ -10092,6 +10108,10 @@
             "type": "integer",
             "format": "int64",
             "description": "语音的时长，四舍五入到秒，与解析过的消息的 `voiceDurationSeconds` 相同；没有写明时长的和不是语音的省略。"
+          },
+          "voiceTranscript": {
+            "type": "string",
+            "description": "语音在微信里「转文字」转出的文字，与解析过的消息的 `voiceTranscript` 相同；没有转过文字的和不是语音的省略。"
           },
           "emojiMd5": {
             "type": "string",

@@ -61,7 +61,11 @@ impl Exporter<'_, '_> {
     /// WeClone CSV 的一行（含换行符）；`id` 是行号，从 1 开始。
     fn weclone_row(&mut self, msg: &ExportMsg, id: usize) -> String {
         let my = self.owner.wxid().to_string();
-        let type_name = weclone_type_name_in(msg.local_type, &MsgXml::of_export(msg));
+        // 转过文字的语音写成文字消息：WeClone 只把 `text` 的行当作训练用的文字，其余种类的文字丢掉（#1718）
+        let type_name = match msg.voice_transcript {
+            Some(_) => "text",
+            None => weclone_type_name_in(msg.local_type, &MsgXml::of_export(msg)),
+        };
         let sender_wxid = if msg.is_send {
             my.clone()
         } else if self.session.is_group && !msg.sender_username.is_empty() {
@@ -103,7 +107,10 @@ impl Exporter<'_, '_> {
                 .display_pref
                 .pick(&sender_wxid, &nickname, &remark, "");
         }
-        let text = self.message_text(msg);
+        let text = match &msg.voice_transcript {
+            Some(transcript) => transcript.clone(),
+            None => self.message_text(msg),
+        };
         let src = match type_name {
             "image" => msg.image_dat_name.clone().unwrap_or_default(),
             "sticker" => msg.emoji_cdn_url.clone().unwrap_or_default(),

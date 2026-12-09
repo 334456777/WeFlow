@@ -76,6 +76,15 @@ describe('SearchPanel', () => {
     expect(opened[0]._cursor).toBe('c.1');
   });
 
+  it('shows the text a voice was transcribed to, where its keyword was found (#1719)', async () => {
+    serve(() => [hit(1, 'wxid_a', { localType: 34, parsedContent: '[语音]', voiceTranscript: '下周的 Trip 定了' })]);
+    render(<Panel />);
+    submit('trip');
+    const result = await screen.findByRole('button', { name: /定了/ });
+    expect(result.querySelector('.search-result-copy span')!.textContent).toBe('[语音] 下周的 Trip 定了');
+    expect(result.querySelector('mark')!.textContent).toBe('Trip');
+  });
+
   it('keeps the hits shown when more cannot be read, says why, and reads them when asked again', async () => {
     let failMore = true;
     vi.stubGlobal('fetch', vi.fn(async (url: string) => {

@@ -1,4 +1,5 @@
-// 操作控制台的搜索卡片（#199）：在当前会话或全部会话中按时间范围搜索，匹配的是微信自己的搜索所匹配的文字；
+// 操作控制台的搜索卡片（#199）：在当前会话或全部会话中按时间范围搜索，匹配的是微信自己的搜索所匹配的文字，
+// 以及语音在微信里转出的文字（#1719）；
 // 点结果就在那个位置打开它的会话。标出有消息的日子的日历可以跳到某一天。
 import { useEffect, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
@@ -44,6 +45,11 @@ export function rangeOf(query: SearchQuery | null): Range {
 export const scopeOf = (query: SearchQuery | null): Scope => (query && !query.sessionId ? 'all' : 'session');
 
 /** 标出关键词每一处匹配（不区分大小写）的文字。 */
+/** 一条结果显示的文字：转过文字的语音接上转出的文字，搜到的是这段文字（#1719）。 */
+function hitText(hit: SearchHit): string {
+  return hit.voiceTranscript ? hit.parsedContent + ' ' + hit.voiceTranscript : hit.parsedContent;
+}
+
 function Marked({ text, keyword }: { text: string; keyword: string }) {
   const lower = text.toLocaleLowerCase();
   const needle = keyword.toLocaleLowerCase();
@@ -157,7 +163,7 @@ export function SearchPanel({ session, sessions, search, onOpenHit, onJumpDay }:
             : state.hits.length
               ? <><p className="results-count">{foundIn(state)}</p>
                 {state.hits.map(hit => <button className="search-result as-row" type="button" key={hit._session_id + ' ' + hit._cursor} onClick={() => onOpenHit(hit)}>
-                  <span className={'search-result-copy' + (state.query?.sessionId ? '' : ' stacked')}><strong className="clamp-1">{titleOf(hit)}</strong><span className="clamp-1"><Marked text={hit.parsedContent} keyword={keyword} /></span></span>
+                  <span className={'search-result-copy' + (state.query?.sessionId ? '' : ' stacked')}><strong className="clamp-1">{titleOf(hit)}</strong><span className="clamp-1"><Marked text={hitText(hit)} keyword={keyword} /></span></span>
                   <time>{dayOf(hit.createTime)} {formatClock(hit.createTime)}</time><ArrowSquareOut size={14} />
                 </button>)}
                 {state.error && <p className="empty-text">{state.error}</p>}

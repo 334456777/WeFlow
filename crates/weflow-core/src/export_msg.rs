@@ -482,14 +482,21 @@ impl Exporter<'_, '_> {
         text
     }
 
-    /// TXT 和 Excel 行的内容：有媒体文件（表情除外）时为文件的相对路径，否则为 [`message_text`](Self::message_text)
-    /// 写出的消息文字（引用写出被引用者的名字，链接带上 URL，转账写明谁转给谁）；第二项表示是否为文字引用消息。
+    /// TXT、SQL、Excel 行和详细 JSON 的内容：有媒体文件（表情除外）时为文件的相对路径，否则为
+    /// [`message_text`](Self::message_text) 写出的消息文字（引用写出被引用者的名字，链接带上 URL，转账写明谁转给谁），
+    /// 在微信里转过文字的语音后面接着写转出的文字（#1718）；第二项表示是否为文字引用消息。
     fn plain_row_content(&mut self, msg: &ExportMsg, x: &MsgXml<'_>) -> (String, bool) {
-        if let Some(m) = msg.media.as_ref().filter(|_| msg.local_type != 47) {
-            return (m.relative_path.clone(), false);
+        let (content, has_quote) = match msg.media.as_ref().filter(|_| msg.local_type != 47) {
+            Some(m) => (m.relative_path.clone(), false),
+            None => (
+                self.message_text_in(msg, x),
+                is_text_quote_message_in(msg.local_type, x),
+            ),
+        };
+        match msg.voice_transcript.as_deref() {
+            Some(t) => (format!("{content} {t}"), has_quote),
+            None => (content, has_quote),
         }
-        let has_quote = is_text_quote_message_in(msg.local_type, x);
-        (self.message_text_in(msg, x), has_quote)
     }
 
     #[cfg(test)]

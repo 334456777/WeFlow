@@ -93,10 +93,7 @@ impl Exporter<'_, '_> {
     ) -> JsonMessage<'m> {
         let source = crate::xml::tag_element(&msg.content, "msgsource").unwrap_or("");
         let x = MsgXml::of_export(msg);
-        let content = match msg.media.as_ref().filter(|_| msg.local_type != 47) {
-            Some(m) => m.relative_path.clone(),
-            None => self.message_text_in(msg, &x),
-        };
+        let (content, _) = self.plain_row_content(msg, &x);
         let quoted = self.quoted_with_names(msg.local_type, &x);
         let sender = msg.sender_username.as_str();
         let contact = self.names.get(sender);
@@ -177,6 +174,7 @@ impl Exporter<'_, '_> {
             image_md5: msg.image_md5.as_deref().filter(|_| image),
             image_dat_name: msg.image_dat_name.as_deref().filter(|_| image),
             video_md5: msg.video_md5.as_deref().filter(|_| video),
+            voice_transcript: msg.voice_transcript.as_deref(),
             platform_message_id: msg.platform_message_id(),
             reply_to_message_id: x.reply_to_message_id(msg.local_type),
             extra,
@@ -376,6 +374,9 @@ pub(super) struct JsonMessage<'m> {
     image_dat_name: Option<&'m str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     video_md5: Option<&'m str>,
+    /// 语音在微信里「转文字」转出的文字，与聊天窗口的 `voiceTranscript` 相同（#1718）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) voice_transcript: Option<&'m str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) platform_message_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]

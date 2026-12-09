@@ -23,7 +23,10 @@ const app = (kind: number) => kind * 4_294_967_296 + 49;
 
 const say = (from: string, text: string, gap = 1): Draft => ({ from, gap, localType: 1, text });
 const pic = (from: string, picture: Picture, gap = 1): Draft => ({ from, gap, localType: 3, text: '[图片]', extra: { imageMd5: picture } });
-const voice = (from: string, seconds: number, gap = 1): Draft => ({ from, gap, localType: 34, text: '[语音]', extra: { voiceDurationSeconds: seconds } });
+/** 语音；`transcript` 是在微信里「转文字」转出的文字。 */
+const voice = (from: string, seconds: number, gap = 1, transcript?: string): Draft => ({
+  from, gap, localType: 34, text: '[语音]', extra: { voiceDurationSeconds: seconds, ...(transcript ? { voiceTranscript: transcript } : {}) },
+});
 const sticker = (from: string, gap = 1): Draft => ({ from, gap, localType: 47, text: '[动画表情]', extra: { emojiCdnUrl: pictureUrl('sticker') } });
 const file = (from: string, fileName: string, fileSize: number, gap = 1): Draft => ({
   from, gap, localType: app(6), text: '[文件] ' + fileName,
@@ -189,7 +192,7 @@ export const threads = new Map<string, Message[]>([
     ago(1, 5, 30),
     say(LIN, '深色模式下新拟态的阴影太重了'),
     say(ME, '可以把 --button-shadow-hover 调浅一点', 3),
-    voice(LIN, 12, 2),
+    voice(LIN, 12, 2, '按下去的阴影也重，鼠标悬停的时候最明显'),
     say(LIN, '我还想加一个跟随系统的选项', 1),
     say(ME, '已经有了，在设置的「外观与浏览」里', 1),
     sticker(LIN, 1),

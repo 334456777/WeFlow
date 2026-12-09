@@ -416,6 +416,8 @@ impl Exporter<'_, '_> {
         match kind {
             Kind::Voice => {
                 m.d = voice_seconds(x.own()).or(Some(1));
+                // 在微信里转出的文字，页面显示在语音下方（#1718）
+                m.x.clone_from(&msg.voice_transcript);
             }
             Kind::Video => {
                 if m.d.is_none() {

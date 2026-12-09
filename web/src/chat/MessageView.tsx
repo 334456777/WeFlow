@@ -89,7 +89,11 @@ export function MessageView({ sessionId, message, onPreview }: {
         ? <span className="emoji-sticker"><RemoteImage src={message.emojiCdnUrl} alt={t('动画表情')} /></span>
         : <div className="message-bubble">{text || t('[动画表情]')}</div>;
     case 'voice':
-      return <Voice sessionId={sessionId} message={message} />;
+      // 在微信里「转文字」转出的文字放在语音下面的气泡里（#1717）
+      return <>
+        <Voice sessionId={sessionId} message={message} />
+        {message.voiceTranscript && <div className="message-bubble voice-transcript">{message.voiceTranscript}</div>}
+      </>;
     case 'file':
       return <div className="message-bubble file-bubble">{fileIcon(message.fileExt)}<span><span className="clamp-2">{message.fileName || withoutLabel(text)}</span><small>{formatFileSize(message.fileSize) || t('文件')}</small></span></div>;
     case 'quote':

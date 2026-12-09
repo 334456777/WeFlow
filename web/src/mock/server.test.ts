@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from '#test';
 import type { DualReport, Job, ProfileSummary, UnrecognizedSummary } from '../api/contract.gen';
 import type { Params, SampleAnswer } from '../api/client';
+import type { SearchHit } from '../api/messages';
 import { savedKey } from '../api/setup';
 import { safeUrl } from '../links';
 import { server } from './server';
@@ -145,6 +146,13 @@ describe('the sample server (#896)', () => {
     expect(rows.map(row => row.split('`')[1].split(' ')[0])).toEqual(items.map(item => item.kind));
     for (const [i, item] of items.entries()) expect(rows[i]).toContain(`| ${item.count} |`);
     expect(safeUrl(report!.url)).toBeUndefined();
+  });
+
+  it('finds a voice by the text it was transcribed to, as the server does (#1719)', () => {
+    const hits = ask<SearchHit[]>('GET', 'api/chat/search', { keyword: '鼠标悬停', parsed: 'true' });
+    expect(hits.map(h => [h._session_id, h.localType, h.voiceTranscript])).toEqual([
+      ['wxid_sample_linmu', 34, '按下去的阴影也重，鼠标悬停的时候最明显'],
+    ]);
   });
 
   it('refuses the page\'s versions, which need a server', () => {

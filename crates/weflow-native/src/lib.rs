@@ -2,8 +2,8 @@
 //!
 //! [`cipher_vfs`] 和 [`sqlcipher`] 在 SQLite 读取页时解密，[`db::Account`] 是一个账号的句柄，[`session`]、[`msg`]、
 //! [`contact`]、[`sns`]、[`media`]、[`stats`] 和 [`report`] 各查询一个领域。[`schema`] 检查读取要用的表和列是否都在，
-//! [`anomaly`] 报告读取时遇到的、与预期不同的数据。[`wcdb::Wcdb`] 是业务层调用的门面，[`wxkey`]
-//! 从正在运行的微信取得数据库密钥，[`wechat_version`] 读出它的版本。
+//! [`anomaly`] 报告读取时遇到的、与预期不同的数据，[`packed_info`] 读出消息行的 `packed_info_data` 中用到的字段。
+//! [`wcdb::Wcdb`] 是业务层调用的门面，[`wxkey`] 从正在运行的微信取得数据库密钥，[`wechat_version`] 读出它的版本。
 
 pub mod anomaly;
 mod cell;
@@ -26,6 +26,7 @@ pub mod macos_key_helper;
 pub mod media;
 pub mod msg;
 pub mod msg_row;
+pub mod packed_info;
 pub mod quote;
 pub mod report;
 #[cfg(any(test, feature = "test-fixtures"))]

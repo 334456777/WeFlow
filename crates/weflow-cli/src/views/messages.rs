@@ -52,6 +52,14 @@ fn words_of(message: &Value) -> String {
             None => format!("{content} {seconds}″"),
         };
     }
+    // 在微信里转过文字的语音，后面接转出的文字（#1716）
+    if let Some(transcript) = message["voiceTranscript"]
+        .as_str()
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+    {
+        words = format!("{words} {transcript}");
+    }
     if let Some(size) = message["fileSize"]
         .as_i64()
         .filter(|s| *s > 0 && text(message, "appMsgKind") == "file")
@@ -514,6 +522,17 @@ mod tests {
             shown.note.as_deref(),
             Some("更早的消息：weflow chat messages g@chatroom --before c4 · --verbose 显示全部字段\n")
         );
+    }
+
+    /// 在微信里转过文字的语音写成 `[语音 12″] 明天见`；只有空白的不写（#1716）。
+    #[test]
+    fn a_transcribed_voice_reads_with_its_text() {
+        let voice = |transcript: &str| {
+            json!({ "localType": 34, "parsedContent": "[语音消息]", "voiceDurationSeconds": 12,
+                    "voiceTranscript": transcript })
+        };
+        assert_eq!(words_of(&voice(" 明天见\n")), "[语音 12″] 明天见");
+        assert_eq!(words_of(&voice(" ")), "[语音 12″]");
     }
 
     /// 系统消息不写发送者，不论是由 `localType` 还是由内容判出的；别的写（#1638）。

@@ -162,6 +162,9 @@ pub struct MessageView {
     /// 语音的时长，四舍五入到秒，与解析过的消息的 `voiceDurationSeconds` 相同；没有写明时长的和不是语音的省略。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub voice_duration_seconds: Option<i64>,
+    /// 语音在微信里「转文字」转出的文字，与解析过的消息的 `voiceTranscript` 相同；没有转过文字的和不是语音的省略。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub voice_transcript: Option<String>,
     /// 表情的 MD5。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub emoji_md5: Option<String>,
@@ -230,6 +233,7 @@ impl MessageView {
             image_dat_name: m.image_dat_name.clone(),
             video_md5: m.video_md5.clone(),
             voice_duration_seconds: is_voice.then(|| voice_seconds(x.own())).flatten(),
+            voice_transcript: m.voice_transcript.clone(),
             emoji_md5: m.emoji_md5.clone(),
             emoji_cdn_url: m.emoji_cdn_url.clone(),
             xml_type: m.xml_type.clone(),
