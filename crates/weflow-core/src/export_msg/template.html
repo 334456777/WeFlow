@@ -77,6 +77,9 @@ svg{fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-l
 .b:before{content:"";position:absolute;top:20px;margin-top:-6px;left:-5px;border:6px solid transparent;border-left:0;border-right-color:var(--them)}
 .me .b:before{top:50%;left:auto;right:-5px;border-right:0;border-left:6px solid var(--me)}
 .me .b a{color:inherit}
+/* 语音在微信里转出的文字：语音下方的气泡，没有箭头 */
+.vt{margin-top:4px;min-height:0;font-size:14px}
+.vt:before{display:none}
 /* 回复下方的被引用消息 */
 .q{margin-top:4px;max-width:100%;padding:5px 9px;border:0;border-radius:5px;background:var(--chip);color:var(--muted);font-size:13px;text-align:left}
 .q:hover{color:var(--fg)}
@@ -410,6 +413,7 @@ function plain(m) {
     case K.LOC: return T(PRE[m.k]) + " " + [m.ti, m.x].filter(Boolean).join(" ");
     case K.CARD: return T(PRE[m.k]) + " " + (m.n || "");
     case K.CALL: return T(PRE[m.k]) + " " + (m.x || "");
+    case K.VOICE: return T(PRE[m.k]) + (m.x ? " " + m.x : "");
     default: return T(PRE[m.k] || "");
   }
 }
@@ -463,7 +467,7 @@ function body(m, i) {
     }
     case K.VOICE: {
       const d = m.d || 1, w = Math.min(240, 72 + d * 4);
-      return '<div class="b voice' + (m.s ? "" : " na") + '" data-voice="' + i + '" style="width:' + w + 'px"><i></i><span>' + Math.round(d) + "″</span></div>";
+      return '<div class="b voice' + (m.s ? "" : " na") + '" data-voice="' + i + '" style="width:' + w + 'px"><i></i><span>' + Math.round(d) + "″</span></div>" + (m.x ? '<div class="b vt">' + hl(m.x) + "</div>" : "");
     }
     case K.CALL: return '<div class="b call">' + (m.v ? SVG.cam : SVG.phone) + "<span>" + hl(m.x || T(m.v ? "视频通话" : "语音通话")) + "</span></div>";
     case K.FILE: {
@@ -529,6 +533,9 @@ function estimate() {
         let w = 0; const s = m.x || ""; for (let c = 0; c < s.length; c++) w += s.charCodeAt(c) > 255 ? 15 : 8.4;
         const lines = Math.max(1, Math.ceil(w / (width - 24))) + (s.split("\n").length - 1);
         x = 30 + lines * 21.75 + 12 + (m.k === K.QUOTE ? 34 : 0);
+      } else if (m.k === K.VOICE && m.x) {
+        let w = 0; for (let c = 0; c < m.x.length; c++) w += m.x.charCodeAt(c) > 255 ? 14 : 7.8;
+        x = 52 + 4 + 18 + Math.max(1, Math.ceil(w / (width - 24))) * 20;
       } else if (m.k === K.IMG || m.k === K.VIDEO) x = (m.s ? fit(m.w || 16, m.h || 9, 240, 240)[1] : 120) + 12;
       else if (m.k === K.EMOJI) x = (m.s ? fit(m.w || 120, m.h || 120, 140, 140)[1] : 80) + 12;
       else if (m.k >= K.FILE && m.k !== K.CALL) x = m.k === K.LOC ? 200 : m.k === K.RECORD ? 150 : 110;

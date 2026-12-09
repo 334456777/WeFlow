@@ -160,6 +160,8 @@ pub(super) struct ArkMessage<'m> {
     location_poiname: Option<&'m str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     location_label: Option<&'m str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    voice_transcript: Option<&'m str>,
     #[serde(flatten)]
     tail: ArkTail<'m>,
 }
@@ -352,6 +354,7 @@ impl ArkCompact {
             location_lng,
             location_poiname,
             location_label,
+            voice_transcript,
             ..
         } = message;
         ArkMessage {
@@ -370,6 +373,7 @@ impl ArkCompact {
             location_lng,
             location_poiname,
             location_label,
+            voice_transcript,
             tail: ArkTail {
                 emoji_md5,
                 emoji_cdn_url,

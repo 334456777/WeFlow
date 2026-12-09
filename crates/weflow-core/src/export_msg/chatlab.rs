@@ -82,9 +82,14 @@ impl Exporter<'_, '_> {
             }
         };
         let x = MsgXml::of_export(msg);
-        let content = match msg.media.as_ref().filter(|_| msg.local_type == 3) {
-            Some(media) => media.relative_path.clone(),
-            None => self.message_text_with(msg, &x, Some(LinkStyle::Markdown), false),
+        // 转过文字的语音以转出的文字为内容，类型仍为语音（#1718）
+        let content = match (
+            msg.media.as_ref().filter(|_| msg.local_type == 3),
+            &msg.voice_transcript,
+        ) {
+            (Some(media), _) => media.relative_path.clone(),
+            (None, Some(transcript)) => transcript.clone(),
+            (None, None) => self.message_text_with(msg, &x, Some(LinkStyle::Markdown), false),
         };
         let account_name = if profile.display_name.is_empty() {
             member_name.to_string()

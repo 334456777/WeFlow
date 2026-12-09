@@ -1223,3 +1223,76 @@ fn a_quote_is_written_on_one_line_in_every_format() {
         }
     }
 }
+
+/// 在微信里转过文字的语音（#1718）：TXT、SQL、Excel 和详细 JSON 的内容在 `[语音消息]` 后写转出的文字，
+/// JSON 和 arkme-json 另有 `voiceTranscript`；ChatLab 以转出的文字为内容，类型仍为语音；WeClone 写成文字消息；
+/// HTML 页面把它放在语音的 `x` 里。没有转过文字的语音照旧。
+#[test]
+fn a_transcribed_voice_carries_its_text_into_every_format() {
+    const VOICE: &str = "<msg><voicemsg voicelength=\"3000\" /></msg>";
+    let (root, hub, _f) = common::custom_hub("voice-transcript", |f| {
+        f.session_db(&[session("wxid_bob")]);
+        f.contact_db(&[ContactSpec::new("wxid_bob", 1, "Bob")], &[]);
+        let voice = |id: i64| MsgSpec::text(id, "wxid_bob", T0 + id * 60, VOICE).of_type(34);
+        let messages = vec![voice(1).with_voice_transcript("明天见"), voice(2)];
+        f.message_shard(0, &[("wxid_bob", messages)]);
+    });
+    let export = |format: &str| {
+        let out = root.join(format!("voice-{format}.out"));
+        hub.export_messages(&request("wxid_bob", format), &out)
+            .unwrap();
+        out
+    };
+    let text = |format: &str| std::fs::read_to_string(export(format)).unwrap();
+    for format in ["txt", "sql"] {
+        let written = text(format);
+        assert_eq!(
+            written.matches("[语音消息] 明天见").count(),
+            1,
+            "{format}: {written}"
+        );
+        assert_eq!(
+            written.matches("[语音消息]").count(),
+            2,
+            "{format}: {written}"
+        );
+    }
+    let mut book = zip::ZipArchive::new(std::fs::File::open(export("excel")).unwrap()).unwrap();
+    let mut cells = String::new();
+    std::io::Read::read_to_string(
+        &mut book.by_name("xl/sharedStrings.xml").unwrap(),
+        &mut cells,
+    )
+    .unwrap();
+    assert!(cells.contains("<t>[语音消息] 明天见</t>"), "{cells}");
+    for format in ["json", "arkme-json"] {
+        let v: Value = serde_json::from_str(&text(format)).unwrap();
+        let m = &v["messages"];
+        assert_eq!(m[0]["content"], "[语音消息] 明天见", "{format}");
+        assert_eq!(m[0]["voiceTranscript"], "明天见", "{format}");
+        assert_eq!(m[1]["content"], "[语音消息]", "{format}");
+        assert!(m[1].get("voiceTranscript").is_none(), "{format}");
+    }
+    let chatlab: Value = serde_json::from_str(&text("chatlab")).unwrap();
+    let m = &chatlab["messages"];
+    assert_eq!(m[0]["content"], "明天见");
+    assert_eq!(m[1]["content"], "[语音消息]");
+    assert_eq!(m[0]["type"], m[1]["type"]);
+    let weclone = text("weclone");
+    let rows: Vec<&str> = weclone.lines().skip(1).collect();
+    assert!(
+        rows[0].contains(",text,") && rows[0].contains(",明天见,"),
+        "{weclone}"
+    );
+    assert!(
+        rows[1].contains(",voice,") && rows[1].contains(",[语音消息],"),
+        "{weclone}"
+    );
+    let page = page_data(&text("html")).unwrap();
+    let m = &page["msgs"];
+    assert_eq!(
+        (&m[0]["k"], &m[0]["x"]),
+        (&m[1]["k"], &Value::from("明天见"))
+    );
+    assert!(m[1].get("x").is_none(), "{m}");
+}
