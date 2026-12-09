@@ -16,9 +16,9 @@ use crate::message::media::{
     coordinates, dat_name_in_packed_info, extract_image_dat_name, image_md5, location_names,
     video_md5, voice_seconds,
 };
-use crate::message::packed_info::voice_transcript;
 use crate::message::xml::{extract_xml_attribute, xml_attr_or_text, xml_attr_text, MsgXml};
 use crate::owner::Owner;
+use weflow_native::packed_info::voice_transcript;
 
 /// [`chat_message`] 转换成消息的各列。
 struct RowFields {

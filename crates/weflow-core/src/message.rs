@@ -17,7 +17,6 @@ pub(crate) mod link;
 pub(crate) mod media;
 #[cfg(test)]
 mod own_tests;
-pub(crate) mod packed_info;
 pub(crate) mod quote;
 pub(crate) mod row;
 pub(crate) mod shape;
@@ -610,7 +609,7 @@ fn export_msg(
         if local_type == 34 {
             msg.voice_transcript = packed_info
                 .as_deref()
-                .and_then(packed_info::voice_transcript);
+                .and_then(weflow_native::packed_info::voice_transcript);
         }
         // 文字、图片等不是 app 消息，它们的内容里写着的 `<appmsg>` 不算（#1549）
         let maybe_app = !kind::is_listed_type(local_type);

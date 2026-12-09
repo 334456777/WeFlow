@@ -430,6 +430,27 @@ mod tests {
         (1..6_000_000_u64).prop_map(|n| n.to_string()).boxed()
     }
 
+    /// 导出的消息只为语音读转出的文字：其他种类的行带着同样的字节也不读，高 32 位不为 0 的是不认识的类型。
+    #[test]
+    fn only_a_voice_carries_its_transcript_into_the_export() {
+        let export = |local_type, packed_info: Option<Vec<u8>>| {
+            let row = weflow_native::msg_row::MsgRow {
+                local_type,
+                content: "<msg><voicemsg voicelength=\"1000\"/></msg>".into(),
+                packed_info,
+                ..weflow_native::msg_row::MsgRow::default()
+            };
+            crate::message::export_msg_of(row, "wxid_bob", &"wxid_me".into()).voice_transcript
+        };
+        let packed = weflow_native::fixture::voice_packed_info("明天见");
+        assert_eq!(export(34, Some(packed.clone())).as_deref(), Some("明天见"));
+        assert_eq!(export(34, Some(vec![0x08, 0x01])), None);
+        assert_eq!(export(34, None), None);
+        for other in [1, 3, 43, 49, (7 << 32) | 34] {
+            assert_eq!(export(other, Some(packed.clone())), None, "{other}");
+        }
+    }
+
     /// 语音的时长是 `<voicemsg>` 的 `voicelength`（毫秒），四舍五入到秒，不到一秒的算一秒；
     /// 字节数、时间等别的属性不算，没有 `voicelength` 时没有时长（#1587）。
     #[test]

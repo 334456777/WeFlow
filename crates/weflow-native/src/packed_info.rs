@@ -7,7 +7,7 @@
 ///
 /// 没有这个字段、不是合法的 protobuf、不是 UTF-8 或只有空白时为 `None`。字段出现多次时取最后一次，
 /// 与 protobuf 合并消息的规则相同。
-pub(crate) fn voice_transcript(packed_info: &[u8]) -> Option<String> {
+pub fn voice_transcript(packed_info: &[u8]) -> Option<String> {
     let mut text = None;
     for field in Fields(packed_info) {
         let Field {
@@ -102,9 +102,8 @@ impl<'a> Fields<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fixture::voice_packed_info;
     use proptest::prelude::*;
-    use weflow_native::fixture::voice_packed_info;
-    use weflow_native::msg_row::MsgRow;
 
     /// 转过文字的语音读出文字；没有转过的只有两个整数字段，没有文字。
     #[test]
@@ -144,27 +143,6 @@ mod tests {
         let mut twice = voice_packed_info("一");
         twice.extend(voice_packed_info("二"));
         assert_eq!(voice_transcript(&twice).as_deref(), Some("二"));
-    }
-
-    /// 导出的消息只为语音读转出的文字：其他种类的行带着同样的字节也不读，高 32 位不为 0 的是不认识的类型。
-    #[test]
-    fn only_a_voice_carries_its_transcript_into_the_export() {
-        let export = |local_type, packed_info: Option<Vec<u8>>| {
-            let row = MsgRow {
-                local_type,
-                content: "<msg><voicemsg voicelength=\"1000\"/></msg>".into(),
-                packed_info,
-                ..MsgRow::default()
-            };
-            crate::message::export_msg_of(row, "wxid_bob", &"wxid_me".into()).voice_transcript
-        };
-        let packed = voice_packed_info("明天见");
-        assert_eq!(export(34, Some(packed.clone())).as_deref(), Some("明天见"));
-        assert_eq!(export(34, Some(vec![0x08, 0x01])), None);
-        assert_eq!(export(34, None), None);
-        for other in [1, 3, 43, 49, (7 << 32) | 34] {
-            assert_eq!(export(other, Some(packed.clone())), None, "{other}");
-        }
     }
 
     proptest! {
