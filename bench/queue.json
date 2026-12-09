@@ -74,6 +74,25 @@
    "force": false,
    "release_tag": "",
    "pr": 1708
+  },
+  {
+   "id": "pr-1725",
+   "asked_at": "2026-12-09T14:30:11+00:00",
+   "run": "https://github.com/334456777/WeFlow/actions/runs/48323570805",
+   "commits": "#1725前=b916ddbbbb0cdaa8b604b61614c03c6dfc09fca3,#1725后=d2bc40197655cb01a87e47821ea3f1fd39e51a84",
+   "pair": [
+    "#1725前=b916ddbbbb0cdaa8b604b61614c03c6dfc09fca3",
+    "#1725后=d2bc40197655cb01a87e47821ea3f1fd39e51a84"
+   ],
+   "runs": "5",
+   "seed": "1",
+   "group_messages": "200000",
+   "conversations": "300",
+   "load_seconds": "90",
+   "only": "",
+   "force": false,
+   "release_tag": "",
+   "pr": 1725
   }
  ],
  "labeled": [
@@ -146,7 +165,8 @@
   1595,
   1685,
   1706,
-  1708
+  1708,
+  1725
  ],
- "taken": "2026-12-08"
+ "taken": "2026-12-09"
 }
