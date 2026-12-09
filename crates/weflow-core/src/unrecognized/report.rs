@@ -3,7 +3,7 @@
 //! 报告只由未识别项的字段、WeFlow 的版本、系统和架构、正在运行的微信的版本组成；
 //! 表名、列名和标签名写出之前再过一遍 `name`。这里只生成文字和链接，不访问网络：由用户在浏览器里看过之后自己提交。
 
-use super::describe;
+use super::{describe, form_names};
 use crate::contract::{UnrecognizedItem, UnrecognizedKind, UnrecognizedReport};
 use crate::locale::tr;
 use crate::percent;
@@ -118,10 +118,10 @@ fn body(items: &[UnrecognizedItem], env: &Environment) -> String {
         ));
     }
     out.push_str(tr(
-        "\n| Shape | Meaning | Count | Tags |\n",
-        "\n| 形状 | 说明 | 次数 | 标签 |\n",
+        "\n| Shape | Meaning | Count | Content | Tags |\n",
+        "\n| 形状 | 说明 | 次数 | 内容 | 标签 |\n",
     ));
-    out.push_str("| --- | --- | ---: | --- |\n");
+    out.push_str("| --- | --- | ---: | --- | --- |\n");
     for item in items {
         let tags: Vec<String> = item
             .tags
@@ -131,10 +131,11 @@ fn body(items: &[UnrecognizedItem], env: &Environment) -> String {
             .map(|tag| format!("`{tag}`"))
             .collect();
         out.push_str(&format!(
-            "| `{}` | {} | {} | {} |\n",
+            "| `{}` | {} | {} | {} | {} |\n",
             shape(item),
             describe(&named(item)),
             item.count,
+            form_names(item),
             tags.join(" ")
         ));
     }
@@ -223,6 +224,7 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
+    use crate::contract::ContentForm;
 
     fn item(kind: UnrecognizedKind) -> UnrecognizedItem {
         UnrecognizedItem {
@@ -232,6 +234,7 @@ mod tests {
             table: None,
             column: None,
             tags: Vec::new(),
+            forms: Vec::new(),
             count: 1,
         }
     }
@@ -240,6 +243,7 @@ mod tests {
         UnrecognizedItem {
             local_type: Some(value),
             tags: ["msg", "newkind"].map(String::from).to_vec(),
+            forms: vec![ContentForm::Empty, ContentForm::Markup],
             count: 2,
             ..item(UnrecognizedKind::LocalType)
         }
@@ -288,10 +292,10 @@ mod tests {
              - System: windows x86_64\n\
              - WeChat: 4.1.7.31\n\
              \n\
-             | Shape | Meaning | Count | Tags |\n\
-             | --- | --- | ---: | --- |\n\
-             | `localType 12345` | message type 12345, shown as \"other\" | 2 | `msg` `newkind` |\n\
-             | `missingColumn Msg_* status` | table Msg_* has no column status | 1 |  |\n"
+             | Shape | Meaning | Count | Content | Tags |\n\
+             | --- | --- | ---: | --- | --- |\n\
+             | `localType 12345` | message type 12345, shown as \"other\" | 2 | empty, markup | `msg` `newkind` |\n\
+             | `missingColumn Msg_* status` | table Msg_* has no column status | 1 |  |  |\n"
         );
         assert!(!report.truncated);
         assert_eq!(filled(&report.url), (report.title, report.body));
@@ -352,7 +356,7 @@ mod tests {
         let row = report.body.lines().last().unwrap();
         assert_eq!(
             row,
-            "| `missingColumn Msg_*ab status` | table Msg_*ab has no column status | 1 | `ab` `xy` `ns:tag-1.2` |"
+            "| `missingColumn Msg_*ab status` | table Msg_*ab has no column status | 1 |  | `ab` `xy` `ns:tag-1.2` |"
         );
         assert!(!report.url.contains("%E4%BC%9A"), "{}", report.url);
     }

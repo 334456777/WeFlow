@@ -7,6 +7,31 @@
 use std::collections::BTreeSet;
 
 use super::xml::{sender_prefix_len, unescape_whole, OTHER_MESSAGES};
+use crate::contract::ContentForm;
+
+/// `content` 是什么样子（[`ContentForm`]）：去掉群消息开头的发送者、解开整段的转义之后判断，不记下内容本身。
+pub(crate) fn content_form(content: &str) -> ContentForm {
+    let whole = unescape_whole(content);
+    let prefix = sender_prefix_len(&whole);
+    let own = whole[prefix..].trim();
+    if own.is_empty() {
+        return if prefix == 0 {
+            ContentForm::Empty
+        } else {
+            ContentForm::SenderOnly
+        };
+    }
+    if own
+        .chars()
+        .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+    {
+        ContentForm::Binary
+    } else if own.starts_with('<') {
+        ContentForm::Markup
+    } else {
+        ContentForm::Text
+    }
+}
 
 /// 微信的消息 XML 的根元素；别的根（如用户打的 HTML）不看。
 const ROOTS: [&str; 3] = ["msg", "sysmsg", "voipmsg"];
@@ -157,6 +182,29 @@ pub(crate) fn is_shape_tag(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 内容的形态只看去掉群发送者、解开转义之后的部分；控制字符先于开头的 `<` 判断。
+    #[test]
+    fn a_content_is_told_by_its_form() {
+        for (content, form) in [
+            ("", ContentForm::Empty),
+            (" \n ", ContentForm::Empty),
+            ("wxid_bob:\n", ContentForm::SenderOnly),
+            ("abc@chatroom:\n  ", ContentForm::SenderOnly),
+            ("\u{8}\u{1}\u{12}\u{4}ab", ContentForm::Binary),
+            ("wxid_bob:\n\u{1a}\u{2}hi", ContentForm::Binary),
+            ("<msg>\u{0}</msg>", ContentForm::Binary),
+            ("\u{85}\u{9f}", ContentForm::Binary),
+            ("<msg><voicemsg/></msg>", ContentForm::Markup),
+            ("<voicemsg length=\"1\"", ContentForm::Markup),
+            ("wxid_bob:\n<msg/>", ContentForm::Markup),
+            ("&lt;msg&gt;&lt;/msg&gt;", ContentForm::Markup),
+            ("[语音]", ContentForm::Text),
+            ("wxid_bob:\nhello\tthere\r\n", ContentForm::Text),
+        ] {
+            assert_eq!(content_form(content), form, "{content:?}");
+        }
+    }
 
     fn tags(content: &str) -> Option<Vec<String>> {
         xml_shape(content).map(|s| s.tags.into_iter().collect())

@@ -465,6 +465,10 @@
             "msg",
             "newkind"
           ],
+          "forms": [
+            "empty",
+            "markup"
+          ],
           "count": 2
         },
         {
@@ -475,6 +479,9 @@
             "msg",
             "title",
             "type"
+          ],
+          "forms": [
+            "markup"
           ],
           "count": 1
         },

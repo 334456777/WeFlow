@@ -2030,6 +2030,11 @@ export interface UnrecognizedItem {
    */
   tags?: string[];
   /**
+   * `localType`、`appType`、`messageXml`：这些消息的内容是什么样子，只有类别，不含内容，
+   * 按 [`ContentForm`] 的顺序排列。没有时省略。
+   */
+  forms?: ContentForm[];
+  /**
    * 遇到的次数。`db check` 中，消息类为消息的条数，表和列为缺它的表数，读不出的内容为单元格数；
    * 读取和导出中为遇到的次数，同一条消息读几次就计几次。
    */
@@ -2038,6 +2043,12 @@ export interface UnrecognizedItem {
 
 /** 未识别项的种类。 */
 export type UnrecognizedKind = "localType" | "appType" | "messageXml" | "missingTable" | "missingColumn" | "compressedContent" | "oddCell";
+
+/**
+ * 未识别的消息的内容是什么样子（#1712）：只是类别，不含内容本身。
+ * 去掉群消息开头的发送者、解开整段的转义之后判断。
+ */
+export type ContentForm = "empty" | "senderOnly" | "binary" | "markup" | "text";
 
 /** 未识别项的报告（#1533），按程序的语言写。由用户在浏览器里看过之后自己提交，WeFlow 不发送它。 */
 export interface UnrecognizedReport {

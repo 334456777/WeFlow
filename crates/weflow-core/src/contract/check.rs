@@ -67,6 +67,10 @@ pub struct UnrecognizedItem {
     /// 没有时省略。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<String>,
+    /// `localType`、`appType`、`messageXml`：这些消息的内容是什么样子，只有类别，不含内容，
+    /// 按 [`ContentForm`] 的顺序排列。没有时省略。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub forms: Vec<ContentForm>,
     /// 遇到的次数。`db check` 中，消息类为消息的条数，表和列为缺它的表数，读不出的内容为单元格数；
     /// 读取和导出中为遇到的次数，同一条消息读几次就计几次。
     pub count: u64,
@@ -92,4 +96,23 @@ pub enum UnrecognizedKind {
     CompressedContent,
     /// 消息的整数列中存了其他类型的值，读作缺失。
     OddCell,
+}
+
+/// 未识别的消息的内容是什么样子（#1712）：只是类别，不含内容本身。
+/// 去掉群消息开头的发送者、解开整段的转义之后判断。
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "camelCase")]
+pub enum ContentForm {
+    /// 内容为空，或者只有空白。
+    Empty,
+    /// 只有群消息开头的发送者（`<用户名>:`），后面没有内容。
+    SenderOnly,
+    /// 含有换行和制表符以外的控制字符，像是二进制数据（如 protobuf），不是文字。
+    Binary,
+    /// 以 `<` 开头的标记，包括不完整、读不出元素的 XML；标签名见 `tags`。
+    Markup,
+    /// 不以 `<` 开头的文字。
+    Text,
 }
