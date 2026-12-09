@@ -1871,7 +1871,8 @@ mod tests {
     /// `db unrecognized` 的回答：什么都没遇到时，以及遇到几种时。
     fn unrecognized_samples() -> Vec<weflow_core::contract::UnrecognizedSummary> {
         use weflow_core::contract::{
-            UnrecognizedItem, UnrecognizedKind, UnrecognizedReport, UnrecognizedSummary,
+            ContentForm, UnrecognizedItem, UnrecognizedKind, UnrecognizedReport,
+            UnrecognizedSummary,
         };
 
         let item = |kind, count| UnrecognizedItem {
@@ -1881,12 +1882,14 @@ mod tests {
             table: None,
             column: None,
             tags: Vec::new(),
+            forms: Vec::new(),
             count,
         };
         let items = vec![
             UnrecognizedItem {
                 local_type: Some(12345),
                 tags: ["msg", "newkind"].map(String::from).to_vec(),
+                forms: vec![ContentForm::Empty, ContentForm::Markup],
                 ..item(UnrecognizedKind::LocalType, 2)
             },
             UnrecognizedItem {
@@ -1894,6 +1897,7 @@ mod tests {
                 tags: ["appmsg", "msg", "title", "type"]
                     .map(String::from)
                     .to_vec(),
+                forms: vec![ContentForm::Markup],
                 ..item(UnrecognizedKind::AppType, 1)
             },
             UnrecognizedItem {

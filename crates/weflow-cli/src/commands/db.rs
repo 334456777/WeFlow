@@ -9,8 +9,8 @@ use weflow_core::contract::{DbCheck, UnrecognizedItem, UnrecognizedKind, Unrecog
 use weflow_core::error::AppResult;
 use weflow_core::locale::tr;
 use weflow_core::services::ServiceHub;
-use weflow_core::unrecognized::describe;
 use weflow_core::unrecognized::report::report_here;
+use weflow_core::unrecognized::{describe, form_names};
 
 use crate::unrecognized::{report_text, summary_of, Link};
 use crate::VERSION;
@@ -122,7 +122,7 @@ pub(crate) fn unrecognized_summary(data: &Value, paint: Paint) -> Option<String>
     Some(out)
 }
 
-/// 逐项列出未识别项和次数，有标签名的在下一行列出。
+/// 逐项列出未识别项和次数，下面各一行列出内容的形态和标签名（有的话）。
 fn items_text(items: &[UnrecognizedItem], paint: Paint) -> String {
     let mut out = paint.paint(Role::Strong, tr("Not recognized:", "不认识的："));
     out.push('\n');
@@ -133,6 +133,11 @@ fn items_text(items: &[UnrecognizedItem], paint: Paint) -> String {
             describe(item),
             paint.paint(Role::Muted, &count)
         ));
+        if !item.forms.is_empty() {
+            let forms =
+                tr("content: {forms}", "内容：{forms}").replace("{forms}", &form_names(item));
+            out.push_str(&format!("    {}\n", paint.paint(Role::Muted, &forms)));
+        }
         if !item.tags.is_empty() {
             out.push_str(&format!(
                 "    {}\n",

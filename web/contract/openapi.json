@@ -9638,6 +9638,13 @@
             },
             "description": "`localType`、`appType`、`messageXml`：这些消息的 XML 中出现过的标签名，不含值，按字母排列，最多 64 个。\n没有时省略。"
           },
+          "forms": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ContentForm"
+            },
+            "description": "`localType`、`appType`、`messageXml`：这些消息的内容是什么样子，只有类别，不含内容，\n按 [`ContentForm`] 的顺序排列。没有时省略。"
+          },
           "count": {
             "type": "integer",
             "format": "uint64",
@@ -9690,6 +9697,36 @@
           }
         ],
         "description": "未识别项的种类。"
+      },
+      "ContentForm": {
+        "oneOf": [
+          {
+            "type": "string",
+            "const": "empty",
+            "description": "内容为空，或者只有空白。"
+          },
+          {
+            "type": "string",
+            "const": "senderOnly",
+            "description": "只有群消息开头的发送者（`<用户名>:`），后面没有内容。"
+          },
+          {
+            "type": "string",
+            "const": "binary",
+            "description": "含有换行和制表符以外的控制字符，像是二进制数据（如 protobuf），不是文字。"
+          },
+          {
+            "type": "string",
+            "const": "markup",
+            "description": "以 `<` 开头的标记，包括不完整、读不出元素的 XML；标签名见 `tags`。"
+          },
+          {
+            "type": "string",
+            "const": "text",
+            "description": "不以 `<` 开头的文字。"
+          }
+        ],
+        "description": "未识别的消息的内容是什么样子（#1712）：只是类别，不含内容本身。\n去掉群消息开头的发送者、解开整段的转义之后判断。"
       },
       "UnrecognizedReport": {
         "type": "object",

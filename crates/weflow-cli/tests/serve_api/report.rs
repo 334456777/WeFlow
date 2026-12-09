@@ -79,8 +79,9 @@ fn a_check_writes_a_report_and_its_link() {
     let body = report["body"].as_str().unwrap();
     for part in [
         format!("- System: {} {}\n", std::env::consts::OS, std::env::consts::ARCH),
-        "| `localType 12345` | message type 12345, shown as \"other\" | 2 | `msg` `newkind` |\n".into(),
-        "| `appType 999` | app message type 999, shown as a link | 2 | `appmsg` `msg` `title` `type` |\n"
+        "| `localType 12345` | message type 12345, shown as \"other\" | 2 | markup, text | `msg` `newkind` |\n"
+            .into(),
+        "| `appType 999` | app message type 999, shown as a link | 2 | markup | `appmsg` `msg` `title` `type` |\n"
             .into(),
     ] {
         assert!(body.contains(&part), "{part} is not in {body}");
@@ -115,7 +116,7 @@ fn a_check_writes_a_report_and_its_link() {
     assert_no_account_data(&decoded(text.lines().last().unwrap()));
     for part in [
         "以下是报告正文，由你提交到 GitHub issues：",
-        "| `appType 999` | app 消息类型 999，显示为「链接消息」 | 2 | `appmsg` `msg` `title` `type` |",
+        "| `appType 999` | app 消息类型 999，显示为「链接消息」 | 2 | 标记 | `appmsg` `msg` `title` `type` |",
         "打开后填好报告的 GitHub issue 链接，由你在浏览器里提交：",
     ] {
         assert!(text.contains(part), "{part} is not in {text}");

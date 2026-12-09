@@ -41,8 +41,20 @@ pub(super) fn home_with_unknown_types(root: &Path) -> PathBuf {
 /// `db check` 在这个账号里列出的未识别项。
 pub(super) fn items() -> Value {
     json!([
-        { "kind": "localType", "localType": 12345, "tags": ["msg", "newkind"], "count": 2 },
-        { "kind": "appType", "appType": 999, "tags": ["appmsg", "msg", "title", "type"], "count": 2 },
+        {
+            "kind": "localType",
+            "localType": 12345,
+            "tags": ["msg", "newkind"],
+            "forms": ["markup", "text"],
+            "count": 2,
+        },
+        {
+            "kind": "appType",
+            "appType": 999,
+            "tags": ["appmsg", "msg", "title", "type"],
+            "forms": ["markup"],
+            "count": 2,
+        },
     ])
 }
 
@@ -111,16 +123,18 @@ fn a_check_lists_unknown_types_as_json_and_as_text() {
         said("en"),
         format!(
             "Messages read: {messages}\nMessage tables: {tables}\nNot recognized:\n\
-             \x20 message type 12345, shown as \"other\"  (messages: 2)\n    msg newkind\n\
-             \x20 app message type 999, shown as a link  (messages: 2)\n    appmsg msg title type\n"
+             \x20 message type 12345, shown as \"other\"  (messages: 2)\n    content: markup, text\n    msg newkind\n\
+             \x20 app message type 999, shown as a link  (messages: 2)\n    content: markup\n\
+             \x20   appmsg msg title type\n"
         )
     );
     assert_eq!(
         said("zh"),
         format!(
             "读取的消息：{messages}\n消息表：{tables}\n不认识的：\n\
-             \x20 消息类型 12345，显示为「其他消息」（消息数：2）\n    msg newkind\n\
-             \x20 app 消息类型 999，显示为「链接消息」（消息数：2）\n    appmsg msg title type\n"
+             \x20 消息类型 12345，显示为「其他消息」（消息数：2）\n    内容：标记、文字\n    msg newkind\n\
+             \x20 app 消息类型 999，显示为「链接消息」（消息数：2）\n    内容：标记\n\
+             \x20   appmsg msg title type\n"
         )
     );
 }
