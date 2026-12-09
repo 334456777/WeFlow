@@ -17,7 +17,7 @@ use crate::db::Account;
 pub enum Place {
     /// `db_storage` 下的这个数据库（如 `session/session.db`）中的表。
     File(&'static str),
-    /// 每个消息库（`message_<n>.db`、`biz_message_<n>.db`）中的表。
+    /// 每个有会话消息表的消息库（`message_<n>.db`、`biz_message_<n>.db`）中的表。
     EachMessageDb,
     /// 每个消息库中各会话的消息表 `Msg_<md5>`。
     MessageTables,
@@ -203,7 +203,8 @@ fn gap_order(gap: &SchemaGap) -> (usize, usize) {
 
 impl Account {
     /// [`KNOWN_TABLES`] 中账号的数据库缺少的表和列，按清单的顺序；什么都不缺时为空。
-    /// 不存在的数据库文件（如没有 `contact.db`）不检查。
+    /// 不存在的数据库文件（如没有 `contact.db`）不检查；[`Place::EachMessageDb`] 的表只为读会话的消息表而用，
+    /// 只在有会话消息表的消息库里检查（账号没有公众号消息时，`biz_message_0.db` 里两者都没有，#1726）。
     ///
     /// # Errors
     ///
@@ -211,6 +212,10 @@ impl Account {
     pub fn schema_gaps(&self) -> Result<Vec<SchemaGap>> {
         let mut gaps = Vec::new();
         let shards = self.message_dbs()?;
+        let message_tables = shards
+            .iter()
+            .map(|db| self.with_db(db, message_table_columns))
+            .collect::<Result<Vec<_>>>()?;
         for known in KNOWN_TABLES {
             match known.place {
                 Place::File(rel) => {
@@ -221,16 +226,17 @@ impl Account {
                     tally(&mut gaps, known, columns.as_ref());
                 }
                 Place::EachMessageDb => {
-                    for db in &shards {
+                    for (db, tables) in shards.iter().zip(&message_tables) {
+                        if tables.is_empty() {
+                            continue;
+                        }
                         let columns = self.with_db(db, |c| columns_of(c, known.name))?;
                         tally(&mut gaps, known, columns.as_ref());
                     }
                 }
                 Place::MessageTables => {
-                    for db in &shards {
-                        for columns in self.with_db(db, message_table_columns)? {
-                            tally(&mut gaps, known, Some(&columns));
-                        }
+                    for columns in message_tables.iter().flatten() {
+                        tally(&mut gaps, known, Some(columns));
                     }
                 }
             }
@@ -313,6 +319,35 @@ mod tests {
                 gap("Msg_*", Some("status"), 2),
                 gap("Msg_*", Some("packed_info_data"), 2),
             ]
+        );
+    }
+
+    /// 没有会话消息表的消息库（账号没有公众号消息时的 `biz_message_0.db`）用不到 `Name2Id`，缺了它不算缺少；
+    /// 有会话消息表的库缺了它仍算（#1726）。
+    #[test]
+    fn only_a_message_db_with_message_tables_needs_name2id() {
+        let root = TestDir::new("weflow-schema-name2id");
+        let f = Fixture::new(&root, "wxid_me_ab12");
+        f.session_db(&[SessionSpec {
+            username: "wxid_bob",
+            last_timestamp: T0,
+            ..Default::default()
+        }]);
+        let spec = |text| vec![MsgSpec::text(1, "wxid_bob", T0, text)];
+        f.message_shard(0, &[("wxid_bob", spec("a"))]);
+        f.biz_message_db_lacking(0, &[], &["Name2Id"]);
+        let acct = Account::new(f.db_storage(), &f.key_hex()).unwrap();
+        assert_eq!(acct.schema_gaps().unwrap(), Vec::new());
+
+        f.message_shard_lacking(1, &[("wxid_carol", spec("c"))], &["Name2Id"]);
+        let acct = Account::new(f.db_storage(), &f.key_hex()).unwrap();
+        assert_eq!(
+            acct.schema_gaps().unwrap(),
+            [SchemaGap {
+                table: "Name2Id",
+                column: None,
+                tables: 1,
+            }]
         );
     }
 
