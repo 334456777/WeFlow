@@ -43,6 +43,8 @@ pub struct VoiceRequest {
 const IMAGE: i64 = 3;
 /// 视频消息的 `local_type`。
 const VIDEO: i64 = 43;
+/// 语音消息的 `local_type`。微信的索引不收录语音，搜索按在微信里转出的文字（#1719）扫描匹配。
+const VOICE: i64 = 34;
 /// 按 `create_time` 匹配语音行时允许的时钟误差（秒）。
 const VOICE_TIME_WINDOW: i64 = 5;
 
@@ -303,7 +305,7 @@ thread_local! {
 }
 
 /// 文字消息和任意子类型的 app 消息（`(kind << 32) | 49`）：微信的索引收录的就是这些。每个比较各带一个 `+`，
-/// 让 SQLite 用 `sort_seq` 索引而不是类型索引。
+/// 让 SQLite 用 `sort_seq` 索引而不是类型索引。搜索另外扫描语音（[`VOICE`]）。
 const SEARCHABLE_SQL: &str = "(+m.local_type = 1 or (+m.local_type & 4294967295) = 49)";
 
 /// 列出一张消息表里全部 app 消息的 `local_id` 和 `sort_seq`。用到的列都在 `(local_type, sort_seq)` 索引里
@@ -317,7 +319,27 @@ fn app_keys_sql(table: &str) -> String {
     )
 }
 
-/// 搜索是否读 `local_type` 的消息：与 [`SEARCHABLE_SQL`] 相同。
+/// 搜索在表 `table` 中按 `range`、`cond` 扫描的行：排序键、类型、匹配用的文字（语音为 `packed_info_data`），
+/// 关键词为 `needle`（`?1` 是它的 `LIKE` 模式）。`ORDER BY` 由调用方接在后面。
+///
+/// 纯文字先在 SQL 里筛选，app 消息的 XML 也一样（标题原样写在里面，除非关键词含有 XML 会写成实体的字符），
+/// blob（zstd）只能解码之后再筛选。语音只读 `packed_info_data`，不读也不解压它的 XML。
+fn scan_sql(table: &str, needle: &str, range: &str, cond: &str) -> String {
+    let xml_escaped = if needle.contains(['&', '<', '>', '"', '\'']) {
+        " or +m.local_type <> 1"
+    } else {
+        ""
+    };
+    format!(
+        "select m.sort_seq, m.create_time, m.local_id, m.local_type, \
+         case when m.local_type = {VOICE} then null else m.message_content end as message_content, \
+         case when m.local_type = {VOICE} then m.packed_info_data end as packed_info_data \
+         from \"{table}\" m where ({SEARCHABLE_SQL} and (typeof(m.message_content) = 'blob'{xml_escaped} \
+         or m.message_content like ?1 escape '\\') or +m.local_type = {VOICE}){range}{cond}"
+    )
+}
+
+/// 微信的索引是否收录 `local_type` 的消息：与 [`SEARCHABLE_SQL`] 相同。
 #[cfg(any(test, feature = "test-fixtures"))]
 pub(crate) fn searchable(local_type: i64) -> bool {
     local_type == 1 || local_type & 0xFFFF_FFFF == 49
@@ -472,6 +494,8 @@ impl Account {
     /// 匹配的文字与微信自己的搜索相同：索引（`message_fts.db`）收录了的消息从索引读取；
     /// 索引还没收录的消息（没有索引时是全部消息）按从消息推断出的同样的文字匹配（`indexed_text`）。
     /// 文字消息的索引收录完整；app 消息不一定，索引上限以下、索引没有收录的 app 消息也会扫描（#1676）。
+    /// 语音另外按在微信里转出的文字匹配（`packed_info_data`，#1719）：微信的索引和它自己的搜索都不收录这段文字，
+    /// 所以每张表的语音都扫描。
     ///
     /// # Errors
     ///
@@ -652,7 +676,7 @@ impl Account {
                     like,
                     (begin, end),
                     "",
-                    want,
+                    (want, None),
                     budget,
                     true,
                 )?;
@@ -706,6 +730,12 @@ impl Account {
                     " and m.local_id in ({ids}) and (m.sort_seq > {top}) is not 1{below}"
                 ));
             }
+            // 索引不收录语音：索引上限以下的语音经类型索引读出，按转出的文字匹配（#1719）
+            if let Some(top) = top {
+                conds.push(format!(
+                    " and m.local_type = {VOICE} and (m.sort_seq > {top}) is not 1{below}"
+                ));
+            }
             for cond in conds {
                 let (found, _) = self.scan_table(
                     at,
@@ -715,7 +745,8 @@ impl Account {
                     like,
                     (begin, end),
                     &cond,
-                    want,
+                    // 已经找到的结果比读到的行新时，这张表不用再往下读
+                    (want, hits.last_kept()),
                     Budget::NONE,
                     line.is_none(),
                 )?;
@@ -749,9 +780,10 @@ impl Account {
         Ok(Unindexed { keys, tables_of })
     }
 
-    /// 一张消息表在 `cond` 条件下按 [`indexed_text`] 匹配到的结果：先读有 `sort_seq` 的行，最新的在前，
-    /// 最多读到 `budget` 为止；`unsequenced` 为真时再读少数没有 `sort_seq` 的行。预算让读取停下时，
-    /// 还返回第一个没读的行的 `sort_seq`：比它大的行都读过了，不大于它的行没有全部读过。
+    /// 一张消息表在 `cond` 条件下按 [`indexed_text`]（语音按转出的文字）匹配到的结果：先读有 `sort_seq` 的行，
+    /// 最新的在前，最多读到 `budget` 为止；`unsequenced` 为真时再读少数没有 `sort_seq` 的行。
+    /// `floor` 是别处已经找到的前 `want` 个结果中最后一个的键：比它旧的行进不了这一页，读到这里就停下。
+    /// 预算让读取停下时，还返回第一个没读的行的 `sort_seq`：比它大的行都读过了，不大于它的行没有全部读过。
     #[expect(
         clippy::too_many_arguments,
         reason = "一次搜索的各项参数，以及它在这张表里读到哪里"
@@ -765,27 +797,15 @@ impl Account {
         like: &str,
         (begin, end): (i64, i64),
         cond: &str,
-        want: usize,
+        (want, floor): (usize, Option<SortKey>),
         budget: Budget,
         unsequenced: bool,
     ) -> Result<(Newest, Option<i64>)> {
         let group = sid.ends_with("@chatroom");
         let range = range_sql("m.create_time", begin, end);
-        // 只读排序键和文字来匹配。纯文字先在 SQL 里筛选，app 消息的 XML 也一样（标题原样写在里面，
-        // 除非关键词含有 XML 会写成实体的字符），blob（zstd）只能解码之后再筛选
-        let xml_escaped = if needle.contains(['&', '<', '>', '"', '\'']) {
-            " or +m.local_type <> 1"
-        } else {
-            ""
-        };
-        let light = format!(
-            "select m.sort_seq, m.create_time, m.local_id, m.local_type, m.message_content from \"{table}\" m \
-             where {SEARCHABLE_SQL}{range}{cond} and (typeof(m.message_content) = 'blob'{xml_escaped} \
-             or m.message_content like ?1 escape '\\')",
-            table = t.table
-        );
-        // 有 sort_seq 的行经它的索引从新到旧读取：保存满一页之后，sort_seq 更小的行进不了这一页，它后面的行也一样；
-        // 少数没有 sort_seq 的行按发送时间排序，另外读取
+        let light = scan_sql(&t.table, needle, &range, cond);
+        // 有 sort_seq 的行经它的索引从新到旧读取：保存满一页之后，或者比 `floor` 旧时，sort_seq 更小的行进不了这一页，
+        // 它后面的行也一样；少数没有 sort_seq 的行按发送时间排序，另外读取
         let mut table_hits = Newest::new(want);
         let mut stopped = None;
         let mut tails = vec![(
@@ -809,10 +829,16 @@ impl Account {
                 },
                 |mut r| {
                     if newest_first {
-                        if found
-                            .borrow()
-                            .last_kept()
-                            .is_some_and(|last| int(&r, "sort_seq") < last.0)
+                        // `floor` 来自别处的结果，可能比读到的行都新：`sort_seq` 不是整数的行按发送时间排序，
+                        // 不在读取的顺序里，不能在它那里停下
+                        let below_floor = floor
+                            .zip(r.get("sort_seq").and_then(Value::as_i64))
+                            .is_some_and(|(floor, seq)| seq < floor.0);
+                        if below_floor
+                            || found
+                                .borrow()
+                                .last_kept()
+                                .is_some_and(|last| int(&r, "sort_seq") < last.0)
                         {
                             return false;
                         }
@@ -824,11 +850,19 @@ impl Account {
                         read.set((n + 1, None));
                     }
                     let kind = int(&r, "local_type");
-                    let matched = indexed_text(kind, &text(&r, "message_content"), group)
-                        .to_lowercase()
-                        .contains(needle);
+                    let matched = if kind == VOICE {
+                        // `packed_info_data` 读出来是十六进制
+                        crate::hex::decode(text(&r, "packed_info_data").as_bytes())
+                            .and_then(|bytes| crate::packed_info::voice_transcript(&bytes))
+                            .is_some_and(|said| said.to_lowercase().contains(needle))
+                    } else {
+                        indexed_text(kind, &text(&r, "message_content"), group)
+                            .to_lowercase()
+                            .contains(needle)
+                    };
                     if matched {
                         r["message_content"] = Value::Null;
+                        r["packed_info_data"] = Value::Null;
                         r["_table"] = json!(at);
                         found.borrow_mut().push(r);
                     }
@@ -1574,6 +1608,32 @@ mod tests {
                 .all(|p| p.starts_with("SEARCH") && p.contains("COVERING INDEX")),
             "{plan:?}"
         );
+        // 索引上限以下的语音按类型索引从新到旧读，不扫描整张表，也不另外排序（#1719）；
+        // 上限以上的扫描仍按 `sort_seq` 索引读
+        let plan_of = |cond: &str| {
+            let sql = format!(
+                "explain query plan {} and m.sort_seq <> 0 order by m.sort_seq desc",
+                scan_sql(&t.table, "apple", "", cond)
+            );
+            a.with_db(&t.db, |conn| {
+                let mut stmt = conn.prepare(&sql)?;
+                let details = stmt.query_map(["%apple%"], |r| r.get::<_, String>(3))?;
+                Ok(details.collect::<rusqlite::Result<Vec<_>>>()?)
+            })
+            .unwrap()
+        };
+        let voices = plan_of(&format!(
+            " and m.local_type = {VOICE} and (m.sort_seq > 2000) is not 1"
+        ));
+        assert!(
+            matches!(&voices[..], [p] if p.starts_with("SEARCH") && p.contains("_TYPE_SEQ (local_type=?)")),
+            "{voices:?}"
+        );
+        let newer = plan_of(" and m.sort_seq > 2000");
+        assert!(
+            matches!(&newer[..], [p] if p.starts_with("SEARCH") && p.contains("_SORTSEQ (sort_seq>?)")),
+            "{newer:?}"
+        );
     }
 
     #[test]
@@ -1615,10 +1675,23 @@ mod tests {
                              </refermsg></appmsg></msg>"
                         );
                     }
+                    if i % 7 == 0 {
+                        // 语音：索引不收录，只按转出的文字匹配，XML 里的词不算；21 没有转过文字（#1719）
+                        m = m.of_type(VOICE);
+                        m.content = format!(
+                            "wxid_alice:\n<msg><voicemsg voicelength=\"1000\" fromusername=\"{fruit}\" /></msg>"
+                        );
+                        if i != 21 {
+                            m = m.with_voice_transcript(&said);
+                        }
+                    }
                     m
                 })
                 .collect();
-            for m in msgs.iter().filter(|m| m.sort_seq.unwrap() <= INDEXED_UP_TO) {
+            for m in msgs
+                .iter()
+                .filter(|m| m.local_type != VOICE && m.sort_seq.unwrap() <= INDEXED_UP_TO)
+            {
                 let said = m.content.split_once(":\n").unwrap().1;
                 // 微信保存去掉发送者后的文字；app 消息保存标题再加一点别的
                 let text = match m.local_type {
@@ -1640,8 +1713,15 @@ mod tests {
             if shard == 0 {
                 let bob: Vec<MsgSpec> = (100..110i64)
                     .map(|i| {
-                        MsgSpec::text(i, "wxid_bob", T0 + i, &format!("bob {i} apple"))
-                            .with_sort_seq((i - 100) * 4000 + 500)
+                        let m = MsgSpec::text(i, "wxid_bob", T0 + i, &format!("bob {i} apple"))
+                            .with_sort_seq((i - 100) * 4000 + 500);
+                        // 索引不认识的会话里的语音
+                        match i {
+                            105 => m
+                                .of_type(VOICE)
+                                .with_voice_transcript("bob's voice: banana"),
+                            _ => m,
+                        }
                     })
                     .collect();
                 all.extend(bob.iter().map(|m| ("wxid_bob", 0, m.clone())));
@@ -1662,6 +1742,13 @@ mod tests {
         let a = Account::new(f.db_storage(), &f.key_hex()).unwrap();
 
         let shown = |session: &str, m: &MsgSpec| -> String {
+            if m.local_type == VOICE {
+                return m
+                    .packed_info
+                    .as_deref()
+                    .and_then(crate::packed_info::voice_transcript)
+                    .unwrap_or_default();
+            }
             let said = m
                 .content
                 .split_once(":\n")
