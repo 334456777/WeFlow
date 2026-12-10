@@ -1,0 +1,352 @@
+/*
+ * 液态玻璃（#1733）：Liquid Glass UI（github.com/bilalgursen/liquid-glass，MIT）的玻璃。
+ *
+ * 按钮、控件和可选的项是一块块玻璃，由皮肤的脚本（liquid-glass/runtime.tsx）用库的 WebGL 引擎画出：
+ * 清玻璃弯折、磨砂它背后的页面，着色玻璃是一块有颜色的玻璃；两者都在指针下鼓起，按下时变大，边缘有光和投影。
+ * 主要操作是深色的着色玻璃（库的示例里主要按钮的颜色），选中的可选项是蓝色的，打开着的控件是白色的。
+ * 这里给的是它们在玻璃画出之前的样子，即库里各组件自己的 CSS 外观：
+ * 半透明的白色、模糊、黑色 10% 的细边和一层很浅的投影（GlassButton 的回退）；
+ * 浏览器没有 WebGL2 时，以及导出的报告里，它们就保持这个样子。
+ *
+ * 页面下面是纯白的底，上面几团柔和的彩色光晕（Apple 的系统色）沿着各自的轨迹缓缓流动，给清玻璃可以弯折的颜色；
+ * 皮肤的脚本只能看到 body 里的东西，所以它们画在装饰层上，不画在 html 上。
+ * 布局的面板、侧栏和卡片照库的版面规则是普通的面板，没有玻璃：一层磨砂的半透明白色，透出下面流动的颜色。
+ * 浮层和对话框是库里弹出的表面和 GlassDialog 的玻璃：60% 的白色，10.25px 的磨砂，0.3px 的细边，更深的投影，
+ * 对话框弹出时略微超过自己的大小再落定。文字、选中的蓝色和焦点框用库的网站的颜色。
+ *
+ * 深色是同样的玻璃放在深色的页面上：底是近黑色，光晕更暗，面板是深灰色的磨砂玻璃，主要操作是白色的玻璃。
+ *
+ * 原始令牌以 `--liquid-glass-` 开头。
+ */
+@layer skin {
+:root[data-skin='liquid-glass'] {
+  /* 库的网站的颜色（src/styles.css）：正文、选中的蓝色和焦点框 */
+  --liquid-glass-ink: #0b0b0c;
+  --liquid-glass-blue: #3291ff;
+  /* 白字压在上面的蓝色：库的蓝色上的白字对比度不够 4.5:1，暗一档 */
+  --liquid-glass-blue-deep: #1f6feb;
+  --liquid-glass-rose: #e11d48;
+  /* 主要操作：库的示例里主要按钮的着色玻璃（深色页面上是白色的） */
+  --liquid-glass-primary: #171717;
+  --liquid-glass-on-primary: #fff;
+  /* 透出下面颜色的面板：白色盖住多少，以及磨砂 */
+  --liquid-glass-pane: rgb(255 255 255 / .66);
+  --liquid-glass-frost: blur(24px) saturate(1.5);
+  /* GlassCard 的白色：85% */
+  --liquid-glass-card: rgb(255 255 255 / .85);
+  /* GlassDialog 和弹出的表面：60% 的白色，10.25px 的磨砂 */
+  --liquid-glass-sheet: rgb(255 255 255 / .6);
+  --liquid-glass-sheet-frost: blur(10.25px) saturate(1.5);
+  /* GlassButton 在玻璃画出之前：60% 的白色，12px 的模糊，黑色 10% 的边 */
+  --liquid-glass-pill: rgb(255 255 255 / .6);
+  --liquid-glass-pill-frost: blur(12px);
+  --liquid-glass-line: rgb(0 0 0 / .1);
+  --liquid-glass-hairline: rgb(0 0 0 / .08);
+  --liquid-glass-shade: rgb(0 0 0 / .05);
+  --liquid-glass-fill: rgb(0 0 0 / .045);
+  --liquid-glass-fill-strong: rgb(0 0 0 / .08);
+  /* 开关和勾选框的轨道（库的 controls/glass/tokens.ts） */
+  --liquid-glass-track: #c6c5c9;
+  --liquid-glass-knob: #f9fafc;
+  /* GlassCard 的投影：两层柔和的投影，在任何大小的卡片下面都一样 */
+  --liquid-glass-lift: 0 16.5px 36px rgb(0 0 0 / .08), 0 26.4px 55.9px rgb(0 0 0 / .08);
+  /* GlassDialog 的投影：比卡片的更深，对话框离开了页面 */
+  --liquid-glass-rise-shadow: 0 0 0 .3px var(--liquid-glass-hairline), 0 28px 70px rgb(0 0 0 / .16);
+  /* GlassDialog 弹出的弹簧（omega 16，zeta 0.6，取 0.6 秒）：略微超过自己的大小再落定 */
+  --liquid-glass-spring: linear(0, .094, .303, .54, .752, .914, 1.02, 1.076, 1.094, 1.089, 1.07, 1.048, 1.027, 1.011, 1, .993, .991, .991, .993, .995, 1);
+  /*
+   * 页面的底和上面流动的光晕（见下文的装饰层）：光晕是 Apple 的系统色（蓝、靛、粉、橙、青），写成 rgb() 的三个分量，
+   * 不透明度在用到的地方给出；光晕的中心最浓，向外渐渐淡到透明。
+   */
+  --liquid-glass-base: #fff;
+  --liquid-glass-glow-a: 10 132 255;
+  --liquid-glass-glow-b: 94 92 230;
+  --liquid-glass-glow-c: 255 55 95;
+  --liquid-glass-glow-d: 255 159 10;
+  --liquid-glass-glow-e: 100 210 255;
+  --liquid-glass-glow: .5;
+
+  /* 系统的界面字体：Apple 设备上是 SF，即 Liquid Glass 自己的字体 */
+  --font-sans: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI Variable Text', 'Segoe UI', 'PingFang SC', 'Noto Sans SC',
+    'Microsoft YaHei', sans-serif;
+
+  /* 文字在透出颜色的面板上的对比度不低于 4.5:1（面板最暗的地方是它压在靛蓝色光晕的中心上） */
+  --fg: var(--liquid-glass-ink);
+  --fg-muted: #55555c;
+  --fg-subtle: #5e5e66;
+  --focus-ring: #2788f5;
+  /* GlassDialog 下面的页面暗下去 30% */
+  --overlay: rgb(0 0 0 / .3);
+  --state-ok: #1a8a4b;
+  --state-busy: #a86a00;
+  --state-idle: #8e8e96;
+  --state-danger: #c81e3f;
+  --accent: var(--liquid-glass-blue-deep);
+  --on-accent: #fff;
+
+  /* 每个角色的阴影都是同样的两层，一个状态才能平滑地过渡到另一个 */
+  --shadow-none: 0 0 0 0 transparent, 0 0 0 0 transparent;
+  --page-bg: var(--liquid-glass-base);
+  /* 滚动区两端渐隐成面板：面板是透出颜色的白色，带子用同样的白色盖在内容上 */
+  --fade-bg: var(--liquid-glass-pane);
+  /* 一个装饰：流动的光晕一直留着，不因换页从头开始（Backdrop.tsx） */
+  --backdrop-count: 1;
+  --page-in: liquid-glass-rise calc(var(--duration-base) * 3) var(--liquid-glass-spring) both;
+
+  /* 主要操作：深色的着色玻璃 */
+  --button-bg: var(--liquid-glass-primary);
+  --button-shadow: inset 0 0 0 1px transparent, 0 1px 2px var(--liquid-glass-shade);
+  --button-shadow-hover: inset 0 0 0 1px transparent, 0 2px 6px rgb(0 0 0 / .1);
+  --button-shadow-pressed: inset 0 0 0 1px transparent, 0 1px 2px var(--liquid-glass-shade);
+  --button-shadow-disabled: inset 0 0 0 1px transparent, 0 0 0 0 transparent;
+  /* 其他按钮：清玻璃；打开着的是白色的着色玻璃，带黑色 15% 的边（库的示例里白色的按钮） */
+  --control-bg: var(--liquid-glass-pill);
+  --control-shadow: inset 0 0 0 1px var(--liquid-glass-line), 0 1px 2px var(--liquid-glass-shade);
+  --control-shadow-hover: inset 0 0 0 1px rgb(0 0 0 / .14), 0 2px 6px rgb(0 0 0 / .08);
+  --control-shadow-pressed: inset 0 0 0 1px var(--liquid-glass-line), 0 1px 2px var(--liquid-glass-shade);
+  --control-shadow-disabled: inset 0 0 0 1px var(--liquid-glass-line), 0 0 0 0 transparent;
+  --control-bg-on: #fff;
+  --control-fg-on: var(--fg);
+  --control-shadow-on: inset 0 0 0 1px rgb(0 0 0 / .15), 0 1px 2px var(--liquid-glass-shade);
+  --control-shadow-on-pressed: inset 0 0 0 1px rgb(0 0 0 / .15), 0 1px 2px var(--liquid-glass-shade);
+  /* 可选的项：清玻璃；选中的是蓝色的着色玻璃 */
+  --option-bg: var(--liquid-glass-pill);
+  --option-shadow: var(--control-shadow);
+  --option-shadow-hover: var(--control-shadow-hover);
+  --option-shadow-pressed: var(--control-shadow-pressed);
+  --option-shadow-disabled: var(--control-shadow-disabled);
+  --option-bg-selected: var(--liquid-glass-blue-deep);
+  --option-fg-selected: #fff;
+  --option-shadow-selected: inset 0 0 0 1px transparent, 0 1px 2px var(--liquid-glass-shade);
+
+  /* 行：平贴在面板上，悬停时浅浅地盖一层灰；选中的行是一条白色的胶囊，像 GlassTabs 停下来时的样子 */
+  --row-shadow: inset 0 0 0 999px transparent, 0 0 0 0 transparent;
+  --row-shadow-hover: inset 0 0 0 999px var(--liquid-glass-fill), 0 0 0 0 transparent;
+  --row-shadow-pressed: inset 0 0 0 999px var(--liquid-glass-fill-strong), 0 0 0 0 transparent;
+  --row-bg-selected: #fff;
+  --row-fg-selected: var(--fg);
+  --row-shadow-selected: inset 0 0 0 999px transparent, 0 1px 3px rgb(0 0 0 / .1);
+  --row-shadow-tracked: var(--row-shadow);
+  --row-shadow-tracked-pressed: var(--row-shadow);
+
+  /* 输入框：GlassInput 磨砂的玻璃 */
+  --field-bg: var(--liquid-glass-pill);
+  --field-shadow: inset 0 0 0 1px var(--liquid-glass-line);
+  /* 勾选框和开关：库的 Checkbox、Switch 停下来时的样子，勾上、打开时是库的蓝色 */
+  --check-bg: rgb(255 255 255 / .75);
+  --check-shadow: inset 0 0 0 1px rgb(0 0 0 / .18), 0 1px 2px var(--liquid-glass-shade);
+  --check-shadow-pressed: inset 0 0 0 1px rgb(0 0 0 / .24), 0 0 0 0 transparent;
+  --check-bg-on: var(--liquid-glass-blue);
+  --check-fg-on: #fff;
+  --check-shadow-on: inset 0 0 0 1px transparent, 0 1px 2px var(--liquid-glass-shade);
+  /* 分段控件和开关：浅灰的轨道里一条白色的胶囊（GlassTabs 停下来时的样子）；进度条也是这条轨道 */
+  --track-shadow: inset 0 0 0 999px var(--liquid-glass-fill-strong);
+  --thumb-bg: #fff;
+  --thumb-fg: var(--fg);
+  --thumb-shadow: 0 0 0 .5px rgb(0 0 0 / .04), 0 2px 6px rgb(0 0 0 / .12);
+  --thumb-shadow-pressed: 0 0 0 .5px rgb(0 0 0 / .04), 0 1px 2px rgb(0 0 0 / .08);
+  --scrollbar-bg: rgb(0 0 0 / .28);
+  --scrollbar-shadow: 0 0 0 0 transparent;
+  --scrollbar-shadow-pressed: 0 0 0 0 transparent;
+
+  /* 面板：透出下面颜色的磨砂白色（磨砂写在元素上，见下文），GlassCard 的投影 */
+  --panel-bg: var(--liquid-glass-pane);
+  --panel-shadow: 0 0 0 .5px var(--liquid-glass-hairline), var(--liquid-glass-lift);
+  /* 面板里的卡片：GlassCard 的 85% 白色，投影比它小，一列卡片才不显得沉 */
+  --card-bg: var(--liquid-glass-card);
+  --card-shadow: 0 0 0 .5px var(--liquid-glass-hairline), 0 4px 14px rgb(0 0 0 / .06);
+  --card-bg-marked: rgb(50 145 255 / .12);
+  --card-shadow-marked: 0 0 0 1px rgb(50 145 255 / .45), 0 4px 14px rgb(0 0 0 / .06);
+  /* 消息：别人的是白色的，自己的是淡蓝色的 */
+  --bubble-bg: #fff;
+  --bubble-shadow: 0 0 0 .5px var(--liquid-glass-hairline), 0 1px 3px rgb(0 0 0 / .06);
+  --bubble-bg-own: #dcebff;
+  --bubble-shadow-own: 0 0 0 .5px rgb(50 145 255 / .25), 0 1px 3px rgb(0 0 0 / .06);
+  --bubble-shadow-own-pressed: 0 0 0 .5px rgb(50 145 255 / .25), 0 0 0 0 transparent;
+  --well-shadow: inset 0 0 0 1px rgb(0 0 0 / .06), inset 0 0 0 999px rgb(0 0 0 / .025);
+  --well-shadow-shallow: inset 3px 0 0 var(--liquid-glass-blue), inset 0 0 0 999px rgb(50 145 255 / .07);
+  --skeleton-shadow: inset 0 0 0 999px rgb(0 0 0 / .06);
+  --skeleton-sweep: rgb(255 255 255 / .7);
+  --badge-bg: rgb(255 255 255 / .8);
+  --badge-shadow: 0 0 0 .5px var(--liquid-glass-hairline), 0 1px 2px var(--liquid-glass-shade);
+  --tag-shadow: inset 0 0 0 1px rgb(0 0 0 / .14);
+  /* 弹出层、提示条和对话框：库里弹出的表面和 GlassDialog 的玻璃（磨砂写在元素上，见下文） */
+  --float-bg: var(--liquid-glass-sheet);
+  --float-shadow: 0 0 0 .3px var(--liquid-glass-hairline), 0 12px 40px rgb(0 0 0 / .14);
+  --dialog-bg: var(--liquid-glass-sheet);
+  --dialog-shadow: var(--liquid-glass-rise-shadow);
+  --tab-bar-bg: rgb(255 255 255 / .7);
+  --tab-bar-shadow: 0 -.5px 0 var(--liquid-glass-line);
+}
+
+:root[data-skin='liquid-glass'][data-theme='dark'] {
+  --liquid-glass-ink: #f4f4f5;
+  --liquid-glass-primary: #fff;
+  --liquid-glass-on-primary: #171717;
+  --liquid-glass-pane: rgb(30 30 32 / .74);
+  /* GlassCard 深色时：#282828 盖住 62%，一条白色 45% 的细线 */
+  --liquid-glass-card: rgb(40 40 40 / .62);
+  --liquid-glass-sheet: rgb(0 0 0 / .6);
+  --liquid-glass-pill: rgb(255 255 255 / .1);
+  --liquid-glass-line: rgb(255 255 255 / .15);
+  --liquid-glass-hairline: rgb(255 255 255 / .12);
+  --liquid-glass-shade: rgb(0 0 0 / .3);
+  --liquid-glass-fill: rgb(255 255 255 / .06);
+  --liquid-glass-fill-strong: rgb(255 255 255 / .1);
+  --liquid-glass-track: #34353b;
+  --liquid-glass-knob: #f5f5f7;
+  --liquid-glass-lift: 0 16.5px 36px rgb(0 0 0 / .3), 0 26.4px 55.9px rgb(0 0 0 / .3);
+  --liquid-glass-rise-shadow: 0 0 0 .3px rgb(255 255 255 / .79), 0 28px 70px rgb(0 0 0 / .5);
+  /* 近黑的底，同样的光晕淡一些 */
+  --liquid-glass-base: #0b0b0c;
+  --liquid-glass-glow: .38;
+
+  --fg-muted: #b4b4bc;
+  --fg-subtle: #9a9ba3;
+  --focus-ring: #3291ff;
+  --overlay: rgb(0 0 0 / .5);
+  --state-ok: #4fd6a0;
+  --state-busy: #f2c27b;
+  --state-idle: #7c7d85;
+  --state-danger: #f58aa6;
+
+  --button-shadow-hover: inset 0 0 0 1px transparent, 0 2px 8px rgb(0 0 0 / .4);
+  --control-shadow-hover: inset 0 0 0 1px rgb(255 255 255 / .22), 0 2px 8px rgb(0 0 0 / .35);
+  --control-bg-on: rgb(255 255 255 / .9);
+  --control-fg-on: #171717;
+  --control-shadow-on: inset 0 0 0 1px transparent, 0 1px 2px var(--liquid-glass-shade);
+  --control-shadow-on-pressed: inset 0 0 0 1px transparent, 0 1px 2px var(--liquid-glass-shade);
+  --row-bg-selected: rgb(255 255 255 / .12);
+  --row-shadow-selected: inset 0 0 0 999px transparent, 0 1px 3px rgb(0 0 0 / .3);
+  --check-bg: rgb(255 255 255 / .08);
+  --check-shadow: inset 0 0 0 1px rgb(255 255 255 / .22), 0 1px 2px var(--liquid-glass-shade);
+  --check-shadow-pressed: inset 0 0 0 1px rgb(255 255 255 / .3), 0 0 0 0 transparent;
+  --thumb-bg: #3a3b41;
+  --thumb-shadow: 0 0 0 .5px rgb(255 255 255 / .08), 0 2px 6px rgb(0 0 0 / .4);
+  --thumb-shadow-pressed: 0 0 0 .5px rgb(255 255 255 / .08), 0 1px 2px rgb(0 0 0 / .3);
+  --scrollbar-bg: rgb(255 255 255 / .3);
+  --card-shadow: 0 0 0 .5px rgb(255 255 255 / .45), 0 4px 14px rgb(0 0 0 / .3);
+  --card-bg-marked: rgb(50 145 255 / .2);
+  --card-shadow-marked: 0 0 0 1px rgb(50 145 255 / .55), 0 4px 14px rgb(0 0 0 / .3);
+  --bubble-bg: rgb(255 255 255 / .1);
+  --bubble-shadow: 0 0 0 .5px var(--liquid-glass-hairline), 0 1px 3px rgb(0 0 0 / .3);
+  --bubble-bg-own: #183a6b;
+  --bubble-shadow-own: 0 0 0 .5px rgb(50 145 255 / .35), 0 1px 3px rgb(0 0 0 / .3);
+  --bubble-shadow-own-pressed: 0 0 0 .5px rgb(50 145 255 / .35), 0 0 0 0 transparent;
+  --well-shadow: inset 0 0 0 1px rgb(255 255 255 / .06), inset 0 0 0 999px rgb(255 255 255 / .03);
+  --well-shadow-shallow: inset 3px 0 0 var(--liquid-glass-blue), inset 0 0 0 999px rgb(50 145 255 / .12);
+  --skeleton-shadow: inset 0 0 0 999px rgb(255 255 255 / .07);
+  --skeleton-sweep: rgb(255 255 255 / .08);
+  --badge-bg: rgb(255 255 255 / .12);
+  --tag-shadow: inset 0 0 0 1px rgb(255 255 255 / .2);
+  --float-shadow: 0 0 0 .3px rgb(255 255 255 / .79), 0 12px 40px rgb(0 0 0 / .5);
+  --tab-bar-bg: rgb(30 30 32 / .74);
+}
+
+/* 主要操作的字压在深色（深色页面上是白色）的玻璃上；会删除东西的主要操作是玫红色的玻璃（库的示例里的 rose-600） */
+:root[data-skin='liquid-glass'] :where(.primary-button, .as-button) { color: var(--liquid-glass-on-primary); }
+:root[data-skin='liquid-glass'] :where(.primary-button.danger) { --button-bg: var(--liquid-glass-rose); color: #fff; }
+/* 图标按钮和胶囊一样圆：库里只有图标的按钮是正圆 */
+:root[data-skin='liquid-glass'] :where(.icon-button, .icon-button.small) { border-radius: var(--radius-full); }
+/* 不能用的按钮淡到 40%（GlassButton 的 disabled:opacity-40），玻璃随它一起淡下去 */
+:root[data-skin='liquid-glass'] :where(.primary-button, .as-button, .secondary-button, .icon-button, .as-control, .chip, .as-option):where(:disabled) {
+  opacity: .4;
+}
+
+/*
+ * 清玻璃在画出之前是一层模糊的半透明白色（GlassButton 的 backdrop-blur-md）。画出以后元素带 `data-glass-ready`，
+ * 库的样式去掉元素的底色、边框、阴影和模糊，由玻璃来画。
+ */
+:root[data-skin='liquid-glass'] :where(:is(.secondary-button, .icon-button, .as-control, .chip, .as-option):not(.as-button)) {
+  backdrop-filter: var(--liquid-glass-pill-frost);
+}
+/*
+ * 画成玻璃的元素（皮肤的脚本给它们 `data-glass-host`）由引擎缩放：鼓起、按下变大、拉长都写在元素的 `scale` 上，
+ * 每一帧一次，所以元素的过渡里不能有 `scale`（过渡会把每一帧的值拖慢），角色按下时的缩小（`--press`）设为 1。
+ * 引擎拉动元素时写的是 `translate`，同样不能有过渡。
+ */
+:root[data-skin='liquid-glass'] [data-glass-host] {
+  --press: 1;
+  transition: color var(--duration-hover) ease;
+}
+/* 导出按钮旁的按钮从导出按钮里伸出、淡入（chat/chat.css），去掉缩放的过渡 */
+:root[data-skin='liquid-glass'] .export-side[data-glass-host] {
+  transition: width var(--duration-panel) var(--ease-snap), margin-left var(--duration-panel) var(--ease-snap),
+    opacity var(--duration-base) var(--ease-out), color var(--duration-hover) ease;
+}
+
+/* 开关：库的 Switch 的灰色轨道和白色旋钮，打开时轨道是库的蓝色；旋钮中间不亮圆点 */
+:root[data-skin='liquid-glass'] .toggle {
+  --thumb-bg: var(--liquid-glass-knob); --thumb-fg: var(--liquid-glass-knob); --track-shadow: inset 0 0 0 999px var(--liquid-glass-track);
+}
+:root[data-skin='liquid-glass'] .toggle:has(input:checked) { --track-shadow: inset 0 0 0 999px var(--liquid-glass-blue); }
+
+/*
+ * 磨砂：透出下面颜色的面板、操作控制台的卡片和侧栏，浮层和对话框。面板里的卡片下面只有面板的颜色，不磨砂。
+ * 侧栏在 app.css 里直接画在页面上，这里给它一块和面板一样的磨砂白色，压在光晕上的字才看得清。
+ */
+:root[data-skin='liquid-glass'] :where(.panel, .card, .sidebar, .mobile-nav) { backdrop-filter: var(--liquid-glass-frost); }
+:root[data-skin='liquid-glass'] .sidebar { background: var(--panel-bg); box-shadow: 0 0 0 .5px var(--liquid-glass-hairline); }
+:root[data-skin='liquid-glass'] :where(.popover, .toast, .nav-sheet, .setup-content, .preview-content) {
+  backdrop-filter: var(--liquid-glass-sheet-frost);
+}
+/* 对话框是 GlassDialog 的圆角（14 + 24 = 38px），从 92% 弹到自己的大小，略微超过再落定；关闭时照旧淡出 */
+:root[data-skin='liquid-glass'] .setup-content { border-radius: 38px; }
+:root[data-skin='liquid-glass'] .setup-dialog:not([data-state='closing']) .setup-content {
+  animation: liquid-glass-pop calc(var(--duration-base) * 3) var(--liquid-glass-spring) both;
+}
+:root[data-skin='liquid-glass'] .nav-sheet { border-radius: 38px 38px 0 0; }
+
+/*
+ * 装饰层（Backdrop.tsx）：纯色的底上五团光晕，每团是一层径向渐变，中心最浓，向外淡到透明。
+ * 光晕的位置由 `--liquid-glass-flow` 这一个角度算出：它在约 40 秒里转一圈，
+ * 每团光晕按自己的正弦、余弦（有的转两倍快）绕着自己的地方画椭圆，整幅颜色缓缓地流动，一圈之后接上开头。
+ * 这个角度只在装饰层上变化（不继承），页面上别的元素的样式不跟着重算；位置写成视口单位的长度，算出来是像素，
+ * 皮肤的脚本把它画进玻璃背后的图时读到的就是这一刻的位置。减少动画时时长为 0，光晕停在开头的位置。
+ */
+@property --liquid-glass-flow { syntax: '<angle>'; inherits: false; initial-value: 0deg; }
+:root[data-skin='liquid-glass'] .backdrop {
+  --liquid-glass-a: rgb(var(--liquid-glass-glow-a) / var(--liquid-glass-glow));
+  --liquid-glass-b: rgb(var(--liquid-glass-glow-b) / var(--liquid-glass-glow));
+  --liquid-glass-c: rgb(var(--liquid-glass-glow-c) / var(--liquid-glass-glow));
+  --liquid-glass-d: rgb(var(--liquid-glass-glow-d) / var(--liquid-glass-glow));
+  --liquid-glass-e: rgb(var(--liquid-glass-glow-e) / var(--liquid-glass-glow));
+  background:
+    radial-gradient(closest-side, var(--liquid-glass-a), rgb(var(--liquid-glass-glow-a) / 0)) no-repeat
+      calc(-24vw + 14vw * cos(var(--liquid-glass-flow))) calc(-34vh + 16vh * sin(var(--liquid-glass-flow))) / 78vmax 78vmax,
+    radial-gradient(closest-side, var(--liquid-glass-b), rgb(var(--liquid-glass-glow-b) / 0)) no-repeat
+      calc(46vw + 16vw * sin(var(--liquid-glass-flow) * 2)) calc(-30vh + 14vh * cos(var(--liquid-glass-flow))) / 66vmax 66vmax,
+    radial-gradient(closest-side, var(--liquid-glass-c), rgb(var(--liquid-glass-glow-c) / 0)) no-repeat
+      calc(48vw - 14vw * cos(var(--liquid-glass-flow))) calc(30vh + 16vh * sin(var(--liquid-glass-flow) * 2)) / 70vmax 70vmax,
+    radial-gradient(closest-side, var(--liquid-glass-d), rgb(var(--liquid-glass-glow-d) / 0)) no-repeat
+      calc(-20vw + 12vw * sin(var(--liquid-glass-flow))) calc(34vh - 14vh * cos(var(--liquid-glass-flow))) / 62vmax 62vmax,
+    radial-gradient(closest-side, var(--liquid-glass-e), rgb(var(--liquid-glass-glow-e) / 0)) no-repeat
+      calc(14vw + 18vw * cos(var(--liquid-glass-flow) * 2)) calc(4vh + 16vh * sin(var(--liquid-glass-flow))) / 54vmax 54vmax,
+    var(--liquid-glass-base);
+  animation: liquid-glass-flow calc(var(--duration-page) * 90) linear infinite;
+}
+@keyframes liquid-glass-flow {
+  to { --liquid-glass-flow: 360deg; }
+}
+/*
+ * 装饰层在 app.css 里固定在窗口上；皮肤的脚本把 body 里的元素画成玻璃背后的图时，
+ * 把固定在窗口上的元素画在最上面，光晕就会盖住面板。
+ * 页面本身不滚动时（app.css 里比手机宽、也不太矮的窗口），绝对定位与固定的位置相同，又按负的 z-index 画在最下面。
+ * 页面滚动时（手机上）它仍固定在窗口上，玻璃背后的图里光晕盖着面板，与面板上透出的颜色相差不多。
+ */
+@media (min-width: 641px) and (min-height: 520px) {
+  :root[data-skin='liquid-glass'] .backdrop { position: absolute; }
+}
+/* 手机上页面和窗口一样宽，进入时略微超过自己大小的那一下会伸出窗口，由窗口裁掉。 */
+@media (max-width: 640px) {
+  :root[data-skin='liquid-glass'] .main-area { overflow-x: clip; }
+}
+
+/* 新的页面像 GlassDialog 那样升起：从 97% 弹到自己的大小，同时淡入（透明度随同一条弹簧，超过 1 的部分不起作用）。 */
+@keyframes liquid-glass-rise {
+  from { opacity: 0; scale: .97; }
+}
+@keyframes liquid-glass-pop {
+  from { opacity: 0; scale: .92; }
+}
+}

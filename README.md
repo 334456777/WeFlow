@@ -162,6 +162,7 @@ The Project is released under the [Unlicense](LICENSE). Code taken from other pr
 - `crates/weflow-native/src/windows_db_key/`: [MIT](crates/weflow-native/src/windows_db_key/LICENSE), from [wx_key](https://github.com/ycccccccy/wx_key)
 - `crates/weflow-native/src/macos_key_helper/`, `crates/weflow-native/src/linux_key_helper/`: [CC BY-NC-SA 4.0](crates/weflow-native/src/macos_key_helper/LICENSE), from the [WeFlow desktop app](https://github.com/hicccc77/WeFlow)
 - `crates/weflow-silk/vendor/`: [the Skype SILK SDK license](crates/weflow-silk/vendor/LICENSE-SKYPE.txt)
+- `web/vendor/liquid-glass/`: [MIT](web/vendor/liquid-glass/LICENSE), from [Liquid Glass UI](https://github.com/bilalgursen/liquid-glass)
 
 The Project is built in part on the work of others: this software is based in part on the work of the Independent JPEG Group. The licenses of the libraries and other code built into the program are in the `licenses` folder of each release package (`THIRD-PARTY-LICENSES.html`).
 </div>

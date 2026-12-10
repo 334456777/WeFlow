@@ -113,6 +113,7 @@ Linux、macOS、Windows 都可以开发。命令里的 `VAR=1 命令` 是 POSIX 
     - 页面只用皮肤给出的角色令牌（按控件的用途和状态命名，如 `--button-shadow-hover`、`--row-bg-selected`），不用皮肤的原始令牌（新拟态的 `--neu-*` 只在默认皮肤 [`styles/neumorphism.css`](web/src/styles/neumorphism.css) 里，其他皮肤的 `--<id>-*` 只在它自己的样式表里），`styles/roles.test.ts` 检查
     - 其他皮肤是 [`styles/skins/<id>.css`](web/src/styles/skins)，只设置新拟态或其他样式表已给出的令牌，以及自己的原始令牌，登记在 [`src/skin.ts`](web/src/skin.ts)，选中时才下载，与浅色、深色分开选择（`data-skin`，[#830](https://github.com/334456777/WeFlow/issues/830)）
     - 登记时写了 `shapes` 的皮肤由按钮、控件、可选项和列表行的 `::before`（外形层）画底色和阴影，可以裁剪、描边、倾斜、投影（`data-shapes`，[#831](https://github.com/334456777/WeFlow/issues/831)），所以这些元素的 `::before` 不给页面用
+    - 登记时写了 `runtime` 的皮肤还有脚本，画样式表画不出的部分，皮肤生效时运行（[#1733](https://github.com/334456777/WeFlow/issues/1733)）：液态玻璃用 [`vendor/liquid-glass`](web/vendor/liquid-glass) 的 WebGL 引擎把按钮、控件和可选项画成玻璃，这几个文件原样取自 Liquid Glass UI，不改
   - 动画：换页和换右侧详情时用 [`motion.ts`](web/src/motion.ts) 的 `pageIn` 播放进入动画，它同时通知皮肤（装饰层 `Backdrop.tsx` 轮换、皮肤自己的进入动画 `--page-in`，[#832](https://github.com/334456777/WeFlow/issues/832)）
 - 语言：界面跟随服务端的语言（[#439](https://github.com/334456777/WeFlow/issues/439)，`/health` 的 `lang`，见[语言](https://github.com/334456777/WeFlow/wiki/WebUI-实现#语言)）
   - 文字以中文原文作键写成 `t('…')`，英文在 [`src/i18n/en.ts`](web/src/i18n/en.ts)（单独的 chunk，需要英文时才下载），带变量的写 `{name}`，英文的计数可写 `{n|one|other}`

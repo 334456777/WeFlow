@@ -9,9 +9,9 @@ description: 给 WebUI 新增或修改皮肤（web/src/styles/skins/ 和 skin.ts
 
 ## 登记和样式表
 
-1. 在 `src/skin.ts` 的 `SKINS` 里加一项：`id`、`label`（`msg('…')`，英文加进 `i18n/en.ts`）、`themes`、`sheet: () => import('./styles/skins/<id>.css?inline')`，要外形层时加 `shapes: true`。
+1. 在 `src/skin.ts` 的 `SKINS` 里加一项：`id`、`label`（`msg('…')`，英文加进 `i18n/en.ts`）、`themes`、`sheet: () => import('./styles/skins/<id>.css?inline')`，要外形层时加 `shapes: true`，样式表画不出的部分要用脚本画时加 `runtime`（见下文「皮肤的脚本」）。
 2. `id` 不能与角色令牌的前缀相同（如 `card`、`row`）：皮肤的原始令牌以 `--<id>-` 开头，同名时读取那个角色的地方都会被测试当成越界的原始令牌。
-3. 样式表是 `styles/skins/<id>.css`，图片和字体放在 `styles/skins/<id>/` 下。全部规则包在 `@layer skin { … }` 里，写在 `:root[data-skin='<id>']` 下。
+3. 样式表是 `styles/skins/<id>.css`，图片、字体和脚本放在 `styles/skins/<id>/` 下（这个目录里不放样式表，测试把 `styles/skins/` 下直接的 `.css` 当作皮肤）。全部规则包在 `@layer skin { … }` 里，写在 `:root[data-skin='<id>']` 下。
 4. 只有一种主题的皮肤，颜色只写在 `:root[data-skin='<id>']` 下，不写 `[data-theme]`，`themes` 里只写这一种。
 
 ## 令牌
@@ -29,9 +29,21 @@ description: 给 WebUI 新增或修改皮肤（web/src/styles/skins/ 和 skin.ts
 - `--seed` 只在这四种角色的元素上有值：用它的规则写在针对这些元素的选择器里，不写在 `:root` 的令牌里（在 `:root` 求值时它没有值）。不给页面上的每个元素声明自定义属性，否则每次样式重算都会变慢。
 - 元素带 `rotate` 后，会成为其中 `fixed` 后代的包含块：倾斜的元素里有弹出层时要检查它的位置。
 
+## 皮肤的脚本
+
+液态玻璃（`styles/skins/liquid-glass/runtime.tsx`）是例子。
+
+- 只用来画样式表画不出的东西（如 WebGL）：样式表本身是皮肤完整的样子，页面不等脚本，脚本下载失败、浏览器不支持时就是样式表的样子，导出的报告里也是。
+- 写成 `runtime: () => import('./styles/skins/<id>/runtime')`，默认导出启动它、返回停止它的函数；`skin.ts` 在皮肤换上后启动，换成别的皮肤时停止。停止时取下它加的元素和设的属性，断开观察。
+- 脚本只导入首屏已经加载的 chunk（如页面的 Preact），`plugins/plainImport.ts` 在构建时检查。
+- 不改页面的代码：用 `MutationObserver` 按角色的类名找元素；加进元素的东西排在元素原有的子节点之后、绝对定位，不影响页面的组件更新它们。用 React 组件画的，渲染在一个不在页面上的根里，经 portal 放进元素。
+- 自己有画面的东西（WebGL 拍下的页面）不会跟着页面的进入动画更新：等页面上有限长的动画都结束（`document.getAnimations()` 的 `finished`）再通知它重画。
+- 第三方的库原样放在 `web/vendor/<名>/`，带上它的 LICENSE，两份 README 知识产权一节的列表里加上这个目录；构建会去掉注释，许可写成脚本的一项导出（`?raw`）才会和代码一起分发。库的样式写在自己的层里时，把那一层加进 `tokens.css` 的层声明，排在合适的位置（液态玻璃的 `components` 层最低）。
+
 ## 装饰层和换页
 
-- `--backdrop-count` 是轮换的装饰张数，按 `.backdrop[data-turn='n']` 选图；换详情时应当留着的东西（如贴在面板上的胶带）按 `data-page` 选。张数为 0 时不渲染装饰层。
+- `--backdrop-count` 是轮换的装饰张数，按 `.backdrop[data-turn='n']` 选图；换详情时应当留着的东西（如贴在面板上的胶带）按 `data-page` 选。张数为 0 时不渲染装饰层。张数为 1 时换页不重新挂载装饰层，一直循环的动画（液态玻璃流动的光晕）不会从头开始。
+- 一直循环的背景动画让一个用 `@property` 注册、不继承的变量变化，写在装饰层上：写在根元素上或者可以继承时，每一帧整个页面都要重算样式。
 - 页面背景只画在 `html` 上，`body` 不加背景，否则会盖住装饰层。
 - `--page-in` 是 `animation` 的取值，关键帧写在皮肤的样式表里。要在每次换页时重播的动画，相邻两次用两个名字交替（关键帧相同），名字不变时浏览器不会重播。
 - 动画的时长用时长令牌：减少动画时令牌为 0，动画随之不播。动画不阻塞操作。

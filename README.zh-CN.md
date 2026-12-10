@@ -162,6 +162,7 @@ WeFlow Rust CLI 以**只读**方式打开数据库，不会修改微信数据库
 - `crates/weflow-native/src/windows_db_key/`：[MIT](crates/weflow-native/src/windows_db_key/LICENSE)，来自 [wx_key](https://github.com/ycccccccy/wx_key)
 - `crates/weflow-native/src/macos_key_helper/`、`crates/weflow-native/src/linux_key_helper/`：[CC BY-NC-SA 4.0](crates/weflow-native/src/macos_key_helper/LICENSE)，来自 [WeFlow 桌面版](https://github.com/hicccc77/WeFlow)
 - `crates/weflow-silk/vendor/`：[Skype SILK SDK 的许可](crates/weflow-silk/vendor/LICENSE-SKYPE.txt)
+- `web/vendor/liquid-glass/`：[MIT](web/vendor/liquid-glass/LICENSE)，来自 [Liquid Glass UI](https://github.com/bilalgursen/liquid-glass)
 
 本项目部分基于他人的成果：本软件部分基于 Independent JPEG Group 的工作（this software is based in part on the work of the Independent JPEG Group）。程序中所含的库和其他代码的许可证，见各发布包的 `licenses` 文件夹（`THIRD-PARTY-LICENSES.html`）。
 </div>

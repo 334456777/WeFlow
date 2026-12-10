@@ -1074,6 +1074,7 @@ export const en: Record<string, string> = {
   "皮肤": "Skin",
   "新拟态": "Neumorphism",
   "贴纸": "Paper stickers",
+  "液态玻璃": "Liquid Glass",
   "「{skin}」只有{theme}，选另一种颜色主题时也是{theme}。": "{skin} comes in {theme} only: in the other theme it stays {theme}.",
   "只保存在这个浏览器里。": "Kept in this browser only.",
   "外观": "Appearance",
