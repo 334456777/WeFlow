@@ -37,7 +37,7 @@ export const DEFAULT_SKIN = 'neumorphism';
 export const SKINS: Skin[] = [
   { id: DEFAULT_SKIN, label: msg('新拟态'), themes: ['light', 'dark'] },
   { id: 'sticker', label: msg('贴纸'), themes: ['light', 'dark'], sheet: () => import('./styles/skins/sticker.css?inline'), shapes: true },
-  { id: 'glass', label: msg('Liquid Glass'), themes: ['light', 'dark'], sheet: () => import('./styles/skins/glass.css?inline'), shapes: true },
+  { id: 'glass', label: msg('液态玻璃'), themes: ['light', 'dark'], sheet: () => import('./styles/skins/glass.css?inline'), shapes: true },
 ];
 
 /** 选择的皮肤保存在 `localStorage` 里所用的键。 */
