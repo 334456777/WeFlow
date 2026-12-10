@@ -1,64 +1,6 @@
 {
  "format": 1,
- "requests": [
-  {
-   "id": "pr-1706",
-   "asked_at": "2026-12-08T14:30:09+00:00",
-   "run": "https://github.com/334456777/WeFlow/actions/runs/48081145859",
-   "commits": "#1706前=14e962c754216549400ae9e3cb8b80312d2372d7,#1706后=c4e6c59e3ddcd313cc81a4b6eb139561fba5e151",
-   "pair": [
-    "#1706前=14e962c754216549400ae9e3cb8b80312d2372d7",
-    "#1706后=c4e6c59e3ddcd313cc81a4b6eb139561fba5e151"
-   ],
-   "runs": "5",
-   "seed": "1",
-   "group_messages": "200000",
-   "conversations": "300",
-   "load_seconds": "90",
-   "only": "",
-   "force": false,
-   "release_tag": "",
-   "pr": 1706
-  },
-  {
-   "id": "pr-1708",
-   "asked_at": "2026-12-08T14:30:09+00:00",
-   "run": "https://github.com/334456777/WeFlow/actions/runs/48081145859",
-   "commits": "#1708前=2884c98e0a98b1e2f4e8649f9f6b7ddab12c315c,#1708后=a7d960fb81311d55c6429915097e84f714780b0c",
-   "pair": [
-    "#1708前=2884c98e0a98b1e2f4e8649f9f6b7ddab12c315c",
-    "#1708后=a7d960fb81311d55c6429915097e84f714780b0c"
-   ],
-   "runs": "5",
-   "seed": "1",
-   "group_messages": "200000",
-   "conversations": "300",
-   "load_seconds": "90",
-   "only": "",
-   "force": false,
-   "release_tag": "",
-   "pr": 1708
-  },
-  {
-   "id": "pr-1725",
-   "asked_at": "2026-12-09T14:30:11+00:00",
-   "run": "https://github.com/334456777/WeFlow/actions/runs/48323570805",
-   "commits": "#1725前=b916ddbbbb0cdaa8b604b61614c03c6dfc09fca3,#1725后=d2bc40197655cb01a87e47821ea3f1fd39e51a84",
-   "pair": [
-    "#1725前=b916ddbbbb0cdaa8b604b61614c03c6dfc09fca3",
-    "#1725后=d2bc40197655cb01a87e47821ea3f1fd39e51a84"
-   ],
-   "runs": "5",
-   "seed": "1",
-   "group_messages": "200000",
-   "conversations": "300",
-   "load_seconds": "90",
-   "only": "",
-   "force": false,
-   "release_tag": "",
-   "pr": 1725
-  }
- ],
+ "requests": [],
  "labeled": [
   424,
   503,
