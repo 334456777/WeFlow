@@ -79,7 +79,7 @@ fn a_check_writes_a_report_and_its_link() {
     let body = report["body"].as_str().unwrap();
     for part in [
         format!("- System: {} {}\n", std::env::consts::OS, std::env::consts::ARCH),
-        "| `localType 12345` | message type 12345, shown as \"other\" | 2 | markup, text | `msg` `newkind` |\n"
+        "| `localType 12345` | message type 12345, shown as \"other\" | 2 | markup, text `a` | `msg` `newkind` `@version` |\n"
             .into(),
         "| `appType 999` | app message type 999, shown as a link | 2 | markup | `appmsg` `msg` `title` `type` |\n"
             .into(),

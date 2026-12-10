@@ -53,7 +53,7 @@ Linux、macOS、Windows 都可以开发。命令里的 `VAR=1 命令` 是 POSIX 
     - 嵌入程序的 `<模板>.{zh,en}.html` 由 `build.mjs` 生成，CI（[`html-template.yml`](.github/workflows/html-template.yml)）在推送后生成并提交到该分支
   - `owner`：判断一个 id 是不是账号自己只用 `Owner::is`，两个 id 是不是同一个人用 `same_wxid`、`Owner::same_person`，不给别人的 id 去后缀（[#1589](https://github.com/334456777/WeFlow/issues/1589)）
   - `output_file`：写出用户要求的文件（`--out`）只在这里实现一份，写完才替换原有的文件（[#1605](https://github.com/334456777/WeFlow/issues/1605)）；缓存和从微信复制出来的媒体用 `fs_atomic`
-  - `unrecognized`：读取和导出遇到不认识的消息类型、读不出的内容、缺少的表和列时的登记处，按形状去重计数（[#1532](https://github.com/334456777/WeFlow/issues/1532)）；`unrecognized/report` 由它生成贴到 GitHub issue 的报告（[#1533](https://github.com/334456777/WeFlow/issues/1533)），`weflow-cli` 的 `unrecognized.rs` 是命令结束时的提示。登记和报告只有形状（类型的值、标签名、表名和列名、次数），不含 wxid、会话名、消息文字和时间；新加的项也要守住这一条（见 Wiki [命令参考#检查不认识的内容](https://github.com/334456777/WeFlow/wiki/命令参考#检查不认识的内容)）
+  - `unrecognized`：读取和导出遇到不认识的消息类型、读不出的内容、缺少的表和列时的登记处，按形状去重计数（[#1532](https://github.com/334456777/WeFlow/issues/1532)）；`unrecognized/report` 由它生成贴到 GitHub issue 的报告（[#1533](https://github.com/334456777/WeFlow/issues/1533)），`weflow-cli` 的 `unrecognized.rs` 是命令结束时的提示。登记和报告只有形状（类型的值、标签名和属性名、内容的形态和文字的字符类别、表名和列名、次数），不含 wxid、会话名、消息文字和时间；新加的项也要守住这一条（见 Wiki [命令参考#检查不认识的内容](https://github.com/334456777/WeFlow/wiki/命令参考#检查不认识的内容)）
   - 另有消息推送（`push`）、见解的模型接口（`model_api`，OpenAI 与 Anthropic 两种格式）、配置（`config`，键的取值范围和默认值只在 `config/keys.rs`，[#1265](https://github.com/334456777/WeFlow/issues/1265)）、图片/视频/语音解密等
 - [`weflow-cli`](crates/weflow-cli)：命令行入口（clap），生成二进制 `weflow`
   - [`main.rs`](crates/weflow-cli/src/main.rs) 只是入口（分配器、`run` 的分派、结果汇总和退出码），`cli.rs` 是顶层的 `Cli`、`Commands`，`commands/` 每个子命令一个文件（命令定义和执行它的函数放在一起）

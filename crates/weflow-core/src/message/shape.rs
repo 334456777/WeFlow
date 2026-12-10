@@ -1,4 +1,4 @@
-//! 消息的 XML 的形状（标签名和 app 消息的 `<type>`），登记未识别的消息时用（#1532）。
+//! 消息的 XML 的形状（标签名、根元素的属性名和 app 消息的 `<type>`）和内容的样子，登记未识别的消息时用（#1532）。
 //!
 //! 登记的内容会贴到公开的 issue 里，不能带上消息的文字，所以这里不用 [`MsgXml`](super::xml::MsgXml)：
 //! 它只按名字找标签，注释、属性的值里写的 `<type>` 也会读成标签。这里按原文扫描，只认完整、配对、以 [`ROOTS`]
@@ -13,7 +13,11 @@ use crate::contract::ContentForm;
 pub(crate) fn content_form(content: &str) -> ContentForm {
     let whole = unescape_whole(content);
     let prefix = sender_prefix_len(&whole);
-    let own = whole[prefix..].trim();
+    form_of(whole[prefix..].trim(), prefix)
+}
+
+/// 去掉发送者（长 `prefix` 字节）之后的内容 `own` 的形态。
+fn form_of(own: &str, prefix: usize) -> ContentForm {
     if own.is_empty() {
         return if prefix == 0 {
             ContentForm::Empty
@@ -33,6 +37,68 @@ pub(crate) fn content_form(content: &str) -> ContentForm {
     }
 }
 
+/// 文字的样子（[`text_pattern`]）最多几个字符，更长的截断，末尾加 [`CUT`]。
+const MAX_PATTERN_LEN: usize = 24;
+
+/// 文字的样子被截断时末尾的字符。
+const CUT: char = '…';
+
+/// 形态为文字（[`ContentForm::Text`]）的 `content` 是什么样子：与 [`content_form`] 一样去掉发送者、解开转义，
+/// 每个字符换成它的类别，连续相同的类别只留一个，最长 [`MAX_PATTERN_LEN`] 个字符。类别见 [`class_of`]：
+/// 只有数字、字母、文字、空白这几类和 ASCII 标点，不含内容本身，如「`bob_x:3240:0`」写作「`a_a:9:9`」。
+/// 形态不是文字时为 `None`。
+pub(crate) fn text_pattern(content: &str) -> Option<String> {
+    let whole = unescape_whole(content);
+    let prefix = sender_prefix_len(&whole);
+    let own = whole[prefix..].trim();
+    if form_of(own, prefix) != ContentForm::Text {
+        return None;
+    }
+    let mut pattern = String::new();
+    let mut last = None;
+    let mut len = 0;
+    for class in own.chars().map(class_of) {
+        if last == Some(class) {
+            continue;
+        }
+        last = Some(class);
+        if len == MAX_PATTERN_LEN {
+            pattern.push(CUT);
+            break;
+        }
+        pattern.push(class);
+        len += 1;
+    }
+    Some(pattern)
+}
+
+/// 文字的样子里一个字符的类别：数字为 `9`，ASCII 字母为 `a`，其他文字（汉字、假名等）为 `字`，换行为 `↵`，
+/// 其他空白为空格，ASCII 标点照写，其余为 `·`。会打断 Markdown 表格和代码的竖线和反引号也写作 `·`。
+fn class_of(c: char) -> char {
+    match c {
+        '\n' | '\r' => '↵',
+        _ if c.is_numeric() => '9',
+        _ if c.is_ascii_alphabetic() => 'a',
+        _ if c.is_alphabetic() => '字',
+        _ if c.is_whitespace() => ' ',
+        '|' | '`' => '·',
+        _ if c.is_ascii_punctuation() => c,
+        _ => '·',
+    }
+}
+
+/// `pattern` 是否可能是 [`text_pattern`] 写出的样子：不为空，只有 [`class_of`] 写出的字符，不超过最大长度，
+/// 只在末尾有截断的标记。别处来的样子（如子进程的快照）用它挑出来，带不进别的文字。
+pub(crate) fn is_text_pattern(pattern: &str) -> bool {
+    let body = pattern.strip_suffix(CUT).unwrap_or(pattern);
+    !body.is_empty()
+        && body.chars().count() <= MAX_PATTERN_LEN
+        && body.chars().all(|c| {
+            matches!(c, '9' | 'a' | '字' | '↵' | ' ' | '·')
+                || (c.is_ascii_punctuation() && !matches!(c, '|' | '`'))
+        })
+}
+
 /// 微信的消息 XML 的根元素；别的根（如用户打的 HTML）不看。
 const ROOTS: [&str; 3] = ["msg", "sysmsg", "voipmsg"];
 
@@ -50,6 +116,9 @@ const MAX_TAG_DIGITS: usize = 4;
 pub(crate) struct XmlShape {
     /// 出现的标签名（[`is_shape_tag`] 留下的），按字母排列。
     pub(crate) tags: BTreeSet<String>,
+    /// 根元素上的属性名（[`is_shape_tag`] 留下的），不含值，按字母排列。名片这类只有一个带属性的根元素的消息，
+    /// 标签名只有根元素自己，要靠它们看出是什么。
+    pub(crate) attributes: BTreeSet<String>,
     /// `<msg><appmsg><type>` 中的数；没有或不是 `local_type` 的高 32 位放得下的数时为 `None`。
     pub(crate) app_type: Option<i64>,
 }
@@ -100,6 +169,10 @@ fn scan(xml: &str) -> Option<XmlShape> {
                     return None;
                 }
                 rooted = true;
+                shape.attributes = attribute_names(tag.attributes)
+                    .filter(|name| is_shape_tag(name))
+                    .map(str::to_string)
+                    .collect();
             }
             if is_shape_tag(tag.name) && !open.iter().any(|name| OTHER_MESSAGES.contains(name)) {
                 shape.tags.insert(tag.name.to_string());
@@ -127,6 +200,8 @@ fn scan(xml: &str) -> Option<XmlShape> {
 /// 一个开始标签。
 struct StartTag<'x> {
     name: &'x str,
+    /// 名字之后、`>` 或 `/>` 之前的属性。
+    attributes: &'x str,
     /// 是否以 `/>` 结束。
     closed: bool,
     /// 标签之后的文字。
@@ -160,8 +235,37 @@ fn start_tag(markup: &str) -> Option<StartTag<'_>> {
     let name = tag.split(char::is_whitespace).next()?;
     (!name.is_empty()).then_some(StartTag {
         name,
+        attributes: &tag[name.len()..],
         closed,
         after,
+    })
+}
+
+/// 开始标签中名字之后的 `attributes` 里各个属性的名字：值不论加不加引号都跳过，值里写的 `name=` 不算名字。
+fn attribute_names(attributes: &str) -> impl Iterator<Item = &str> {
+    let mut rest = attributes;
+    std::iter::from_fn(move || loop {
+        rest = rest.trim_start();
+        if rest.is_empty() {
+            return None;
+        }
+        let end = rest
+            .find(|c: char| c == '=' || c.is_whitespace())
+            .unwrap_or(rest.len());
+        let name = &rest[..end];
+        rest = rest[end..].trim_start();
+        if let Some(value) = rest.strip_prefix('=') {
+            let value = value.trim_start();
+            rest = match value.chars().next() {
+                Some(quote @ ('"' | '\'')) => {
+                    value[1..].find(quote).map_or("", |at| &value[at + 2..])
+                }
+                _ => &value[value.find(char::is_whitespace).unwrap_or(value.len())..],
+            };
+        }
+        if !name.is_empty() {
+            return Some(name);
+        }
     })
 }
 
@@ -203,6 +307,101 @@ mod tests {
             ("wxid_bob:\nhello\tthere\r\n", ContentForm::Text),
         ] {
             assert_eq!(content_form(content), form, "{content:?}");
+        }
+    }
+
+    /// 文字的样子是各字符的类别，连续相同的只留一个，与形态一样先去掉发送者、解开转义；不是文字的没有样子（#1712）。
+    #[test]
+    fn a_text_is_told_by_the_classes_of_its_characters() {
+        for (content, pattern) in [
+            ("bob_x:3240:0\n", Some("a_a:9:9")),
+            ("wxid_bob:3240:0", Some("9:9")),
+            ("wxid_bob:\n3240:0", Some("9:9")),
+            ("[语音] 3\"", Some("[字] 9\"")),
+            ("Ｈｉ，１２\r\nok", Some("字·9↵a")),
+            ("a|b`c😀d", Some("a·a·a·a")),
+            ("&quot;x&quot;", Some("&a;a&a;")),
+            (" {\"len\": 3240} ", Some("{\"a\": 9}")),
+            ("", None),
+            ("wxid_bob:\n", None),
+            ("<msg/>", None),
+            ("\u{8}\u{1}ab", None),
+        ] {
+            assert_eq!(text_pattern(content).as_deref(), pattern, "{content:?}");
+        }
+        let long = "a1".repeat(MAX_PATTERN_LEN);
+        let cut = text_pattern(&long).unwrap();
+        assert_eq!(cut, format!("{}…", "a9".repeat(MAX_PATTERN_LEN / 2)));
+        assert_eq!(
+            text_pattern(&"a1".repeat(MAX_PATTERN_LEN / 2)).unwrap(),
+            "a9".repeat(MAX_PATTERN_LEN / 2)
+        );
+        assert!(is_text_pattern(&cut));
+        for not in [
+            "",
+            "…",
+            "abc",
+            "9|9",
+            "a`a",
+            "字字…字",
+            &"9a".repeat(MAX_PATTERN_LEN),
+        ] {
+            assert!(!is_text_pattern(not), "{not:?}");
+        }
+    }
+
+    /// 根元素的属性名不含值；值里写的 `name="x"`、`<`、`>` 不算，像 ID 的属性名不要，别的元素的属性不看。
+    #[test]
+    fn the_attributes_of_the_root_are_names_only() {
+        let card = "wxid_bob:\n<msg username=\"wxid_secret\" nickname='a b=\"c\"' sex=1 \
+                    certflag = \"0\" bigheadimgurl=\"http://x?a=1&amp;b=2\" wxid_abc=\"1\" 张三=\"2\" empty \
+                    tricky=\"<b x='y'>\"/>";
+        let shape = xml_shape(card).unwrap();
+        assert_eq!(
+            shape.attributes.into_iter().collect::<Vec<_>>(),
+            [
+                "bigheadimgurl",
+                "certflag",
+                "empty",
+                "nickname",
+                "sex",
+                "tricky",
+                "username"
+            ]
+        );
+        let nested = "<msg><appmsg appid=\"wx1\"><title>t</title></appmsg></msg>";
+        assert!(xml_shape(nested).unwrap().attributes.is_empty());
+    }
+
+    proptest::proptest! {
+        #![proptest_config(crate::property_cases(256))]
+
+        /// 任意内容：样子只在形态是文字时有，总是 [`is_text_pattern`] 认得的，不带内容里的字母和数字。
+        #[test]
+        fn any_text_pattern_is_a_pattern(content in "(?s)\\PC{0,60}") {
+            let pattern = text_pattern(&content);
+            proptest::prop_assert_eq!(pattern.is_some(), content_form(&content) == ContentForm::Text);
+            if let Some(pattern) = pattern {
+                proptest::prop_assert!(is_text_pattern(&pattern), "{:?} of {:?}", pattern, content);
+                proptest::prop_assert!(
+                    pattern.chars().all(|c| !c.is_alphanumeric() || matches!(c, '9' | 'a' | '字')),
+                    "{:?}", pattern
+                );
+            }
+        }
+
+        /// 属性的值写什么，都不进属性名。
+        #[test]
+        fn any_attribute_value_stays_out_of_the_names(value in "[ -~\u{4e00}-\u{4e20}]{0,40}") {
+            for quote in ['"', '\''] {
+                let value = value.replace(quote, "").replace(['<', '>'], "");
+                let xml = format!("<msg kind={quote}{value}{quote} size=\"1\"/>");
+                let shape = xml_shape(&xml).unwrap();
+                proptest::prop_assert_eq!(
+                    shape.attributes.into_iter().collect::<Vec<_>>(),
+                    ["kind", "size"]
+                );
+            }
         }
     }
 

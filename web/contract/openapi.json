@@ -9638,12 +9638,26 @@
             },
             "description": "`localType`、`appType`、`messageXml`：这些消息的 XML 中出现过的标签名，不含值，按字母排列，最多 64 个。\n没有时省略。"
           },
+          "attributes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "`localType`、`appType`、`messageXml`：这些消息的 XML 根元素（`<msg>` 等）上出现过的属性名，不含值，\n按字母排列，最多 64 个。名片这类只有一个带属性的根元素的消息靠它们看出是什么。没有时省略。"
+          },
           "forms": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/ContentForm"
             },
             "description": "`localType`、`appType`、`messageXml`：这些消息的内容是什么样子，只有类别，不含内容，\n按 [`ContentForm`] 的顺序排列。没有时省略。"
+          },
+          "textPatterns": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "`localType`、`appType`、`messageXml`：内容为文字（`text`）的消息，文字是什么样子，按字母排列，最多 8 种。\n与 `forms` 一样先去掉群消息开头的发送者，再把每个字符换成它的类别（数字为 `9`，ASCII 字母为 `a`，\n其他文字为 `字`，换行为 `↵`，其他空白为空格，竖线和反引号以外的 ASCII 标点照写，其余为 `·`），\n连续相同的只留一个，最长 24 个字符，更长的以 `…` 结尾；不含内容本身。如 `bob_x:3240:0` 写作 `a_a:9:9`。\n没有时省略。"
           },
           "count": {
             "type": "integer",

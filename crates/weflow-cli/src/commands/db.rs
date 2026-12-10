@@ -10,7 +10,7 @@ use weflow_core::error::AppResult;
 use weflow_core::locale::tr;
 use weflow_core::services::ServiceHub;
 use weflow_core::unrecognized::report::report_here;
-use weflow_core::unrecognized::{describe, form_names};
+use weflow_core::unrecognized::{describe, form_names, text_patterns};
 
 use crate::unrecognized::{report_text, summary_of, Link};
 use crate::VERSION;
@@ -122,7 +122,7 @@ pub(crate) fn unrecognized_summary(data: &Value, paint: Paint) -> Option<String>
     Some(out)
 }
 
-/// 逐项列出未识别项和次数，下面各一行列出内容的形态和标签名（有的话）。
+/// 逐项列出未识别项和次数，下面各一行列出内容的形态（和文字的样子）、标签名和根元素的属性名（有的话）。
 fn items_text(items: &[UnrecognizedItem], paint: Paint) -> String {
     let mut out = paint.paint(Role::Strong, tr("Not recognized:", "不认识的："));
     out.push('\n');
@@ -134,14 +134,25 @@ fn items_text(items: &[UnrecognizedItem], paint: Paint) -> String {
             paint.paint(Role::Muted, &count)
         ));
         if !item.forms.is_empty() {
-            let forms =
+            let mut forms =
                 tr("content: {forms}", "内容：{forms}").replace("{forms}", &form_names(item));
+            // 样子里可能有逗号和空格，用样子里没有的竖线分开
+            let patterns: Vec<&str> = text_patterns(item).collect();
+            if !patterns.is_empty() {
+                forms.push_str(
+                    &tr("; looks like {patterns}", "；样子：{patterns}")
+                        .replace("{patterns}", &patterns.join(" | ")),
+                );
+            }
             out.push_str(&format!("    {}\n", paint.paint(Role::Muted, &forms)));
         }
-        if !item.tags.is_empty() {
+        let names: Vec<String> = (item.tags.iter().cloned())
+            .chain(item.attributes.iter().map(|name| format!("@{name}")))
+            .collect();
+        if !names.is_empty() {
             out.push_str(&format!(
                 "    {}\n",
-                paint.paint(Role::Muted, &item.tags.join(" "))
+                paint.paint(Role::Muted, &names.join(" "))
             ));
         }
     }
