@@ -149,11 +149,38 @@ pub(crate) fn written_size(own: &str, attribute: &str) -> Option<u64> {
 }
 
 /// 语音消息的时长（秒）：`<voicemsg>` 的 `voicelength`，单位是毫秒，四舍五入到秒，不到一秒的算一秒；
-/// 没有或不是正整数时为 `None`。同一个标签的 `length` 是字节数，不是时长。聊天窗口和 HTML 导出都用它（#1587）。
+/// 没有或不是正整数时为 `None`。同一个标签的 `length` 是字节数，不是时长。内容是一行文字的语音
+/// （[`is_voice_line`]）取这一行的时长。聊天窗口和 HTML 导出都用它（#1587）。
 pub(crate) fn voice_seconds(own: &str) -> Option<i64> {
-    let length = crate::xml::exact_attribute(own, "voicemsg", "voicelength")?;
-    let ms: i64 = length.trim().parse().ok().filter(|ms| *ms > 0)?;
+    let ms = match crate::xml::exact_attribute(own, "voicemsg", "voicelength") {
+        Some(length) => length.trim().parse().ok(),
+        None => voice_line_ms(own),
+    };
+    let ms: i64 = ms.filter(|ms| *ms > 0)?;
     Some((ms.saturating_add(500) / 1000).max(1))
+}
+
+/// 语音的内容是否为「`[发送者:]时长:标志`」这样一行文字（[`voice_line_ms`]），而不是 XML（#1712）。
+pub(crate) fn is_voice_line(own: &str) -> bool {
+    voice_line_ms(own).is_some()
+}
+
+/// 内容是「`[发送者:]时长:标志`」一行文字的语音中的时长（毫秒）：发送者由 ASCII 字母、数字和 `_-@.` 组成，
+/// 后面可以有换行；时长和标志都是十进制的数。不是这个样子时为 `None`。
+/// #1712 的报告中，macOS 微信 4.1.8 上的一批语音是这样存放的，群里的发送者后面没有换行。
+fn voice_line_ms(text: &str) -> Option<i64> {
+    let mut parts = text.trim().rsplitn(3, ':').map(str::trim);
+    let (flag, ms, sender) = (parts.next()?, parts.next()?, parts.next());
+    let number = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let name = |s: &str| {
+        !s.is_empty()
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'@' | b'.'))
+    };
+    if !number(flag) || !number(ms) || !sender.is_none_or(name) {
+        return None;
+    }
+    ms.parse().ok()
 }
 
 /// app 消息带的文件，各字段与 [`super::ExportMsg`] 的同名字段相同。
@@ -449,6 +476,57 @@ mod tests {
         for other in [1, 3, 43, 49, (7 << 32) | 34] {
             assert_eq!(export(other, Some(packed.clone())), None, "{other}");
         }
+    }
+
+    /// 内容不是 XML、而是「`[发送者:]时长:标志`」一行文字的语音（#1712）：时长是第一个数，单位是毫秒，与 `voicelength`
+    /// 一样换算成秒；发送者不论是不是 `wxid_` 开头、后面有没有换行都可以有。不是这个样子的文字没有时长，
+    /// 也仍是读不出的语音。
+    #[test]
+    fn a_voice_written_as_a_line_lasts_its_first_number_in_milliseconds() {
+        use crate::message::kind::{unlisted_in, Unlisted};
+        for (content, want) in [
+            ("3240:0", Some(3)),
+            ("3240:0\n", Some(3)),
+            ("wxid_bob:3240:0", Some(3)),
+            ("wxid_bob:\n60000:1\n", Some(60)),
+            ("bob-x1:820:0", Some(1)),
+            ("a_b:1500:0", Some(2)),
+            ("abc@openim:2000:0", Some(2)),
+        ] {
+            assert_eq!(
+                voice_seconds(MsgXml::new(content).own()),
+                want,
+                "{content:?}"
+            );
+            assert_eq!(unlisted_in(34, &MsgXml::new(content)), None, "{content:?}");
+        }
+        // 样子对，时长为 0：认得，没有时长
+        assert_eq!(voice_seconds(MsgXml::new("0:0").own()), None);
+        assert_eq!(unlisted_in(34, &MsgXml::new("0:0")), None);
+        for content in [
+            "3240",
+            "3240:",
+            ":3240:0",
+            "3240:0:1:2",
+            "bob x:3240:0",
+            "bob:3240:a",
+            "bob:-3:0",
+            "[语音] 3240:0",
+            "hello",
+        ] {
+            assert_eq!(
+                voice_seconds(MsgXml::new(content).own()),
+                None,
+                "{content:?}"
+            );
+            assert_eq!(
+                unlisted_in(34, &MsgXml::new(content)),
+                Some(Unlisted::Xml),
+                "{content:?}"
+            );
+        }
+        // 只认语音：别的类型写成这样的文字不算
+        assert_eq!(unlisted_in(3, &MsgXml::new("3240:0")), Some(Unlisted::Xml));
     }
 
     /// 语音的时长是 `<voicemsg>` 的 `voicelength`（毫秒），四舍五入到秒，不到一秒的算一秒；

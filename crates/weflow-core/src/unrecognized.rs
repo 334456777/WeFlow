@@ -452,7 +452,7 @@ mod tests {
         ] {
             u.note_message(66, &MsgXml::new(content));
         }
-        for content in ["bob_x:3240:0\n", "wxid_bob:\n1200:0\n", "5000:1"] {
+        for content in ["bob_x;3240;0\n", "wxid_bob:\n1200;0\n", "5000;1"] {
             u.note_message(34, &MsgXml::new(content));
         }
         for n in 0..2 * MAX_PATTERNS {
@@ -476,9 +476,9 @@ mod tests {
                 "9-9-9-a",
                 "9-9-a",
                 "9-a",
-                "9:9",
+                "9;9",
                 "a",
-                "a_a:9:9"
+                "a_a;9;9"
             ]
         );
         let json = serde_json::to_string(&items).unwrap();

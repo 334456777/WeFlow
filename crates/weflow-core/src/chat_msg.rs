@@ -2049,6 +2049,15 @@ mod tests {
 
         let m = message_of(34, "<msg><voicemsg voicelength=\"3400\"/></msg>");
         assert_eq!(m.voice_duration_seconds, Some(3));
+        // 内容是一行文字的语音（#1712）
+        for line in ["bob-x1:3400:0", "wxid_bob:3400:0", "3400:0\n"] {
+            let m = message_of(34, line);
+            assert_eq!(
+                (m.voice_duration_seconds, m.parsed_content.as_str()),
+                (Some(3), "[语音消息]"),
+                "{line}"
+            );
+        }
 
         let m = message_of(
             42,

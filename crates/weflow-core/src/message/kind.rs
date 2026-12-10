@@ -3,6 +3,7 @@
 use super::appmsg::{
     app_message_kind_in, app_type, is_known_app_type, own_row, row_kept_in, row_of_kind, AppType,
 };
+use super::media::is_voice_line;
 use super::shape::xml_shape;
 use super::xml::MsgXml;
 
@@ -158,7 +159,10 @@ pub(crate) fn unlisted_in(local_type: i64, x: &MsgXml<'_>) -> Option<Unlisted> {
             .is_none()
             .then_some(Unlisted::LocalType);
     }
-    let reads = !XML_TYPES.contains(&local_type) || x.content().is_empty() || has_msg_xml(x);
+    let reads = !XML_TYPES.contains(&local_type)
+        || x.content().is_empty()
+        || has_msg_xml(x)
+        || (local_type == 34 && is_voice_line(x.own()));
     (!reads).then_some(Unlisted::Xml)
 }
 
