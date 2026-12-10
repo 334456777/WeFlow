@@ -1,0 +1,329 @@
+/*
+ * Liquid Glass：参照 liquidglass.onemorethink.dev 的玻璃组件（它的版式指南和各组件的默认值）。
+ * 页面是一张柔和的彩色壁纸，几团大块的颜色互相晕开，给玻璃一些可以折射的东西；面板和卡片是铺在壁纸上的半透明白片，
+ * 不模糊背后，只用一圈白色的细边和柔和的投影与壁纸分开。能按的东西是玻璃：透出并模糊背后的内容、提高饱和度，
+ * 顶边有一道高光，底边有一道较弱的反光，四周一圈白色的细边；悬停时玻璃变亮、浮起，
+ * 按住时像液体一样微微鼓起（按 `--glass-spring` 的曲线回弹），而不是缩小。
+ * 主要操作、打开的开关和勾上的勾选框是染成蓝色（#3291FF）的玻璃，其他控件是透明的玻璃；列表的行是平的，
+ * 悬停时一块玻璃在行之间滑动，选中的行是一块更亮的玻璃。浮层和手机的标签栏同样是模糊背后的玻璃。
+ * 新的页面从模糊中显出来。
+ *
+ * 深色是夜里的壁纸：深蓝色的底上晕着几团暗色，玻璃更透明，边缘是一圈白色的细线。
+ *
+ * 原始令牌以 `--glass-` 开头。玻璃的模糊画在按钮、控件、可选项和列表行的外形层（styles/roles.css 的 `::before`）上，
+ * 而不是元素本身：元素带 backdrop-filter 会成为其中 fixed 后代的包含块。外形层不裁剪、不倾斜、不投影
+ * （元素上的 filter 会让外形层只能模糊到元素自己的内容）。
+ */
+@layer skin {
+:root[data-skin='glass'] {
+  --glass-accent: #3291ff;
+  /* 在浅色玻璃上作文字的蓝色，对比度不低于 4.5:1 */
+  --glass-accent-ink: #0a5ad1;
+  --glass-ink: #10141c;
+  /* 壁纸：四团颜色晕在浅灰蓝的底上，固定在视口上，面板里的渐隐（app.css 的 .scroll-fade）才对得上 */
+  --glass-wallpaper:
+    radial-gradient(55% 60% at 8% 12%, #9cc8ff 0%, rgb(156 200 255 / 0) 70%) fixed,
+    radial-gradient(45% 55% at 92% 6%, #f6b8dc 0%, rgb(246 184 220 / 0) 70%) fixed,
+    radial-gradient(50% 55% at 84% 94%, #9fe6d6 0%, rgb(159 230 214 / 0) 70%) fixed,
+    radial-gradient(45% 50% at 22% 96%, #cbbcff 0%, rgb(203 188 255 / 0) 70%) fixed,
+    #e9eef6;
+  /* 面板和卡片的白片 */
+  --glass-sheet: rgb(255 255 255 / .58);
+  --glass-sheet-solid: #f6f8fc;
+  /* 透明玻璃的底色：上亮下暗的白色 */
+  --glass-clear: linear-gradient(180deg, rgb(255 255 255 / .62), rgb(255 255 255 / .26));
+  --glass-clear-hover: linear-gradient(180deg, rgb(255 255 255 / .78), rgb(255 255 255 / .38));
+  --glass-clear-on: linear-gradient(180deg, rgb(255 255 255 / .9), rgb(255 255 255 / .58));
+  /* 染蓝的玻璃 */
+  --glass-tinted: linear-gradient(180deg, rgb(255 255 255 / .3), rgb(255 255 255 / 0) 60%), rgb(50 145 255 / .9);
+  --glass-tinted-hover: linear-gradient(180deg, rgb(255 255 255 / .38), rgb(255 255 255 / .06) 60%), rgb(50 145 255 / .95);
+  /* 光：顶边的高光、底边的反光、四周的细边，以及投在后面的影子 */
+  --glass-spec: rgb(255 255 255 / .9);
+  --glass-caustic: rgb(255 255 255 / .4);
+  --glass-rim: rgb(255 255 255 / .55);
+  --glass-shade: rgb(24 44 84 / .2);
+  --glass-shade-deep: rgb(24 44 84 / .3);
+  --glass-hairline: rgb(24 44 84 / .1);
+  /* 玻璃对背后的处理 */
+  --glass-blur: blur(14px) saturate(1.8);
+  --glass-blur-float: blur(24px) saturate(1.8);
+  /* 按住时鼓起、松开时回弹的曲线 */
+  --glass-spring: cubic-bezier(.34, 1.56, .64, 1);
+
+  --fg: var(--glass-ink);
+  --fg-muted: #444d5c;
+  --fg-subtle: #535c6b;
+  --focus-ring: var(--glass-accent-ink);
+  --overlay: rgb(16 24 44 / .4);
+  --state-ok: #1a8a4b;
+  --state-busy: #a26f0e;
+  --state-idle: #8a93a2;
+  --state-danger: #c0362c;
+  --accent: var(--glass-accent);
+  --on-accent: #fff;
+
+  /* 一个角色的每个阴影都是同样的四层（高光、反光、细边、投影），一个状态才能平滑地过渡到另一个 */
+  --shadow-none: inset 0 0 0 transparent, inset 0 0 0 transparent, inset 0 0 0 0 transparent, 0 0 0 0 transparent;
+  --page-bg: var(--glass-wallpaper);
+  --fade-bg: var(--glass-wallpaper);
+  --page-in: glass-page-in var(--duration-page) var(--ease-out) both;
+
+  --button-bg: var(--glass-tinted);
+  --button-shadow: inset 0 1px 1px rgb(255 255 255 / .55), inset 0 -1px 1px rgb(255 255 255 / .2),
+    inset 0 0 0 1px rgb(255 255 255 / .28), 0 6px 16px -6px rgb(50 145 255 / .55);
+  --button-shadow-hover: inset 0 1px 1px rgb(255 255 255 / .7), inset 0 -1px 1px rgb(255 255 255 / .28),
+    inset 0 0 0 1px rgb(255 255 255 / .36), 0 10px 24px -8px rgb(50 145 255 / .65);
+  --button-shadow-pressed: inset 0 1px 1px rgb(255 255 255 / .45), inset 0 -1px 1px rgb(255 255 255 / .16),
+    inset 0 0 0 1px rgb(255 255 255 / .24), 0 3px 8px -4px rgb(50 145 255 / .5);
+  --button-shadow-disabled: inset 0 1px 1px rgb(255 255 255 / .3), inset 0 -1px 1px transparent,
+    inset 0 0 0 1px rgb(255 255 255 / .2), 0 0 0 0 transparent;
+
+  --control-bg: var(--glass-clear);
+  --control-shadow: inset 0 1px 1px var(--glass-spec), inset 0 -1px 1px var(--glass-caustic),
+    inset 0 0 0 1px var(--glass-rim), 0 4px 12px -4px var(--glass-shade);
+  --control-shadow-hover: inset 0 1px 1px var(--glass-spec), inset 0 -1px 1px var(--glass-caustic),
+    inset 0 0 0 1px var(--glass-rim), 0 8px 20px -6px var(--glass-shade-deep);
+  --control-shadow-pressed: inset 0 1px 1px var(--glass-spec), inset 0 -1px 1px var(--glass-caustic),
+    inset 0 0 0 1px var(--glass-rim), 0 2px 6px -2px var(--glass-shade);
+  --control-shadow-disabled: inset 0 1px 1px transparent, inset 0 -1px 1px transparent,
+    inset 0 0 0 1px var(--glass-rim), 0 0 0 0 transparent;
+  --control-bg-on: var(--glass-clear-on);
+  --control-fg-on: var(--glass-accent-ink);
+  --control-shadow-on: inset 0 1px 1px var(--glass-spec), inset 0 -1px 1px var(--glass-caustic),
+    inset 0 0 0 1px rgb(50 145 255 / .45), 0 4px 12px -4px var(--glass-shade);
+  --control-shadow-on-pressed: inset 0 1px 1px var(--glass-spec), inset 0 -1px 1px var(--glass-caustic),
+    inset 0 0 0 1px rgb(50 145 255 / .45), 0 2px 6px -2px var(--glass-shade);
+
+  --option-bg: var(--glass-clear);
+  --option-shadow: var(--control-shadow);
+  --option-shadow-hover: var(--control-shadow-hover);
+  --option-shadow-pressed: var(--control-shadow-pressed);
+  --option-shadow-disabled: var(--control-shadow-disabled);
+  --option-bg-selected: var(--glass-clear-on);
+  --option-fg-selected: var(--glass-accent-ink);
+  --option-shadow-selected: var(--control-shadow-on);
+
+  /* 行：平的；悬停的玻璃在行之间滑动（HoverTrack.tsx），它只有阴影，所以底色也画成一层阴影 */
+  --row-shadow: inset 0 0 0 999px transparent, inset 0 1px 1px transparent, inset 0 0 0 1px transparent, 0 0 0 0 transparent;
+  --row-shadow-hover: inset 0 0 0 999px rgb(255 255 255 / .34), inset 0 1px 1px rgb(255 255 255 / .7),
+    inset 0 0 0 1px rgb(255 255 255 / .42), 0 4px 12px -6px var(--glass-shade);
+  --row-shadow-pressed: inset 0 0 0 999px rgb(255 255 255 / .46), inset 0 1px 1px rgb(255 255 255 / .8),
+    inset 0 0 0 1px rgb(255 255 255 / .5), 0 2px 6px -3px var(--glass-shade);
+  --row-bg-selected: var(--glass-clear-on);
+  --row-fg-selected: var(--fg);
+  --row-shadow-selected: inset 0 0 0 999px transparent, inset 0 1px 1px var(--glass-spec),
+    inset 0 0 0 1px var(--glass-rim), 0 6px 16px -8px var(--glass-shade-deep);
+
+  --field-bg: rgb(255 255 255 / .42);
+  --field-shadow: inset 0 1px 3px rgb(24 44 84 / .12), inset 0 0 0 1px rgb(255 255 255 / .6);
+  --check-bg: rgb(255 255 255 / .5);
+  --check-shadow: inset 0 1px 1px var(--glass-spec), inset 0 0 0 1px rgb(24 44 84 / .2), 0 2px 5px -2px var(--glass-shade);
+  --check-shadow-pressed: inset 0 1px 1px var(--glass-spec), inset 0 0 0 1px rgb(24 44 84 / .26), 0 1px 2px -1px var(--glass-shade);
+  --check-bg-on: var(--glass-tinted);
+  --check-fg-on: #fff;
+  --check-shadow-on: inset 0 1px 1px rgb(255 255 255 / .5), inset 0 0 0 1px rgb(255 255 255 / .25), 0 3px 8px -3px rgb(50 145 255 / .6);
+  --track-shadow: inset 0 0 0 999px rgb(24 44 84 / .08), inset 0 1px 3px rgb(24 44 84 / .14), inset 0 0 0 1px rgb(255 255 255 / .5);
+  /* 滑块是磨砂的白玻璃 */
+  --thumb-bg: linear-gradient(180deg, #fff, rgb(255 255 255 / .86));
+  --thumb-fg: var(--fg);
+  --thumb-shadow: inset 0 0 0 1px rgb(255 255 255 / .9), 0 1px 1px rgb(24 44 84 / .08), 0 3px 10px -2px var(--glass-shade);
+  --thumb-shadow-pressed: inset 0 0 0 1px rgb(255 255 255 / .9), 0 1px 1px rgb(24 44 84 / .06), 0 1px 4px -1px var(--glass-shade);
+  --scrollbar-bg: rgb(24 34 54 / .3);
+  --scrollbar-shadow: inset 0 0 0 1px rgb(255 255 255 / .35);
+  --scrollbar-shadow-pressed: inset 0 0 0 1px rgb(255 255 255 / .5);
+  --panel-bg: var(--glass-sheet);
+  --panel-shadow: inset 0 1px 0 rgb(255 255 255 / .85), inset 0 0 0 1px rgb(255 255 255 / .55), 0 16px 40px -20px var(--glass-shade-deep);
+  --card-bg: rgb(255 255 255 / .5);
+  --card-shadow: inset 0 1px 0 rgb(255 255 255 / .85), inset 0 0 0 1px rgb(255 255 255 / .6), 0 6px 18px -10px var(--glass-shade);
+  --card-bg-marked: rgb(214 232 255 / .72);
+  --card-shadow-marked: inset 0 1px 0 rgb(255 255 255 / .85), inset 0 0 0 1px rgb(50 145 255 / .4), 0 6px 18px -10px var(--glass-shade);
+  --bubble-bg: rgb(255 255 255 / .8);
+  --bubble-shadow: inset 0 1px 0 rgb(255 255 255 / .95), inset 0 0 0 1px rgb(255 255 255 / .6), 0 3px 10px -5px var(--glass-shade);
+  --bubble-bg-own: rgb(206 228 255 / .88);
+  --bubble-shadow-own: inset 0 1px 0 rgb(255 255 255 / .8), inset 0 0 0 1px rgb(50 145 255 / .28), 0 3px 10px -5px var(--glass-shade);
+  --bubble-shadow-own-pressed: inset 0 1px 0 rgb(255 255 255 / .8), inset 0 0 0 1px rgb(50 145 255 / .34), 0 1px 3px -2px var(--glass-shade);
+  --well-shadow: inset 0 0 0 999px rgb(24 44 84 / .03), inset 0 1px 3px rgb(24 44 84 / .08), inset 0 0 0 1px var(--glass-hairline);
+  --well-shadow-shallow: inset 3px 0 0 rgb(50 145 255 / .6), inset 0 0 0 999px rgb(50 145 255 / .07);
+  --skeleton-shadow: inset 0 0 0 999px rgb(24 44 84 / .07);
+  --skeleton-sweep: rgb(255 255 255 / .7);
+  --badge-bg: rgb(255 255 255 / .66);
+  --badge-shadow: inset 0 1px 0 rgb(255 255 255 / .9), inset 0 0 0 1px rgb(255 255 255 / .5), 0 2px 6px -2px var(--glass-shade);
+  --tag-shadow: inset 0 0 0 1px rgb(24 44 84 / .16), inset 0 0 0 999px rgb(255 255 255 / .3);
+  --float-bg: rgb(250 252 255 / .62);
+  --float-shadow: inset 0 1px 0 rgb(255 255 255 / .9), inset 0 0 0 1px rgb(255 255 255 / .6), 0 20px 44px -14px var(--glass-shade-deep);
+  --dialog-bg: rgb(248 250 254 / .86);
+  --dialog-shadow: inset 0 1px 0 rgb(255 255 255 / .9), inset 0 0 0 1px rgb(255 255 255 / .55), 0 28px 60px -18px rgb(0 0 0 / .4);
+  --tab-bar-bg: rgb(250 252 255 / .55);
+  --tab-bar-shadow: inset 0 1px 0 rgb(255 255 255 / .8), 0 -8px 24px -14px var(--glass-shade-deep);
+}
+
+:root[data-skin='glass'][data-theme='dark'] {
+  --glass-accent-ink: #7cb8ff;
+  --glass-ink: #f1f4f9;
+  /* 深蓝的底上晕着几团暗色，像深色壁纸上的发光的圆 */
+  --glass-wallpaper:
+    radial-gradient(55% 60% at 8% 12%, rgb(46 92 214 / .62) 0%, rgb(46 92 214 / 0) 70%) fixed,
+    radial-gradient(45% 55% at 92% 6%, rgb(150 54 168 / .5) 0%, rgb(150 54 168 / 0) 70%) fixed,
+    radial-gradient(50% 55% at 84% 94%, rgb(16 130 136 / .5) 0%, rgb(16 130 136 / 0) 70%) fixed,
+    radial-gradient(45% 50% at 22% 96%, rgb(98 64 200 / .45) 0%, rgb(98 64 200 / 0) 70%) fixed,
+    #0b1030;
+  --glass-sheet: rgb(255 255 255 / .06);
+  --glass-sheet-solid: #161b38;
+  --glass-clear: linear-gradient(180deg, rgb(255 255 255 / .17), rgb(255 255 255 / .06));
+  --glass-clear-hover: linear-gradient(180deg, rgb(255 255 255 / .24), rgb(255 255 255 / .1));
+  --glass-clear-on: linear-gradient(180deg, rgb(255 255 255 / .3), rgb(255 255 255 / .14));
+  --glass-tinted: linear-gradient(180deg, rgb(255 255 255 / .22), rgb(255 255 255 / 0) 60%), rgb(40 124 232 / .88);
+  --glass-tinted-hover: linear-gradient(180deg, rgb(255 255 255 / .28), rgb(255 255 255 / .04) 60%), rgb(50 138 245 / .92);
+  --glass-spec: rgb(255 255 255 / .38);
+  --glass-caustic: rgb(255 255 255 / .12);
+  --glass-rim: rgb(255 255 255 / .16);
+  --glass-shade: rgb(0 0 0 / .4);
+  --glass-shade-deep: rgb(0 0 0 / .55);
+  --glass-hairline: rgb(255 255 255 / .1);
+  /* 深色的壁纸本身就很浓，饱和度提高得少一些，否则玻璃会染上背后的颜色 */
+  --glass-blur: blur(14px) saturate(1.2);
+  --glass-blur-float: blur(24px) saturate(1.3);
+
+  --fg-muted: #bac2d0;
+  --fg-subtle: #a0a9b9;
+  --overlay: rgb(2 4 16 / .6);
+  --state-ok: #45c97f;
+  --state-busy: #e0b453;
+  --state-idle: #707a8c;
+  --state-danger: #ff8a80;
+
+  --row-shadow-hover: inset 0 0 0 999px rgb(255 255 255 / .08), inset 0 1px 1px rgb(255 255 255 / .2),
+    inset 0 0 0 1px rgb(255 255 255 / .12), 0 4px 12px -6px var(--glass-shade);
+  --row-shadow-pressed: inset 0 0 0 999px rgb(255 255 255 / .12), inset 0 1px 1px rgb(255 255 255 / .24),
+    inset 0 0 0 1px rgb(255 255 255 / .16), 0 2px 6px -3px var(--glass-shade);
+  --field-bg: rgb(0 0 0 / .18);
+  --field-shadow: inset 0 1px 3px rgb(0 0 0 / .3), inset 0 0 0 1px rgb(255 255 255 / .12);
+  --check-bg: rgb(255 255 255 / .08);
+  --check-shadow: inset 0 1px 1px var(--glass-spec), inset 0 0 0 1px rgb(255 255 255 / .24), 0 2px 5px -2px var(--glass-shade);
+  --check-shadow-pressed: inset 0 1px 1px var(--glass-spec), inset 0 0 0 1px rgb(255 255 255 / .3), 0 1px 2px -1px var(--glass-shade);
+  --track-shadow: inset 0 0 0 999px rgb(0 0 0 / .22), inset 0 1px 3px rgb(0 0 0 / .3), inset 0 0 0 1px rgb(255 255 255 / .1);
+  --thumb-bg: linear-gradient(180deg, rgb(255 255 255 / .34), rgb(255 255 255 / .2));
+  --thumb-shadow: inset 0 0 0 1px rgb(255 255 255 / .28), 0 1px 1px rgb(0 0 0 / .2), 0 3px 10px -2px var(--glass-shade);
+  --thumb-shadow-pressed: inset 0 0 0 1px rgb(255 255 255 / .28), 0 1px 1px rgb(0 0 0 / .16), 0 1px 4px -1px var(--glass-shade);
+  --scrollbar-bg: rgb(255 255 255 / .3);
+  --scrollbar-shadow: inset 0 0 0 1px rgb(255 255 255 / .12);
+  --scrollbar-shadow-pressed: inset 0 0 0 1px rgb(255 255 255 / .2);
+  --panel-shadow: inset 0 1px 0 rgb(255 255 255 / .12), inset 0 0 0 1px var(--glass-hairline), 0 18px 44px -20px var(--glass-shade-deep);
+  --card-bg: rgb(255 255 255 / .06);
+  --card-shadow: inset 0 1px 0 rgb(255 255 255 / .12), inset 0 0 0 1px var(--glass-hairline), 0 6px 18px -10px var(--glass-shade);
+  --card-bg-marked: rgb(50 145 255 / .16);
+  --card-shadow-marked: inset 0 1px 0 rgb(255 255 255 / .12), inset 0 0 0 1px rgb(124 184 255 / .4), 0 6px 18px -10px var(--glass-shade);
+  --bubble-bg: rgb(255 255 255 / .1);
+  --bubble-shadow: inset 0 1px 0 rgb(255 255 255 / .16), inset 0 0 0 1px rgb(255 255 255 / .1), 0 3px 10px -5px var(--glass-shade);
+  --bubble-bg-own: rgb(50 145 255 / .3);
+  --bubble-shadow-own: inset 0 1px 0 rgb(255 255 255 / .18), inset 0 0 0 1px rgb(124 184 255 / .3), 0 3px 10px -5px var(--glass-shade);
+  --bubble-shadow-own-pressed: inset 0 1px 0 rgb(255 255 255 / .18), inset 0 0 0 1px rgb(124 184 255 / .36), 0 1px 3px -2px var(--glass-shade);
+  --well-shadow: inset 0 0 0 999px rgb(0 0 0 / .12), inset 0 1px 3px rgb(0 0 0 / .25), inset 0 0 0 1px var(--glass-hairline);
+  --well-shadow-shallow: inset 3px 0 0 rgb(124 184 255 / .7), inset 0 0 0 999px rgb(50 145 255 / .1);
+  --skeleton-shadow: inset 0 0 0 999px rgb(255 255 255 / .06);
+  --skeleton-sweep: rgb(255 255 255 / .1);
+  --badge-bg: rgb(255 255 255 / .14);
+  --badge-shadow: inset 0 1px 0 rgb(255 255 255 / .2), inset 0 0 0 1px rgb(255 255 255 / .1), 0 2px 6px -2px var(--glass-shade);
+  --tag-shadow: inset 0 0 0 1px rgb(255 255 255 / .2), inset 0 0 0 999px rgb(255 255 255 / .04);
+  --float-bg: rgb(30 36 70 / .6);
+  --float-shadow: inset 0 1px 0 rgb(255 255 255 / .18), inset 0 0 0 1px rgb(255 255 255 / .12), 0 20px 44px -14px var(--glass-shade-deep);
+  --dialog-bg: rgb(24 30 60 / .86);
+  --dialog-shadow: inset 0 1px 0 rgb(255 255 255 / .16), inset 0 0 0 1px rgb(255 255 255 / .12), 0 28px 60px -18px rgb(0 0 0 / .6);
+  --tab-bar-bg: rgb(20 26 56 / .55);
+  --tab-bar-shadow: inset 0 1px 0 rgb(255 255 255 / .12), 0 -8px 24px -14px var(--glass-shade-deep);
+}
+
+/* 主要操作是染蓝的玻璃，字是白色；会删除东西的主要操作是透明的玻璃，危险由文字的颜色表示。 */
+:root[data-skin='glass'] :where(.primary-button, .as-button):where(:not(.danger)) { color: var(--on-accent); }
+:root[data-skin='glass'] :where(.primary-button, .as-button):where(:hover:not(:disabled, [aria-disabled='true'])) { --button-bg: var(--glass-tinted-hover); }
+:root[data-skin='glass'] :where(.primary-button.danger) {
+  --button-bg: var(--glass-clear);
+  --button-shadow: var(--control-shadow);
+  --button-shadow-hover: var(--control-shadow-hover);
+  --button-shadow-pressed: var(--control-shadow-pressed);
+  --button-shadow-disabled: var(--control-shadow-disabled);
+}
+:root[data-skin='glass'] :where(:is(.secondary-button, .icon-button, .as-control):not(.as-button), .chip, .as-option):where(:hover:not(:disabled, [aria-disabled='true'], .on, .shown, .playing, [aria-pressed='true'], .selected)) {
+  --control-bg: var(--glass-clear-hover);
+  --option-bg: var(--glass-clear-hover);
+}
+
+/*
+ * 玻璃：外形层模糊背后的内容并提高饱和度。圆角取元素的圆角（styles/roles.css）。按住时鼓起，松开时回弹：
+ * 按下的缩小（`--press`）反过来用作放大，小元素鼓得更多；减少动画时两者都是 1，不鼓起。
+ * 放大要随曲线回弹，所以按住时也用较长的时长，而不是 roles.css 里按住时的 `--duration-micro`。
+ */
+:root[data-skin='glass'] :where(.primary-button, .as-button, .secondary-button, .icon-button, .as-control, .chip, .as-option)::before {
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+}
+:root[data-skin='glass'] :where(.primary-button, .as-button, .secondary-button, .icon-button, .as-control, .chip, .as-option) {
+  transition: var(--transition, box-shadow var(--duration-hover) var(--ease-out), background var(--duration-hover) var(--ease-out),
+    color var(--duration-hover) ease, scale var(--duration-panel) var(--glass-spring));
+}
+:root[data-skin='glass'] :where(.primary-button, .as-button, .secondary-button, .icon-button, .as-control, .chip, .as-option):where(:active:not(:disabled, [aria-disabled='true'])) {
+  scale: calc(2 - var(--press, var(--press-scale)));
+}
+/* 行：选中的行是一块玻璃，同样模糊背后（行的外形层只在选中时有底色）。 */
+:root[data-skin='glass'] :where(.nav-item, .conversation-row, .as-row):where(.selected, .active, .chosen, [aria-current='page'], [aria-current='step'])::before {
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+}
+/* 开关：打开时轨道染成蓝色，旋钮是白玻璃，中间的圆点是蓝色。 */
+:root[data-skin='glass'] .toggle { --thumb-fg: var(--glass-accent); }
+:root[data-skin='glass'] .toggle:has(input:checked) {
+  --track-shadow: inset 0 0 0 999px var(--glass-accent), inset 0 1px 3px rgb(24 44 84 / .2), inset 0 0 0 1px rgb(255 255 255 / .3);
+  --thumb-bg: linear-gradient(180deg, #fff, rgb(255 255 255 / .9));
+}
+
+/* 面板的圆角更大，像一块玻璃片；面板里滚动区的两端渐隐成面板的白片（叠在同一张壁纸上）。 */
+:root[data-skin='glass'] .panel {
+  --fade-bg: linear-gradient(var(--glass-sheet), var(--glass-sheet)) fixed, var(--glass-wallpaper);
+  border-radius: 20px;
+}
+
+/* 浮在页面上的东西也是玻璃：弹出层、提示条和手机的标签栏模糊背后的内容。 */
+:root[data-skin='glass'] :where(.popover, .toast, .mobile-nav) {
+  -webkit-backdrop-filter: var(--glass-blur-float);
+  backdrop-filter: var(--glass-blur-float);
+}
+
+/* 新的页面从模糊中显出来，同时稍微放大到位。 */
+@keyframes glass-page-in {
+  from { opacity: 0; filter: blur(8px); scale: .985; }
+}
+
+/* 减少透明度时，所有的玻璃和白片都不透明，也不模糊背后（深色的规则优先级更高，所以两种主题都写出来）。 */
+@media (prefers-reduced-transparency: reduce) {
+  :root[data-skin='glass'], :root[data-skin='glass'][data-theme='dark'] {
+    --glass-sheet: var(--glass-sheet-solid);
+    --glass-clear: var(--glass-sheet-solid);
+    --glass-clear-hover: var(--glass-sheet-solid);
+    --glass-blur: none;
+    --glass-blur-float: none;
+    --card-bg: var(--glass-sheet-solid);
+    --bubble-bg: var(--glass-sheet-solid);
+    --float-bg: var(--glass-sheet-solid);
+    --dialog-bg: var(--glass-sheet-solid);
+    --tab-bar-bg: var(--glass-sheet-solid);
+  }
+}
+
+/* 高对比度：细边换成深色的线，文字更深。 */
+@media (prefers-contrast: more) {
+  :root[data-skin='glass'] {
+    --fg-muted: #323a47;
+    --fg-subtle: #3c4451;
+    --glass-rim: rgb(24 44 84 / .45);
+    --glass-hairline: rgb(24 44 84 / .4);
+    --glass-sheet: rgb(255 255 255 / .82);
+  }
+  :root[data-skin='glass'][data-theme='dark'] {
+    --fg-muted: #d0d6e0;
+    --fg-subtle: #bfc6d2;
+    --glass-rim: rgb(255 255 255 / .45);
+    --glass-hairline: rgb(255 255 255 / .35);
+    --glass-sheet: rgb(12 16 40 / .82);
+  }
+}
+}

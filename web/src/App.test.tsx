@@ -866,7 +866,7 @@ describe('App', () => {
     openSettings('外观与浏览');
     await act(async () => {});
     const skins = screen.getByRole('group', { name: '皮肤' });
-    expect(within(skins).getAllByRole('button').map(button => button.textContent)).toEqual(['新拟态', '贴纸', '纸']);
+    expect(within(skins).getAllByRole('button').map(button => button.textContent)).toEqual(['新拟态', '贴纸', 'Liquid Glass', '纸']);
     expect(within(skins).getByRole('button', { name: '新拟态' }).getAttribute('aria-pressed')).toBe('true');
     await act(async () => fireEvent.click(within(skins).getByRole('button', { name: '纸' })));
     expect(within(skins).getByRole('button', { name: '纸' }).getAttribute('aria-pressed')).toBe('true');
