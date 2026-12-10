@@ -22,7 +22,7 @@ pub(super) fn home_with_unknown_types(root: &Path) -> PathBuf {
                 "wxid_carol",
                 vec![
                     msg(1, 12345, "confidential"),
-                    msg(2, 12345, "<msg><newkind/></msg>"),
+                    msg(2, 12345, "<msg version=\"1\"><newkind/></msg>"),
                     msg(3, 49, app),
                     msg(4, (999 << 32) | 49, app),
                     msg(5, 1, "hello"),
@@ -45,7 +45,9 @@ pub(super) fn items() -> Value {
             "kind": "localType",
             "localType": 12345,
             "tags": ["msg", "newkind"],
+            "attributes": ["version"],
             "forms": ["markup", "text"],
+            "textPatterns": ["a"],
             "count": 2,
         },
         {
@@ -123,7 +125,7 @@ fn a_check_lists_unknown_types_as_json_and_as_text() {
         said("en"),
         format!(
             "Messages read: {messages}\nMessage tables: {tables}\nNot recognized:\n\
-             \x20 message type 12345, shown as \"other\"  (messages: 2)\n    content: markup, text\n    msg newkind\n\
+             \x20 message type 12345, shown as \"other\"  (messages: 2)\n    content: markup, text; looks like a\n    msg newkind @version\n\
              \x20 app message type 999, shown as a link  (messages: 2)\n    content: markup\n\
              \x20   appmsg msg title type\n"
         )
@@ -132,7 +134,7 @@ fn a_check_lists_unknown_types_as_json_and_as_text() {
         said("zh"),
         format!(
             "读取的消息：{messages}\n消息表：{tables}\n不认识的：\n\
-             \x20 消息类型 12345，显示为「其他消息」（消息数：2）\n    内容：标记、文字\n    msg newkind\n\
+             \x20 消息类型 12345，显示为「其他消息」（消息数：2）\n    内容：标记、文字；样子：a\n    msg newkind @version\n\
              \x20 app 消息类型 999，显示为「链接消息」（消息数：2）\n    内容：标记\n\
              \x20   appmsg msg title type\n"
         )

@@ -2030,10 +2030,23 @@ export interface UnrecognizedItem {
    */
   tags?: string[];
   /**
+   * `localType`、`appType`、`messageXml`：这些消息的 XML 根元素（`<msg>` 等）上出现过的属性名，不含值，
+   * 按字母排列，最多 64 个。名片这类只有一个带属性的根元素的消息靠它们看出是什么。没有时省略。
+   */
+  attributes?: string[];
+  /**
    * `localType`、`appType`、`messageXml`：这些消息的内容是什么样子，只有类别，不含内容，
    * 按 [`ContentForm`] 的顺序排列。没有时省略。
    */
   forms?: ContentForm[];
+  /**
+   * `localType`、`appType`、`messageXml`：内容为文字（`text`）的消息，文字是什么样子，按字母排列，最多 8 种。
+   * 与 `forms` 一样先去掉群消息开头的发送者，再把每个字符换成它的类别（数字为 `9`，ASCII 字母为 `a`，
+   * 其他文字为 `字`，换行为 `↵`，其他空白为空格，竖线和反引号以外的 ASCII 标点照写，其余为 `·`），
+   * 连续相同的只留一个，最长 24 个字符，更长的以 `…` 结尾；不含内容本身。如 `bob_x:3240:0` 写作 `a_a:9:9`。
+   * 没有时省略。
+   */
+  textPatterns?: string[];
   /**
    * 遇到的次数。`db check` 中，消息类为消息的条数，表和列为缺它的表数，读不出的内容为单元格数；
    * 读取和导出中为遇到的次数，同一条消息读几次就计几次。

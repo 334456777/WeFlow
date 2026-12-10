@@ -1882,13 +1882,16 @@ mod tests {
             table: None,
             column: None,
             tags: Vec::new(),
+            attributes: Vec::new(),
             forms: Vec::new(),
+            text_patterns: Vec::new(),
             count,
         };
         let items = vec![
             UnrecognizedItem {
                 local_type: Some(12345),
                 tags: ["msg", "newkind"].map(String::from).to_vec(),
+                attributes: ["nickname", "username"].map(String::from).to_vec(),
                 forms: vec![ContentForm::Empty, ContentForm::Markup],
                 ..item(UnrecognizedKind::LocalType, 2)
             },
@@ -1901,6 +1904,12 @@ mod tests {
                 ..item(UnrecognizedKind::AppType, 1)
             },
             UnrecognizedItem {
+                local_type: Some(34),
+                forms: vec![ContentForm::Text],
+                text_patterns: ["9:9", "a_a:9:9"].map(String::from).to_vec(),
+                ..item(UnrecognizedKind::MessageXml, 4)
+            },
+            UnrecognizedItem {
                 table: Some("Msg_*".into()),
                 column: Some("status".into()),
                 ..item(UnrecognizedKind::MissingColumn, 3)
@@ -1909,7 +1918,7 @@ mod tests {
         ];
         // 报告的文字随程序的语言变化，这里写死
         let report = UnrecognizedReport {
-            title: "未识别的内容：localType 12345、appType 999 等 4 种".into(),
+            title: "未识别的内容：localType 12345、appType 999、messageXml 34 等 5 种".into(),
             body: "- WeFlow：8.1.0\n- 系统：windows x86_64\n\n| 形状 | 次数 |\n| --- | ---: |\n| `localType 12345` | 2 |\n"
                 .into(),
             url: "https://github.com/334456777/WeFlow/issues/new?title=localType%2012345&body=-%20WeFlow%EF%BC%9A8.1.0"

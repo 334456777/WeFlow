@@ -1,9 +1,10 @@
 //! 未识别项的报告（#1533）：可以贴到公开的 issue 里的 Markdown，以及预填了它的新 issue 的链接。
 //!
 //! 报告只由未识别项的字段、WeFlow 的版本、系统和架构、正在运行的微信的版本组成；
-//! 表名、列名和标签名写出之前再过一遍 `name`。这里只生成文字和链接，不访问网络：由用户在浏览器里看过之后自己提交。
+//! 表名、列名、标签名和属性名写出之前再过一遍 `name`，文字的样子只写像样子的（`text_patterns`）。
+//! 这里只生成文字和链接，不访问网络：由用户在浏览器里看过之后自己提交。
 
-use super::{describe, form_names};
+use super::{describe, form_names, text_patterns};
 use crate::contract::{UnrecognizedItem, UnrecognizedKind, UnrecognizedReport};
 use crate::locale::tr;
 use crate::percent;
@@ -123,19 +124,26 @@ fn body(items: &[UnrecognizedItem], env: &Environment) -> String {
     ));
     out.push_str("| --- | --- | ---: | --- | --- |\n");
     for item in items {
-        let tags: Vec<String> = item
-            .tags
-            .iter()
-            .map(|tag| name(tag))
-            .filter(|tag| !tag.is_empty())
-            .map(|tag| format!("`{tag}`"))
-            .collect();
+        // 根元素的属性名前加 `@`，排在标签名之后
+        let names = |names: &[String], mark: &'static str| {
+            names
+                .iter()
+                .map(|n| name(n))
+                .filter(|n| !n.is_empty())
+                .map(move |n| format!("`{mark}{n}`"))
+                .collect::<Vec<_>>()
+        };
+        let mut tags = names(&item.tags, "");
+        tags.extend(names(&item.attributes, "@"));
+        let content = std::iter::once(form_names(item))
+            .chain(text_patterns(item).map(|p| format!("`{p}`")))
+            .collect::<Vec<_>>();
         out.push_str(&format!(
             "| `{}` | {} | {} | {} | {} |\n",
             shape(item),
             describe(&named(item)),
             item.count,
-            form_names(item),
+            content.join(" "),
             tags.join(" ")
         ));
     }
@@ -234,7 +242,9 @@ mod tests {
             table: None,
             column: None,
             tags: Vec::new(),
+            attributes: Vec::new(),
             forms: Vec::new(),
+            text_patterns: Vec::new(),
             count: 1,
         }
     }
@@ -299,6 +309,37 @@ mod tests {
         );
         assert!(!report.truncated);
         assert_eq!(filled(&report.url), (report.title, report.body));
+    }
+
+    /// 根元素的属性名加 `@` 排在标签名之后，文字的样子写在内容的形态之后（#1712）；
+    /// 属性名同样去掉名字里不该有的字符，不像样子的样子不写。
+    #[test]
+    fn attributes_and_text_patterns_are_listed_with_tags_and_forms() {
+        let card = UnrecognizedItem {
+            local_type: Some(66),
+            tags: vec!["msg".into()],
+            attributes: ["nickname", "user|name", "会话"].map(String::from).to_vec(),
+            forms: vec![ContentForm::Markup],
+            ..item(UnrecognizedKind::LocalType)
+        };
+        let voice = UnrecognizedItem {
+            local_type: Some(34),
+            forms: vec![ContentForm::Text],
+            text_patterns: ["9:9", "a_a:9:9", "secret words", "a|b"]
+                .map(String::from)
+                .to_vec(),
+            ..item(UnrecognizedKind::MessageXml)
+        };
+        let body = report(&[card, voice], &env()).unwrap().body;
+        let rows: Vec<&str> = body.lines().rev().take(2).collect();
+        assert_eq!(
+            rows,
+            [
+                "| `messageXml 34` | messages of type 34 whose XML cannot be read, shown without their fields | 1 \
+                 | text `9:9` `a_a:9:9` |  |",
+                "| `localType 66` | message type 66, shown as \"other\" | 1 | markup | `msg` `@nickname` `@username` |",
+            ]
+        );
     }
 
     #[test]

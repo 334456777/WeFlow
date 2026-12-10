@@ -1,9 +1,9 @@
 //! 未识别项的登记处（#1532）：读取和导出遇到不认识的消息类型、读不出的内容，或者缺少的表和列时，按形状登记并计数，
 //! 每种形状第一次出现时在 stderr 打一行（[`Announce`]）。`weflow db check` 扫描整个账号，用同样的形状列出结果。
 //!
-//! 只登记形状：`local_type` 和 `<type>` 的值、XML 中出现的标签名和内容的形态（见 `message::shape`）、
-//! 缺少的表名和列名（取自 [`weflow_native::schema`] 的清单）、种类和次数。不登记 wxid、会话名、真实的表名、
-//! 消息的文字和时间，所以 [`Unrecognized::snapshot`] 的内容可以直接贴到公开的 issue 里；
+//! 只登记形状：`local_type` 和 `<type>` 的值、XML 中出现的标签名和根元素的属性名、内容的形态和文字的字符类别
+//! （见 `message::shape`）、缺少的表名和列名（取自 [`weflow_native::schema`] 的清单）、种类和次数。不登记 wxid、
+//! 会话名、真实的表名、消息的文字和时间，所以 [`Unrecognized::snapshot`] 的内容可以直接贴到公开的 issue 里；
 //! [`report`](mod@report) 由它生成报告。
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -17,12 +17,15 @@ pub mod report;
 
 use crate::contract::{ContentForm, UnrecognizedItem, UnrecognizedKind};
 use crate::message::kind::{unlisted_in, Unlisted};
-use crate::message::shape::{content_form, is_shape_tag, xml_shape};
+use crate::message::shape::{content_form, is_shape_tag, is_text_pattern, text_pattern, xml_shape};
 use crate::message::xml::MsgXml;
 use crate::sync::MutexExt;
 
-/// 每种形状最多记下的标签名数。
+/// 每种形状最多记下的标签名数，属性名也是这么多。
 const MAX_TAGS: usize = 64;
+
+/// 每种形状最多记下几种文字的样子。
+const MAX_PATTERNS: usize = 8;
 
 /// 一种未识别项的形状，即登记时去重的键；顺序就是 [`Unrecognized::snapshot`] 列出的顺序。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -91,22 +94,26 @@ impl Shape {
             table: table.map(str::to_string),
             column: column.map(str::to_string),
             tags: seen.tags.iter().cloned().collect(),
+            attributes: seen.attributes.iter().cloned().collect(),
             forms: seen.forms.iter().copied().collect(),
+            text_patterns: seen.patterns.iter().cloned().collect(),
             count: seen.count,
         }
     }
 }
 
-/// 一种形状遇到的次数，以及见过的标签名和内容的形态。
+/// 一种形状遇到的次数，以及见过的标签名、根元素的属性名、内容的形态和文字的样子。
 #[derive(Debug, Default)]
 struct Seen {
     count: u64,
     tags: BTreeSet<String>,
+    attributes: BTreeSet<String>,
     forms: BTreeSet<ContentForm>,
+    patterns: BTreeSet<String>,
 }
 
 impl Seen {
-    /// 遇到 `count` 次，没有标签名和内容的形态。
+    /// 遇到 `count` 次，没有标签名和内容的样子。
     fn times(count: u64) -> Self {
         Self {
             count,
@@ -114,19 +121,25 @@ impl Seen {
         }
     }
 
-    /// 把 `other` 并进来：次数相加，标签名最多留 [`MAX_TAGS`] 个。
+    /// 把 `other` 并进来：次数相加，标签名和属性名各最多留 [`MAX_TAGS`] 个，文字的样子最多留 [`MAX_PATTERNS`] 种。
     fn add(&mut self, other: Self) {
         self.count = self.count.saturating_add(other.count);
-        let room = MAX_TAGS.saturating_sub(self.tags.len());
-        let new: Vec<String> = other
-            .tags
-            .into_iter()
-            .filter(|tag| !self.tags.contains(tag))
-            .take(room)
-            .collect();
-        self.tags.extend(new);
+        add_capped(&mut self.tags, other.tags, MAX_TAGS);
+        add_capped(&mut self.attributes, other.attributes, MAX_TAGS);
+        add_capped(&mut self.patterns, other.patterns, MAX_PATTERNS);
         self.forms.extend(other.forms);
     }
+}
+
+/// 把 `new` 中 `set` 没有的加进去，加到 `set` 有 `cap` 项为止。
+fn add_capped(set: &mut BTreeSet<String>, new: BTreeSet<String>, cap: usize) {
+    let room = cap.saturating_sub(set.len());
+    let new: Vec<String> = new
+        .into_iter()
+        .filter(|name| !set.contains(name))
+        .take(room)
+        .collect();
+    set.extend(new);
 }
 
 /// 第一次遇到某种形状时是否在 stderr 打一行。
@@ -198,14 +211,17 @@ impl Unrecognized {
             Unlisted::AppType(t) => Shape::AppType(t),
             Unlisted::Xml => Shape::MessageXml(local_type & 0xFFFF_FFFF),
         };
-        let tags = xml_shape(x.content()).map_or_else(BTreeSet::new, |shape| shape.tags);
-        let forms = BTreeSet::from([content_form(x.content())]);
+        let (tags, attributes) = xml_shape(x.content())
+            .map(|shape| (shape.tags, shape.attributes))
+            .unwrap_or_default();
         self.note(
             shape,
             Seen {
                 count: 1,
                 tags,
-                forms,
+                attributes,
+                forms: BTreeSet::from([content_form(x.content())]),
+                patterns: text_pattern(x.content()).into_iter().collect(),
             },
         );
         Some(unlisted)
@@ -230,18 +246,27 @@ impl Unrecognized {
     }
 
     /// 把别的进程登记的 `items`（它的 [`snapshot`](Self::snapshot)）并入这里，不打 stderr 的那一行。
-    /// 与自己登记的一样只留下形状：不认识的表名、列名和不像标签名的标签不要。
+    /// 与自己登记的一样只留下形状：不认识的表名、列名，不像标签名的标签和属性名，以及不像文字的样子的样子不要。
     pub fn take_in(&self, items: &[UnrecognizedItem]) {
         let mut seen = self.seen.lock_or_panic();
         for item in items {
             let Some(shape) = Shape::of(item) else {
                 continue;
             };
-            let tags = item.tags.iter().filter(|tag| is_shape_tag(tag));
+            let names = |names: &[String]| -> BTreeSet<String> {
+                names
+                    .iter()
+                    .filter(|name| is_shape_tag(name))
+                    .cloned()
+                    .collect()
+            };
+            let patterns = item.text_patterns.iter().filter(|p| is_text_pattern(p));
             seen.entry(shape).or_default().add(Seen {
                 count: item.count,
-                tags: tags.cloned().collect(),
+                tags: names(&item.tags),
+                attributes: names(&item.attributes),
                 forms: item.forms.iter().copied().collect(),
+                patterns: patterns.cloned().collect(),
             });
         }
     }
@@ -322,6 +347,14 @@ pub fn form_names(item: &UnrecognizedItem) -> String {
     };
     let names: Vec<&str> = item.forms.iter().copied().map(name).collect();
     names.join(tr(", ", "、"))
+}
+
+/// 一项的文字的样子（[`UnrecognizedItem::text_patterns`]）；不像样子的不写，写出的都不会打断 Markdown 的表格和代码。
+pub fn text_patterns(item: &UnrecognizedItem) -> impl Iterator<Item = &str> {
+    item.text_patterns
+        .iter()
+        .map(String::as_str)
+        .filter(|p| is_text_pattern(p))
 }
 
 #[cfg(test)]
@@ -406,6 +439,52 @@ mod tests {
             json.contains(r#""forms":["senderOnly","binary","text"]"#),
             "{json}"
         );
+    }
+
+    /// 只有一个带属性的根元素的消息记下属性名，文字的消息记下文字的样子（#1712），都不记下值和内容；
+    /// 样子最多记 [`MAX_PATTERNS`] 种。
+    #[test]
+    fn a_message_is_noted_with_its_attributes_and_the_look_of_its_text() {
+        let u = Unrecognized::new(Announce::Quiet);
+        for content in [
+            "<msg username=\"wxid_secret\" nickname=\"秘密\" openimappid=\"3552365301\"/>",
+            "wxid_bob:\n<msg username=\"wxid_other\" sex=\"1\"/>",
+        ] {
+            u.note_message(66, &MsgXml::new(content));
+        }
+        for content in ["bob_x:3240:0\n", "wxid_bob:\n1200:0\n", "5000:1"] {
+            u.note_message(34, &MsgXml::new(content));
+        }
+        for n in 0..2 * MAX_PATTERNS {
+            u.note_message(34, &MsgXml::new(&format!("{}x", "1-".repeat(n))));
+        }
+        let items = u.snapshot();
+        assert_eq!(items[0].local_type, Some(66));
+        assert_eq!(items[0].tags, ["msg"]);
+        assert_eq!(
+            items[0].attributes,
+            ["nickname", "openimappid", "sex", "username"]
+        );
+        assert!(items[0].text_patterns.is_empty());
+        assert_eq!(items[1].kind, UnrecognizedKind::MessageXml);
+        // 先遇到的几种留下，之后的不再记
+        assert_eq!(
+            items[1].text_patterns,
+            [
+                "9-9-9-9-9-a",
+                "9-9-9-9-a",
+                "9-9-9-a",
+                "9-9-a",
+                "9-a",
+                "9:9",
+                "a",
+                "a_a:9:9"
+            ]
+        );
+        let json = serde_json::to_string(&items).unwrap();
+        for secret in ["wxid_secret", "秘密", "3552365301", "3240", "wxid_bob"] {
+            assert!(!json.contains(secret), "{secret} in {json}");
+        }
     }
 
     #[test]
@@ -502,7 +581,9 @@ mod tests {
             table: Some(table.into()),
             column: Some(column.into()),
             tags: Vec::new(),
+            attributes: Vec::new(),
             forms: Vec::new(),
+            text_patterns: Vec::new(),
             count: 1,
         };
         let secret = "Msg_0123456789abcdef0123456789abcdef";
@@ -515,6 +596,8 @@ mod tests {
         assert!(ours.is_empty());
         ours.take_in(&[UnrecognizedItem {
             tags: ["msg", "wxid_bob", "会话"].map(String::from).to_vec(),
+            attributes: ["nickname", "wxid_bob", "会话"].map(String::from).to_vec(),
+            text_patterns: ["9:9", "secret", "9|9", "会话"].map(String::from).to_vec(),
             local_type: Some(777),
             ..hostile(UnrecognizedKind::LocalType, "", "")
         }]);
@@ -523,6 +606,8 @@ mod tests {
             (items[0].tags.as_slice(), &items[0].table),
             (&["msg".to_string()][..], &None)
         );
+        assert_eq!(items[0].attributes, ["nickname"]);
+        assert_eq!(items[0].text_patterns, ["9:9"]);
     }
 
     /// 几个线程同时登记，一次也不丢，标签名不超过上限。
@@ -562,7 +647,9 @@ mod tests {
             table: Some("Msg_*".into()),
             column: Some("status".into()),
             tags: Vec::new(),
+            attributes: Vec::new(),
             forms: Vec::new(),
+            text_patterns: Vec::new(),
             count: 1,
         };
         for (kind, values) in [
