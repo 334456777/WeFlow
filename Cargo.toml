@@ -11,7 +11,7 @@ exclude = ["fuzz"]
 resolver = "2"
 
 [workspace.package]
-version = "8.2.0-rc.1"
+version = "8.2.0-rc.2"
 edition = "2021"
 license = "Unlicense"
 
