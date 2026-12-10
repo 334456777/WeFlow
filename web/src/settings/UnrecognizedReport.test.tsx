@@ -34,7 +34,7 @@ describe('the report of what was not recognized (#1533)', () => {
     const { reload } = show();
     expect(reload).toHaveBeenCalledTimes(1);
     expect(screen.getByLabelText('报告的全文').textContent).toBe(report.body);
-    expect(screen.getByText('4 种')).toBeTruthy();
+    expect(screen.getByText('5 种')).toBeTruthy();
     const link = screen.getByRole('link', { name: '在 GitHub 上提交' });
     expect([link.getAttribute('href'), link.getAttribute('target'), link.getAttribute('rel')]).toEqual([report.url, '_blank', 'noopener noreferrer']);
     fireEvent.click(screen.getByRole('button', { name: '复制全文' }));
@@ -111,7 +111,7 @@ describe('the mark in the navigation (#1533)', () => {
     fireEvent.click(nav.getByRole('button', { name: /^未识别的内容/ }));
     await act(async () => {});
     const row = nav.getByRole('button', { name: /^未识别的内容/ });
-    expect(row.textContent).toBe('未识别的内容4 种');
+    expect(row.textContent).toBe('未识别的内容5 种');
     expect(row.querySelector('.nav-mark')).toBeTruthy();
     expect(settings.querySelector('.nav-mark')).toBeTruthy();
     expect(settings.getAttribute('aria-description')).toBe('有未识别的内容');

@@ -160,7 +160,13 @@ describe('the samples of the contract (#400)', () => {
     expect(await getUnrecognized()).toEqual({ items: [] });
     const { items, report } = await getUnrecognized();
     expect(asked.map(url => url.pathname)).toEqual(['/db/unrecognized', '/db/unrecognized']);
-    expect(items.map(shapeKey)).toEqual(['localType 12345   ', 'appType  999  ', 'missingColumn   Msg_* status', 'oddCell    ']);
+    expect(items.map(shapeKey)).toEqual([
+      'localType 12345   ',
+      'appType  999  ',
+      'messageXml 34   ',
+      'missingColumn   Msg_* status',
+      'oddCell    ',
+    ]);
     expect([report?.truncated, safeUrl(report?.url)]).toEqual([true, report?.url]);
   });
 
