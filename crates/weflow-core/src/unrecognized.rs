@@ -450,7 +450,7 @@ mod tests {
             "<msg username=\"wxid_secret\" nickname=\"秘密\" openimappid=\"3552365301\"/>",
             "wxid_bob:\n<msg username=\"wxid_other\" sex=\"1\"/>",
         ] {
-            u.note_message(66, &MsgXml::new(content));
+            u.note_message(65, &MsgXml::new(content));
         }
         for content in ["bob_x:3240:0\n", "wxid_bob:\n1200:0\n", "5000:1"] {
             u.note_message(34, &MsgXml::new(content));
@@ -459,7 +459,7 @@ mod tests {
             u.note_message(34, &MsgXml::new(&format!("{}x", "1-".repeat(n))));
         }
         let items = u.snapshot();
-        assert_eq!(items[0].local_type, Some(66));
+        assert_eq!(items[0].local_type, Some(65));
         assert_eq!(items[0].tags, ["msg"]);
         assert_eq!(
             items[0].attributes,

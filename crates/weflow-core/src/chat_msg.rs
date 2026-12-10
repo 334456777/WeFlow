@@ -16,7 +16,7 @@ pub use row::{map_msg_row, map_msg_rows};
 use weflow_native::quote::{reply_text, QUOTE};
 
 use crate::message::appmsg::{location_label, row_kept_in};
-use crate::message::kind::{told_by_content, Told};
+use crate::message::kind::{is_card_type, told_by_content, Told};
 use crate::message::system::{parse_voip_message, pat_text, system_message_text};
 use crate::message::xml::{rx, strip_sender_line, MsgXml};
 use crate::message::{app_message_text_as, other_message_text_as, TextForm};
@@ -61,7 +61,7 @@ pub fn message_type_label(local_type: i64) -> &'static str {
         1 => "[文本]",
         3 => "[图片]",
         34 => "[语音消息]",
-        42 => "[名片]",
+        t if is_card_type(t) => "[名片]",
         43 => "[视频]",
         47 => "[表情]",
         48 => "[位置]",
@@ -78,7 +78,7 @@ pub fn message_type_label(local_type: i64) -> &'static str {
 pub fn summary_line(m: &ChatMessage) -> Option<String> {
     let non_empty = |s: &str| (!s.trim().is_empty()).then(|| s.to_string());
     let line = match m.local_type {
-        42 => m
+        t if is_card_type(t) => m
             .card_nickname
             .clone()
             .filter(|n| !n.is_empty())
@@ -148,7 +148,7 @@ fn parsed_content(
         266287972401 => return pat_text(content),
         3 => return "[图片]".into(),
         34 => return "[语音消息]".into(),
-        42 => return "[名片]".into(),
+        t if is_card_type(t) => return "[名片]".into(),
         43 => return "[视频]".into(),
         // 导出的标签，不带聊天窗口不读的表情描述（#1263）
         47 => return crate::message::emoji::format_emoji_semantic_text(None),
@@ -1092,6 +1092,43 @@ mod tests {
 
     /// 摘要的一行（公众号会话的最后一条消息、消息推送）：名片写名片上的昵称，没有昵称时写「[名片]」；
     /// 视频和位置只写标签；通话、系统消息和不认识的消息写聊天窗口的那一行，开头的「[视频号]」不写；
+    /// 企业微信的名片（66、67，#1712）与微信的名片（42）读法相同：聊天窗口的字段和文字、摘要、导出的文字、类型名和
+    /// Arkme 元数据都一样，也不登记为未识别项。
+    #[test]
+    fn an_enterprise_card_is_read_like_a_card() {
+        let card = "wxid_bob:\n<msg username=\"carol@openim\" nickname=\"Carol &amp; Co\" \
+                    bigheadimgurl=\"http://h/c\" openimappid=\"3552365301\" openimdesc=\"公司\" sex=\"2\"/>";
+        let read = |local_type: i64| {
+            let row = MsgRow {
+                local_type,
+                content: card.into(),
+                sender: Some("wxid_bob".into()),
+                ..MsgRow::default()
+            };
+            let m = map_msg_rows(vec![row], "room@chatroom", &"wxid_me".into()).remove(0);
+            let x = MsgXml::new(card);
+            (
+                (m.card_username.clone(), m.card_nickname.clone()),
+                (m.card_avatar_url.clone(), m.parsed_content.clone()),
+                summary_line(&m),
+                crate::message::parse_message_content(card, local_type, None, None, None),
+                crate::message::kind::message_type_name_in(local_type, &x),
+                crate::message::appmsg::extract_arkme_contact_card_meta(card, local_type),
+                crate::message::kind::unlisted_in(local_type, &x),
+            )
+        };
+        let want = read(42);
+        assert_eq!(
+            want.0,
+            (Some("carol@openim".into()), Some("Carol & Co".into()))
+        );
+        assert_eq!(want.4, "名片消息");
+        for local_type in [66, 67] {
+            assert_eq!(read(local_type), want, "{local_type}");
+            assert_eq!(message_type_label(local_type), "[名片]");
+        }
+    }
+
     /// 什么文字都没有的消息没有摘要。
     #[test]
     fn a_summary_line_names_each_kind_of_message() {
@@ -2366,7 +2403,7 @@ mod tests {
         #[test]
         fn any_message_of_an_unknown_type_is_one_kind_everywhere(
             local_type in proptest::sample::select(
-                &[0_i64, 2, 66, 12345, (7 << 32) | 1, (7 << 32) | 3, (57 << 32) | 66][..]
+                &[0_i64, 2, 65, 12345, (7 << 32) | 1, (7 << 32) | 3, (57 << 32) | 66][..]
             ),
             pieces in proptest::collection::vec(proptest::sample::select(UNKNOWN), 0..8),
             whole in proptest::bool::ANY,

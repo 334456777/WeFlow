@@ -38,7 +38,7 @@ use super::{chrome, Exporter, Unplaced, Written};
 use crate::locale;
 use crate::message::appmsg::extract_arkme_app_message_meta_in;
 use crate::message::forward::RecordKind;
-use crate::message::kind::is_system_message_in;
+use crate::message::kind::{is_card_type, is_system_message_in};
 use crate::message::media::voice_seconds;
 use crate::message::xml::{extract_xml_attribute, rx, xml_attr_or_text, xml_text, MsgXml};
 use crate::message::ExportMsg;
@@ -395,7 +395,7 @@ impl Exporter<'_, '_> {
             34 => Kind::Voice,
             43 => Kind::Video,
             47 => Kind::Sticker,
-            42 => Kind::ContactCard,
+            t if is_card_type(t) => Kind::ContactCard,
             48 => Kind::Location,
             50 => Kind::Call,
             1 => Kind::Text,

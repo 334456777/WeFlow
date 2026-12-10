@@ -259,7 +259,7 @@ pub fn parse_message_content_in(
         1 => Some(strip_sender_line(content, sender_wxid)),
         3 => Some("[图片]".into()),
         34 => Some("[语音消息]".into()),
-        42 => Some("[名片]".into()),
+        t if kind::is_card_type(t) => Some("[名片]".into()),
         43 => Some("[视频]".into()),
         47 => Some(format_emoji_semantic_text(emoji_caption)),
         48 => Some(location_text(x.own())),

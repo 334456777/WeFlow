@@ -3,7 +3,7 @@
 use serde_json::{json, Map, Value};
 
 use super::app_fields::{self, first_non_empty};
-use super::kind::is_listed_type;
+use super::kind::{is_card_type, is_listed_type};
 use super::link::{link_card_in, normalize_http_link_url};
 use super::parse_duration_seconds;
 use super::xml::{
@@ -468,13 +468,14 @@ pub(crate) fn card_avatar(xml: &str) -> String {
         .unwrap_or_default()
 }
 
-/// 名片消息（`local_type` 42）的 Arkme 元数据：`cardKind` 为 `contact-card`，以及名片上的用户名、昵称、备注、
-/// 地区、签名、头像和性别；各项取 `<msg>` 的属性，没有时取同名元素。不是名片时为 `None`。
+/// 名片消息（[`is_card_type`]，包括企业微信的名片）的 Arkme 元数据：`cardKind` 为 `contact-card`，
+/// 以及名片上的用户名、昵称、备注、地区、签名、头像和性别；各项取 `<msg>` 的属性，没有时取同名元素。
+/// 不是名片时为 `None`。
 pub fn extract_arkme_contact_card_meta(
     content: &str,
     local_type: i64,
 ) -> Option<Map<String, Value>> {
-    if content.is_empty() || local_type != 42 {
+    if content.is_empty() || !is_card_type(local_type) {
         return None;
     }
     let n = normalize_app_message_content(content);

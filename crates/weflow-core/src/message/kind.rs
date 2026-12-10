@@ -43,13 +43,19 @@ impl From<AppType> for MessageType {
     }
 }
 
+/// `local_type` 是否为名片：42 是微信的名片，66、67 是企业微信的名片（#1712）。三者的内容都是一个带属性的 `<msg>`，
+/// 用户名、昵称和头像都在它的属性里。聊天窗口、导出和统计都按它判断，不另写 42（#1263）。
+pub(crate) fn is_card_type(local_type: i64) -> bool {
+    matches!(local_type, 42 | 66 | 67)
+}
+
 /// 类型表：不是 app 消息的 `local_type` 的类型；表中没有时为 `None`。
 fn listed_type(local_type: i64) -> Option<MessageType> {
     Some(match local_type {
         1 => MessageType::new("文本消息", 0),
         3 => MessageType::new("图片消息", 1),
         34 => MessageType::new("语音消息", 2),
-        42 => MessageType::new("名片消息", 27),
+        t if is_card_type(t) => MessageType::new("名片消息", 27),
         43 => MessageType::new("视频消息", 3),
         47 => MessageType::new("动画表情", 5),
         48 => MessageType::new("位置消息", 8),
@@ -133,7 +139,7 @@ fn app_row(local_type: i64, x: &MsgXml<'_>) -> Option<AppType> {
 }
 
 /// 内容是 `<msg>` 的类型（图片、语音、名片、视频、表情和位置），它们的字段都从这段 XML 读出。
-const XML_TYPES: [i64; 6] = [3, 34, 42, 43, 47, 48];
+const XML_TYPES: [i64; 8] = [3, 34, 42, 43, 47, 48, 66, 67];
 
 /// 一条消息没有认出来的是什么（#1532）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -312,8 +318,17 @@ mod tests {
     #[test]
     fn a_message_is_unlisted_by_what_is_not_known_of_it() {
         let app = |inner: &str| format!("<msg><appmsg><title>T</title>{inner}</appmsg></msg>");
-        let known: [(i64, String); 17] = [
+        let known: [(i64, String); 19] = [
             (1, "hello".into()),
+            // 企业微信的名片（#1712）
+            (
+                66,
+                "<msg username=\"a@openim\" nickname=\"n\" openimappid=\"1\"/>".into(),
+            ),
+            (
+                67,
+                "wxid_bob:\n<msg username=\"a@openim\" openimdesc=\"d\"/>".into(),
+            ),
             // 文字消息里粘贴的 XML
             (1, app("<type>999</type><secret/>")),
             (1, "<type>13800138000</type>".into()),
@@ -374,11 +389,14 @@ mod tests {
     }
 
     /// 类型表中的类型：`local_type`、类型名、类型码和 WeClone 的类型。
-    const LISTED: [(i64, &str, i64, &str); 11] = [
+    const LISTED: [(i64, &str, i64, &str); 13] = [
         (1, "文本消息", 0, "text"),
         (3, "图片消息", 1, "image"),
         (34, "语音消息", 2, "voice"),
         (42, "名片消息", 27, "text"),
+        // 企业微信的名片（#1712）
+        (66, "名片消息", 27, "text"),
+        (67, "名片消息", 27, "text"),
         (43, "视频消息", 3, "video"),
         (47, "动画表情", 5, "sticker"),
         (48, "位置消息", 8, "location"),
@@ -457,7 +475,7 @@ mod tests {
             0,
             2,
             49,
-            66,
+            65,
             12345,
             (7 << 32) | 1,
             (7 << 32) | 42,
@@ -682,7 +700,7 @@ mod tests {
         #[test]
         fn any_unlisted_message_without_telling_tags_is_another_message(
             base in proptest::prop_oneof![
-                proptest::sample::select(&[0_i64, 1, 2, 3, 34, 42, 43, 47, 48, 50, 66][..]),
+                proptest::sample::select(&[0_i64, 1, 2, 3, 34, 42, 43, 47, 48, 50, 65][..]),
                 0..20_000_i64,
             ],
             high in 0..3000_i64,
