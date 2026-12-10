@@ -7,8 +7,14 @@
 // 皮肤的样式表画的图片（装饰、纹理）随样式表一起提供：构建时把小于 4 KB 的图片以 data: 的形式写进样式表，
 // 更大的放在旁边的 /ui/assets/ 下，皮肤的规则显示它时才下载；`url(…?inline)` 不论大小都把图片写进样式表，
 // 导出的报告里显示的图片必须这样写（reports/reportFiles.ts 只复制样式表，不复制旁边的文件）。
+//
+// 样式表画不出的部分（液态玻璃的 WebGL 玻璃，#1733）由皮肤的脚本画：与样式表同时下载，皮肤换到页面上以后启动，
+// 换成别的皮肤时停止。页面不等它：样式表就是皮肤完整的样子，脚本到了再把它画得更好，下载失败时就保持样式表的样子。
 import { useState, useSyncExternalStore } from 'react';
 import { msg } from './i18n';
+
+/** 停止皮肤的脚本：取下它在页面上画的东西和设的属性，不再观察页面。 */
+export type SkinStop = () => void;
 
 /** 皮肤可以有的配色主题。 */
 export type ThemeName = 'light' | 'dark';
@@ -27,6 +33,9 @@ export interface Skin {
   sheet?: () => Promise<{ default: string }>;
   /** 用外形层画按钮、控件、可选项和列表行（styles/roles.css，#831）：这个皮肤生效时 <html> 上有 `data-shapes`。 */
   shapes?: boolean;
+  /** 下载皮肤的脚本，写成 `() => import('./styles/skins/<id>/runtime')`：默认导出启动它，返回停止它的函数。
+   * 它只导入首屏已经加载的 chunk（plugins/plainImport.ts）。 */
+  runtime?: () => Promise<{ default: () => SkinStop }>;
 }
 
 /** 默认皮肤的 ID：新拟态，样式表是 styles/neumorphism.css。 */
@@ -73,6 +82,22 @@ function fetchSheet(skin: Skin): Promise<boolean> {
   return fetched;
 }
 
+const runtimes = new WeakMap<Skin, Promise<(() => SkinStop) | null>>();
+
+/** 下载一次皮肤的脚本，结果是启动它的函数；皮肤没有脚本时，以及下载失败时为 null，失败的下一次调用会再试。 */
+function fetchRuntime(skin: Skin): Promise<(() => SkinStop) | null> {
+  if (!skin.runtime) return Promise.resolve(null);
+  let fetched = runtimes.get(skin);
+  if (!fetched) {
+    fetched = skin.runtime().then(module => module.default, () => { runtimes.delete(skin); return null; });
+    runtimes.set(skin, fetched);
+  }
+  return fetched;
+}
+
+/** 正在页面上运行的皮肤脚本，以及它属于哪个皮肤。 */
+let running: { skin: Skin; stop: SkinStop } | null = null;
+
 let asked = 0;
 const putOn = new Set<() => void>();
 
@@ -83,9 +108,11 @@ export function useSkinOn(): string {
 }
 
 /** 样式表到了以后把 `skin` 换到页面上，样式表下载失败时换上默认皮肤；第一次绘制时隐藏了页面的话，同时显示页面。
+ * 换下的皮肤的脚本随即停止，换上的皮肤的脚本到了以后启动（不等它）。
  * 之后的调用要求的皮肤优先于这一次。结果是实际换上的皮肤。 */
 export async function applySkin(skin: Skin): Promise<Skin> {
   const turn = ++asked;
+  const program = fetchRuntime(skin);
   const fetched = await fetchSheet(skin);
   const root = document.documentElement;
   if (turn !== asked) return skinOf(root.dataset.skin);
@@ -93,6 +120,14 @@ export async function applySkin(skin: Skin): Promise<Skin> {
   root.dataset.skin = shown.id;
   if (shown.shapes) root.dataset.shapes = ''; else delete root.dataset.shapes;
   delete root.dataset.skinPending;
+  if (running && running.skin !== shown) { running.stop(); running = null; }
+  if (shown === skin && !running) {
+    void program.then(start => {
+      // 脚本到之前又选了别的皮肤，或者同一个皮肤的脚本已经由另一次调用启动
+      if (!start || turn !== asked || running) return;
+      running = { skin, stop: start() };
+    });
+  }
   for (const listener of putOn) listener();
   return shown;
 }

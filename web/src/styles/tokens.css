@@ -20,8 +20,10 @@
  * 页面规则不用加长选择器就能盖过共用规则，角色的状态胜过这两者，皮肤的规则又胜过所有的层。
  * 层的顺序在这里、在任何规则之前声明，main.tsx 最先加载这个样式表，每个样式表的全部规则都在它所属的层里
  * （styles/layers.test.ts）。
+ * 最低的 `components` 层不是 WeFlow 的：液态玻璃皮肤用的组件库（vendor/liquid-glass）把玻璃要的定位写在这个层里，
+ * 让页面给元素设的定位胜过它（#1733）；不在这里声明的话，它会排在所有层之后。
  */
-@layer tokens, app, pages, roles, skin;
+@layer components, tokens, app, pages, roles, skin;
 
 @layer tokens {
 :root {

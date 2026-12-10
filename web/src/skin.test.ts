@@ -105,6 +105,67 @@ describe('the skin (#830)', () => {
     expect(result.current[0].id).toBe('quick');
   });
 
+  /** 给 `skin` 一个脚本：按指令到达或失败，启动和停止记在 `log` 里。 */
+  function scripted(skin: Skin) {
+    const log: string[] = [];
+    let loads = 0;
+    let settle: { resolve(): void; reject(): void } | null = null;
+    skin.runtime = () => {
+      loads += 1;
+      return new Promise((resolve, reject) => {
+        settle = { resolve: () => resolve({ default: () => { log.push('start'); return () => { log.push('stop'); }; } }), reject };
+      });
+    };
+    return {
+      log, loads: () => loads,
+      arrive: async () => { await act(async () => settle!.resolve()); },
+      fail: async () => { await act(async () => settle!.reject()); },
+    };
+  }
+
+  it('goes on without waiting for its script, starts it once, and stops it for another skin (#1733)', async () => {
+    const glass = another('glass');
+    const script = scripted(glass.skin);
+    const ready = applySkin(glass.skin);
+    await glass.arrive();
+    expect((await ready).id).toBe('glass');
+    expect(script.log).toEqual([]);
+    await script.arrive();
+    expect(script.log).toEqual(['start']);
+    await applySkin(glass.skin);
+    expect(script.log).toEqual(['start']);
+    expect(script.loads()).toBe(1);
+    await applySkin(SKINS[0]);
+    expect(script.log).toEqual(['start', 'stop']);
+  });
+
+  it('does not start a script that comes after another skin went on', async () => {
+    const late = another('late');
+    const script = scripted(late.skin);
+    const ready = applySkin(late.skin);
+    await late.arrive();
+    await ready;
+    await applySkin(SKINS[0]);
+    await script.arrive();
+    expect(script.log).toEqual([]);
+  });
+
+  it('keeps the look of its sheet when its script cannot be fetched, and tries again the next time', async () => {
+    const plain = another('plain');
+    const script = scripted(plain.skin);
+    const ready = applySkin(plain.skin);
+    await plain.arrive();
+    await script.fail();
+    expect((await ready).id).toBe('plain');
+    expect(root.dataset.skin).toBe('plain');
+    await applySkin(SKINS[0]);
+    void applySkin(plain.skin);
+    expect(script.loads()).toBe(2);
+    await script.arrive();
+    expect(script.log).toEqual(['start']);
+    await applySkin(SKINS[0]);
+  });
+
   it('shows the default as chosen when the sheet of the one chosen cannot be fetched', async () => {
     const paper = another('lost');
     const { result } = renderHook(() => useSkin());

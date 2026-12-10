@@ -5,7 +5,8 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 
 const src = join(import.meta.dir, '..');
-const ORDER = '@layer tokens, app, pages, roles, skin;';
+// 最前面的 components 层是液态玻璃皮肤所用组件库的（#1733，见 tokens.css）
+const ORDER = '@layer components, tokens, app, pages, roles, skin;';
 /** 默认以外的皮肤的样式表所在的目录，每个皮肤一个样式表，以皮肤的 id 命名（skin.ts）。 */
 const SKINS = 'styles/skins/';
 

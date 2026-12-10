@@ -2,25 +2,41 @@ import type { Rolldown } from 'vite';
 import { describe, expect, it } from '#test';
 import { needsPreload, plainImport, PRELOAD_HELPER } from './plainImport';
 
-type Chunk = { fileName: string; imports?: string[]; dynamicImports?: string[]; css?: string[] };
+type Chunk = { fileName: string; module?: string; imports?: string[]; dynamicImports?: string[]; css?: string[] };
 
+/** 名为 index.js 的 chunk 是入口；`module` 是 chunk 的入口模块。 */
 const bundleOf = (chunks: Chunk[]) => Object.fromEntries(chunks.map(c => [c.fileName, {
-  type: 'chunk', fileName: c.fileName, imports: c.imports ?? [], dynamicImports: c.dynamicImports ?? [],
+  type: 'chunk', fileName: c.fileName, facadeModuleId: c.module ?? null, isEntry: c.fileName === 'index.js',
+  imports: c.imports ?? [], dynamicImports: c.dynamicImports ?? [],
   viteMetadata: { importedCss: new Set(c.css ?? []), importedAssets: new Set() },
 }])) as unknown as Rolldown.OutputBundle;
+
+/** 皮肤的脚本的入口模块。 */
+const RUNTIME = '/web/src/styles/skins/glass/runtime.tsx';
 
 describe('the plain import() helper (#783)', () => {
   it('passes a chunk loaded with import() that needs nothing else', () => {
     expect(needsPreload(bundleOf([{ fileName: 'index.js', dynamicImports: ['en.js'] }, { fileName: 'en.js' }]))).toEqual([]);
   });
 
-  it('names a chunk loaded with import() that imports a chunk or CSS', () => {
+  it('passes a skin’s script that imports only chunks the page has loaded already (#1733)', () => {
     expect(needsPreload(bundleOf([
-      { fileName: 'index.js', dynamicImports: ['a.js', 'b.js'], imports: ['shared.js'] },
+      { fileName: 'index.js', dynamicImports: ['skin.js'], imports: ['vendor.js'] },
+      { fileName: 'vendor.js' },
+      { fileName: 'skin.js', module: RUNTIME, imports: ['index.js', 'vendor.js'] },
+    ]))).toEqual([]);
+  });
+
+  it('names a chunk loaded with import() that imports a chunk or CSS, but for a skin’s script importing the page’s', () => {
+    expect(needsPreload(bundleOf([
+      { fileName: 'index.js', dynamicImports: ['a.js', 'b.js', 'c.js', 'd.js'], imports: ['shared.js'] },
       { fileName: 'shared.js' },
-      { fileName: 'a.js', imports: ['shared.js'] },
+      { fileName: 'lazy.js' },
+      { fileName: 'a.js', module: '/web/src/mock/server.ts', imports: ['shared.js'] },
       { fileName: 'b.js', css: ['b.css'] },
-    ]))).toEqual(['a.js', 'b.js']);
+      { fileName: 'c.js', module: RUNTIME, imports: ['index.js', 'lazy.js'] },
+      { fileName: 'd.js', module: RUNTIME, imports: ['index.js'] },
+    ]))).toEqual(['a.js', 'b.js', 'c.js']);
   });
 });
 

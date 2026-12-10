@@ -41,8 +41,9 @@ const declared = (css: string) => names(css, /(--[\w-]+)\s*:/g);
 /** 一个脚本写出名字的变量（写在引号或反引号里）：element.style.setProperty('--x', …)、getPropertyValue('--x') 之类。 */
 const named = (script: string) => names(script, /['"`](--[\w-]+)['"`]/g);
 
-/** `paths` 中的皮肤，默认皮肤在最前：每个皮肤的样式表和它的原始令牌的前缀 `--<id>-`。 */
-const skinsIn = (paths: string[]) => [DEFAULT, ...paths.filter(path => path.startsWith(SKINS))
+/** `paths` 中的皮肤，默认皮肤在最前：每个皮肤的样式表和它的原始令牌的前缀 `--<id>-`。皮肤的样式表直接放在
+ * styles/skins/ 下；以皮肤的 id 命名的目录里是它的图片、字体和脚本（skin.ts 的 `runtime`），不是样式表。 */
+const skinsIn = (paths: string[]) => [DEFAULT, ...paths.filter(path => path.startsWith(SKINS) && /^[^/]+\.css$/.test(path.slice(SKINS.length)))
   .map(sheet => ({ sheet, raw: `--${sheet.slice(SKINS.length, -'.css'.length)}-` }))];
 
 /** `texts` 中在皮肤自己的样式表之外读取或设置它的原始令牌的地方，每条写成 `<path>: <prefix>…`。 */

@@ -36,6 +36,15 @@ describe('Backdrop (#832)', () => {
     expect(pageOf()).toBe((page + 1) % 3);
   });
 
+  it('stays as it is over page turns with a single decoration, for an animation that should not start over (#1733)', () => {
+    document.documentElement.style.setProperty('--backdrop-count', '1');
+    const { container } = render(<Backdrop />);
+    const first = container.querySelector('.backdrop');
+    act(() => { turnPage(); turnPage({ detail: true }); });
+    expect(container.querySelector('.backdrop')).toBe(first);
+    expect(first?.getAttribute('data-turn')).toBe('0');
+  });
+
   it('is not there for a skin without decorations, and comes with a skin that has them', async () => {
     const { container } = render(<Backdrop />);
     expect(container.querySelector('.backdrop')).toBeNull();
