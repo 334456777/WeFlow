@@ -3,17 +3,17 @@ import type { ContentForm, UnrecognizedItem, UnrecognizedSummary } from '../api/
 
 const items: UnrecognizedItem[] = [
   { kind: 'localType', localType: 90001, tags: ['msg', 'newcard'], forms: ['markup'], count: 2 },
-  { kind: 'appType', appType: 2100, tags: ['appmsg', 'des', 'msg', 'title', 'type', 'url'], forms: ['markup'], count: 5 },
+  { kind: 'messageXml', localType: 34, forms: ['text'], count: 5 },
   { kind: 'missingColumn', table: 'Msg_*', column: 'packed_info_data', count: 1 },
 ];
 
 /** 每种示例的说明，与服务端的说法相同。 */
-const meanings = ['消息类型 90001，显示为「其他消息」', 'app 消息类型 2100，显示为「链接消息」', '表 Msg_* 缺少列 packed_info_data'];
+const meanings = ['消息类型 90001，显示为「其他消息」', '消息类型 34 的 XML 读不出来，各字段显示为空', '表 Msg_* 缺少列 packed_info_data'];
 
 /** 内容的形态在报告里的名字，与服务端的说法相同。 */
 const formNames: Record<ContentForm, string> = { empty: '空', senderOnly: '只有发送者', binary: '二进制', markup: '标记', text: '文字' };
 
-const shapes = items.map(item => [item.kind, item.localType, item.appType, item.table, item.column].filter(value => value !== undefined).join(' '));
+const shapes = items.map(item => [item.kind, item.localType, item.table, item.column].filter(value => value !== undefined).join(' '));
 
 const body = [
   'WeFlow 没有认出下面的内容。报告里只有它们的形状和次数，没有消息、账号、会话、时间和路径。', '',

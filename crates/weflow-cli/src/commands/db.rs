@@ -162,7 +162,7 @@ fn items_text(items: &[UnrecognizedItem], paint: Paint) -> String {
 /// 未识别项的次数和它数的是什么，`{n}` 是次数。
 fn counted(item: &UnrecognizedItem) -> &'static str {
     match item.kind {
-        UnrecognizedKind::LocalType | UnrecognizedKind::AppType | UnrecognizedKind::MessageXml => {
+        UnrecognizedKind::LocalType | UnrecognizedKind::MessageXml => {
             tr("  (messages: {n})", "（消息数：{n}）")
         }
         UnrecognizedKind::MissingTable | UnrecognizedKind::MissingColumn => {

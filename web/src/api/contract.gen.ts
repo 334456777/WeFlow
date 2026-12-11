@@ -2018,29 +2018,27 @@ export interface UnrecognizedItem {
   kind: UnrecognizedKind;
   /** `localType`：消息的 `local_type`；`messageXml`：消息的基本类型，即 `local_type` 的低 32 位。其他种类省略。 */
   localType?: number;
-  /** `appType`：app 消息的 `<type>`。其他种类省略。 */
-  appType?: number;
   /** `missingTable`、`missingColumn`：表名，会话的消息表写作 `Msg_*`。其他种类省略。 */
   table?: string;
   /** `missingColumn`：列名。其他种类省略。 */
   column?: string;
   /**
-   * `localType`、`appType`、`messageXml`：这些消息的 XML 中出现过的标签名，不含值，按字母排列，最多 64 个。
+   * `localType`、`messageXml`：这些消息的 XML 中出现过的标签名，不含值，按字母排列，最多 64 个。
    * 没有时省略。
    */
   tags?: string[];
   /**
-   * `localType`、`appType`、`messageXml`：这些消息的 XML 根元素（`<msg>` 等）上出现过的属性名，不含值，
+   * `localType`、`messageXml`：这些消息的 XML 根元素（`<msg>` 等）上出现过的属性名，不含值，
    * 按字母排列，最多 64 个。名片这类只有一个带属性的根元素的消息靠它们看出是什么。没有时省略。
    */
   attributes?: string[];
   /**
-   * `localType`、`appType`、`messageXml`：这些消息的内容是什么样子，只有类别，不含内容，
+   * `localType`、`messageXml`：这些消息的内容是什么样子，只有类别，不含内容，
    * 按 [`ContentForm`] 的顺序排列。没有时省略。
    */
   forms?: ContentForm[];
   /**
-   * `localType`、`appType`、`messageXml`：内容为文字（`text`）的消息，文字是什么样子，按字母排列，最多 8 种。
+   * `localType`、`messageXml`：内容为文字（`text`）的消息，文字是什么样子，按字母排列，最多 8 种。
    * 与 `forms` 一样先去掉群消息开头的发送者，再把每个字符换成它的类别（数字为 `9`，ASCII 字母为 `a`，
    * 其他文字为 `字`，换行为 `↵`，其他空白为空格，竖线和反引号以外的 ASCII 标点照写，其余为 `·`），
    * 连续相同的只留一个，最长 24 个字符，更长的以 `…` 结尾；不含内容本身。如 `bob_x:3240:0` 写作 `a_a:9:9`。
@@ -2055,7 +2053,7 @@ export interface UnrecognizedItem {
 }
 
 /** 未识别项的种类。 */
-export type UnrecognizedKind = "localType" | "appType" | "messageXml" | "missingTable" | "missingColumn" | "compressedContent" | "oddCell";
+export type UnrecognizedKind = "localType" | "messageXml" | "missingTable" | "missingColumn" | "compressedContent" | "oddCell";
 
 /**
  * 未识别的消息的内容是什么样子（#1712）：只是类别，不含内容本身。

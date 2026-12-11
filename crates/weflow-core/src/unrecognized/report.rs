@@ -154,7 +154,6 @@ fn body(items: &[UnrecognizedItem], env: &Environment) -> String {
 fn shape(item: &UnrecognizedItem) -> String {
     let kind = match item.kind {
         UnrecognizedKind::LocalType => "localType",
-        UnrecognizedKind::AppType => "appType",
         UnrecognizedKind::MessageXml => "messageXml",
         UnrecognizedKind::MissingTable => "missingTable",
         UnrecognizedKind::MissingColumn => "missingColumn",
@@ -163,7 +162,6 @@ fn shape(item: &UnrecognizedItem) -> String {
     };
     let values = [
         item.local_type.map(|t| t.to_string()),
-        item.app_type.map(|t| t.to_string()),
         item.table.as_deref().map(name),
         item.column.as_deref().map(name),
     ];
@@ -238,7 +236,6 @@ mod tests {
         UnrecognizedItem {
             kind,
             local_type: None,
-            app_type: None,
             table: None,
             column: None,
             tags: Vec::new(),
