@@ -1,9 +1,6 @@
 // `bun run contract`（#399）：按契约写出 src/api/contract.gen.ts，`--check` 时只检查；遇到不认识的 schema 写法时报错。
-import { afterEach, describe, expect, it } from '#test';
-import { sandbox, type Sandbox } from './sandbox.fixture';
-
-let box: Sandbox | null = null;
-afterEach(() => { box?.remove(); box = null; });
+import { describe, expect, it } from '#test';
+import { sandbox } from './sandbox.fixture';
 
 /** 只有 `schemas` 和回答 `answers`（命令名到 `data` 的 schema）的契约。 */
 function contract(schemas: Record<string, unknown>, answers: Record<string, unknown> = {}) {
@@ -14,13 +11,13 @@ function contract(schemas: Record<string, unknown>, answers: Record<string, unkn
   return JSON.stringify({ info: { version: '9' }, paths, components: { schemas } });
 }
 
-/** 按 `doc` 运行脚本，返回它的结果和写出的类型。 */
+/** 按 `doc` 运行脚本，返回它的结果、写出的类型和运行它的沙箱。 */
 function generate(doc: string, ...args: string[]) {
-  box = sandbox('contract.ts', { 'contract/openapi.json': doc, 'src/api/.keep': '' });
+  const box = sandbox('contract.ts', { 'contract/openapi.json': doc, 'src/api/.keep': '' });
   const result = box.run(...args);
   let written = '';
   try { written = box.read('src/api/contract.gen.ts'); } catch { /* 没有写出 */ }
-  return { ...result, written };
+  return { ...result, written, box };
 }
 
 describe('the types of the contract (#399)', () => {
@@ -90,15 +87,16 @@ describe('the types of the contract (#399)', () => {
   it('checks only, failing while the written types are not what the contract says', () => {
     const doc = contract({ Name: { type: 'string' } });
     const first = generate(doc);
+    const { box } = first;
     expect(first.code).toBe(0);
-    expect(box!.run('--check')).toMatchObject({ code: 0, err: '' });
-    box!.write('src/api/contract.gen.ts', first.written.replace('string', 'number'));
-    expect(box!.run('--check')).toMatchObject({ code: 1, err: 'src/api/contract.gen.ts is not what contract/openapi.json says: run `bun run contract`\n' });
+    expect(box.run('--check')).toMatchObject({ code: 0, err: '' });
+    box.write('src/api/contract.gen.ts', first.written.replace('string', 'number'));
+    expect(box.run('--check')).toMatchObject({ code: 1, err: 'src/api/contract.gen.ts is not what contract/openapi.json says: run `bun run contract`\n' });
     // 只检查，不改写
-    expect(box!.read('src/api/contract.gen.ts')).toContain('number');
+    expect(box.read('src/api/contract.gen.ts')).toContain('number');
     // 用 CRLF 换行的检出也算相同
-    box!.write('src/api/contract.gen.ts', first.written.replace(/\n/g, '\r\n'));
-    expect(box!.run('--check').code).toBe(0);
+    box.write('src/api/contract.gen.ts', first.written.replace(/\n/g, '\r\n'));
+    expect(box.run('--check').code).toBe(0);
   });
 
   it('refuses what schemars does not write, rather than guess what it means', () => {

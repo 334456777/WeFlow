@@ -3,19 +3,23 @@
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { onTestFinished } from '#test';
 
-/** 一个放着脚本和文件的临时目录：运行脚本、读写其中的文件，用完删掉。 */
+/** 一个放着脚本和文件的临时目录：运行脚本、读写其中的文件。 */
 export interface Sandbox {
   dir: string;
   run(...args: string[]): { code: number; out: string; err: string };
   write(path: string, text: string): void;
   read(path: string): string;
-  remove(): void;
 }
 
-/** 复制 `scripts/<script>`，并写入 `files`（相对临时目录的路径和内容）。 */
+/**
+ * 复制 `scripts/<script>`，并写入 `files`（相对临时目录的路径和内容）。只在用例里调用：
+ * 目录在这个用例结束时删除，一个用例建几个都一样（#1744）。
+ */
 export function sandbox(script: string, files: Record<string, string>): Sandbox {
   const dir = mkdtempSync(join(tmpdir(), 'weflow-script-'));
+  onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
   const write = (path: string, text: string) => {
     mkdirSync(dirname(join(dir, path)), { recursive: true });
     writeFileSync(join(dir, path), text);
@@ -31,6 +35,5 @@ export function sandbox(script: string, files: Record<string, string>): Sandbox 
     },
     write,
     read: path => readFileSync(join(dir, path), 'utf8'),
-    remove: () => rmSync(dir, { recursive: true, force: true }),
   };
 }

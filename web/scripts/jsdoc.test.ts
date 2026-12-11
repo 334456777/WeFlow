@@ -1,13 +1,10 @@
 // `bun run jsdoc`（#915）：src/ 的每个导出项上面都要紧挨着一段 `/** … */`，列出没有的，有一个就失败。
-import { afterEach, describe, expect, it } from '#test';
-import { sandbox, type Sandbox } from './sandbox.fixture';
-
-let box: Sandbox | null = null;
-afterEach(() => { box?.remove(); box = null; });
+import { describe, expect, it } from '#test';
+import { sandbox } from './sandbox.fixture';
 
 describe('the JSDoc of every export of src/ (#915)', () => {
   it('passes exports documented right above them, in one line or several', () => {
-    box = sandbox('jsdoc.ts', {
+    const box = sandbox('jsdoc.ts', {
       'src/format.ts': [
         '/** 一行的说明。 */',
         'export const n = 1;',
@@ -30,7 +27,7 @@ describe('the JSDoc of every export of src/ (#915)', () => {
   });
 
   it('lists the exports without one by file and line, in order, and fails', () => {
-    box = sandbox('jsdoc.ts', {
+    const box = sandbox('jsdoc.ts', {
       'src/b/page.tsx': [
         '// 一行普通注释',
         'export function Page() {}',
