@@ -222,6 +222,13 @@ fn files_in(dir: &Path) -> Vec<String> {
     names
 }
 
+/// 导出的足迹 JSON 去掉读取用的毫秒数（`elapsed_ms`）：它的位数随耗时变化（#1740）。
+fn untimed(footprint: &[u8]) -> Value {
+    let mut doc: Value = serde_json::from_slice(footprint).unwrap();
+    assert!(doc["diagnostics"]["elapsed_ms"].take().is_number(), "{doc}");
+    doc
+}
+
 /// 每个命令都用写完的文件替换 `--out` 处原有的文件，不在原地改写：原有的文件的另一个名字（硬链接）保持原来的内容。
 /// 写出的内容和报告的路径与写到还没有文件的地方时相同，不留下临时文件。
 #[test]
@@ -261,8 +268,10 @@ fn every_output_replaces_the_file_once_it_is_whole() {
         if std::fs::read(&other_name).unwrap() != EARLIER {
             written_in_place.push(writes.name());
         }
-        // 有的格式写着导出的时间，长度仍然相同；xlsx 是压缩过的
-        if writes.extension != "xlsx" {
+        // 有的格式写着导出的时间，长度仍然相同；xlsx 是压缩过的；足迹去掉耗时后比较内容
+        if writes.name() == "export footprint --format json" {
+            assert_eq!(untimed(&again), untimed(&fresh), "{}", writes.name());
+        } else if writes.extension != "xlsx" {
             assert_eq!(again.len(), fresh.len(), "{}", writes.name());
         }
         assert_ne!(again, EARLIER, "{}", writes.name());
