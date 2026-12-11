@@ -89,7 +89,7 @@ fn known_messages(first: i64) -> Vec<MsgSpec> {
         .collect()
 }
 
-/// 没有认出来的消息，从 `first` 开始编号。
+/// 没有认出来的消息，从 `first` 开始编号。其中 `<type>` 不在表中的 app 消息和内容为空的消息不登记（#1712）。
 fn unknown_messages(first: i64) -> Vec<MsgSpec> {
     let corrupt = [0x28, 0xb5, 0x2f, 0xfd, 0x00, 0x01, 0x02, 0x03];
     let msg = |i: i64, local_type: i64, content: &str| {
@@ -116,6 +116,8 @@ fn unknown_messages(first: i64) -> Vec<MsgSpec> {
         ),
         msg(5, 3, "confidential, and no XML"),
         msg(6, (5 << 32) | 49, "").with_raw_content(&corrupt),
+        msg(7, (17 << 32) | 11000, ""),
+        msg(8, 12345, " \n"),
     ]
 }
 
@@ -157,7 +159,6 @@ fn line(item: &UnrecognizedItem) -> String {
     let kind = json!(item.kind);
     let value = [
         item.local_type.map(|t| t.to_string()),
-        item.app_type.map(|t| t.to_string()),
         item.table.clone(),
         item.column.clone(),
     ];
@@ -172,9 +173,8 @@ fn lines(items: &[UnrecognizedItem]) -> Vec<String> {
 }
 
 /// [`unknown_messages`] 各读一次登记的项。解压不出来的那一条是应当为 XML 的 app 消息，所以另计一次 `messageXml`。
-const UNKNOWN: [&str; 5] = [
+const UNKNOWN: [&str; 4] = [
     "localType 12345 x2",
-    "appType 999 x2",
     "messageXml 3 x1",
     "messageXml 49 x2",
     "compressedContent x1",
@@ -195,10 +195,6 @@ fn a_check_of_the_account_lists_what_is_not_recognized() {
         item.tags.join(" ")
     };
     assert_eq!(tags(UnrecognizedKind::LocalType), "label msg newkind");
-    assert_eq!(
-        tags(UnrecognizedKind::AppType),
-        "appmsg fromusername msg newapp otherapp title type url"
-    );
     assert_eq!(lines(&hub.unrecognized().snapshot()), UNKNOWN);
     // 再扫描一次得到同样的结果，登记处里的次数相加
     assert_eq!(hub.db_check().unwrap(), checked);
@@ -221,7 +217,6 @@ fn a_table_without_a_column_is_listed_and_still_read() {
         lines(&checked.items),
         [
             "localType 12345 x4",
-            "appType 999 x4",
             "messageXml 3 x2",
             "messageXml 49 x4",
             "missingColumn Msg_* packed_info_data x2",

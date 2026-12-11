@@ -31,7 +31,6 @@ const MAX_PATTERNS: usize = 8;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Shape {
     LocalType(i64),
-    AppType(i64),
     /// 消息的基本类型（`local_type` 的低 32 位）。
     MessageXml(i64),
     /// 表名。
@@ -51,7 +50,6 @@ impl Shape {
         };
         Some(match item.kind {
             UnrecognizedKind::LocalType => Self::LocalType(item.local_type?),
-            UnrecognizedKind::AppType => Self::AppType(item.app_type?),
             UnrecognizedKind::MessageXml => Self::MessageXml(item.local_type?),
             UnrecognizedKind::MissingTable => Self::MissingTable(table()?.name),
             UnrecognizedKind::MissingColumn => {
@@ -64,33 +62,22 @@ impl Shape {
     }
 
     fn item(self, seen: &Seen) -> UnrecognizedItem {
-        let (kind, local_type, app_type, table, column) = match self {
-            Self::LocalType(t) => (UnrecognizedKind::LocalType, Some(t), None, None, None),
-            Self::AppType(t) => (UnrecognizedKind::AppType, None, Some(t), None, None),
-            Self::MessageXml(t) => (UnrecognizedKind::MessageXml, Some(t), None, None, None),
-            Self::MissingTable(table) => (
-                UnrecognizedKind::MissingTable,
-                None,
-                None,
-                Some(table),
-                None,
-            ),
+        let (kind, local_type, table, column) = match self {
+            Self::LocalType(t) => (UnrecognizedKind::LocalType, Some(t), None, None),
+            Self::MessageXml(t) => (UnrecognizedKind::MessageXml, Some(t), None, None),
+            Self::MissingTable(table) => (UnrecognizedKind::MissingTable, None, Some(table), None),
             Self::MissingColumn(table, column) => (
                 UnrecognizedKind::MissingColumn,
-                None,
                 None,
                 Some(table),
                 Some(column),
             ),
-            Self::CompressedContent => {
-                (UnrecognizedKind::CompressedContent, None, None, None, None)
-            }
-            Self::OddCell => (UnrecognizedKind::OddCell, None, None, None, None),
+            Self::CompressedContent => (UnrecognizedKind::CompressedContent, None, None, None),
+            Self::OddCell => (UnrecognizedKind::OddCell, None, None, None),
         };
         UnrecognizedItem {
             kind,
             local_type,
-            app_type,
             table: table.map(str::to_string),
             column: column.map(str::to_string),
             tags: seen.tags.iter().cloned().collect(),
@@ -208,7 +195,6 @@ impl Unrecognized {
         let unlisted = unlisted_in(local_type, x)?;
         let shape = match unlisted {
             Unlisted::LocalType => Shape::LocalType(local_type),
-            Unlisted::AppType(t) => Shape::AppType(t),
             Unlisted::Xml => Shape::MessageXml(local_type & 0xFFFF_FFFF),
         };
         let (tags, attributes) = xml_shape(x.content())
@@ -288,7 +274,6 @@ impl Unrecognized {
                 "item": {
                     "kind": item.kind,
                     "localType": item.local_type,
-                    "appType": item.app_type,
                     "table": item.table,
                     "column": item.column,
                 },
@@ -304,10 +289,6 @@ pub fn describe(item: &UnrecognizedItem) -> String {
         UnrecognizedKind::LocalType => tr(
             "message type {localType}, shown as \"other\"",
             "消息类型 {localType}，显示为「其他消息」",
-        ),
-        UnrecognizedKind::AppType => tr(
-            "app message type {appType}, shown as a link",
-            "app 消息类型 {appType}，显示为「链接消息」",
         ),
         UnrecognizedKind::MessageXml => tr(
             "messages of type {localType} whose XML cannot be read, shown without their fields",
@@ -330,7 +311,6 @@ pub fn describe(item: &UnrecognizedItem) -> String {
     let number = |n: Option<i64>| n.map(|n| n.to_string()).unwrap_or_default();
     template
         .replace("{localType}", &number(item.local_type))
-        .replace("{appType}", &number(item.app_type))
         .replace("{table}", item.table.as_deref().unwrap_or_default())
         .replace("{column}", item.column.as_deref().unwrap_or_default())
 }
@@ -365,11 +345,12 @@ mod tests {
     fn kinds(u: &Unrecognized) -> Vec<(UnrecognizedKind, Option<i64>, u64)> {
         u.snapshot()
             .into_iter()
-            .map(|i| (i.kind, i.local_type.or(i.app_type), i.count))
+            .map(|i| (i.kind, i.local_type, i.count))
             .collect()
     }
 
-    /// 同一种形状只登记一项，次数累加，标签名合在一起；认识的消息不登记。
+    /// 同一种形状只登记一项，次数累加，标签名合在一起；认识的消息不登记，内容为空的和 `<type>` 不在表中的
+    /// app 消息也不登记（#1712）。
     #[test]
     fn shapes_are_counted_once_each() {
         let u = Unrecognized::new(Announce::Quiet);
@@ -377,9 +358,13 @@ mod tests {
         let app = |tag: &str| format!("<msg><appmsg><type>999</type><{tag}/></appmsg></msg>");
         for (local_type, content) in [
             (12345, String::new()),
+            (12345, " \n".into()),
+            ((17 << 32) | 11000, String::new()),
             (12345, "<msg><x/></msg>".into()),
+            (12345, "<msg><y/></msg>".into()),
             (49, app("newone")),
             ((999 << 32) | 49, app("another")),
+            ((999 << 32) | 49, String::new()),
             ((5 << 32) | 49, "words".into()),
             (3, "words".into()),
             (1, "hello".into()),
@@ -391,22 +376,17 @@ mod tests {
             kinds(&u),
             [
                 (UnrecognizedKind::LocalType, Some(12345), 2),
-                (UnrecognizedKind::AppType, Some(999), 2),
                 (UnrecognizedKind::MessageXml, Some(3), 1),
                 (UnrecognizedKind::MessageXml, Some(49), 1),
             ]
         );
         let items = u.snapshot();
-        assert_eq!(items[0].tags, ["msg", "x"]);
-        assert_eq!(
-            items[1].tags,
-            ["another", "appmsg", "msg", "newone", "type"]
-        );
-        assert!(items[2].tags.is_empty());
+        assert_eq!(items[0].tags, ["msg", "x", "y"]);
+        assert!(items[1].tags.is_empty());
         assert!(!u.is_empty());
         let forms: Vec<&[ContentForm]> = items.iter().map(|i| i.forms.as_slice()).collect();
-        use ContentForm::{Empty, Markup, Text};
-        assert_eq!(forms, [&[Empty, Markup][..], &[Markup], &[Text], &[Text]]);
+        use ContentForm::{Markup, Text};
+        assert_eq!(forms, [&[Markup][..], &[Text], &[Text]]);
     }
 
     /// 读不出的语音（#1712）记下内容是什么样子，不记下内容本身；缺表和读不出的单元格没有内容的形态。
@@ -531,7 +511,7 @@ mod tests {
         let theirs = Unrecognized::new(Announce::Quiet);
         ours.note_message(777, &MsgXml::new("<msg><a/></msg>"));
         theirs.note_message(777, &MsgXml::new("<msg><b/></msg>"));
-        theirs.note_message(888, &MsgXml::new(""));
+        theirs.note_message(888, &MsgXml::new("words"));
         ours.absorb(&theirs);
         assert_eq!(
             kinds(&ours),
@@ -550,10 +530,7 @@ mod tests {
     fn a_snapshot_is_taken_in_by_shape_only() {
         let theirs = Arc::new(Unrecognized::new(Announce::Quiet));
         theirs.note_message(777, &MsgXml::new("<msg><a/></msg>"));
-        theirs.note_message(
-            49,
-            &MsgXml::new("<msg><appmsg><type>999</type></appmsg></msg>"),
-        );
+        theirs.note_message(49, &MsgXml::new("<msg><appmsg/></msg>"));
         theirs.note_message(3, &MsgXml::new("words"));
         theirs.note_message(3, &MsgXml::new("\u{8}\u{1}"));
         for (table, column) in [("Name2Id", None), ("Msg_*", Some("status"))] {
@@ -577,7 +554,6 @@ mod tests {
         let hostile = |kind, table: &str, column: &str| UnrecognizedItem {
             kind,
             local_type: None,
-            app_type: None,
             table: Some(table.into()),
             column: Some(column.into()),
             tags: Vec::new(),
@@ -643,7 +619,6 @@ mod tests {
         let item = |kind| UnrecognizedItem {
             kind,
             local_type: Some(12345),
-            app_type: Some(999),
             table: Some("Msg_*".into()),
             column: Some("status".into()),
             tags: Vec::new(),
@@ -654,7 +629,6 @@ mod tests {
         };
         for (kind, values) in [
             (UnrecognizedKind::LocalType, &["12345"][..]),
-            (UnrecognizedKind::AppType, &["999"]),
             (UnrecognizedKind::MessageXml, &["12345"]),
             (UnrecognizedKind::MissingTable, &["Msg_*"]),
             (UnrecognizedKind::MissingColumn, &["Msg_*", "status"]),

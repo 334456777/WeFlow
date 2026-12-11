@@ -74,14 +74,14 @@ fn a_check_writes_a_report_and_its_link() {
     assert_report(report, &home);
     assert_eq!(
         report["title"],
-        "Unrecognized content: localType 12345, appType 999"
+        "Unrecognized content: localType 12345, messageXml 34"
     );
     let body = report["body"].as_str().unwrap();
     for part in [
         format!("- System: {} {}\n", std::env::consts::OS, std::env::consts::ARCH),
         "| `localType 12345` | message type 12345, shown as \"other\" | 2 | markup, text `a` | `msg` `newkind` `@version` |\n"
             .into(),
-        "| `appType 999` | app message type 999, shown as a link | 2 | markup | `appmsg` `msg` `title` `type` |\n"
+        "| `messageXml 34` | messages of type 34 whose XML cannot be read, shown without their fields | 2 | text `a` `a a` |  |\n"
             .into(),
     ] {
         assert!(body.contains(&part), "{part} is not in {body}");
@@ -116,7 +116,7 @@ fn a_check_writes_a_report_and_its_link() {
     assert_no_account_data(&decoded(text.lines().last().unwrap()));
     for part in [
         "以下是报告正文，由你提交到 GitHub issues：",
-        "| `appType 999` | app 消息类型 999，显示为「链接消息」 | 2 | 标记 | `appmsg` `msg` `title` `type` |",
+        "| `messageXml 34` | 消息类型 34 的 XML 读不出来，各字段显示为空 | 2 | 文字 `a` `a a` |  |",
         "打开后填好报告的 GitHub issue 链接，由你在浏览器里提交：",
     ] {
         assert!(text.contains(part), "{part} is not in {text}");
@@ -225,7 +225,7 @@ fn the_link_is_opened_only_when_the_user_agrees() {
         let (exit, _, shown) = on_terminal(command(&home, REPORT), Stdout::Terminal, answer);
         assert_eq!(exit, 0, "{shown}");
         // 每一部分只写一遍
-        for part in ["Not recognized:", "| `appType 999` |", QUESTION] {
+        for part in ["Not recognized:", "| `messageXml 34` |", QUESTION] {
             assert_eq!(
                 shown.matches(part).count(),
                 1,

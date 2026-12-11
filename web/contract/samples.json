@@ -470,24 +470,13 @@
             "username"
           ],
           "forms": [
-            "empty",
-            "markup"
+            "markup",
+            "text"
+          ],
+          "textPatterns": [
+            "a a"
           ],
           "count": 2
-        },
-        {
-          "kind": "appType",
-          "appType": 999,
-          "tags": [
-            "appmsg",
-            "msg",
-            "title",
-            "type"
-          ],
-          "forms": [
-            "markup"
-          ],
-          "count": 1
         },
         {
           "kind": "messageXml",
@@ -496,10 +485,23 @@
             "text"
           ],
           "textPatterns": [
-            "9:9",
-            "a_a:9:9"
+            "9;9",
+            "a_a;9;9"
           ],
           "count": 4
+        },
+        {
+          "kind": "messageXml",
+          "localType": 49,
+          "tags": [
+            "appmsg",
+            "msg",
+            "title"
+          ],
+          "forms": [
+            "markup"
+          ],
+          "count": 1
         },
         {
           "kind": "missingColumn",
@@ -513,7 +515,7 @@
         }
       ],
       "report": {
-        "title": "未识别的内容：localType 12345、appType 999、messageXml 34 等 5 种",
+        "title": "未识别的内容：localType 12345、messageXml 34、messageXml 49 等 5 种",
         "body": "- WeFlow：8.1.0\n- 系统：windows x86_64\n\n| 形状 | 次数 |\n| --- | ---: |\n| `localType 12345` | 2 |\n",
         "url": "https://github.com/334456777/WeFlow/issues/new?title=localType%2012345&body=-%20WeFlow%EF%BC%9A8.1.0",
         "truncated": true

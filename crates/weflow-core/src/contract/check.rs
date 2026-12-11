@@ -54,28 +54,25 @@ pub struct UnrecognizedItem {
     /// `localType`：消息的 `local_type`；`messageXml`：消息的基本类型，即 `local_type` 的低 32 位。其他种类省略。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub local_type: Option<i64>,
-    /// `appType`：app 消息的 `<type>`。其他种类省略。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub app_type: Option<i64>,
     /// `missingTable`、`missingColumn`：表名，会话的消息表写作 `Msg_*`。其他种类省略。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub table: Option<String>,
     /// `missingColumn`：列名。其他种类省略。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub column: Option<String>,
-    /// `localType`、`appType`、`messageXml`：这些消息的 XML 中出现过的标签名，不含值，按字母排列，最多 64 个。
+    /// `localType`、`messageXml`：这些消息的 XML 中出现过的标签名，不含值，按字母排列，最多 64 个。
     /// 没有时省略。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<String>,
-    /// `localType`、`appType`、`messageXml`：这些消息的 XML 根元素（`<msg>` 等）上出现过的属性名，不含值，
+    /// `localType`、`messageXml`：这些消息的 XML 根元素（`<msg>` 等）上出现过的属性名，不含值，
     /// 按字母排列，最多 64 个。名片这类只有一个带属性的根元素的消息靠它们看出是什么。没有时省略。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attributes: Vec<String>,
-    /// `localType`、`appType`、`messageXml`：这些消息的内容是什么样子，只有类别，不含内容，
+    /// `localType`、`messageXml`：这些消息的内容是什么样子，只有类别，不含内容，
     /// 按 [`ContentForm`] 的顺序排列。没有时省略。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub forms: Vec<ContentForm>,
-    /// `localType`、`appType`、`messageXml`：内容为文字（`text`）的消息，文字是什么样子，按字母排列，最多 8 种。
+    /// `localType`、`messageXml`：内容为文字（`text`）的消息，文字是什么样子，按字母排列，最多 8 种。
     /// 与 `forms` 一样先去掉群消息开头的发送者，再把每个字符换成它的类别（数字为 `9`，ASCII 字母为 `a`，
     /// 其他文字为 `字`，换行为 `↵`，其他空白为空格，竖线和反引号以外的 ASCII 标点照写，其余为 `·`），
     /// 连续相同的只留一个，最长 24 个字符，更长的以 `…` 结尾；不含内容本身。如 `bob_x:3240:0` 写作 `a_a:9:9`。
@@ -93,10 +90,8 @@ pub struct UnrecognizedItem {
 )]
 #[serde(rename_all = "camelCase")]
 pub enum UnrecognizedKind {
-    /// 不认识的 `local_type`，显示为「其他消息」。
+    /// 不认识的 `local_type`，显示为「其他消息」；内容为空的不算。
     LocalType,
-    /// app 消息类型表中没有的 `<type>`，种类也判不出来，显示为「链接消息」。
-    AppType,
     /// 内容应当是 XML，却没有字段所在的元素，或者读不出 app 消息的 `<type>`，各字段读作空。
     MessageXml,
     /// 缺少的表。

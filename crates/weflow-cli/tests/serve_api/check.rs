@@ -9,7 +9,8 @@ use super::common::{
     account_home_with, contract, misfits, run_cli, start, temp_root, weflow, TOKEN,
 };
 
-/// 标准账号另加一个会话，其中有不认识的 `local_type` 和 app 消息的 `<type>` 各两条。
+/// 标准账号另加一个会话，其中有不认识的 `local_type` 和读不出的语音各两条；内容为空的消息和 `<type>` 不在表中的
+/// app 消息不算未识别项（#1712）。
 pub(super) fn home_with_unknown_types(root: &Path) -> PathBuf {
     account_home_with(root, |f| {
         let app = "<msg><appmsg><title>confidential</title><type>999</type></appmsg></msg>";
@@ -23,9 +24,12 @@ pub(super) fn home_with_unknown_types(root: &Path) -> PathBuf {
                 vec![
                     msg(1, 12345, "confidential"),
                     msg(2, 12345, "<msg version=\"1\"><newkind/></msg>"),
-                    msg(3, 49, app),
-                    msg(4, (999 << 32) | 49, app),
+                    msg(3, 34, "confidential"),
+                    msg(4, 34, "confidential words"),
                     msg(5, 1, "hello"),
+                    msg(6, 49, app),
+                    msg(7, (999 << 32) | 49, app),
+                    msg(8, (17 << 32) | 11000, ""),
                 ],
             )],
         );
@@ -51,10 +55,10 @@ pub(super) fn items() -> Value {
             "count": 2,
         },
         {
-            "kind": "appType",
-            "appType": 999,
-            "tags": ["appmsg", "msg", "title", "type"],
-            "forms": ["markup"],
+            "kind": "messageXml",
+            "localType": 34,
+            "forms": ["text"],
+            "textPatterns": ["a", "a a"],
             "count": 2,
         },
     ])
@@ -126,8 +130,8 @@ fn a_check_lists_unknown_types_as_json_and_as_text() {
         format!(
             "Messages read: {messages}\nMessage tables: {tables}\nNot recognized:\n\
              \x20 message type 12345, shown as \"other\"  (messages: 2)\n    content: markup, text; looks like a\n    msg newkind @version\n\
-             \x20 app message type 999, shown as a link  (messages: 2)\n    content: markup\n\
-             \x20   appmsg msg title type\n"
+             \x20 messages of type 34 whose XML cannot be read, shown without their fields  (messages: 2)\n\
+             \x20   content: text; looks like a | a a\n"
         )
     );
     assert_eq!(
@@ -135,8 +139,7 @@ fn a_check_lists_unknown_types_as_json_and_as_text() {
         format!(
             "读取的消息：{messages}\n消息表：{tables}\n不认识的：\n\
              \x20 消息类型 12345，显示为「其他消息」（消息数：2）\n    内容：标记、文字；样子：a\n    msg newkind @version\n\
-             \x20 app 消息类型 999，显示为「链接消息」（消息数：2）\n    内容：标记\n\
-             \x20   appmsg msg title type\n"
+             \x20 消息类型 34 的 XML 读不出来，各字段显示为空（消息数：2）\n    内容：文字；样子：a | a a\n"
         )
     );
 }
@@ -187,13 +190,16 @@ fn a_check_runs_as_a_job() {
 fn each_shape_is_announced_once_on_stderr() {
     let root = temp_root("check-announce");
     let home = home_with_unknown_types(&root);
-    let want = [("localType", 12345), ("appType", 999)];
+    let want = [("localType", 12345), ("messageXml", 34)];
     let shapes = |events: &[Value]| -> Vec<(String, i64)> {
         let mut shapes: Vec<(String, i64)> = events
             .iter()
             .map(|event| {
                 let kind = event["item"]["kind"].as_str().unwrap();
-                (kind.to_string(), event["item"][kind].as_i64().unwrap())
+                (
+                    kind.to_string(),
+                    event["item"]["localType"].as_i64().unwrap(),
+                )
             })
             .collect();
         shapes.sort_by_key(|(_, value)| std::cmp::Reverse(*value));
@@ -220,8 +226,8 @@ fn each_shape_is_announced_once_on_stderr() {
     assert_eq!(
         lines,
         [
-            "unrecognized: app message type 999, shown as a link",
             "unrecognized: message type 12345, shown as \"other\"",
+            "unrecognized: messages of type 34 whose XML cannot be read, shown without their fields",
         ]
     );
 

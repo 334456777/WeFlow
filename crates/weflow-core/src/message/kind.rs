@@ -147,8 +147,6 @@ const XML_TYPES: [i64; 8] = [3, 34, 42, 43, 47, 48, 66, 67];
 pub(crate) enum Unlisted {
     /// `local_type` 不在类型表中，内容也没有让它归入别的类型。
     LocalType,
-    /// app 消息的这个 `<type>` 不在 app 消息类型表中，种类也判不出来。
-    AppType(i64),
     /// 内容应当是 XML，却没有字段所在的元素，或者读不出 app 消息的 `<type>`，字段都读作空。
     Xml,
 }
@@ -156,7 +154,13 @@ pub(crate) enum Unlisted {
 /// `local_type` 的消息没有认出来的是什么；都认得时为 `None`。
 ///
 /// 类型表中的类型不看文字里写了什么：文字消息里粘贴的 XML 不是微信的新类型。
+/// 这两种消息也算认得（#1712）：
+/// - 内容为空或只有空白的：没有内容可读，看不出它是什么。
+/// - `<type>` 不在 app 消息类型表中、种类也判不出来的 app 消息：按链接显示，写它的标题。
 pub(crate) fn unlisted_in(local_type: i64, x: &MsgXml<'_>) -> Option<Unlisted> {
+    if x.content().trim().is_empty() {
+        return None;
+    }
     if local_type & 0xFFFF_FFFF == 49 {
         return unlisted_app_in(local_type, x);
     }
@@ -166,7 +170,6 @@ pub(crate) fn unlisted_in(local_type: i64, x: &MsgXml<'_>) -> Option<Unlisted> {
             .then_some(Unlisted::LocalType);
     }
     let reads = !XML_TYPES.contains(&local_type)
-        || x.content().is_empty()
         || has_msg_xml(x)
         || (local_type == 34 && is_voice_line(x.own()));
     (!reads).then_some(Unlisted::Xml)
@@ -178,14 +181,8 @@ fn has_msg_xml(x: &MsgXml<'_>) -> bool {
     has(x.content()) || has(x.once())
 }
 
-/// app 消息（`local_type` 的低 32 位为 49）的 [`unlisted_in`]。
+/// 内容不为空的 app 消息（`local_type` 的低 32 位为 49）的 [`unlisted_in`]。
 fn unlisted_app_in(local_type: i64, x: &MsgXml<'_>) -> Option<Unlisted> {
-    // 微信 4 在高 32 位保存的 `<type>`；存为 49 的没有
-    let kept = Some(local_type >> 32).filter(|t| *t != 0);
-    let unknown_kept = kept.filter(|t| !is_known_app_type(*t));
-    if x.content().is_empty() {
-        return unknown_kept.map(Unlisted::AppType);
-    }
     if own_row(x).is_some() || x.readable_system_once(local_type) {
         return None;
     }
@@ -193,12 +190,14 @@ fn unlisted_app_in(local_type: i64, x: &MsgXml<'_>) -> Option<Unlisted> {
     if app_message_kind_in(x, local_type).is_some_and(|kind| kind != "card") && has_msg_xml(x) {
         return None;
     }
-    // 值取自消息自己的结构或 `local_type`，不取 `app_type_twice`：它只按名字找 `<type>`，没有自己的时取别的元素里的
+    // 有不在表中的 `<type>` 的按链接显示，算认得。值取自消息自己的结构或 `local_type` 的高 32 位，
+    // 微信 4 在那里保存 `<type>`；不取 `app_type_twice`：它只按名字找 `<type>`，没有自己的时取别的元素里的
+    let kept = Some(local_type >> 32).filter(|t| *t != 0);
     let unknown = xml_shape(x.content())
         .and_then(|shape| shape.app_type)
         .filter(|t| !is_known_app_type(*t))
-        .or(unknown_kept);
-    Some(unknown.map_or(Unlisted::Xml, Unlisted::AppType))
+        .or(kept.filter(|t| !is_known_app_type(*t)));
+    unknown.is_none().then_some(Unlisted::Xml)
 }
 
 /// 消息在导出中是否为系统消息：类型为系统消息的、带自己的 `<sysmsg>` 的，以及拍一拍。
@@ -317,12 +316,21 @@ mod tests {
         assert_eq!(convert_message_type_in(49, &MsgXml::new(card)), 7);
     }
 
-    /// 类型表和 app 消息类型表中的类型、判得出种类的 app 消息、系统消息，以及既没有内容也没有保存 `<type>` 的
-    /// app 消息都认得；其余按没有认出来的是什么区分（#1532）。
+    /// 类型表和 app 消息类型表中的类型、判得出种类的 app 消息、系统消息、内容为空的消息，以及 `<type>` 不在表中、
+    /// 按链接显示的 app 消息都认得；其余按没有认出来的是什么区分（#1532、#1712）。
     #[test]
     fn a_message_is_unlisted_by_what_is_not_known_of_it() {
         let app = |inner: &str| format!("<msg><appmsg><title>T</title>{inner}</appmsg></msg>");
-        let known: [(i64, String); 19] = [
+        let known: [(i64, String); 26] = [
+            // 内容为空或只有空白的，不论什么类型（#1712）
+            (12345, String::new()),
+            (12345, " \n".into()),
+            ((17 << 32) | 11000, String::new()),
+            ((999 << 32) | 49, String::new()),
+            (34, "\t".into()),
+            // `<type>` 不在表中的 app 消息按链接显示（#1712）
+            (49, app("<type>999</type>")),
+            ((998 << 32) | 49, "words".into()),
             (1, "hello".into()),
             // 企业微信的名片（#1712）
             (
@@ -363,10 +371,9 @@ mod tests {
         }
         // 标题里写的类型不是消息的类型
         let spoofed = "<msg><appmsg><title>&lt;type&gt;138001&lt;/type&gt;</title></appmsg></msg>";
-        let unlisted: [(i64, String, Unlisted); 13] = [
+        let unlisted: [(i64, String, Unlisted); 9] = [
             ((57 << 32) | 49, "words".into(), Unlisted::Xml),
             ((5 << 32) | 49, "words".into(), Unlisted::Xml),
-            (12345, String::new(), Unlisted::LocalType),
             (12345, "words".into(), Unlisted::LocalType),
             (12345, app("<type>999</type>"), Unlisted::LocalType),
             // 不在 `<appmsg>` 里的 `<type>` 1 不是应用分享的文字
@@ -376,9 +383,6 @@ mod tests {
                 Unlisted::LocalType,
             ),
             ((7 << 32) | 3, "words".into(), Unlisted::LocalType),
-            (49, app("<type>999</type>"), Unlisted::AppType(999)),
-            ((999 << 32) | 49, String::new(), Unlisted::AppType(999)),
-            ((998 << 32) | 49, "words".into(), Unlisted::AppType(998)),
             (49, app(""), Unlisted::Xml),
             (49, spoofed.into(), Unlisted::Xml),
             (3, "words".into(), Unlisted::Xml),
