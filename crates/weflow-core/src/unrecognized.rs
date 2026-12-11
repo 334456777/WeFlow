@@ -1,5 +1,7 @@
 //! 未识别项的登记处（#1532）：读取和导出遇到不认识的消息类型、读不出的内容，或者缺少的表和列时，按形状登记并计数，
 //! 每种形状第一次出现时在 stderr 打一行（[`Announce`]）。`weflow db check` 扫描整个账号，用同样的形状列出结果。
+//! 认不出、但不列为未识别项的消息（#1712：内容为空的不认识的类型、`<type>` 不在表中的 app 消息）另外登记，
+//! 不打这一行，不进报告，只在 `db check --all` 中列出。
 //!
 //! 只登记形状：`local_type` 和 `<type>` 的值、XML 中出现的标签名和根元素的属性名、内容的形态和文字的字符类别
 //! （见 `message::shape`）、缺少的表名和列名（取自 [`weflow_native::schema`] 的清单）、种类和次数。不登记 wxid、
@@ -15,8 +17,10 @@ use weflow_native::schema::{SchemaGap, KNOWN_TABLES};
 
 pub mod report;
 
-use crate::contract::{ContentForm, UnrecognizedItem, UnrecognizedKind};
-use crate::message::kind::{unlisted_in, Unlisted};
+use crate::contract::{
+    ContentForm, UnrecognizedItem, UnrecognizedKind, UnreportedItem, UnreportedKind,
+};
+use crate::message::kind::{finding_in, Finding, Unlisted, Unreported};
 use crate::message::shape::{content_form, is_shape_tag, is_text_pattern, text_pattern, xml_shape};
 use crate::message::xml::MsgXml;
 use crate::sync::MutexExt;
@@ -89,6 +93,32 @@ impl Shape {
     }
 }
 
+/// 认不出、但不列为未识别项的一种消息的形状（#1712），见 [`Unreported`]；顺序就是
+/// [`Unrecognized::unreported`] 列出的顺序。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Quiet {
+    /// 消息的 `local_type`。
+    EmptyContent(i64),
+    /// app 消息的 `<type>`。
+    AppType(i64),
+}
+
+impl Quiet {
+    fn item(self, seen: &Seen) -> UnreportedItem {
+        let (kind, local_type, app_type) = match self {
+            Self::EmptyContent(t) => (UnreportedKind::EmptyContent, Some(t), None),
+            Self::AppType(t) => (UnreportedKind::AppType, None, Some(t)),
+        };
+        UnreportedItem {
+            kind,
+            local_type,
+            app_type,
+            tags: seen.tags.iter().cloned().collect(),
+            count: seen.count,
+        }
+    }
+}
+
 /// 一种形状遇到的次数，以及见过的标签名、根元素的属性名、内容的形态和文字的样子。
 #[derive(Debug, Default)]
 struct Seen {
@@ -138,10 +168,11 @@ pub enum Announce {
     Quiet,
 }
 
-/// 未识别项的登记处，可以在线程之间共用。
+/// 未识别项的登记处，可以在线程之间共用。认不出、但不列为未识别项的消息另外登记，不打 stderr 的那一行。
 #[derive(Debug)]
 pub struct Unrecognized {
     seen: Mutex<BTreeMap<Shape, Seen>>,
+    quiet: Mutex<BTreeMap<Quiet, Seen>>,
     announce: Announce,
 }
 
@@ -157,6 +188,7 @@ impl Unrecognized {
     pub fn new(announce: Announce) -> Self {
         Self {
             seen: Mutex::default(),
+            quiet: Mutex::default(),
             announce,
         }
     }
@@ -170,7 +202,16 @@ impl Unrecognized {
             .collect()
     }
 
-    /// 是否还没有登记任何未识别项。
+    /// 当前登记的认不出、但不列为未识别项的消息，按种类和值排列。
+    pub fn unreported(&self) -> Vec<UnreportedItem> {
+        self.quiet
+            .lock_or_panic()
+            .iter()
+            .map(|(shape, seen)| shape.item(seen))
+            .collect()
+    }
+
+    /// 是否还没有登记任何未识别项；不列为未识别项的消息不算。
     pub fn is_empty(&self) -> bool {
         self.seen.lock_or_panic().is_empty()
     }
@@ -190,9 +231,15 @@ impl Unrecognized {
         })
     }
 
-    /// 一条消息有没有认出来的（见 [`unlisted_in`]）时登记它，返回没有认出来的是什么。
+    /// 一条消息有没有认出来的（见 [`finding_in`]）时登记它，返回列为未识别项的是什么。
     pub(crate) fn note_message(&self, local_type: i64, x: &MsgXml<'_>) -> Option<Unlisted> {
-        let unlisted = unlisted_in(local_type, x)?;
+        let unlisted = match finding_in(local_type, x)? {
+            Finding::Unlisted(unlisted) => unlisted,
+            Finding::Unreported(unreported) => {
+                self.note_quiet(local_type, unreported, x);
+                return None;
+            }
+        };
         let shape = match unlisted {
             Unlisted::LocalType => Shape::LocalType(local_type),
             Unlisted::Xml => Shape::MessageXml(local_type & 0xFFFF_FFFF),
@@ -213,6 +260,29 @@ impl Unrecognized {
         Some(unlisted)
     }
 
+    /// 登记一条认不出、但不列为未识别项的消息，记下次数和 app 消息的标签名。
+    fn note_quiet(&self, local_type: i64, unreported: Unreported, x: &MsgXml<'_>) {
+        let (shape, tags) = match unreported {
+            Unreported::Empty => (Quiet::EmptyContent(local_type), BTreeSet::new()),
+            Unreported::AppType(t) => (
+                Quiet::AppType(t),
+                xml_shape(x.content())
+                    .map(|shape| shape.tags)
+                    .unwrap_or_default(),
+            ),
+        };
+        let found = Seen {
+            count: 1,
+            tags,
+            ..Seen::default()
+        };
+        self.quiet
+            .lock_or_panic()
+            .entry(shape)
+            .or_default()
+            .add(found);
+    }
+
     /// 登记账号的数据库缺少的一张表或一列，次数为缺它的表数。
     pub(crate) fn note_gap(&self, gap: &SchemaGap) {
         let shape = match gap.column {
@@ -228,6 +298,12 @@ impl Unrecognized {
         let mut seen = self.seen.lock_or_panic();
         for (shape, their) in theirs {
             seen.entry(shape).or_default().add(their);
+        }
+        drop(seen);
+        let theirs = std::mem::take(&mut *other.quiet.lock_or_panic());
+        let mut quiet = self.quiet.lock_or_panic();
+        for (shape, their) in theirs {
+            quiet.entry(shape).or_default().add(their);
         }
     }
 
@@ -315,6 +391,25 @@ pub fn describe(item: &UnrecognizedItem) -> String {
         .replace("{column}", item.column.as_deref().unwrap_or_default())
 }
 
+/// 一种认不出、但不列为未识别项的消息给人看的说明（不含次数和标签名），按程序的语言。
+pub fn describe_unreported(item: &UnreportedItem) -> String {
+    use crate::locale::tr;
+    let template = match item.kind {
+        UnreportedKind::EmptyContent => tr(
+            "message type {localType} with empty content",
+            "消息类型 {localType}，内容为空",
+        ),
+        UnreportedKind::AppType => tr(
+            "app message type {appType}, shown as a link",
+            "app 消息类型 {appType}，按链接显示",
+        ),
+    };
+    let number = |n: Option<i64>| n.map(|n| n.to_string()).unwrap_or_default();
+    template
+        .replace("{localType}", &number(item.local_type))
+        .replace("{appType}", &number(item.app_type))
+}
+
 /// 一项的内容形态给人看的一串，按程序的语言，如 `binary, text`；没有时为空。
 pub fn form_names(item: &UnrecognizedItem) -> String {
     use crate::locale::tr;
@@ -349,8 +444,8 @@ mod tests {
             .collect()
     }
 
-    /// 同一种形状只登记一项，次数累加，标签名合在一起；认识的消息不登记，内容为空的和 `<type>` 不在表中的
-    /// app 消息也不登记（#1712）。
+    /// 同一种形状只登记一项，次数累加，标签名合在一起；认识的消息不登记。内容为空的不认识的类型和 `<type>`
+    /// 不在表中的 app 消息不列为未识别项，另外登记（#1712）。
     #[test]
     fn shapes_are_counted_once_each() {
         let u = Unrecognized::new(Announce::Quiet);
@@ -387,6 +482,50 @@ mod tests {
         let forms: Vec<&[ContentForm]> = items.iter().map(|i| i.forms.as_slice()).collect();
         use ContentForm::{Markup, Text};
         assert_eq!(forms, [&[Markup][..], &[Text], &[Text]]);
+
+        let quiet = u.unreported();
+        let shapes: Vec<_> = quiet
+            .iter()
+            .map(|i| (i.kind, i.local_type, i.app_type, i.count))
+            .collect();
+        assert_eq!(
+            shapes,
+            [
+                (UnreportedKind::EmptyContent, Some(12345), None, 2),
+                (
+                    UnreportedKind::EmptyContent,
+                    Some((17 << 32) | 11000),
+                    None,
+                    1
+                ),
+                (UnreportedKind::AppType, None, Some(999), 3),
+            ]
+        );
+        assert!(quiet[0].tags.is_empty());
+        for tag in ["another", "newone"] {
+            assert!(
+                quiet[2].tags.iter().any(|t| t == tag),
+                "{:?}",
+                quiet[2].tags
+            );
+        }
+    }
+
+    /// 只登记了不列为未识别项的消息时，登记处仍算空，快照里也没有它们。
+    #[test]
+    fn unreported_messages_leave_the_registry_empty() {
+        let u = Unrecognized::new(Announce::Stderr);
+        assert_eq!(u.note_message(12345, &MsgXml::new("")), None);
+        assert_eq!(
+            u.note_message(
+                49,
+                &MsgXml::new("<msg><appmsg><type>999</type></appmsg></msg>")
+            ),
+            None
+        );
+        assert!(u.is_empty());
+        assert!(u.snapshot().is_empty());
+        assert_eq!(u.unreported().len(), 2);
     }
 
     /// 读不出的语音（#1712）记下内容是什么样子，不记下内容本身；缺表和读不出的单元格没有内容的形态。

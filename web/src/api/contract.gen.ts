@@ -2008,6 +2008,8 @@ export interface DbCheck {
   messages: number;
   /** 未识别项，按种类和值排列；都认识时为空。 */
   items: UnrecognizedItem[];
+  /** 认不出、但不列为未识别项的消息，按种类和值排列，不进报告；要求了全部（`all`）时才列出，没有时省略。 */
+  unreported?: UnreportedItem[];
   /** 这些未识别项的报告；没有要求（`report`）或者没有未识别项时省略。 */
   report?: UnrecognizedReport;
 }
@@ -2060,6 +2062,26 @@ export type UnrecognizedKind = "localType" | "messageXml" | "missingTable" | "mi
  * 去掉群消息开头的发送者、解开整段的转义之后判断。
  */
 export type ContentForm = "empty" | "senderOnly" | "binary" | "markup" | "text";
+
+/**
+ * 认不出、但不列为未识别项的一种消息（#1712）：它的形状和条数。只在 `db check` 要求了全部（`all`）时列出，
+ * 不进报告，读取和导出遇到时也不提示。
+ */
+export interface UnreportedItem {
+  /** 哪一类。 */
+  kind: UnreportedKind;
+  /** `emptyContent`：消息的 `local_type`。其他种类省略。 */
+  localType?: number;
+  /** `appType`：app 消息的 `<type>`。其他种类省略。 */
+  appType?: number;
+  /** `appType`：这些消息的 XML 中出现过的标签名，不含值，按字母排列，最多 64 个。没有时省略。 */
+  tags?: string[];
+  /** 消息的条数。 */
+  count: number;
+}
+
+/** 不列为未识别项的消息的种类。 */
+export type UnreportedKind = "emptyContent" | "appType";
 
 /** 未识别项的报告（#1533），按程序的语言写。由用户在浏览器里看过之后自己提交，WeFlow 不发送它。 */
 export interface UnrecognizedReport {

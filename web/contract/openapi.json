@@ -9594,6 +9594,13 @@
             },
             "description": "未识别项，按种类和值排列；都认识时为空。"
           },
+          "unreported": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UnreportedItem"
+            },
+            "description": "认不出、但不列为未识别项的消息，按种类和值排列，不进报告；要求了全部（`all`）时才列出，没有时省略。"
+          },
           "report": {
             "description": "这些未识别项的报告；没有要求（`report`）或者没有未识别项时省略。",
             "$ref": "#/components/schemas/UnrecognizedReport"
@@ -9672,7 +9679,7 @@
           {
             "type": "string",
             "const": "localType",
-            "description": "不认识的 `local_type`，显示为「其他消息」；内容为空的不算。"
+            "description": "不认识的 `local_type`，显示为「其他消息」；内容为空的不算，见 `emptyContent`。"
           },
           {
             "type": "string",
@@ -9731,6 +9738,58 @@
           }
         ],
         "description": "未识别的消息的内容是什么样子（#1712）：只是类别，不含内容本身。\n去掉群消息开头的发送者、解开整段的转义之后判断。"
+      },
+      "UnreportedItem": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/UnreportedKind",
+            "description": "哪一类。"
+          },
+          "localType": {
+            "type": "integer",
+            "format": "int64",
+            "description": "`emptyContent`：消息的 `local_type`。其他种类省略。"
+          },
+          "appType": {
+            "type": "integer",
+            "format": "int64",
+            "description": "`appType`：app 消息的 `<type>`。其他种类省略。"
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "`appType`：这些消息的 XML 中出现过的标签名，不含值，按字母排列，最多 64 个。没有时省略。"
+          },
+          "count": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0,
+            "description": "消息的条数。"
+          }
+        },
+        "required": [
+          "kind",
+          "count"
+        ],
+        "description": "认不出、但不列为未识别项的一种消息（#1712）：它的形状和条数。只在 `db check` 要求了全部（`all`）时列出，\n不进报告，读取和导出遇到时也不提示。"
+      },
+      "UnreportedKind": {
+        "oneOf": [
+          {
+            "type": "string",
+            "const": "emptyContent",
+            "description": "`local_type` 不在类型表中、内容为空或只有空白的消息：没有内容可读，看不出它是什么。"
+          },
+          {
+            "type": "string",
+            "const": "appType",
+            "description": "`<type>` 不在 app 消息类型表中、种类也判不出来的 app 消息：按链接显示，写它的标题。"
+          }
+        ],
+        "description": "不列为未识别项的消息的种类。"
       },
       "UnrecognizedReport": {
         "type": "object",

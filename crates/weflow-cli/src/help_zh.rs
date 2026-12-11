@@ -186,6 +186,7 @@ const HELP: &[(&str, &str)] = &[
     ("Open the configured database with the key and show a short summary", "用密钥打开已配置的数据库并显示简要信息"),
     ("Scan the whole account for message types and tables WeFlow does not recognize; the result has no chat data", "扫描整个账号，列出 WeFlow 不认识的消息类型和表结构；结果不含聊天数据"),
     ("Also write a report of what is not recognized, for a GitHub issue, and a link that opens a new issue filled in with it; in a terminal, asks whether to open the link instead of writing it. Nothing is sent", "另外生成可以提交到 GitHub issue 的报告，以及填好报告的新 issue 的链接；在终端里不写出链接，而是问要不要打开它。不会自动发送"),
+    ("Also list the messages that are not recognized but left out of what is reported: messages of an unknown type with empty content, and app messages of an unknown app type, shown as links. Cannot be used with `--report`", "另外列出认不出、但不列为未识别项的消息：内容为空的不认识的类型，以及按链接显示的不认识的 app 消息类型。不能与 `--report` 一起使用"),
     ("What a running `weflow serve` has met that WeFlow does not recognize, with its report; asked through the command API. In a terminal, use `db check`", "运行中的 `weflow serve` 遇到的、WeFlow 不认识的内容和它们的报告，通过命令 API 查询；在终端里用 `db check`"),
     ("List conversations, newest first", "列出会话，最新在前"),
     ("Maximum number of sessions; 0 means all", "最多返回的会话数；0 表示全部"),

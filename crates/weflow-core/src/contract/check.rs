@@ -15,6 +15,9 @@ pub struct DbCheck {
     pub messages: u64,
     /// 未识别项，按种类和值排列；都认识时为空。
     pub items: Vec<UnrecognizedItem>,
+    /// 认不出、但不列为未识别项的消息，按种类和值排列，不进报告；要求了全部（`all`）时才列出，没有时省略。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unreported: Vec<UnreportedItem>,
     /// 这些未识别项的报告；没有要求（`report`）或者没有未识别项时省略。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub report: Option<UnrecognizedReport>,
@@ -90,7 +93,7 @@ pub struct UnrecognizedItem {
 )]
 #[serde(rename_all = "camelCase")]
 pub enum UnrecognizedKind {
-    /// 不认识的 `local_type`，显示为「其他消息」；内容为空的不算。
+    /// 不认识的 `local_type`，显示为「其他消息」；内容为空的不算，见 `emptyContent`。
     LocalType,
     /// 内容应当是 XML，却没有字段所在的元素，或者读不出 app 消息的 `<type>`，各字段读作空。
     MessageXml,
@@ -102,6 +105,38 @@ pub enum UnrecognizedKind {
     CompressedContent,
     /// 消息的整数列中存了其他类型的值，读作缺失。
     OddCell,
+}
+
+/// 认不出、但不列为未识别项的一种消息（#1712）：它的形状和条数。只在 `db check` 要求了全部（`all`）时列出，
+/// 不进报告，读取和导出遇到时也不提示。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct UnreportedItem {
+    /// 哪一类。
+    pub kind: UnreportedKind,
+    /// `emptyContent`：消息的 `local_type`。其他种类省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_type: Option<i64>,
+    /// `appType`：app 消息的 `<type>`。其他种类省略。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_type: Option<i64>,
+    /// `appType`：这些消息的 XML 中出现过的标签名，不含值，按字母排列，最多 64 个。没有时省略。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+    /// 消息的条数。
+    pub count: u64,
+}
+
+/// 不列为未识别项的消息的种类。
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "camelCase")]
+pub enum UnreportedKind {
+    /// `local_type` 不在类型表中、内容为空或只有空白的消息：没有内容可读，看不出它是什么。
+    EmptyContent,
+    /// `<type>` 不在 app 消息类型表中、种类也判不出来的 app 消息：按链接显示，写它的标题。
+    AppType,
 }
 
 /// 未识别的消息的内容是什么样子（#1712）：只是类别，不含内容本身。

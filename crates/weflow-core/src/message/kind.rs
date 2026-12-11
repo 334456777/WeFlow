@@ -151,28 +151,57 @@ pub(crate) enum Unlisted {
     Xml,
 }
 
-/// `local_type` 的消息没有认出来的是什么；都认得时为 `None`。
-///
-/// 类型表中的类型不看文字里写了什么：文字消息里粘贴的 XML 不是微信的新类型。
-/// 这两种消息也算认得（#1712）：
-/// - 内容为空或只有空白的：没有内容可读，看不出它是什么。
-/// - `<type>` 不在 app 消息类型表中、种类也判不出来的 app 消息：按链接显示，写它的标题。
+/// 认不出、但不列为未识别项的消息（#1712）：不进报告，只在 `db check --all` 中列出。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Unreported {
+    /// `local_type` 不在类型表中，内容为空或只有空白：没有内容可读，看不出它是什么。
+    Empty,
+    /// app 消息的这个 `<type>` 不在 app 消息类型表中，种类也判不出来：按链接显示，写它的标题。
+    AppType(i64),
+}
+
+/// 一条消息有什么没有认出来。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Finding {
+    /// 列为未识别项。
+    Unlisted(Unlisted),
+    /// 不列为未识别项。
+    Unreported(Unreported),
+}
+
+/// `local_type` 的消息没有认出来的是什么；都认得时为 `None`。不列为未识别项的（见 [`Unreported`]）也是 `None`。
+#[cfg(test)]
 pub(crate) fn unlisted_in(local_type: i64, x: &MsgXml<'_>) -> Option<Unlisted> {
-    if x.content().trim().is_empty() {
-        return None;
+    match finding_in(local_type, x)? {
+        Finding::Unlisted(unlisted) => Some(unlisted),
+        Finding::Unreported(_) => None,
     }
+}
+
+/// `local_type` 的消息有什么没有认出来；都认得时为 `None`。
+///
+/// 类型表中的类型不看文字里写了什么：文字消息里粘贴的 XML 不是微信的新类型。类型表中内容为 XML 的类型，
+/// 内容为空或只有空白的算认得：它们的字段可以存在别的列里。
+pub(crate) fn finding_in(local_type: i64, x: &MsgXml<'_>) -> Option<Finding> {
+    let empty = x.content().trim().is_empty();
     if local_type & 0xFFFF_FFFF == 49 {
-        return unlisted_app_in(local_type, x);
+        return app_finding_in(local_type, x, empty);
     }
     if !is_listed_type(local_type) {
-        return told_type_in(local_type, x)
-            .is_none()
-            .then_some(Unlisted::LocalType);
+        if told_type_in(local_type, x).is_some() {
+            return None;
+        }
+        return Some(if empty {
+            Finding::Unreported(Unreported::Empty)
+        } else {
+            Finding::Unlisted(Unlisted::LocalType)
+        });
     }
-    let reads = !XML_TYPES.contains(&local_type)
+    let reads = empty
+        || !XML_TYPES.contains(&local_type)
         || has_msg_xml(x)
         || (local_type == 34 && is_voice_line(x.own()));
-    (!reads).then_some(Unlisted::Xml)
+    (!reads).then_some(Finding::Unlisted(Unlisted::Xml))
 }
 
 /// 内容中是否有 `<msg>` 或 `<appmsg>`（可能转义过一次）。
@@ -181,8 +210,15 @@ fn has_msg_xml(x: &MsgXml<'_>) -> bool {
     has(x.content()) || has(x.once())
 }
 
-/// 内容不为空的 app 消息（`local_type` 的低 32 位为 49）的 [`unlisted_in`]。
-fn unlisted_app_in(local_type: i64, x: &MsgXml<'_>) -> Option<Unlisted> {
+/// app 消息（`local_type` 的低 32 位为 49）的 [`finding_in`]，`empty` 为内容是否为空或只有空白。
+fn app_finding_in(local_type: i64, x: &MsgXml<'_>, empty: bool) -> Option<Finding> {
+    // 值取自消息自己的结构或 `local_type` 的高 32 位，微信 4 在那里保存 `<type>`；
+    // 不取 `app_type_twice`：它只按名字找 `<type>`，没有自己的时取别的元素里的
+    let kept = Some(local_type >> 32).filter(|t| *t != 0);
+    let unknown_kept = kept.filter(|t| !is_known_app_type(*t));
+    if empty {
+        return unknown_kept.map(|t| Finding::Unreported(Unreported::AppType(t)));
+    }
     if own_row(x).is_some() || x.readable_system_once(local_type) {
         return None;
     }
@@ -190,14 +226,14 @@ fn unlisted_app_in(local_type: i64, x: &MsgXml<'_>) -> Option<Unlisted> {
     if app_message_kind_in(x, local_type).is_some_and(|kind| kind != "card") && has_msg_xml(x) {
         return None;
     }
-    // 有不在表中的 `<type>` 的按链接显示，算认得。值取自消息自己的结构或 `local_type` 的高 32 位，
-    // 微信 4 在那里保存 `<type>`；不取 `app_type_twice`：它只按名字找 `<type>`，没有自己的时取别的元素里的
-    let kept = Some(local_type >> 32).filter(|t| *t != 0);
     let unknown = xml_shape(x.content())
         .and_then(|shape| shape.app_type)
         .filter(|t| !is_known_app_type(*t))
-        .or(kept.filter(|t| !is_known_app_type(*t)));
-    unknown.is_none().then_some(Unlisted::Xml)
+        .or(unknown_kept);
+    Some(match unknown {
+        Some(t) => Finding::Unreported(Unreported::AppType(t)),
+        None => Finding::Unlisted(Unlisted::Xml),
+    })
 }
 
 /// 消息在导出中是否为系统消息：类型为系统消息的、带自己的 `<sysmsg>` 的，以及拍一拍。
@@ -316,21 +352,14 @@ mod tests {
         assert_eq!(convert_message_type_in(49, &MsgXml::new(card)), 7);
     }
 
-    /// 类型表和 app 消息类型表中的类型、判得出种类的 app 消息、系统消息、内容为空的消息，以及 `<type>` 不在表中、
-    /// 按链接显示的 app 消息都认得；其余按没有认出来的是什么区分（#1532、#1712）。
+    /// 类型表和 app 消息类型表中的类型、判得出种类的 app 消息、系统消息都认得；内容为空的不认识的类型和
+    /// `<type>` 不在表中的 app 消息认不出、但不列为未识别项；其余按没有认出来的是什么区分（#1532、#1712）。
     #[test]
     fn a_message_is_unlisted_by_what_is_not_known_of_it() {
         let app = |inner: &str| format!("<msg><appmsg><title>T</title>{inner}</appmsg></msg>");
-        let known: [(i64, String); 26] = [
-            // 内容为空或只有空白的，不论什么类型（#1712）
-            (12345, String::new()),
-            (12345, " \n".into()),
-            ((17 << 32) | 11000, String::new()),
-            ((999 << 32) | 49, String::new()),
+        let known: [(i64, String); 20] = [
+            // 类型表中内容为 XML 的类型，字段可以存在别的列里
             (34, "\t".into()),
-            // `<type>` 不在表中的 app 消息按链接显示（#1712）
-            (49, app("<type>999</type>")),
-            ((998 << 32) | 49, "words".into()),
             (1, "hello".into()),
             // 企业微信的名片（#1712）
             (
@@ -364,7 +393,28 @@ mod tests {
         ];
         for (local_type, content) in &known {
             assert_eq!(
-                unlisted_in(*local_type, &MsgXml::new(content)),
+                finding_in(*local_type, &MsgXml::new(content)),
+                None,
+                "{local_type}: {content}"
+            );
+        }
+        let unreported: [(i64, String, Unreported); 6] = [
+            (12345, String::new(), Unreported::Empty),
+            (12345, " \n".into(), Unreported::Empty),
+            ((17 << 32) | 11000, String::new(), Unreported::Empty),
+            ((999 << 32) | 49, String::new(), Unreported::AppType(999)),
+            (49, app("<type>999</type>"), Unreported::AppType(999)),
+            ((998 << 32) | 49, "words".into(), Unreported::AppType(998)),
+        ];
+        for (local_type, content, want) in &unreported {
+            let x = MsgXml::new(content);
+            assert_eq!(
+                finding_in(*local_type, &x),
+                Some(Finding::Unreported(*want)),
+                "{local_type}: {content}"
+            );
+            assert_eq!(
+                unlisted_in(*local_type, &x),
                 None,
                 "{local_type}: {content}"
             );
@@ -389,8 +439,8 @@ mod tests {
         ];
         for (local_type, content, want) in &unlisted {
             assert_eq!(
-                unlisted_in(*local_type, &MsgXml::new(content)),
-                Some(*want),
+                finding_in(*local_type, &MsgXml::new(content)),
+                Some(Finding::Unlisted(*want)),
                 "{local_type}: {content}"
             );
         }
