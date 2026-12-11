@@ -5,12 +5,14 @@ use clap::{Args, Subcommand};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use weflow_core::colour::{Paint, Role};
-use weflow_core::contract::{DbCheck, UnrecognizedItem, UnrecognizedKind, UnrecognizedSummary};
+use weflow_core::contract::{
+    DbCheck, UnrecognizedItem, UnrecognizedKind, UnrecognizedSummary, UnreportedItem,
+};
 use weflow_core::error::AppResult;
 use weflow_core::locale::tr;
 use weflow_core::services::ServiceHub;
 use weflow_core::unrecognized::report::report_here;
-use weflow_core::unrecognized::{describe, form_names, text_patterns};
+use weflow_core::unrecognized::{describe, describe_unreported, form_names, text_patterns};
 
 use crate::unrecognized::{report_text, summary_of, Link};
 use crate::VERSION;
@@ -50,6 +52,10 @@ pub(crate) struct CheckArgs {
     /// with it; in a terminal, asks whether to open the link instead of writing it. Nothing is sent
     #[arg(long)]
     pub(crate) report: bool,
+    /// Also list the messages that are not recognized but left out of what is reported: messages of an unknown type
+    /// with empty content, and app messages of an unknown app type, shown as links. Cannot be used with `--report`
+    #[arg(long, conflicts_with = "report")]
+    pub(crate) all: bool,
 }
 
 /// 运行 `db` 中不是读取的子命令（`db scan`、`db check`、`db unrecognized`）；其余的由 `read_of` 作为读取运行。
@@ -64,17 +70,20 @@ pub(crate) fn handle_db(command: &DbCommand, hub: &ServiceHub) -> AppResult<Valu
     }
 }
 
-/// `db check`：要求了报告时附上报告。
+/// `db check`：要求了全部时留下不列为未识别项的消息，要求了报告时附上报告；报告只含未识别项。
 fn check(args: &CheckArgs, hub: &ServiceHub) -> AppResult<DbCheck> {
     let mut checked = hub.db_check()?;
+    if !args.all {
+        checked.unreported.clear();
+    }
     if args.report {
         checked.report = report_here(&checked.items, VERSION);
     }
     Ok(checked)
 }
 
-/// `db check` 给人看的回答：读了多少，再逐项列出未识别项和次数，有标签名的在下一行列出，最后是要求的报告；
-/// 回答读不出时为 `None`。
+/// `db check` 给人看的回答：读了多少，再逐项列出未识别项和次数，有标签名的在下一行列出，
+/// 然后是要求了全部时不列为未识别项的消息，最后是要求的报告；回答读不出时为 `None`。
 pub(crate) fn check_summary(data: &Value, paint: Paint) -> Option<String> {
     let check = DbCheck::deserialize(data).ok()?;
     let mut out = weflow_core::render::field(
@@ -93,9 +102,11 @@ pub(crate) fn check_summary(data: &Value, paint: Paint) -> Option<String> {
             tr("Everything was recognized.", "没有不认识的内容。"),
         ));
         out.push('\n');
+        out.push_str(&unreported_text(&check.unreported, paint));
         return Some(out);
     }
     out.push_str(&items_text(&check.items, paint));
+    out.push_str(&unreported_text(&check.unreported, paint));
     if let Some(report) = &check.report {
         out.push_str(&report_text(report, Link::of_run(), paint));
     }
@@ -153,6 +164,34 @@ fn items_text(items: &[UnrecognizedItem], paint: Paint) -> String {
             out.push_str(&format!(
                 "    {}\n",
                 paint.paint(Role::Muted, &names.join(" "))
+            ));
+        }
+    }
+    out
+}
+
+/// 逐项列出不列为未识别项的消息和条数，有标签名的在下一行列出；没有时为空。
+fn unreported_text(items: &[UnreportedItem], paint: Paint) -> String {
+    if items.is_empty() {
+        return String::new();
+    }
+    let mut out = paint.paint(
+        Role::Strong,
+        tr("Not recognized, not reported:", "认不出、不进报告的："),
+    );
+    out.push('\n');
+    for item in items {
+        let count =
+            tr("  (messages: {n})", "（消息数：{n}）").replace("{n}", &item.count.to_string());
+        out.push_str(&format!(
+            "  {}{}\n",
+            describe_unreported(item),
+            paint.paint(Role::Muted, &count)
+        ));
+        if !item.tags.is_empty() {
+            out.push_str(&format!(
+                "    {}\n",
+                paint.paint(Role::Muted, &item.tags.join(" "))
             ));
         }
     }

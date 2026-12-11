@@ -100,6 +100,7 @@ fn a_check_lists_unknown_types_as_json_and_as_text() {
     let doc: Value = serde_json::from_str(&stdout).unwrap();
     assert_eq!(doc["data"]["items"], items());
     assert_eq!(doc["data"].get("report"), None);
+    assert_eq!(doc["data"].get("unreported"), None);
     assert_no_account_data(&stdout);
     // stderr 上只有结束时的提示
     assert_eq!(stderr.lines().count(), 1, "{stderr}");
@@ -142,6 +143,104 @@ fn a_check_lists_unknown_types_as_json_and_as_text() {
              \x20 消息类型 34 的 XML 读不出来，各字段显示为空（消息数：2）\n    内容：文字；样子：a | a a\n"
         )
     );
+}
+
+/// `--all` 另外列出内容为空的不认识的类型和 `<type>` 不在表中的 app 消息（#1712）；它与 `--report` 不能一起用，
+/// 报告里没有这两类。
+#[test]
+fn a_check_with_all_lists_what_is_not_reported() {
+    let root = temp_root("check-all");
+    let home = home_with_unknown_types(&root);
+    let (exit, stdout, stderr) = run_cli(&home, &["--json", "db", "check", "--all"]);
+    assert_eq!(exit, 0, "{stdout}{stderr}");
+    let doc: Value = serde_json::from_str(&stdout).unwrap();
+    let data = &doc["data"];
+    assert_eq!(data["items"], items());
+    assert_eq!(data.get("report"), None);
+    let empty_type = (17_i64 << 32) | 11000;
+    assert_eq!(
+        data["unreported"],
+        json!([
+            { "kind": "emptyContent", "localType": empty_type, "count": 1 },
+            {
+                "kind": "appType",
+                "appType": 999,
+                "tags": ["appmsg", "msg", "title", "type"],
+                "count": 2,
+            },
+        ])
+    );
+    let fits = json!({ "$ref": "#/components/schemas/DbCheck" });
+    assert_eq!(
+        misfits(&contract(), &fits, data),
+        Vec::<String>::new(),
+        "{data}"
+    );
+    // 命令结束时的提示也只数未识别项
+    assert_eq!(
+        events(&stderr, "unrecognized_summary")[0]["message"],
+        hint("en", 2)
+    );
+    assert_no_account_data(&stdout);
+
+    // 与 `--report` 不能一起用；报告里没有这两类
+    let (exit, stdout, _) = run_cli(&home, &["--json", "db", "check", "--all", "--report"]);
+    let doc: Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(
+        (exit, &doc["error"]["code"]),
+        (2, &json!("invalid_arguments")),
+        "{stdout}"
+    );
+    assert!(
+        doc["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("--report"),
+        "{stdout}"
+    );
+    let (exit, stdout, _) = run_cli(&home, &["--json", "db", "check", "--report"]);
+    assert_eq!(exit, 0, "{stdout}");
+    let doc: Value = serde_json::from_str(&stdout).unwrap();
+    let body = doc["data"]["report"]["body"].as_str().unwrap();
+    for left_out in [
+        empty_type.to_string().as_str(),
+        "999",
+        "appType",
+        "emptyContent",
+    ] {
+        assert!(!body.contains(left_out), "{left_out} is in {body}");
+    }
+
+    let said = |lang: &str| {
+        let out = weflow(&home)
+            .env("WEFLOW_LANG", lang)
+            .env("NO_COLOR", "1")
+            .args(["db", "check", "--all"])
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let en = said("en");
+    assert!(
+        en.ends_with(&format!(
+            "Not recognized, not reported:\n\
+             \x20 message type {empty_type} with empty content  (messages: 1)\n\
+             \x20 app message type 999, shown as a link  (messages: 2)\n    appmsg msg title type\n"
+        )),
+        "{en}"
+    );
+    let zh = said("zh");
+    assert!(
+        zh.ends_with(&format!(
+            "认不出、不进报告的：\n\
+             \x20 消息类型 {empty_type}，内容为空（消息数：1）\n\
+             \x20 app 消息类型 999，按链接显示（消息数：2）\n    appmsg msg title type\n"
+        )),
+        "{zh}"
+    );
+    assert_no_account_data(&en);
+    assert_no_account_data(&zh);
 }
 
 #[test]
