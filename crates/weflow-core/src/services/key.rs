@@ -55,7 +55,8 @@ impl ServiceHub {
         use weflow_native::wxkey::DbKeyError;
         let started = std::time::Instant::now();
         let remaining = || timeout_secs.saturating_sub(started.elapsed().as_secs());
-        // 登录窗口的按钮因平台和微信版本而异：Windows、Linux 上是「进入微信」，macOS 微信 4.2.1 上是「登录」（#851）
+        // 登录窗口的按钮因平台和微信版本而异：Windows、Linux 和 macOS 微信的旧版上是「进入微信」，
+        // macOS 微信 4.2.1 上是「登录」（#851）
         let timeout_error = || {
             AppError::native(format!(
                 "timed out after {timeout_secs} s without getting the key\nQuit WeChat completely, reopen it and click \"Enter WeChat\" or \"Log In\" in the login window, then run the command again."
