@@ -26,6 +26,7 @@ description: 给 WeFlow 的 Rust 代码写测试：选哪一层、用合成账�
 - 返回账号或 hub 的辅助函数把 `TestDir` 放在元组第一位：`let (root, hub) = common::mock_hub("tag")`。后绑定的变量先被丢弃，所以 hub 先关闭打开的文件，目录后删除；反过来写在 Windows 上会删不掉目录。
 - 程序的语言（`weflow_core::locale`）在一个进程里只能设一次，`tests/common` 建 hub 时设成英文：测中文界面的输出另写一个测试程序（如 `tests/export_zh_e2e.rs`），在建任何 hub 之前设成中文。
 - 要写文件时用 `TestDir` 或 `common::temp_dir` 建自己的目录，不自己拼 `std::env::temp_dir()` 下的路径。要看测试留下的文件时设 `WEFLOW_KEEP_TEST_DIRS`，看完手动删除。
+- `TestDir` 不放进静态变量（`LazyLock`、`OnceLock`、`thread_local!`）：静态变量不会被丢弃，每运行一次就在临时目录里留下一个，`weflow-native` 的 `tests/test_dirs.rs` 检查。性质测试的用例要共用一个账号时，在 `#[test]` 函数里建账号，用 `proptest::test_runner::TestRunner::new(crate::property_cases(n))` 跑用例（参照 `report/footprint.rs` 的 `any_mention_list_names_the_owner_or_does_not`）。
 - 测 AI 见解和模型接口时，用 `weflow_fake_model::FakeModel::start()` 在进程内启动假模型服务，用模型名切换场景（限流、过载、拒绝回答等），场景表见 Wiki [测试与基准#假模型服务](https://github.com/334456777/WeFlow/wiki/测试与基准#假模型服务)。不连真实的模型服务。
 
 ## 性质测试

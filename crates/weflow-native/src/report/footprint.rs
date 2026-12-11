@@ -605,30 +605,46 @@ mod tests {
         assert!(!a.mentions_me("<atuserlist>wxid_me"), "unterminated list");
     }
 
-    proptest::proptest! {
-        #![proptest_config(crate::property_cases(256))]
-
-        /// 任意 @ 列表里有账号自己（写成裸 wxid 或账号目录名，大小写、空白和 `@` 不影响）或所有人时才算提到了自己，
-        /// 与列表的先后、放不放在 CDATA 里无关。
-        #[test]
-        fn any_mention_list_names_the_owner_or_does_not(
-            others in proptest::collection::vec("wxid_(x|me2|m|me_2000)", 0..4),
-            me in proptest::option::of(proptest::sample::select(&["wxid_me", "WXID_ME", " @wxid_me", "notify@all", "wxid_me_ab12"][..])),
-            at in proptest::num::usize::ANY,
-            cdata in proptest::bool::ANY,
-        ) {
-            use std::sync::{LazyLock, Mutex};
-            // 只用账号的名称，所有用例共用一个账号
-            static ACCOUNT: LazyLock<Mutex<(TestDir, Account)>> = LazyLock::new(|| Mutex::new(account_for_mentions()));
+    /// 任意 @ 列表里有账号自己（写成裸 wxid 或账号目录名，大小写、空白和 `@` 不影响）或所有人时才算提到了自己，
+    /// 与列表的先后、放不放在 CDATA 里无关。
+    #[test]
+    fn any_mention_list_names_the_owner_or_does_not() {
+        // 只用账号的名称，所有用例共用这个测试建的账号，测试结束时删除它的目录（#1744）
+        let (_dir, account) = account_for_mentions();
+        let lists = (
+            proptest::collection::vec("wxid_(x|me2|m|me_2000)", 0..4),
+            proptest::option::of(proptest::sample::select(
+                &[
+                    "wxid_me",
+                    "WXID_ME",
+                    " @wxid_me",
+                    "notify@all",
+                    "wxid_me_ab12",
+                ][..],
+            )),
+            proptest::num::usize::ANY,
+            proptest::bool::ANY,
+        );
+        let mut runner = proptest::test_runner::TestRunner::new(crate::property_cases(256));
+        let checked = runner.run(&lists, |(others, me, at, cdata)| {
             let mut list = others;
             if let Some(me) = me {
                 list.insert(at % (list.len() + 1), me.to_string());
             }
             let list = list.join(", ");
-            let list = if cdata { format!("<![CDATA[{list}]]>") } else { list };
-            let source = format!("<msgsource><atuserlist>{list}</atuserlist><silence>0</silence></msgsource>");
-            let account = ACCOUNT.lock().unwrap();
-            proptest::prop_assert_eq!(account.1.mentions_me(&source), me.is_some(), "{}", source);
+            let list = if cdata {
+                format!("<![CDATA[{list}]]>")
+            } else {
+                list
+            };
+            let source = format!(
+                "<msgsource><atuserlist>{list}</atuserlist><silence>0</silence></msgsource>"
+            );
+            proptest::prop_assert_eq!(account.mentions_me(&source), me.is_some(), "{}", source);
+            Ok(())
+        });
+        if let Err(failure) = checked {
+            panic!("{failure}");
         }
     }
 

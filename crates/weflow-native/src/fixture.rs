@@ -29,7 +29,9 @@ pub mod bench;
 /// 测试 panic 时也会删除。设了 `WEFLOW_KEEP_TEST_DIRS` 时保留这些目录，供之后查看。
 ///
 /// 只要还有东西在读这个目录就要持有它，并在打开了其中文件的对象之后再丢弃：与账号一起返回它的辅助函数把它放在前面，
-/// 写成 `(TestDir, account)`，因为模式中后绑定的变量先丢弃。
+/// 写成 `(TestDir, account)`，因为模式中后绑定的变量先丢弃。不放进静态变量：静态变量不会被丢弃，目录也就不会删除
+/// （`tests/test_dirs.rs` 检查，#1744）。几个性质测试的用例共用一个账号时，在测试函数里建它，再用
+/// `proptest::test_runner::TestRunner` 跑这些用例。
 #[derive(Debug)]
 pub struct TestDir(tempfile::TempDir);
 
