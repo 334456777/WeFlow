@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 
 use super::cdata::cdata_as_text_outside;
-use super::kind::{is_listed_type, is_system_type};
+use super::kind::{is_card_type, is_listed_type, is_system_type};
 use super::system::{parse_voip_message, system_message_text};
 use super::xml::{
     decode_html_entities_cow, decode_text_entities, element_text, extract_xml_value,
@@ -231,7 +231,7 @@ pub(super) fn quote_info_of(refer: impl AsRef<str>) -> QuoteInfo {
             Some(34) => "[语音消息]".into(),
             Some(43) => "[视频]".into(),
             Some(47) => "[表情]".into(),
-            Some(42) => "[名片]".into(),
+            Some(t) if is_card_type(t) => "[名片]".into(),
             Some(48) => "[位置]".into(),
             Some(50) => call_quote_text(content),
             // app 消息按它自己的 XML 写：回复写它的文字，链接写标题，文件写文件名（#1263）
@@ -1071,6 +1071,8 @@ mod tests {
             ("<type>3</type>", "[图片]"),
             ("<type>34</type>", "[语音消息]"),
             ("<type>42</type>", "[名片]"),
+            ("<type>66</type>", "[名片]"),
+            ("<type>67</type>", "[名片]"),
             ("<type>43</type>", "[视频]"),
             ("<type>47</type>", "[表情]"),
             ("<type>48</type>", "[位置]"),

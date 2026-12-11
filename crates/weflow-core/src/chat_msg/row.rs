@@ -11,7 +11,7 @@ use super::{
 use crate::api::js_parse_int;
 use crate::message::appmsg::{app_message_kind_in, card_avatar, is_non_app_type};
 use crate::message::emoji::{emoji_md5, emoji_thumb_url, emoji_url};
-use crate::message::kind::{is_system_message_in, is_system_type};
+use crate::message::kind::{is_card_type, is_system_message_in, is_system_type};
 use crate::message::media::{
     coordinates, dat_name_in_packed_info, extract_image_dat_name, image_md5, location_names,
     video_md5, voice_seconds,
@@ -190,7 +190,7 @@ fn fill_by_local_type(m: &mut ChatMessage, x: &MsgXml<'_>, packed_info: Option<&
             }
             m.voice_transcript = packed_info.and_then(voice_transcript);
         }
-        42 if has_content => fill_card(m, x.once()),
+        t if is_card_type(t) && has_content => fill_card(m, x.once()),
         48 if has_content => fill_location_message(m, x.own()),
         QUOTE if !x.readable_system_once(QUOTE) => fill_quote(m, x),
         _ => {}

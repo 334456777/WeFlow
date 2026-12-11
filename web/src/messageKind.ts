@@ -27,7 +27,8 @@ export function kindOf(message: Pick<ParsedMessage, 'localType' | 'appMsgKind' |
     case 1: return 'text';
     case 3: return 'image';
     case 34: return 'voice';
-    case 42: return 'contact';
+    // 42 是微信的名片，66、67 是企业微信的名片，与服务端的 `is_card_type` 相同（#1712）
+    case 42: case 66: case 67: return 'contact';
     case 43: return 'video';
     case 47: return 'emoji';
     case 48: return 'location';

@@ -16,7 +16,7 @@ use crate::contract::{
 };
 use crate::export_msg::names::{build_trusted_group_nicknames, resolve_group_nickname};
 use crate::export_msg::{csv_text_cell, write_csv};
-use crate::message::kind::{is_system_type, Unlisted};
+use crate::message::kind::{is_card_type, is_system_type, Unlisted};
 use crate::message::xml::rx;
 use crate::output_file::save_workbook;
 use crate::owner::Owner;
@@ -167,7 +167,7 @@ fn simple_type_name(local_type: i64) -> String {
         1 => "文本".into(),
         3 => "图片".into(),
         34 => "语音".into(),
-        42 => "名片".into(),
+        t if is_card_type(t) => "名片".into(),
         43 => "视频".into(),
         47 => "表情".into(),
         48 => "位置".into(),

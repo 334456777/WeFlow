@@ -316,7 +316,7 @@ mod tests {
     #[test]
     fn attributes_and_text_patterns_are_listed_with_tags_and_forms() {
         let card = UnrecognizedItem {
-            local_type: Some(66),
+            local_type: Some(65),
             tags: vec!["msg".into()],
             attributes: ["nickname", "user|name", "会话"].map(String::from).to_vec(),
             forms: vec![ContentForm::Markup],
@@ -337,7 +337,7 @@ mod tests {
             [
                 "| `messageXml 34` | messages of type 34 whose XML cannot be read, shown without their fields | 1 \
                  | text `9:9` `a_a:9:9` |  |",
-                "| `localType 66` | message type 66, shown as \"other\" | 1 | markup | `msg` `@nickname` `@username` |",
+                "| `localType 65` | message type 65, shown as \"other\" | 1 | markup | `msg` `@nickname` `@username` |",
             ]
         );
     }

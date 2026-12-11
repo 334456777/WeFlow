@@ -11,6 +11,8 @@ describe('kindOf', () => {
     expect(baseType(244813135921)).toBe(49);
     expect([1, 3, 34, 42, 43, 47, 48, 50, 10000, 10002, 9999].map(t => kindOf(message(t)))).toEqual(
       ['text', 'image', 'voice', 'contact', 'video', 'emoji', 'location', 'call', 'system', 'system', 'text']);
+    // 企业微信的名片（#1712）
+    expect([66, 67].map(t => kindOf(message(t)))).toEqual(['contact', 'contact']);
     expect([
       app(57, 'quote'), app(6, 'file'), app(5, 'link'), app(5, 'official-link'), app(51, 'finder'), app(19, 'chat-record'),
       app(2001, 'red-packet'), app(2000, 'transfer'), app(33, 'miniapp'), app(1, 'text'), app(99, 'something-new'),
