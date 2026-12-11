@@ -12,7 +12,8 @@ impl ServiceHub {
     /// 从微信取得数据库密钥。
     ///
     /// 微信只在打开数据库时产生密钥，所以在 Windows 和 Linux 上，命令请用户退出并重新打开微信，挂钩新的进程，
-    /// 等待用户点击「进入微信」（总共默认 180 秒）。在 macOS 上挂钩正在运行的微信。各平台都在钩子装好之后才提示登录。
+    /// 等待用户点击「进入微信」或「登录」（总共默认 180 秒）。在 macOS 上挂钩正在运行的微信。
+    /// 各平台都在钩子装好之后才提示登录。
     ///
     /// # Errors
     ///
@@ -54,9 +55,11 @@ impl ServiceHub {
         use weflow_native::wxkey::DbKeyError;
         let started = std::time::Instant::now();
         let remaining = || timeout_secs.saturating_sub(started.elapsed().as_secs());
+        // 登录窗口的按钮因平台和微信版本而异：Windows、Linux 和 macOS 微信的旧版上是「进入微信」，
+        // macOS 微信 4.2.1 上是「登录」（#851）
         let timeout_error = || {
             AppError::native(format!(
-                "timed out after {timeout_secs} s without getting the key\nQuit WeChat completely, reopen it and click \"Enter WeChat\" in the login window, then run the command again."
+                "timed out after {timeout_secs} s without getting the key\nQuit WeChat completely, reopen it and click \"Enter WeChat\" or \"Log In\" in the login window, then run the command again."
             ))
         };
         let interrupted = || AppError::new("user_interrupt", "interrupted by user", 130);
@@ -100,8 +103,8 @@ impl ServiceHub {
             phase(
                 json!({ "type": "key_phase", "phase": "login", "pid": pid }),
                 &tr(
-                    "WeChat found, pid {pid}. Click \"Enter WeChat\" in the login window.",
-                    "检测到微信，pid {pid}。请在登录窗口点击「进入微信」。",
+                    "WeChat found, pid {pid}. Click \"Enter WeChat\" or \"Log In\" in the login window.",
+                    "检测到微信，pid {pid}。请在登录窗口点击「进入微信」或「登录」。",
                 )
                 .replace("{pid}", &pid.to_string()),
             );

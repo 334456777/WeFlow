@@ -113,7 +113,7 @@ describe('SetupWizard', () => {
     const doing = () => document.querySelector('.setup-running p')?.textContent;
     expect(doing()).toContain('请先完全退出微信');
     act(() => { emit('key_phase', { type: 'key_phase', phase: 'login', pid: 43 }); });
-    expect(doing()).toContain('请在微信的登录窗口点击「进入微信」');
+    expect(doing()).toContain('请在微信的登录窗口点击「进入微信」或「登录」');
 
     // 配置向导和任务中心各开一个事件流。进入往返缓存时，页面不保持它们（#799）；重新显示时重新打开，
     // 作业再次发来之前，仍显示用户要做的事
@@ -123,7 +123,7 @@ describe('SetupWizard', () => {
     expect(streams()).toEqual([]);
     await act(async () => { window.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: true })); });
     expect(streams()).toEqual(['/jobs/events', '/jobs/k1/events']);
-    expect(doing()).toContain('请在微信的登录窗口点击「进入微信」');
+    expect(doing()).toContain('请在微信的登录窗口点击「进入微信」或「登录」');
 
     // 事件流告知作业结束，任务中心连同结果读出它；重新读取档案的是 useProfiles，不是这一步
     jobs = [job('succeeded')];
@@ -148,7 +148,7 @@ describe('SetupWizard', () => {
     expect(await said('windows')).toBe(restart + ' weflow serve 需要以管理员身份运行。');
     expect(await said('linux')).toBe(restart + ' weflow serve 需要以 root 运行，或者系统允许 ptrace（/proc/sys/kernel/yama/ptrace_scope 为 0）。');
     // macOS 不等微信重启，挂钩停在登录窗口的微信
-    expect(await said('macos')).toBe('先让微信停在登录窗口：获取时直接挂钩正在运行的微信，准备好之后会请你点击「进入微信」，最多等待 180 秒。'
+    expect(await said('macos')).toBe('先让微信停在登录窗口：获取时直接挂钩正在运行的微信，准备好之后会请你点击「进入微信」或「登录」，最多等待 180 秒。'
       + 'weflow serve 需要用 sudo 运行，Intel 芯片的 Mac 还要关闭系统完整性保护（SIP）。');
     // 还不知道平台时只说共同的部分
     expect(await said()).toBe(restart);

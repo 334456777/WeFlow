@@ -135,18 +135,18 @@ function phaseText(phase: KeyPhase | null): string {
   switch (phase?.phase) {
     case 'quit_wechat': return t('检测到微信正在运行。请先完全退出微信：托盘图标 → 右键 → 退出微信。');
     case 'open_wechat': return phase.wasRunning ? t('微信已退出，请重新打开微信。') : t('没有检测到微信，请打开微信。');
-    case 'login': return t('请在微信的登录窗口点击「进入微信」。');
+    case 'login': return t('请在微信的登录窗口点击「进入微信」或「登录」。');
     default: return t('正在准备…');
   }
 }
 
 /**
  * `key db` 在服务端的平台上怎样取得密钥、要什么权限（Wiki「密钥获取」）。微信只在打开数据库时（登录时）用到数据库密钥，
- * 所以都要在登录窗口点「进入微信」：Windows 和 Linux 等用户退出并重新打开微信，macOS 直接挂钩停在登录窗口的微信。
- * 还不知道平台时只说共同的部分。
+ * 所以都要在登录窗口点「进入微信」或「登录」：Windows 和 Linux 等用户退出并重新打开微信，
+ * macOS 直接挂钩停在登录窗口的微信。还不知道平台时只说共同的部分。
  */
 function keyLead(platform: Health['platform'] | undefined): string {
-  if (platform === 'macos') return t('先让微信停在登录窗口：获取时直接挂钩正在运行的微信，准备好之后会请你点击「进入微信」，最多等待 180 秒。weflow serve 需要用 sudo 运行，Intel 芯片的 Mac 还要关闭系统完整性保护（SIP）。');
+  if (platform === 'macos') return t('先让微信停在登录窗口：获取时直接挂钩正在运行的微信，准备好之后会请你点击「进入微信」或「登录」，最多等待 180 秒。weflow serve 需要用 sudo 运行，Intel 芯片的 Mac 还要关闭系统完整性保护（SIP）。');
   const restart = t('获取时会请你退出并重新打开微信，再在登录窗口点击「进入微信」，最多等待 180 秒。');
   if (platform === 'windows') return restart + ' ' + t('weflow serve 需要以管理员身份运行。');
   if (platform === 'linux') return restart + ' ' + t('weflow serve 需要以 root 运行，或者系统允许 ptrace（/proc/sys/kernel/yama/ptrace_scope 为 0）。');

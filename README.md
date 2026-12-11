@@ -100,7 +100,7 @@ system tray icon -> right click -> Quit WeChat
 Waiting for WeChat to quit... (exits automatically in 178 s)
 WeChat has quit. Open it again.
 Waiting for WeChat to start... (exits automatically in 171 s)
-WeChat found (pid 20816). Click "Enter WeChat" in the login window.
+WeChat found, pid 20816. Click "Enter WeChat" or "Log In" in the login window.
 Waiting for the key... (exits automatically in 150 s)
 Database key obtained and saved to the active profile
 ```
