@@ -2,9 +2,9 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterEach, describe, expect, it } from '#test';
+import { describe, expect, it } from '#test';
 import { breaks } from './contract-compat';
-import { sandbox, type Sandbox } from './sandbox.fixture';
+import { sandbox } from './sandbox.fixture';
 
 type Doc = Parameters<typeof breaks>[0];
 type Schema = Record<string, unknown> | boolean;
@@ -106,12 +106,9 @@ describe('what a client of the earlier contract could read wrong (#400)', () => 
 });
 
 describe('the check CI runs against the contract of the latest release (#400)', () => {
-  let box: Sandbox | null = null;
-  afterEach(() => { box?.remove(); box = null; });
-
   /** 现在的契约是 `now`、最新发布版的是 `released` 时运行检查。 */
   function check(released: Doc | null, now: Doc) {
-    box = sandbox('contract-compat.ts', { 'contract/openapi.json': JSON.stringify(now), ...(released ? { 'released.json': JSON.stringify(released) } : {}) });
+    const box = sandbox('contract-compat.ts', { 'contract/openapi.json': JSON.stringify(now), ...(released ? { 'released.json': JSON.stringify(released) } : {}) });
     return released ? box.run(join(box.dir, 'released.json')) : box.run();
   }
   const sessions = (type: string, version = '4') => contract({ '/api/chat/sessions': { type: 'array', items: { type: 'object', properties: { unreadCount: { type } } } } }, {}, version);
