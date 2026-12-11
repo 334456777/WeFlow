@@ -143,7 +143,7 @@ const CATALOG: &[(&str, &str)] = &[
     ("failed to download image: {}", "下载图片失败：{}"),
     ("image download failed with status {}", "图片下载失败，状态码 {}"),
     ("failed to read image response: {}", "读取图片响应失败：{}"),
-    ("timed out after {} s without getting the key\nQuit WeChat completely, reopen it and click \"Enter WeChat\" in the login window, then run the command again.", "等待 {} 秒后超时，没有获取到密钥\n请完全退出微信后重新打开，在登录窗口点击「进入微信」，然后重新运行命令。"),
+    ("timed out after {} s without getting the key\nQuit WeChat completely, reopen it and click \"Enter WeChat\" or \"Log In\" in the login window, then run the command again.", "等待 {} 秒后超时，没有获取到密钥\n请完全退出微信后重新打开，在登录窗口点击「进入微信」或「登录」，然后重新运行命令。"),
     ("no WeChat data directory found; pass the directory or run config set db_path", "未找到微信数据目录；请指定目录或运行 config set db_path"),
     ("no WeChat account directory found in {}", "在 {} 中没有找到微信账号目录"),
     ("WeChat process not found\nStart WeChat first, or pass --pid; `weflow key processes` lists WeChat's processes.", "未找到微信进程\n请先启动微信，或传入 --pid；`weflow key processes` 列出微信的进程。"),
