@@ -49,6 +49,8 @@ weflow.exe
 !.claude/skills
 # 子智能体的定义：正本在 `.agents/agents`，Claude Code 读指向它的符号链接 `.claude/agents`
 !.claude/agents
+# 维护期间 Claude Code 项目记忆的公开版本（去掉了本机路径和个人情况）
+!.claude/memory/
 .agents/*
 !.agents/skills/
 !.agents/agents/

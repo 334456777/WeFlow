@@ -1,0 +1,12 @@
+# 连接 reims-vgpu 虚拟机 macos26（reims-ctl create … --ssh-port 2222：QEMU 把 127.0.0.1:2222 转发到客户机的 22）。
+# 用 ssh -F 指定本文件，不改 ~/.ssh/config；客户机的主机密钥单独记在 known_hosts.macvm（不进仓库）。
+# User 是客户机里建的用户，按自己的改。
+Host macos26
+    HostName 127.0.0.1
+    Port 2222
+    User weflow
+    IdentityFile ~/.ssh/id_ed25519
+    IdentitiesOnly yes
+    UserKnownHostsFile ~/.ssh/known_hosts.macvm
+    StrictHostKeyChecking accept-new
+    ConnectTimeout 10
