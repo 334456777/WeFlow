@@ -153,6 +153,8 @@ Linux、macOS、Windows 都可以开发。命令里的 `VAR=1 命令` 是 POSIX 
 ### 其他
 - [`README.md`](README.md)、[`README.zh-CN.md`](README.zh-CN.md)：英文和中文 README，内容保持同步
 - [`docs/images/`](docs/images)：README 用的图片；`docs/` 下其他目录是不进仓库的本地参考资料
+- [`scripts/windows/`](scripts/windows)：维护期间在 Windows 上用的计划任务定义、macOS 虚拟机的脚本和 sccache-wrap，各目录的 README 写了用法
+- [`.claude/memory/`](.claude/memory)：维护期间 Claude Code 项目记忆去掉本机信息后的公开版本，用法见其中的 `project-status.md`
 - [`.github/workflows/`](.github/workflows)：CI 与发布的工作流，见 Wiki 的[发布与 CI](https://github.com/334456777/WeFlow/wiki/发布与-CI)；基准测试（`bench.yml`）见[测试与基准](https://github.com/334456777/WeFlow/wiki/测试与基准#持续基准benchyml)
 
 
