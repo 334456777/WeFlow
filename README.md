@@ -6,7 +6,7 @@
 
 **English** | [简体中文](README.zh-CN.md)
 
-> v8.2.0 is the final release. WeFlow will not be updated after it.
+> v8.2.0 is the final release. There will be no further updates.
 
 `weflow` is a command-line tool that reads, analyzes, and exports local WeChat chat history (WeChat 4.0 and later) right in the terminal.
 
