@@ -2298,7 +2298,7 @@ dependencies = [
 
 [[package]]
 name = "weflow-core"
-version = "8.2.0-rc.3"
+version = "8.2.0"
 dependencies = [
  "aes",
  "aes-gcm",
@@ -2358,7 +2358,7 @@ dependencies = [
 
 [[package]]
 name = "weflow-native"
-version = "8.2.0-rc.3"
+version = "8.2.0"
 dependencies = [
  "aes",
  "anyhow",
@@ -2382,7 +2382,7 @@ dependencies = [
 
 [[package]]
 name = "weflow-silk"
-version = "8.2.0-rc.3"
+version = "8.2.0"
 dependencies = [
  "cc",
 ]
