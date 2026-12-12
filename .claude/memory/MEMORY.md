@@ -30,9 +30,9 @@
 ## 基准与本机环境
 - [基准机器](bench-machine.md) — 配一台同样的性能测试机器：账户、runner、目录与权限、Defender、两个计划任务；2026-12-12 的关停步骤
 - [编译缓存](build-caches.md) — target 联接、worktree 的 target、sccache 与 sccache-wrap、WSL 编译与压缩 vhdx
-- [Windows 开发环境](windows-dev-environment.md) — scoop 工具、python 垫片、低完整性标签、TaskStop 留下子进程、ETW 与 sudo
+- [Windows 开发环境](windows-dev-environment.md) — scoop 工具、python 垫片、低完整性标签、TaskStop 留下子进程、ETW 与 sudo、卸载 ADK 弄坏 Rust 链接
 
 ## WebUI 与工具
 - [远程开发页](remote-dev-page.md) — 默认只起 Vite 用示例数据，监听 0.0.0.0 的固定端口；合成账号要用户明确要求
 - [WebUI 设计系统 artifact](weflow-design-system-artifact.md) — 地址与建法；不写 namespace、主题名带 Dark/Night、预览自己画表面
-- [语义代码搜索 MCP](weflow-code-search-mcp.md) — 本机工具 repovec，不在仓库里；概念问题用它，标识符用 Grep
+- [语义代码搜索 MCP](weflow-code-search-mcp.md) — 仓库的 repovec/ 提供；概念问题用它，标识符用 Grep

@@ -1,6 +1,6 @@
 ---
 name: windows-dev-environment
-description: Windows 开发机的工具与坑：scoop 装的 Linux 命令行工具、python 垫片、低完整性标签让工作区里编出的 exe 降级、TaskStop 留下 Git Bash 子进程、WPT/ETW 与 sudo、遮掉 wxid
+description: Windows 开发机的工具与坑：scoop 装的 Linux 命令行工具、python 垫片、低完整性标签让工作区里编出的 exe 降级、TaskStop 留下 Git Bash 子进程、WPT/ETW 与 sudo、卸载 ADK 弄坏 Rust 链接、遮掉 wxid
 metadata:
   type: reference
 ---
@@ -20,8 +20,9 @@ metadata:
 
 - MSYS2、Cygwin 程序一启动就报 `NtCreateDirectoryObject(\BaseNamedObjects\msys-2.0S5-…): 0xC0000022` 退出。
 - 低完整性的 cargo 写不了 `~\.cargo\registry\src`（os error 5），PowerShell 的 Add-Type 写不了临时文件。
+- WeFlow 自己的 target 也不能放在工作区里：构建脚本在 target 里编出来、以低完整性运行，它调用的 cl.exe 报 `D8050 … 未能将命令行放入调试记录中`，libsqlite3-sys、zstd-sys、weflow-silk 编不过。所以原机器把 `target/` 做成指向别的盘的联接（[[build-caches]]）；没有联接时设 `CARGO_TARGET_DIR` 指向工作区外。
 
-要编译、长期使用的外部工具（尤其用 MSYS2、Cygwin 的）放在工作区外（如 `~\.local\src`）。复制源码用 `robocopy /COPY:DAT`（不带安全描述符，新文件继承目标目录的级别），不要 move；robocopy 会把符号链接复制成实体，复制后用 `git checkout -- <链接>` 恢复。排查「拒绝访问」时，先在出错的进程里看 `whoami /groups` 的 Mandatory Label。target 联接指向的目录在别的盘上，不受影响。
+要编译、长期使用的外部工具（尤其用 MSYS2、Cygwin 的）放在工作区外（如 `~\.local\src`）。复制源码用 `robocopy /COPY:DAT`（不带安全描述符，新文件继承目标目录的级别），不要 move；robocopy 会把符号链接复制成实体，复制后用 `git checkout -- <链接>` 恢复。排查「拒绝访问」时，先在出错的进程里看 `whoami /groups` 的 Mandatory Label。
 
 ## 后台任务
 
@@ -33,3 +34,4 @@ TaskStop 停掉后台的 Bash 任务并不会结束它运行的脚本：`bash sc
 - Windows 的 `sudo` 设成内联模式：`sudo "C:/Program Files/Git/bin/bash.exe" <脚本>` 弹 UAC 由用户点允许；一次录制（-on、跑命令、-d）写进一个脚本，只弹一次。
 - 符号：`_NT_SYMBOL_PATH='srv*<目录>\sym'`、`_NT_SYMCACHE_PATH='<目录>\symcache'`，都放在 target 下。不设 symcache 时 xperf 会写到 `C:\SymCache`，Claude Code 对这个系统路径的删除是硬性拦截，只能请用户自己删。
 - 机器有常驻负载（虚拟机等）时，交替测量的 `quiet` 约 20%，导出的墙钟两边都会出现很大的离群值：比较 CPU 时间或 ETW 的计数，不看墙钟。
+- **卸载 ADK 会弄坏 Rust 的链接**：WPT 由「Windows 评估和部署工具包」安装，在「应用」里是几个 `WPT…` MSI，单独 `msiexec /x` 它们会被 bundle 的依赖挡住（返回 0 却没卸掉），要用 `Package Cache` 里的 `adksetup.exe /uninstall /quiet`。卸载会删掉 32 位注册表视图里 `HKLM\SOFTWARE\WOW6432Node\Microsoft\Windows Kits\Installed Roots` 的 `KitsRoot10`（Windows SDK 共用的值）；rustc 从这里找 Universal CRT，找不到就不用 MSVC，回退到 PATH 里 coreutils 的 `link`，报 `link: extra operand …`。按 64 位视图里同名的值补回即可（管理员）。
