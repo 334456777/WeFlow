@@ -14,12 +14,13 @@ metadata:
 - **worktree 的 target**：每个 worktree 用 `CARGO_TARGET_DIR=<target 联接指向的目录>/wt-<worktree 名>`，合并后连同 worktree 一起删（规则在 CLAUDE.md「代码与工作副本」和 skill `weflow-pr`）。
 - **sccache**（2026-11-20 起本机所有 Rust 项目的 rustc-wrapper）：新的 target 目录里第三方依赖从缓存取，不再整套重编。
   - `~/.cargo/config.toml`：`[build] rustc-wrapper = '<…>\sccache-wrap.exe'`。
-  - **sccache-wrap** 是个小包装程序：去掉 `CARGO_TARGET_DIR`、`CARGO_BUILD_TARGET_DIR` 再调用 sccache。sccache 把几乎所有 `CARGO_` 环境变量算进缓存键（mozilla/sccache#2494，0.19.0 未修），设了 `CARGO_TARGET_DIR` 的编译换个目录就零命中。上游修好后可以去掉它，直接指向 sccache。
+  - **sccache-wrap**（源码在仓库的 `scripts/windows/sccache-wrap/`，安装方法写在它的 `//!` 里）是个小包装程序：去掉 `CARGO_TARGET_DIR`、`CARGO_BUILD_TARGET_DIR` 再调用 sccache。sccache 把几乎所有 `CARGO_` 环境变量算进缓存键（mozilla/sccache#2494，0.19.0 未修），设了 `CARGO_TARGET_DIR` 的编译换个目录就零命中。上游修好后可以去掉它，直接指向 sccache。
   - sccache 的配置 `%APPDATA%\Mozilla\sccache\config\config`：`[cache.disk] dir = '<目录>'`，上限按盘的大小定（原机器 256 GiB）。`sccache --show-stats` 看命中率；`--stop-server` 后清零计数。
   - 单条命令关掉：`RUSTC_WRAPPER= cargo …`。怀疑缓存造成奇怪的编译结果时，先这样重编对比。
   - 缓存不了：增量编译的工作区 crate、过程宏、构建脚本本身、所有 bin crate、链接；C 代码（cc）也不经过它。weflow-cli 只有 bin，构建脚本写进的版本号和提交号不会被旧缓存带进 release。
   - 缓存目录和 target 一样要加进 Defender 的排除项，并拒绝基准 runner 的账户访问（[[bench-machine]]）。
 - 清理：按 CLAUDE.md 用 `cargo sweep` 清过期的产物，不为了腾空间直接 `cargo clean`。
+- 2026-12-12 项目停止更新后，原机器上的 target 目录、sccache（连同缓存和 rustc-wrapper 的配置）和 WSL 里的编译目录都已删除。
 
 ## WSL 里编译 Linux
 

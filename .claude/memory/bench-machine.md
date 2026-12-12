@@ -35,10 +35,11 @@ metadata:
 
 WeFlow 发布最后一版（见 [[project-status]]）后，这台机器上的基准设施按下面的顺序关停：
 
-1. 停用三个计划任务（`Disable-ScheduledTask`；S4U 的校准任务要在管理员终端里停用）。
+1. 停用三个计划任务（`Disable-ScheduledTask`；S4U 的校准任务要在管理员终端里停用），把定义导出到仓库的 `scripts/windows/scheduled-tasks/`。
 2. 等最后一次手动运行的 `bench.yml`（v8.2.0 对 v8.1.1）测完、结果发布到 `gh-pages` 和发布说明。
 3. 在仓库注销 runner（`gh api -X DELETE repos/334456777/WeFlow/actions/runners/<id>`，或在 runner 目录里 `config.cmd remove --token <移除令牌>`），停止并删除 runner 的 Windows 服务，删除 `C:\actions-runner-weflow`。
-4. 停用本地账户 `weflow-bench`（管理员终端 `Disable-LocalUser weflow-bench`）。
-5. 删除 `<bench>` 里的编译缓存、工具链和账号数据，以及项目的编译缓存（[[build-caches]]）。
+4. 删除本地账户 `weflow-bench` 和它的用户目录（管理员终端 `Remove-LocalUser weflow-bench`，再删 `Win32_UserProfile` 里它的那一项）。
+5. 删除三个计划任务，移除 Defender 里这些目录的排除项。
+6. 删除 `<bench>`（编译缓存、工具链、基准账号、校准的 profile、`pending/`），以及项目的编译缓存（[[build-caches]]）。
 
 `gh-pages` 上的测量结果和查看页保留。要恢复时按上面「配一台同样的机器」重做。

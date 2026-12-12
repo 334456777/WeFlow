@@ -1,0 +1,13 @@
+[package]
+name = "sccache-wrap"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "rustc-wrapper for this computer's cargo: sccache without the variables that only name the target folder"
+
+# 自成一个工作区，不属于仓库根目录的工作区
+[workspace]
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }

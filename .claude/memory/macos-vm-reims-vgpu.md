@@ -16,14 +16,16 @@ metadata:
 
 ## 操作客户机
 
-- QMP：用一个 PowerShell 脚本连虚拟机的 QMP 套接字（`%TEMP%\reims-ctl\<虚拟机目录的哈希>.qmp`），做截屏、点击、键入、按键（如 `meta_l-q`）。截屏用 QMP，不用客户机的 screencapture（要屏幕录制权限）。
-- SSH：在 `~/.ssh/config` 里配 `Host macos`（127.0.0.1:2222），客户机的用户有免密 sudo（`/etc/sudoers.d/<用户>`）。SSH 的非登录 shell 的 PATH 里没有 `/usr/local/bin`，要写全路径。
+- 脚本都在仓库的 `scripts/windows/macvm/`（PowerShell 7），截屏等输出写到工作区的 `temp\macvm\`：
+  - `qmp.ps1`：连虚拟机的 QMP 套接字（`%TEMP%\reims-ctl\<虚拟机目录的哈希>.qmp`），`shot` 截屏、`click X Y`、`type 文字`、`key meta_l-q`、`wait 秒`、`raw JSON`，多组动作用 `+` 隔开，坐标按上一次截屏的大小。截屏用 QMP，不用客户机的 screencapture（要屏幕录制权限）。
+  - `wait-boot.ps1`（等纯黑的开机画面过去）、`wait-page.ps1`（等画面换页，`-Region` 只看一块）、`wait-ssh.sh`（等 SSH 能连），都放后台运行；`wechat-qr.ps1` 截微信的登录二维码；`sip-off.ps1` 见下面的 SIP；`wechat-lan-mode.ps1`、`wechat-lan-fw.ps1` 见下面的同网络验证；`run-reads.zsh` 在客户机里跑读取清单。
+- SSH：`ssh -F scripts/windows/macvm/ssh_config macos26`（127.0.0.1:2222），客户机的用户有免密 sudo（`/etc/sudoers.d/<用户>`）。SSH 的非登录 shell 的 PATH 里没有 `/usr/local/bin`，要写全路径。
 - 坑：设置助理的列表里滚轮无效，用方向键；打开 App 用 Cmd+Space 输英文名再回车；Cmd+Q 之前先点一下窗口；客户机没装 Xcode 命令行工具，lipo、git、python3 等会弹安装框（查架构用 `file`）；从 SSH 跑 osascript 会卡在自动化权限框上，打开 App 用 `open`。
 - 客户机的用户名若是 weflow，`pgrep -f weflow` 会匹配到路径里带 `/Users/weflow/` 的微信子进程；查 weflow 进程用 `pgrep -x weflow`。
 
 ## SIP
 
-DTrace 取钥要关 SIP（csr-active-config 0x67）。reims-util 生成的 OpenCore 镜像每次开机把它重设为 0，所以客户机里的 `csrutil disable` 无效：停机后以原镜像的身份和 kext 重新生成镜像，加 `--disable-sip`。reims-ctl 的 update-opencore、换显卡、更新 kext 会重新生成镜像，SIP 又会打开，之后要再关一次，开机后用 `csrutil status` 核对。
+DTrace 取钥要关 SIP（csr-active-config 0x67）。reims-util 生成的 OpenCore 镜像每次开机把它重设为 0，所以客户机里的 `csrutil disable` 无效：停机后运行 `sip-off.ps1`，它以原镜像的身份和 kext 重新生成镜像，加 `--disable-sip`，原镜像留作 `opencore.sipon.qcow2`。reims-ctl 的 update-opencore、换显卡、更新 kext 会重新生成镜像，SIP 又会打开，之后要再关一次，开机后用 `csrutil status` 核对。
 
 ## 磁盘
 
@@ -50,8 +52,8 @@ DTrace 取钥要关 SIP（csr-active-config 0x67）。reims-util 生成的 OpenC
 新设备扫码、输验证码之后，手机可能要求「验证此设备和平板/PC 连接至相同网络」：手机从它的 Wi-Fi 地址直连电脑上报的局域网 IP 的 TCP 8050（Mac 版微信监听 `*:8050`）。QEMU 的用户网络下客户机是 10.0.2.15，连不上。
 
 - VPN（如 Tailscale）绕不过：手机不经隧道发起这个连接。
-- 做法：手机和主机连同一个 Wi-Fi；停机后把客户机的网段改成主机的 Wi-Fi 网段、客户机的地址等于主机的 Wi-Fi 地址（`net=<Wi-Fi 的 /24>,dhcpstart=<主机地址>`），把主机这个地址的 8050 转进客户机；开机扫码验证；验证完立刻改回默认网络（QEMU 的转发绑在主机的 Wi-Fi 地址上，地址一变 QEMU 就起不来）。
-- 还要在客户机里加路由：客户机把整个 /24 当直连网段，回包前先用 ARP 查手机的 MAC，可 QEMU 用户网络只回答网关和 DNS（症状：抓包只有手机的 SYN 和客户机的 `who-has <手机>`，微信日志里 `so_error: 65`）。先删手机的 ARP 项，再加一条 `-ifscope en0`、经网关的主机路由。排查时在客户机里 `sudo tcpdump -n -l -i en0 'arp or tcp port 8050'`。
+- 做法：手机和主机连同一个 Wi-Fi；停机 → `wechat-lan-mode.ps1 -On -Mac <客户机网卡的 MAC>`（把客户机的网段改成主机的 Wi-Fi 网段、客户机的地址等于主机的 Wi-Fi 地址，即 `net=<Wi-Fi 的 /24>,dhcpstart=<主机地址>`，并把主机这个地址的 8050 转进客户机）→ 开机 → `-Routes` → 扫码，在手机上点「开始验证」→ 停机 → `-Off`。验证完立刻改回默认网络：QEMU 的转发绑在主机的 Wi-Fi 地址上，地址一变 QEMU 就起不来。各步的原理写在脚本开头的注释里。
+- `-Routes` 不能省：客户机把整个 /24 当直连网段，回包前先用 ARP 查手机的 MAC，可 QEMU 用户网络只回答网关和 DNS（症状：抓包只有手机的 SYN 和客户机的 `who-has <手机>`，微信日志里 `so_error: 65`）。它先删残留的 ARP 项，再加经网关的主机路由（不绑定网卡的和 `-ifscope en0` 的各一份）。排查时在客户机里 `sudo tcpdump -n -l -i en0 'arp or tcp port 8050'`。
 - 通过之后切回默认网络重启，微信显示头像和「登录」按钮，点「登录」后用户在手机上确认即可，不会再要求同网络验证。
 
 ## Apple Silicon
