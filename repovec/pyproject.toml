@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "repovec"
+version = "0.1.0"
+description = "Build a vector space (embedding index) for a git repository: AST-aware chunking, incremental updates, hybrid search in one SQLite file."
+readme = "README.md"
+requires-python = ">=3.9"
+dependencies = [
+    "numpy>=1.22",
+    "sqlite-vec>=0.1.6",
+    "tree-sitter-language-pack==1.28.0",
+]
+
+[project.optional-dependencies]
+st = ["sentence-transformers>=3.0"]
+mcp = ["mcp>=1.2"]
+test = ["pytest"]
+
+[project.scripts]
+repovec = "repovec.cli:main"
+
+[tool.setuptools]
+packages = ["repovec"]
