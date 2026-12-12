@@ -2896,6 +2896,21 @@
       "max_pct": 14.4,
       "busy_share": 0.008
      }
+    },
+    "32f4a8e953fd8fd75864c1bf545831836bee4825": {
+     "refs": [
+      "v8.2.0"
+     ],
+     "version": "weflow 8.2.0 (32f4a8e 2026-12-12 10:49Z)",
+     "measured_at": "2026-12-12T11:17:35+00:00",
+     "only": null,
+     "quiet": {
+      "samples": 414,
+      "p50_pct": 5.8,
+      "p95_pct": 12.3,
+      "max_pct": 14.7,
+      "busy_share": 0.193
+     }
     }
    },
    "anchor": "adcdbb2f69d4b08aaa62d779a7b883ccbc88a895"
